@@ -1,0 +1,156 @@
+name: Build, Verify & Publish SnapVM Studio APK Release
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      tag_override:
+        description: "Optional release tag override (leave blank to use app versionName)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Prepare Android SDK licenses, gradlew and debug keystore
+        run: |
+          chmod +x gradlew || true
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore -storepass android \
+                -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+                -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Verify 16 KB ELF LOAD alignment on bundled arm64-v8a libraries
+        run: bash scripts/check_16kb_alignment.sh
+
+      - name: Run JVM & Robolectric unit tests
+        run: gradle :app:testDebugUnitTest --stacktrace
+
+      - name: Determine release version tag
+        id: version
+        run: |
+          OVERRIDE="${{ github.event.inputs.tag_override }}"
+          if [ -n "$OVERRIDE" ]; then
+            TAG="$OVERRIDE"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+            TAG="v${VER:-64.0}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Check release signing secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed Release APK & Play Store AAB
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle :app:assembleRelease :app:bundleRelease --stacktrace
+          bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
+
+      - name: Build installable Debug APK (when release signing secrets are not configured)
+        if: steps.signing.outputs.enabled != 'true'
+        run: |
+          gradle :app:assembleDebug --stacktrace
+          bash scripts/check_16kb_alignment.sh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
+
+      - name: Stage public release APK assets & SHA-256 checksums
+        run: |
+          mkdir -p release-assets
+          TAG="${{ steps.version.outputs.tag }}"
+          if [ "${{ steps.signing.outputs.enabled }}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "release-assets/SnapVM-Studio-${TAG}-arm64-v8a.apk"
+            if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+              cp app/build/outputs/bundle/release/app-release.aab "release-assets/SnapVM-Studio-${TAG}-play-bundle.aab"
+            fi
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "release-assets/SnapVM-Studio-${TAG}-arm64-v8a.apk"
+          fi
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-studio-${{ steps.version.outputs.tag }}
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish public GitHub Release with direct APK download
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "SnapVM Studio ${{ steps.version.outputs.tag }} (ARM64 Android APK)"
+          draft: false
+          prerelease: false
+          make_latest: true
+          files: release-assets/*
+          body: |
+            ## SnapVM Studio ${{ steps.version.outputs.tag }}
+
+            Native ARM64 & x86_64 virtualization + Winlator Wine container studio for Android powered by **QEMU 11.1.4** and an **embedded X11R6 display server**, created by **Lord Bradley Callison**.
+
+            ### Highlights
+            - **QEMU 11.1.4 & AVF (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: Modern `-object monitor-qmp`, UFS 4.1 direct I/O, VirtIO-GPU 3D / VirGL / Native Context, Multi-Monitor, and Android Virtualization Framework integration
+            - **Winlator Wine 9.0 / 10.0 Containers**: Built-in embedded X11R6 display server, glibc sysroot self-healing, DXVK/VKD3D/Turnip configuration, App Settings & Sources catalog, and 1-tap **Exit Wine** control
+            - **Storage, Snapshots & Security**: 6 virtual disk formats (`.qcow2`, `.raw`, `.vmdk`, `.vhdx`, `.vhd`, `.vdi`), linked clones, snapshots, LUKS AES-256 encryption, and HTTP/HTTPS ISO streaming
+            - **16 KB Page-Size Compliant**: All bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned targeting Android 16 (API 36)
+
+            ### Install Instructions
+            1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below.
+            2. Open the APK on your ARM64 Android device and tap **Install**.
+            3. Visit the **[Official SnapVM Studio Website](https://bradley3398.github.io/SnapVM/)** for documentation and previews.

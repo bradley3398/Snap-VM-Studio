@@ -1,0 +1,615 @@
+package com.ruralerides.snapvm.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.DisplaySettings
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.AssetDownloadPhase
+import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
+import com.ruralerides.snapvm.engine.DeviceHardwareProfiler
+import com.ruralerides.snapvm.engine.HostSystemSpecs
+import com.ruralerides.snapvm.engine.ManagedVmAssetState
+import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
+import com.ruralerides.snapvm.engine.VmAssetId
+import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
+import com.ruralerides.snapvm.engine.VmSoftwarePackageId
+import com.ruralerides.snapvm.engine.WineContainerConfig
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineDeviceAutoDetector
+import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
+import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
+import com.ruralerides.snapvm.ui.theme.buttonShape
+import com.ruralerides.snapvm.ui.theme.cardShape
+import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
+import com.ruralerides.snapvm.ui.theme.snapVmFilterChipColors
+import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
+
+private data class WineCreateFocusTab(
+    val title: String,
+    val icon: ImageVector,
+    val tag: String
+)
+
+private val WINE_CREATE_FOCUS_TABS = listOf(
+    WineCreateFocusTab("All Settings", Icons.Default.Tune, "wine_create_tab_all"),
+    WineCreateFocusTab("Identity & BG", Icons.Default.DesktopWindows, "wine_create_tab_general"),
+    WineCreateFocusTab("Graphics & DX", Icons.Default.DisplaySettings, "wine_create_tab_graphics"),
+    WineCreateFocusTab("Translator & CPU", Icons.Default.Memory, "wine_create_tab_translator"),
+    WineCreateFocusTab("Audio & Drives", Icons.Default.VolumeUp, "wine_create_tab_audio"),
+    WineCreateFocusTab("Env Vars", Icons.Default.Code, "wine_create_tab_env")
+)
+
+/**
+ * Dedicated standalone Create Wine Environment Container Window modeled on Winlator's
+ * full Container Creation screen:
+ * - Zero virtual disk images (environment-only prefix + dosdevices symlinks)
+ * - Direct Kron4ek Wine 9.0 + Winlator glibc x86_64 Sysroot download controls
+ * - Live two-tone blue/green custom background preview displaying the user's name
+ * - Every setting category exposed together ("All Settings") or filterable by tab
+ */
+@Composable
+fun CreateWineContainerWindow(
+    draftVm: VirtualMachineEntity,
+    hostSpecs: HostSystemSpecs,
+    wineDownloadState: ManagedVmAssetState?,
+    winlatorSysrootState: ManagedVmAssetState?,
+    onDownloadAndAutoConfigureWine: (WineEnvironmentType) -> Unit,
+    onCancelWineDownload: () -> Unit,
+    onDownloadSysroot: () -> Unit,
+    onCancelSysrootDownload: () -> Unit,
+    vmSoftwareStates: Map<String, VmSoftwareDownloadState>,
+    onDownloadWineSoftware: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit,
+    onDownloadWineStarterPack: (VirtualMachineEntity, WineEnvironmentType) -> Unit,
+    onDismiss: () -> Unit,
+    onCreate: (WineContainerConfig, VirtualMachineEntity, Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
+    var profile by remember(context) {
+        mutableStateOf(runCatching { DeviceHardwareProfiler.getOrProbeProfile(context) }.getOrNull())
+    }
+    var config by remember(draftVm.name, draftVm.wineEnvironmentType) {
+        mutableStateOf(
+            WineContainerConfig.presetFor(
+                containerId = 0,
+                name = draftVm.name.ifBlank { WineEnvironmentType.SOFTWARE.presetTitle },
+                envType = WineEnvironmentType.fromId(draftVm.wineEnvironmentType.ifBlank { WineEnvironmentType.SOFTWARE.id }),
+                profile = profile
+            )
+        )
+    }
+    var repairStatusMessage by remember { mutableStateOf<String?>(null) }
+    var autoTuneStatusMessage by remember { mutableStateOf<String?>(null) }
+    var activeFocusTab by remember { mutableIntStateOf(0) }
+    val tabRowState = rememberLazyListState()
+    val scrollState = rememberScrollState()
+
+    val isWineRuntimeInstalled = remember(wineDownloadState?.phase, context) {
+        Box64WineRootfsHelper.findWineRootfs(context) != null
+    }
+    val isSysrootInstalled = remember(winlatorSysrootState?.phase, context) {
+        com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(context.filesDir) != null
+    }
+    val hostCoreCount = hostSpecs.cpuCoreCount.coerceIn(4, 16)
+    val liveAutoTunePreview = remember(profile, config.environmentType) {
+        WineDeviceAutoDetector.detectOptimalProfile(profile, config.environmentType)
+    }
+
+    LaunchedEffect(activeFocusTab) {
+        tabRowState.animateScrollToItem(activeFocusTab.coerceIn(0, WINE_CREATE_FOCUS_TABS.lastIndex))
+        scrollState.scrollTo(0)
+    }
+
+    fun commitCreation(launchNow: Boolean) {
+        val updatedEntity = WineContainerConfigStore.applyConfigToEntity(draftVm, config)
+        onCreate(config, updatedEntity, launchNow)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            dismissOnBackPress = true
+        )
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.72f))
+                .systemBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            val maxSheetHeight = (maxHeight - 24.dp).coerceAtMost(maxHeight * 0.92f).coerceAtLeast(380.dp)
+            Surface(
+                shape = tokens.cardShape(),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    Brush.horizontalGradient(listOf(Color(0xFF38BDF8), Color(0xFF22C55E)))
+                ),
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 760.dp)
+                    .height(maxSheetHeight)
+                    .testTag("create_wine_container_window")
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Blue & Green Two-Tone Winlator Header Strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xFF0A2540), Color(0xFF0B463B))
+                                )
+                            )
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "New Wine Environment Container",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "Winlator Environment Prefix • Zero Disk Images • Custom Background",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF86EFAC),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = { commitCreation(launchNow = false) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF22C55E),
+                                contentColor = Color(0xFF04140B)
+                            ),
+                            shape = tokens.buttonShape(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 42.dp)
+                                .testTag("wine_create_window_header_btn")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Create", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("wine_create_window_close_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Create Wine Window",
+                                tint = Color.White
+                            )
+                        }
+                    }
+
+                    // Focus Strip ("All Settings" + granular Winlator tabs)
+                    LazyRow(
+                        state = tabRowState,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(WINE_CREATE_FOCUS_TABS) { index, tab ->
+                            val selected = activeFocusTab == index
+                            FilterChip(
+                                selected = selected,
+                                onClick = { activeFocusTab = index },
+                                leadingIcon = {
+                                    Icon(tab.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, selected),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag(tab.tag)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // Scrollable Body with Download Sources + Live Named Background + All Settings
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        if (activeFocusTab == 0 || activeFocusTab == 1) {
+                            WineCustomBackgroundPreviewCard(
+                                config = config,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            WineSourcesDownloadCard(
+                                isWineInstalled = isWineRuntimeInstalled,
+                                wineState = wineDownloadState,
+                                isSysrootInstalled = isSysrootInstalled,
+                                sysrootState = winlatorSysrootState,
+                                onDownloadWine = { onDownloadAndAutoConfigureWine(config.environmentType) },
+                                onCancelWine = onCancelWineDownload,
+                                onDownloadSysroot = onDownloadSysroot,
+                                onCancelSysroot = onCancelSysrootDownload
+                            )
+                        }
+
+                        if (activeFocusTab == 0 || activeFocusTab == 1) {
+                            WineGeneralTab(
+                                vm = draftVm,
+                                config = config,
+                                isWineRuntimeInstalled = isWineRuntimeInstalled,
+                                wineDownloadState = wineDownloadState,
+                                vmSoftwareStates = vmSoftwareStates,
+                                repairStatusMessage = repairStatusMessage,
+                                autoTuneStatusMessage = autoTuneStatusMessage,
+                                autoTunePreview = liveAutoTunePreview,
+                                hostGpuLabel = profile?.gpuFamily?.displayName ?: "Host Vulkan GPU",
+                                onApplyPreset = { envType ->
+                                    val preset = WineContainerConfig.presetFor(
+                                        containerId = 0,
+                                        name = config.name.ifBlank { envType.presetTitle },
+                                        envType = envType,
+                                        profile = profile
+                                    )
+                                    config = preset.copy(
+                                        wallpaperOwnerName = config.wallpaperOwnerName,
+                                        customBackgroundStyle = config.customBackgroundStyle,
+                                        launchExecutablePath = config.launchExecutablePath,
+                                        drives = config.drives
+                                    )
+                                    autoTuneStatusMessage = WineDeviceAutoDetector.detectOptimalProfile(profile, envType).rationale
+                                },
+                                onAutoDetectDevice = {
+                                    val freshProfile = runCatching {
+                                        DeviceHardwareProfiler.getOrProbeProfile(context, forceRescan = true)
+                                    }.getOrNull()
+                                    profile = freshProfile
+                                    val (tuned, report) = WineDeviceAutoDetector.applyAutoDetectedProfile(config, freshProfile)
+                                    config = tuned
+                                    autoTuneStatusMessage = report.rationale
+                                },
+                                onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
+                                onCancelWineDownload = onCancelWineDownload,
+                                onDownloadWineSoftware = { pkg -> onDownloadWineSoftware(draftVm, pkg) },
+                                onDownloadWineStarterPack = { onDownloadWineStarterPack(draftVm, config.environmentType) },
+                                onRepairPrefix = {
+                                    repairStatusMessage = "Prefix will be provisioned with Winlator dosdevices, theme, and user.reg on creation."
+                                },
+                                onChange = { config = it }
+                            )
+                        }
+
+                        if (activeFocusTab == 0 || activeFocusTab == 2) {
+                            WineGraphicsDxTab(
+                                config = config,
+                                onChange = { config = it }
+                            )
+                        }
+
+                        if (activeFocusTab == 0 || activeFocusTab == 3) {
+                            WineTranslatorCpuTab(
+                                config = config,
+                                hostCoreCount = hostCoreCount,
+                                onChange = { config = it }
+                            )
+                        }
+
+                        if (activeFocusTab == 0 || activeFocusTab == 4) {
+                            WineAudioDllDrivesTab(
+                                config = config,
+                                onChange = { config = it }
+                            )
+                        }
+
+                        if (activeFocusTab == 0 || activeFocusTab == 5) {
+                            WineEnvVarsPreviewTab(
+                                config = config,
+                                onChange = { config = it }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // Pinned Bottom Create Action Bar
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { commitCreation(launchNow = false) },
+                                shape = tokens.buttonShape(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("wine_create_window_save_button")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Create Container", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+
+                            Button(
+                                onClick = { commitCreation(launchNow = true) },
+                                colors = snapVmPrimaryButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("wine_create_window_save_launch_button")
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Create & Launch", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WineSourcesDownloadCard(
+    isWineInstalled: Boolean,
+    wineState: ManagedVmAssetState?,
+    isSysrootInstalled: Boolean,
+    sysrootState: ManagedVmAssetState?,
+    onDownloadWine: () -> Unit,
+    onCancelWine: () -> Unit,
+    onDownloadSysroot: () -> Unit,
+    onCancelSysroot: () -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF0A1B2E).copy(alpha = 0.85f),
+        border = BorderStroke(
+            1.dp,
+            Brush.horizontalGradient(listOf(Color(0xFF38BDF8), Color(0xFF22C55E)))
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wine_create_sources_download_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Wine & Winlator Runtime Sources",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF7DD3FC)
+            )
+            DownloadSourceRow(
+                title = "Kron4ek Wine 9.0 (amd64 .tar.xz)",
+                sourceUrl = wineState?.downloadUrl ?: VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.defaultUrl,
+                isInstalled = isWineInstalled,
+                state = wineState,
+                installLabel = if (isWineInstalled) "Re-Verify Wine 9.0" else "Download Wine 9.0",
+                buttonTag = "wine_create_download_wine_btn",
+                onDownload = onDownloadWine,
+                onCancel = onCancelWine
+            )
+            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+            DownloadSourceRow(
+                title = "Winlator x86_64 glibc Sysroot (Ubuntu 22.04)",
+                sourceUrl = sysrootState?.downloadUrl ?: VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64.defaultUrl,
+                isInstalled = isSysrootInstalled,
+                state = sysrootState,
+                installLabel = if (isSysrootInstalled) "Re-Verify Sysroot" else "Download Sysroot",
+                buttonTag = "wine_create_download_sysroot_btn",
+                onDownload = onDownloadSysroot,
+                onCancel = onCancelSysroot
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadSourceRow(
+    title: String,
+    sourceUrl: String,
+    isInstalled: Boolean,
+    state: ManagedVmAssetState?,
+    installLabel: String,
+    buttonTag: String,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    val busy = state?.phase == AssetDownloadPhase.DOWNLOADING || state?.phase == AssetDownloadPhase.VERIFYING_SHA256
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (isInstalled) Icons.Default.CheckCircle else Icons.Default.CloudDownload,
+                contentDescription = null,
+                tint = if (isInstalled) Color(0xFF22C55E) else Color(0xFF38BDF8),
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+                Text(
+                    text = sourceUrl,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (busy) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = tokens.buttonShape(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 40.dp)
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelSmall)
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onDownload,
+                    shape = tokens.buttonShape(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .testTag(buttonTag)
+                ) {
+                    Icon(
+                        imageVector = if (isInstalled) Icons.Default.Refresh else Icons.Default.CloudDownload,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(installLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+        }
+        if (busy && state != null) {
+            val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
+            LinearProgressIndicator(
+                progress = { state.progressFraction.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = if (state.phase == AssetDownloadPhase.VERIFYING_SHA256) {
+                    "Extracting & verifying SHA-256..."
+                } else {
+                    "Downloading... $pct%"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF38BDF8)
+            )
+        } else if (state?.phase == AssetDownloadPhase.ERROR && !state.errorMessage.isNullOrBlank()) {
+            Text(
+                text = state.errorMessage,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}

@@ -1,0 +1,149 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/**
+ * Pass 11.3 — 1-Tap Sanitized Debug Bundle Exporter (`DebugBundleExporter`).
+ *
+ * Adds an "Export Diagnostic Bundle" action in the VM console and crash sheet that
+ * packages a sanitized `.txt`/`.zip` report via Android's native Share sheet containing:
+ * - `DeviceHardwareProfile` (SoC, GPU, RAM tier, page size, thermal status)
+ * - Active binary audit status (`NativeBinaryAuditor`)
+ * - Sanitized QEMU / Wine launch arguments (stripping personal file paths or credentials)
+ * - Vulkan driver & AVF capability report
+ * - Last 200 lines of QEMU stderr / serial ring buffer
+ */
+object DebugBundleExporter {
+
+    private val USER_PATH_REGEX = Regex("""(/storage/emulated/\d+/|/sdcard/|/data/user/\d+/[^/\s]+/files/)([^\s"']*)""")
+    private val CREDENTIAL_REGEX = Regex("""(?i)(password|passwd|token|secret|key)\s*[:=]\s*([^\s,"']+)""")
+
+    fun sanitizeDiagnosticString(raw: String): String {
+        var sanitized = USER_PATH_REGEX.replace(raw) { matchResult ->
+            val prefix = matchResult.groupValues[1]
+            val tail = matchResult.groupValues[2].substringAfterLast('/', "<redacted_file>")
+            "${prefix}<redacted_path>/$tail"
+        }
+        sanitized = CREDENTIAL_REGEX.replace(sanitized) { matchResult ->
+            "${matchResult.groupValues[1]}=<REDACTED>"
+        }
+        return sanitized
+    }
+
+    fun buildSanitizedReportText(
+        profile: DeviceHardwareProfile,
+        binaryReport: NativeBinaryAuditor.NativeBinaryAuditReport,
+        vm: VirtualMachineEntity?,
+        rawLaunchCommandArgs: List<String>,
+        recentLogLines: List<String>
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("=== SnapVM Studio Diagnostic Bundle (Sanitized) ===")
+        sb.appendLine("GeneratedTimestampMs: ${System.currentTimeMillis()}")
+        sb.appendLine()
+        sb.appendLine("--- 1. DeviceHardwareProfile ---")
+        sb.appendLine("DeviceModel: ${profile.deviceModel}")
+        sb.appendLine("SoC: ${profile.socModel}")
+        sb.appendLine("PrimaryAbi: ${profile.primaryAbi} | SupportedAbis: ${profile.supportedAbis.joinToString()}")
+        sb.appendLine("CPU Topology: ${profile.cpuTopology.displayName} (${profile.coreCount} cores: ${profile.bigCoreIndices.size} Big / ${profile.littleCoreIndices.size} Little)")
+        sb.appendLine("CPU Features: LSE=${profile.cpuFeatures.hasAtomicsLse}, PAuth=${profile.cpuFeatures.hasPac}, SSBS=${profile.cpuFeatures.hasSsbs}, SVE=${profile.cpuFeatures.hasSve}")
+        sb.appendLine("GPU: ${profile.gpuFamily.displayName} (${profile.glRenderer}) | BCnNative=${profile.supportsNativeBcnCompression}")
+        sb.appendLine("RAM: ${profile.totalRamMb} MB (${profile.ramTier.displayName}) | Available=${profile.availableRamMb} MB")
+        sb.appendLine("VirtualizationTier: ${profile.virtualizationTier.displayName}")
+        sb.appendLine("Audio: SampleRate=${profile.nativeAudioSampleRateHz}Hz, Burst=${profile.nativeAudioFramesPerBurst}, AAudioMMAP=${profile.supportsLowLatencyAAudioMmap}")
+        sb.appendLine()
+        sb.appendLine("--- 2. NativeBinaryAuditor (${binaryReport.readyCount}/${binaryReport.totalCount} ready) ---")
+        for ((id, status) in binaryReport.components) {
+            sb.appendLine(" - ${id.name}: ready=${status.isReady}, size=${status.fileSizeBytes}, badge=${status.uiBadgeText}")
+        }
+        sb.appendLine()
+        if (vm != null) {
+            sb.appendLine("--- 3. Active VM / Wine Profile ---")
+            sb.appendLine("VM ID: ${vm.id} | Architecture: ${vm.architecture} | OS Family: ${vm.osFamily}")
+            sb.appendLine("WineEnvironmentType: ${vm.wineEnvironmentType} | ExecutionMode: ${vm.userspaceExecutionMode}")
+            sb.appendLine("Cores: ${vm.cpuCores} | RAM: ${vm.ramLimitMb} MB | VGA: ${vm.vgaCard}")
+            sb.appendLine("Box64Preset: ${vm.box64DynarecPreset} | FEX_SMC: ${vm.fexSmcChecksMode}")
+            sb.appendLine("AdrenoDriverMode: ${vm.adrenoDriverMode} | Upscaler: ${vm.displayUpscalerMode} (${vm.guestRenderResolutionScale})")
+            sb.appendLine()
+        }
+        sb.appendLine("--- 4. Sanitized Launch Command Arguments ---")
+        val sanitizedArgs = rawLaunchCommandArgs.map { sanitizeDiagnosticString(it) }
+        sb.appendLine(sanitizedArgs.joinToString(" "))
+        sb.appendLine()
+        sb.appendLine("--- 5. Last 200 Lines of QEMU / Container Log Ring Buffer ---")
+        val tailLines = recentLogLines.takeLast(200)
+        if (tailLines.isEmpty()) {
+            sb.appendLine("(No recent stderr/serial log entries recorded)")
+        } else {
+            for (line in tailLines) {
+                sb.appendLine(sanitizeDiagnosticString(line))
+            }
+        }
+        return sb.toString()
+    }
+
+    fun exportDiagnosticBundleFiles(
+        context: Context,
+        vm: VirtualMachineEntity?,
+        rawLaunchCommandArgs: List<String>,
+        recentLogLines: List<String>
+    ): Pair<File, File> {
+        val profile = DeviceHardwareProfiler.getOrProbeProfile(context)
+        val binaryReport = NativeBinaryAuditor.auditAllComponents(context)
+        val reportText = buildSanitizedReportText(
+            profile = profile,
+            binaryReport = binaryReport,
+            vm = vm,
+            rawLaunchCommandArgs = rawLaunchCommandArgs,
+            recentLogLines = recentLogLines
+        )
+
+        val exportDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
+        val txtFile = File(exportDir, "snapvm_diagnostic_report.txt")
+        txtFile.writeText(reportText)
+
+        val zipFile = File(exportDir, "snapvm_diagnostic_bundle.zip")
+        ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("snapvm_diagnostic_report.txt"))
+            zos.write(reportText.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        return Pair(txtFile, zipFile)
+    }
+
+    fun createShareDiagnosticIntent(
+        context: Context,
+        vm: VirtualMachineEntity?,
+        rawLaunchCommandArgs: List<String>,
+        recentLogLines: List<String>
+    ): Intent {
+        val (txtFile, zipFile) = exportDiagnosticBundleFiles(
+            context = context,
+            vm = vm,
+            rawLaunchCommandArgs = rawLaunchCommandArgs,
+            recentLogLines = recentLogLines
+        )
+        val reportText = txtFile.readText()
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SnapVM Studio Diagnostic Report")
+            putExtra(Intent.EXTRA_TEXT, reportText)
+            runCatching {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    zipFile
+                )
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
+}

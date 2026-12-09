@@ -1,0 +1,1477 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+
+enum class VmSoftwareCategory(val label: String) {
+    BROWSERS("Browsers"),
+    UTILITIES("Utilities"),
+    MEDIA("Media"),
+    DEVELOPMENT("Dev Tools"),
+    OFFICE_GRAPHICS("Office"),
+    GAMING_RUNTIMES("Runtimes & Gaming")
+}
+
+/**
+ * Curated per-VM software catalog using official live upstream HTTPS releases
+ * (GitHub Releases API & official vendor mirrors). Downloaded installers are cached
+ * per-VM under `filesDir/vm_software/vm_<id>/` and automatically packaged into a
+ * mountable ISO-9660 + Joliet CD-ROM (`vm_<id>_software.iso`).
+ */
+enum class VmSoftwarePackageId(
+    val title: String,
+    val subtitle: String,
+    val fileName: String,
+    val category: VmSoftwareCategory,
+    val primaryUrl: String,
+    val fallbackUrl: String? = null,
+    val githubLatestApiRepo: String? = null,
+    val githubAssetPattern: String? = null,
+    val approxSizeLabel: String,
+    val targetOsHint: String,
+    val supportedOsFamilies: Set<String> = setOf("Windows"),
+    val supportedArchs: Set<String> = setOf("x86_64", "i386", "aarch64")
+) {
+    // ── Browsers ───────────────────────────────────────────────────────────────────────────
+    SUPERMIUM_WIN7_X64(
+        title = "Supermium Browser (Modern Chromium for Win7–11 x64)",
+        subtitle = "Actively maintained Chromium backport with modern TLS 1.3 & web standards for Windows 7, 8, 10, and 11.",
+        fileName = "supermium_setup_x64.exe",
+        category = VmSoftwareCategory.BROWSERS,
+        primaryUrl = "https://github.com/win32ss/supermium/releases",
+        githubLatestApiRepo = "win32ss/supermium",
+        githubAssetPattern = "64_setup.exe",
+        approxSizeLabel = "~115 MB",
+        targetOsHint = "Windows 7 / 8 / 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    SUPERMIUM_WIN7_X86(
+        title = "Supermium Browser (Modern Chromium for Win7/XP 32-bit)",
+        subtitle = "32-bit Chromium backport enabling modern HTTPS websites on 32-bit Windows 7 / Vista / XP.",
+        fileName = "supermium_setup_x86.exe",
+        category = VmSoftwareCategory.BROWSERS,
+        primaryUrl = "https://github.com/win32ss/supermium/releases",
+        githubLatestApiRepo = "win32ss/supermium",
+        githubAssetPattern = "32_setup.exe",
+        approxSizeLabel = "~105 MB",
+        targetOsHint = "Windows 7 / Vista / XP 32-bit",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("i386")
+    ),
+    FIREFOX_ESR_WIN7_X64(
+        title = "Mozilla Firefox 115 ESR (Official Win7/8 x64)",
+        subtitle = "Official Mozilla Firefox 115 Extended Support Release — last official Mozilla build supporting Windows 7 & 8.1.",
+        fileName = "Firefox_115_ESR_Win64.exe",
+        category = VmSoftwareCategory.BROWSERS,
+        primaryUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win64&lang=en-US",
+        approxSizeLabel = "~58 MB",
+        targetOsHint = "Windows 7 / 8.1 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    FIREFOX_LATEST_WIN_X64(
+        title = "Mozilla Firefox Latest (Win10/11 x64)",
+        subtitle = "Official latest Mozilla Firefox standalone offline installer for Windows 10 and 11.",
+        fileName = "Firefox_Latest_Win64.exe",
+        category = VmSoftwareCategory.BROWSERS,
+        primaryUrl = "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=en-US",
+        approxSizeLabel = "~64 MB",
+        targetOsHint = "Windows 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    FIREFOX_LATEST_WIN_ARM64(
+        title = "Mozilla Firefox Latest (Windows 11 ARM64)",
+        subtitle = "Official native ARM64 Mozilla Firefox offline installer for Windows 11 on ARM.",
+        fileName = "Firefox_Latest_WinARM64.exe",
+        category = VmSoftwareCategory.BROWSERS,
+        primaryUrl = "https://download.mozilla.org/?product=firefox-latest-ssl&os=win64-aarch64&lang=en-US",
+        approxSizeLabel = "~62 MB",
+        targetOsHint = "Windows 11 ARM64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("aarch64")
+    ),
+
+    // ── Utilities & System Tools ───────────────────────────────────────────────────────────
+    SEVEN_ZIP_WIN_X64(
+        title = "7-Zip File Archiver (x64)",
+        subtitle = "Official Igor Pavlov 7-Zip installer for .7z, .zip, .rar, .tar, and .iso archive extraction.",
+        fileName = "7z2409-x64.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://www.7-zip.org/a/7z2409-x64.exe",
+        githubLatestApiRepo = "ip7z/7zip",
+        githubAssetPattern = "-x64.exe",
+        approxSizeLabel = "~1.6 MB",
+        targetOsHint = "Windows 7 / 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    SEVEN_ZIP_WIN_X86(
+        title = "7-Zip File Archiver (32-bit x86)",
+        subtitle = "Official 32-bit 7-Zip installer for Windows XP / Vista / 7 x86.",
+        fileName = "7z2409.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://www.7-zip.org/a/7z2409.exe",
+        approxSizeLabel = "~1.3 MB",
+        targetOsHint = "Windows XP / 7 32-bit",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("i386")
+    ),
+    SEVEN_ZIP_WIN_ARM64(
+        title = "7-Zip File Archiver (Windows ARM64)",
+        subtitle = "Official native ARM64 7-Zip installer for Windows 11 ARM64.",
+        fileName = "7z2409-arm64.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://www.7-zip.org/a/7z2409-arm64.exe",
+        githubLatestApiRepo = "ip7z/7zip",
+        githubAssetPattern = "-arm64.exe",
+        approxSizeLabel = "~1.6 MB",
+        targetOsHint = "Windows 11 ARM64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("aarch64")
+    ),
+    NOTEPAD_PLUS_PLUS_X64(
+        title = "Notepad++ Code & Text Editor (x64)",
+        subtitle = "Fast, lightweight tabbed code and configuration editor from official GitHub releases.",
+        fileName = "npp_installer_x64.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases",
+        githubLatestApiRepo = "notepad-plus-plus/notepad-plus-plus",
+        githubAssetPattern = "Installer.x64.exe",
+        approxSizeLabel = "~4.8 MB",
+        targetOsHint = "Windows 7 / 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    EVERYTHING_SEARCH_X64(
+        title = "Everything Instant File Search (x64)",
+        subtitle = "Instant NTFS file and folder search utility by Voidtools with minimal RAM usage.",
+        fileName = "Everything-1.4.1.1026.x64-Setup.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://www.voidtools.com/Everything-1.4.1.1026.x64-Setup.exe",
+        approxSizeLabel = "~1.8 MB",
+        targetOsHint = "Windows 7 / 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    SYSINTERNALS_PROCEXP(
+        title = "Microsoft Sysinternals Process Explorer",
+        subtitle = "Official Microsoft Sysinternals advanced task manager, DLL viewer, and GPU/CPU monitor.",
+        fileName = "ProcessExplorer.zip",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://download.sysinternals.com/files/ProcessExplorer.zip",
+        approxSizeLabel = "~3.5 MB",
+        targetOsHint = "Windows 7 / 10 / 11 (x64 / x86 / ARM64)",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386", "aarch64")
+    ),
+    SHAREX_SCREENSHOT(
+        title = "ShareX Screen Capture & Recorder",
+        subtitle = "Open-source screen capture, annotation, and GIF/video recording toolkit.",
+        fileName = "ShareX-setup.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://github.com/ShareX/ShareX/releases",
+        githubLatestApiRepo = "ShareX/ShareX",
+        githubAssetPattern = "-setup.exe",
+        approxSizeLabel = "~10 MB",
+        targetOsHint = "Windows 7 / 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+
+    // ── Media & Players ────────────────────────────────────────────────────────────────────
+    VLC_MEDIA_PLAYER_WIN64(
+        title = "VLC Media Player (64-bit)",
+        subtitle = "Official VideoLAN VLC 3.0.21 offline installer playing virtually any video, DVD, or audio format.",
+        fileName = "vlc-3.0.21-win64.exe",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe",
+        approxSizeLabel = "~43 MB",
+        targetOsHint = "Windows 7 / 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    VLC_MEDIA_PLAYER_WIN32(
+        title = "VLC Media Player (32-bit)",
+        subtitle = "Official 32-bit VideoLAN VLC 3.0.21 offline installer for Windows XP / Vista / 7 x86.",
+        fileName = "vlc-3.0.21-win32.exe",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://get.videolan.org/vlc/3.0.21/win32/vlc-3.0.21-win32.exe",
+        approxSizeLabel = "~41 MB",
+        targetOsHint = "Windows XP / 7 32-bit",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("i386")
+    ),
+    AUDACITY_WIN64(
+        title = "Audacity Audio Recorder & Editor (x64)",
+        subtitle = "Open-source multitrack audio editor and waveform recorder from official GitHub releases.",
+        fileName = "audacity-win-64bit.exe",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://github.com/audacity/audacity/releases",
+        githubLatestApiRepo = "audacity/audacity",
+        githubAssetPattern = "win-64bit.exe",
+        approxSizeLabel = "~35 MB",
+        targetOsHint = "Windows 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+
+    // ── Development Tools ──────────────────────────────────────────────────────────────────
+    GIT_FOR_WINDOWS_X64(
+        title = "Git for Windows + Git Bash (x64)",
+        subtitle = "Official Git CLI, Git Bash POSIX shell, OpenSSH, and curl toolkit for Windows.",
+        fileName = "Git-64-bit.exe",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://github.com/git-for-windows/git/releases",
+        githubLatestApiRepo = "git-for-windows/git",
+        githubAssetPattern = "64-bit.exe",
+        approxSizeLabel = "~65 MB",
+        targetOsHint = "Windows 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    VSCODIUM_WIN_X64(
+        title = "VSCodium IDE (Open-Source VS Code x64)",
+        subtitle = "Telemetry-free community build of Visual Studio Code from official VSCodium GitHub releases.",
+        fileName = "VSCodiumUserSetup-x64.exe",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://github.com/VSCodium/vscodium/releases",
+        githubLatestApiRepo = "VSCodium/vscodium",
+        githubAssetPattern = "VSCodiumUserSetup-x64-",
+        approxSizeLabel = "~95 MB",
+        targetOsHint = "Windows 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    PYTHON_38_WIN7_X64(
+        title = "Python 3.8.10 (Official Win7 x64)",
+        subtitle = "Last official Python.org 64-bit release supporting Windows 7 SP1 out of the box.",
+        fileName = "python-3.8.10-amd64.exe",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://www.python.org/ftp/python/3.8.10/python-3.8.10-amd64.exe",
+        approxSizeLabel = "~27 MB",
+        targetOsHint = "Windows 7 SP1 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    PYTHON_312_WIN_X64(
+        title = "Python 3.12.7 (Win10/11 x64)",
+        subtitle = "Official Python.org 3.12 64-bit installer with pip and IDLE for Windows 10 and 11.",
+        fileName = "python-3.12.7-amd64.exe",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://www.python.org/ftp/python/3.12.7/python-3.12.7-amd64.exe",
+        approxSizeLabel = "~26 MB",
+        targetOsHint = "Windows 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+
+    // ── Office, Documents & Security ───────────────────────────────────────────────────────
+    SUMATRA_PDF_X64(
+        title = "SumatraPDF Reader (PDF, EPUB, DJVU, CBZ)",
+        subtitle = "Ultra-fast, lightweight document viewer ideal for virtual machines.",
+        fileName = "SumatraPDF-3.5.2-64-install.exe",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64-install.exe",
+        approxSizeLabel = "~8 MB",
+        targetOsHint = "Windows 7 / 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    KEEPASSXC_WIN_X64(
+        title = "KeePassXC Password Manager (x64)",
+        subtitle = "Open-source offline password vault (MSI installer) from official KeePassXC GitHub releases.",
+        fileName = "KeePassXC-Win64.msi",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://github.com/keepassxreboot/keepassxc/releases",
+        githubLatestApiRepo = "keepassxreboot/keepassxc",
+        githubAssetPattern = "Win64.msi",
+        approxSizeLabel = "~30 MB",
+        targetOsHint = "Windows 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+
+    ONLYOFFICE_WIN_X64(
+        title = "ONLYOFFICE Desktop Editors (Word, Excel, PowerPoint x64)",
+        subtitle = "Full Microsoft Office-compatible document, spreadsheet, and presentation suite from official GitHub releases.",
+        fileName = "DesktopEditors_x64.exe",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://github.com/ONLYOFFICE/DesktopEditors/releases",
+        githubLatestApiRepo = "ONLYOFFICE/DesktopEditors",
+        githubAssetPattern = "DesktopEditors_x64.exe",
+        approxSizeLabel = "~220 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    LIBREOFFICE_WIN_X64(
+        title = "LibreOffice Office Suite (Writer, Calc, Impress x64)",
+        subtitle = "Official Document Foundation full offline Office suite MSI installer for Windows & Wine.",
+        fileName = "LibreOffice_24.8.4_Win_x86-64.msi",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://download.documentfoundation.org/libreoffice/stable/24.8.4/win/x86_64/LibreOffice_24.8.4_Win_x86-64.msi",
+        fallbackUrl = "https://download.documentfoundation.org/libreoffice/stable/25.2.0/win/x86_64/LibreOffice_25.2.0_Win_x86-64.msi",
+        approxSizeLabel = "~345 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    VSCODE_WIN_X64(
+        title = "Visual Studio Code (Official Microsoft User Setup x64)",
+        subtitle = "Official Microsoft VS Code desktop IDE installer with live redirect to the latest stable Windows x64 build.",
+        fileName = "VSCodeUserSetup-x64.exe",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://update.code.visualstudio.com/latest/win32-x64-user/stable",
+        approxSizeLabel = "~98 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    THUNDERBIRD_WIN_X64(
+        title = "Mozilla Thunderbird Email & Calendar (x64)",
+        subtitle = "Official Mozilla Thunderbird standalone offline desktop email, calendar, and RSS client.",
+        fileName = "Thunderbird_Setup_Win64.exe",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://download.mozilla.org/?product=thunderbird-latest-ssl&os=win64&lang=en-US",
+        approxSizeLabel = "~65 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    GIMP_WIN_X64(
+        title = "GIMP Photo & Image Editor (x64)",
+        subtitle = "Official GNU Image Manipulation Program full desktop photo retouching & compositing suite.",
+        fileName = "gimp-2.10.38-setup-1.exe",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://download.gimp.org/gimp/v2.10/windows/gimp-2.10.38-setup-1.exe",
+        approxSizeLabel = "~295 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    INKSCAPE_WIN_X64(
+        title = "Inkscape Vector Graphics Studio (x64)",
+        subtitle = "Official Inkscape SVG vector illustration, logo design, and desktop publishing suite.",
+        fileName = "inkscape-1.4-x64.msi",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://media.inkscape.org/dl/resources/file/inkscape-1.4-x64.msi",
+        approxSizeLabel = "~130 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    KRITA_WIN_X64(
+        title = "Krita Digital Painting & Illustration Studio (x64)",
+        subtitle = "Official KDE Krita professional painting, concept art, and animation studio for Windows.",
+        fileName = "krita-x64-5.2.6-setup.exe",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://download.kde.org/stable/krita/5.2.6/krita-x64-5.2.6-setup.exe",
+        approxSizeLabel = "~150 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    BLENDER_WIN_X64(
+        title = "Blender 3D Modeling & Animation Suite (x64)",
+        subtitle = "Official Blender 4.2 LTS Windows x64 MSI installer for 3D sculpting, modeling, and rendering.",
+        fileName = "blender-4.2.3-windows-x64.msi",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://download.blender.org/release/Blender4.2/blender-4.2.3-windows-x64.msi",
+        approxSizeLabel = "~330 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    OBS_STUDIO_WIN_X64(
+        title = "OBS Studio Screen Recording & Streaming (x64)",
+        subtitle = "Official Open Broadcaster Software release from obsproject/obs-studio GitHub.",
+        fileName = "OBS-Studio-Windows-Installer.exe",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://github.com/obsproject/obs-studio/releases",
+        githubLatestApiRepo = "obsproject/obs-studio",
+        githubAssetPattern = "Windows-Installer.exe",
+        approxSizeLabel = "~135 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+
+    // ── Runtimes & Gaming ──────────────────────────────────────────────────────────────────
+    STEAM_CLIENT_WIN(
+        title = "Steam PC Gaming Client (Official Valve Installer)",
+        subtitle = "Downloads official SteamSetup.exe from Valve's CDN directly into your Wine container Downloads folder (pre-configured with CEF no-sandbox fixes).",
+        fileName = "SteamSetup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://cdn.fastly.steamstatic.com/client/installer/SteamSetup.exe",
+        fallbackUrl = "https://cdn.cloudflare.steamstatic.com/client/installer/SteamSetup.exe",
+        approxSizeLabel = "~2.3 MB",
+        targetOsHint = "Windows 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    HEROIC_GAMES_LAUNCHER_WIN(
+        title = "Heroic Games Launcher (Epic Games, GOG & Amazon)",
+        subtitle = "Open-source Windows launcher for Epic Games Store, GOG, and Amazon Prime Gaming libraries from official GitHub releases.",
+        fileName = "Heroic-Setup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases",
+        githubLatestApiRepo = "Heroic-Games-Launcher/HeroicGamesLauncher",
+        githubAssetPattern = "Setup.exe",
+        approxSizeLabel = "~115 MB",
+        targetOsHint = "Windows 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    PLAYNITE_GAME_LAUNCHER_WIN(
+        title = "Playnite Game Library Manager & Fullscreen UI",
+        subtitle = "Unifies Steam, Epic, GOG, Battle.net & emulator libraries with controller-friendly Fullscreen Mode.",
+        fileName = "PlayniteSetup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://github.com/JosefNemec/Playnite/releases",
+        githubLatestApiRepo = "JosefNemec/Playnite",
+        githubAssetPattern = ".exe",
+        approxSizeLabel = "~38 MB",
+        targetOsHint = "Windows 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    DISCORD_DESKTOP_WIN(
+        title = "Discord Gaming Voice, Chat & Overlay (x64)",
+        subtitle = "Official Discord Windows desktop client downloaded straight from Discord's live CDN.",
+        fileName = "DiscordSetup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64",
+        approxSizeLabel = "~95 MB",
+        targetOsHint = "Windows 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    DIRECTX_END_USER_RUNTIME(
+        title = "DirectX End-User Runtime (D3DX9 / XAudio / XInput)",
+        subtitle = "Official Microsoft DirectX June 2010 web runtime fixing missing d3dx9_43.dll, xinput1_3.dll & xaudio2_7.dll in PC games.",
+        fileName = "dxwebsetup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://download.microsoft.com/download/1/7/1/1718CCC4-6315-4D8E-9543-8E28A4E18C4C/dxwebsetup.exe",
+        approxSizeLabel = "~0.3 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    DOTNET_DESKTOP_8_WIN_X64(
+        title = "Microsoft .NET 8 Desktop Runtime (x64)",
+        subtitle = "Official Microsoft .NET 8 Windows Desktop runtime required by modern game launchers, mod managers & C# apps.",
+        fileName = "windowsdesktop-runtime-8-win-x64.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe",
+        approxSizeLabel = "~56 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    RETROARCH_WIN_X64(
+        title = "RetroArch Multi-Console Emulator Suite (x64)",
+        subtitle = "Official Libretro RetroArch Windows 64-bit setup with full gamepad & shader support.",
+        fileName = "RetroArch-Win64-setup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://buildbot.libretro.com/stable/1.19.1/windows/x86_64/RetroArch-Win64-setup.exe",
+        approxSizeLabel = "~260 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    PPSSPP_WIN_X64(
+        title = "PPSSPP Portable Emulator (Windows x64)",
+        subtitle = "Official Henrik Rydgård PPSSPP portable Windows 64-bit ZIP with Vulkan & controller support.",
+        fileName = "PPSSPPWindows64.zip",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://www.ppsspp.org/files/1_17_1/PPSSPPWindows64.zip",
+        approxSizeLabel = "~28 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    MOD_ORGANIZER_2_WIN(
+        title = "Mod Organizer 2 (Skyrim / Fallout / PC Game Mods)",
+        subtitle = "Virtual filesystem mod manager for Bethesda & PC games from official ModOrganizer2 GitHub releases.",
+        fileName = "Mod.Organizer-2-Setup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://github.com/ModOrganizer2/modorganizer/releases",
+        githubLatestApiRepo = "ModOrganizer2/modorganizer",
+        githubAssetPattern = ".exe",
+        approxSizeLabel = "~75 MB",
+        targetOsHint = "Windows 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    OPENAL_AUDIO_RUNTIME(
+        title = "OpenAL 3D Spatial Game Audio Runtime",
+        subtitle = "Official OpenAL installer fixing missing OpenAL32.dll audio errors in classic and indie PC titles.",
+        fileName = "oalinst.zip",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://www.openal.org/downloads/oalinst.zip",
+        approxSizeLabel = "~0.8 MB",
+        targetOsHint = "Windows XP / 7 / 10 / 11 & Wine Gaming",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    WINE_MONO_RUNTIME(
+        title = "Wine Mono 9.3.0 (.NET Framework / C# / Unity Runtime)",
+        subtitle = "Official WineHQ .NET runtime MSI fixing C#, WPF, Unity, and Windows app dependencies inside Wine.",
+        fileName = "wine-mono-9.3.0-x86.msi",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://dl.winehq.org/wine/wine-mono/9.3.0/wine-mono-9.3.0-x86.msi",
+        approxSizeLabel = "~52 MB",
+        targetOsHint = "Wine Productivity & Gaming Containers",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    WINE_GECKO_X64(
+        title = "Wine Gecko 2.47.4 (Embedded HTML / MSHTML Engine x64)",
+        subtitle = "Official WineHQ Gecko MSI enabling embedded webviews and HTML help pages in Windows installers & Office apps.",
+        fileName = "wine-gecko-2.47.4-x86_64.msi",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi",
+        approxSizeLabel = "~55 MB",
+        targetOsHint = "Wine Productivity & Gaming Containers",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    VCREDIST_AIO_WIN(
+        title = "Visual C++ Redistributable All-in-One (2005–2022)",
+        subtitle = "Official abbodi1406/vcredist bundle fixing missing MSVCP/VCRUNTIME DLLs for Windows 7/10/11 apps & games.",
+        fileName = "VisualCppRedist_AIO_x86_x64.zip",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://github.com/abbodi1406/vcredist/releases",
+        githubLatestApiRepo = "abbodi1406/vcredist",
+        githubAssetPattern = "x86_x64.zip",
+        approxSizeLabel = "~35 MB",
+        targetOsHint = "Windows 7 / 10 / 11 (x64 & x86)",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    DOSBOX_STAGING_WIN(
+        title = "DOSBox Staging (Retro DOS Games inside Windows)",
+        subtitle = "Modern open-source DOSBox Staging build from official GitHub releases.",
+        fileName = "dosbox-staging-windows.zip",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://github.com/dosbox-staging/dosbox-staging/releases",
+        githubLatestApiRepo = "dosbox-staging/dosbox-staging",
+        githubAssetPattern = "windows-x86_64",
+        approxSizeLabel = "~20 MB",
+        targetOsHint = "Windows 10 / 11 x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+
+    // ── Linux Software Packages (ARM64 & x86_64) ───────────────────────────────────────────
+    LINUX_NEOVIM_X64(
+        title = "Neovim Text Editor (Linux x86_64 AppImage)",
+        subtitle = "Official portable Neovim AppImage for Debian, Ubuntu, Fedora, and Arch Linux x86_64 VMs.",
+        fileName = "nvim-linux-x86_64.appimage",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://github.com/neovim/neovim/releases",
+        githubLatestApiRepo = "neovim/neovim",
+        githubAssetPattern = "linux-x86_64.appimage",
+        approxSizeLabel = "~14 MB",
+        targetOsHint = "Linux x86_64",
+        supportedOsFamilies = setOf("Linux"),
+        supportedArchs = setOf("x86_64")
+    ),
+    LINUX_NEOVIM_ARM64(
+        title = "Neovim Text Editor (Linux ARM64 AppImage)",
+        subtitle = "Official portable Neovim ARM64 AppImage for Debian, Ubuntu, and Fedora ARM64 VMs.",
+        fileName = "nvim-linux-arm64.appimage",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://github.com/neovim/neovim/releases",
+        githubLatestApiRepo = "neovim/neovim",
+        githubAssetPattern = "linux-arm64.appimage",
+        approxSizeLabel = "~14 MB",
+        targetOsHint = "Linux ARM64",
+        supportedOsFamilies = setOf("Linux"),
+        supportedArchs = setOf("aarch64")
+    ),
+    LINUX_FASTFETCH_X64(
+        title = "Fastfetch System Info (Linux x86_64 .deb)",
+        subtitle = "Blazing-fast neofetch replacement packaged as an official Debian/Ubuntu .deb.",
+        fileName = "fastfetch-linux-amd64.deb",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://github.com/fastfetch-cli/fastfetch/releases",
+        githubLatestApiRepo = "fastfetch-cli/fastfetch",
+        githubAssetPattern = "linux-amd64.deb",
+        approxSizeLabel = "~1 MB",
+        targetOsHint = "Debian / Ubuntu x86_64",
+        supportedOsFamilies = setOf("Linux"),
+        supportedArchs = setOf("x86_64")
+    ),
+    LINUX_FASTFETCH_ARM64(
+        title = "Fastfetch System Info (Linux ARM64 .deb)",
+        subtitle = "Blazing-fast neofetch replacement packaged as an official ARM64 Debian/Ubuntu .deb.",
+        fileName = "fastfetch-linux-aarch64.deb",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://github.com/fastfetch-cli/fastfetch/releases",
+        githubLatestApiRepo = "fastfetch-cli/fastfetch",
+        githubAssetPattern = "linux-aarch64.deb",
+        approxSizeLabel = "~1 MB",
+        targetOsHint = "Debian / Ubuntu ARM64",
+        supportedOsFamilies = setOf("Linux"),
+        supportedArchs = setOf("aarch64")
+    ),
+    LINUX_VSCODIUM_X64(
+        title = "VSCodium IDE (Linux x86_64 .deb)",
+        subtitle = "Official open-source VS Code Debian/Ubuntu package for Linux x86_64 VMs.",
+        fileName = "codium_amd64.deb",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://github.com/VSCodium/vscodium/releases",
+        githubLatestApiRepo = "VSCodium/vscodium",
+        githubAssetPattern = "_amd64.deb",
+        approxSizeLabel = "~95 MB",
+        targetOsHint = "Debian / Ubuntu x86_64",
+        supportedOsFamilies = setOf("Linux"),
+        supportedArchs = setOf("x86_64")
+    ),
+    LINUX_VSCODIUM_ARM64(
+        title = "VSCodium IDE (Linux ARM64 .deb)",
+        subtitle = "Official open-source VS Code Debian/Ubuntu ARM64 package for Linux ARM64 VMs.",
+        fileName = "codium_arm64.deb",
+        category = VmSoftwareCategory.DEVELOPMENT,
+        primaryUrl = "https://github.com/VSCodium/vscodium/releases",
+        githubLatestApiRepo = "VSCodium/vscodium",
+        githubAssetPattern = "_arm64.deb",
+        approxSizeLabel = "~95 MB",
+        targetOsHint = "Debian / Ubuntu ARM64",
+        supportedOsFamilies = setOf("Linux"),
+        supportedArchs = setOf("aarch64")
+    ),
+    LINUX_KEEPASSXC_X64(
+        title = "KeePassXC Password Manager (Linux x86_64 AppImage)",
+        subtitle = "Portable KeePassXC AppImage for any Linux x86_64 VM.",
+        fileName = "KeePassXC-x86_64.AppImage",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://github.com/keepassxreboot/keepassxc/releases",
+        githubLatestApiRepo = "keepassxreboot/keepassxc",
+        githubAssetPattern = "x86_64.AppImage",
+        approxSizeLabel = "~55 MB",
+        targetOsHint = "Linux x86_64",
+        supportedOsFamilies = setOf("Linux"),
+        supportedArchs = setOf("x86_64")
+    )
+}
+
+data class VmSoftwareDownloadState(
+    val softwareId: VmSoftwarePackageId,
+    val isDownloading: Boolean = false,
+    val isPackagingIso: Boolean = false,
+    val isDownloaded: Boolean = false,
+    val progressPercent: Int = 0,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = 0L,
+    val localFilePath: String? = null,
+    val statusMessage: String = "Ready"
+)
+
+data class VmPackagedSoftwareIsoInfo(
+    val vmId: Int,
+    val isoPath: String,
+    val isoFileName: String,
+    val isoSizeBytes: Long,
+    val includedFiles: List<String>
+)
+
+/**
+ * Per-VM software catalog downloader & ISO-9660/Joliet auto-packager.
+ * Each VM has its own isolated directory (`filesDir/vm_software/vm_<id>/`) and packaged CD-ROM
+ * (`filesDir/vm_software/vm_<id>_software.iso`) so installed apps never collide between VMs.
+ */
+class VmSoftwareManager(
+    private val context: Context,
+    private val scope: CoroutineScope
+) {
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val softwareRootDir: File = File(context.filesDir, "vm_software").apply { mkdirs() }
+
+    private val _softwareStates = MutableStateFlow<Map<String, VmSoftwareDownloadState>>(emptyMap())
+    val softwareStates: StateFlow<Map<String, VmSoftwareDownloadState>> = _softwareStates.asStateFlow()
+
+    private val _packagedIsos = MutableStateFlow<Map<Int, VmPackagedSoftwareIsoInfo>>(emptyMap())
+    val packagedIsos: StateFlow<Map<Int, VmPackagedSoftwareIsoInfo>> = _packagedIsos.asStateFlow()
+
+    private val _isPackaging = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
+    val isPackaging: StateFlow<Map<Int, Boolean>> = _isPackaging.asStateFlow()
+
+    private val activeJobs = mutableMapOf<String, Job>()
+
+    fun vmSoftwareDir(vmId: Int): File = File(softwareRootDir, "vm_$vmId").apply { mkdirs() }
+
+    fun packagedIsoFile(vmId: Int): File = File(softwareRootDir, "vm_${vmId}_software.iso")
+
+    fun refreshVmSoftware(vmId: Int) {
+        val dir = vmSoftwareDir(vmId)
+        val updated = _softwareStates.value.toMutableMap()
+        VmSoftwarePackageId.entries.forEach { pkg ->
+            val key = "${vmId}_${pkg.name}"
+            if (activeJobs[key]?.isActive == true) return@forEach
+            val existing = findDownloadedFileForSoftware(dir, pkg)
+            updated[key] = if (existing != null && existing.length() > 1024L) {
+                VmSoftwareDownloadState(
+                    softwareId = pkg,
+                    isDownloaded = true,
+                    progressPercent = 100,
+                    bytesDownloaded = existing.length(),
+                    totalBytes = existing.length(),
+                    localFilePath = existing.absolutePath,
+                    statusMessage = "Cached (${DiskImageParser.formatSize(existing.length())})"
+                )
+            } else {
+                VmSoftwareDownloadState(
+                    softwareId = pkg,
+                    isDownloaded = false,
+                    statusMessage = "Ready (${pkg.approxSizeLabel})"
+                )
+            }
+        }
+        _softwareStates.value = updated
+
+        val iso = packagedIsoFile(vmId)
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") && it.length() > 0L }?.map { it.name } ?: emptyList()
+        if (iso.exists() && iso.length() > 32768L) {
+            _packagedIsos.update {
+                it + (vmId to VmPackagedSoftwareIsoInfo(
+                    vmId = vmId,
+                    isoPath = iso.absolutePath,
+                    isoFileName = iso.name,
+                    isoSizeBytes = iso.length(),
+                    includedFiles = files
+                ))
+            }
+        } else {
+            _packagedIsos.update { it - vmId }
+        }
+    }
+
+    fun downloadAndAutoPackageSoftware(
+        vm: VirtualMachineEntity,
+        softwareId: VmSoftwarePackageId,
+        onPackagedIsoReady: (isoFile: File, summaryMessage: String) -> Unit
+    ) {
+        val key = "${vm.id}_${softwareId.name}"
+        if (activeJobs[key]?.isActive == true) return
+
+        activeJobs[key] = scope.launch(Dispatchers.IO) {
+            val dir = vmSoftwareDir(vm.id)
+            updateSoftwareState(key, softwareId) {
+                it.copy(
+                    isDownloading = true,
+                    isPackagingIso = false,
+                    progressPercent = 0,
+                    statusMessage = if (softwareId.githubLatestApiRepo != null) {
+                        "Resolving latest ${softwareId.githubLatestApiRepo} release..."
+                    } else {
+                        "Connecting to official mirror..."
+                    }
+                )
+            }
+
+            val resolvedCandidates = mutableListOf<Pair<String, String>>()
+            if (softwareId.githubLatestApiRepo != null && softwareId.githubAssetPattern != null) {
+                val ghAsset = resolveGithubReleaseAsset(
+                    repo = softwareId.githubLatestApiRepo,
+                    pattern = softwareId.githubAssetPattern
+                )
+                if (ghAsset != null) {
+                    resolvedCandidates.add(ghAsset)
+                }
+            }
+            if (!softwareId.primaryUrl.endsWith("/releases")) {
+                resolvedCandidates.add(softwareId.primaryUrl to softwareId.fileName)
+            }
+            if (!softwareId.fallbackUrl.isNullOrBlank()) {
+                val fbName = softwareId.fallbackUrl.substringAfterLast('/').substringBefore('?').ifBlank { softwareId.fileName }
+                resolvedCandidates.add(softwareId.fallbackUrl to fbName)
+            }
+
+            if (resolvedCandidates.isEmpty()) {
+                updateSoftwareState(key, softwareId) {
+                    it.copy(
+                        isDownloading = false,
+                        statusMessage = "Could not resolve download URL (check internet or try again)."
+                    )
+                }
+                return@launch
+            }
+
+            var downloadedFile: File? = null
+            var lastError = "Download failed"
+
+            for ((url, targetName) in resolvedCandidates) {
+                val safeName = sanitizeFileName(targetName)
+                val outFile = File(dir, safeName)
+                val partFile = File(dir, "$safeName.part")
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "SnapVMStudio-Android/1.0")
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            lastError = "HTTP ${resp.code}"
+                            return@use
+                        }
+                        val body = resp.body ?: run {
+                            lastError = "Empty HTTP body"
+                            return@use
+                        }
+                        val total = body.contentLength()
+                        var copied = 0L
+                        var lastEmitMs = 0L
+                        body.byteStream().use { input ->
+                            FileOutputStream(partFile).use { fos ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    fos.write(buf, 0, n)
+                                    copied += n
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmitMs >= 160L) {
+                                        lastEmitMs = now
+                                        val pct = if (total > 0L) ((copied * 100L) / total).toInt().coerceIn(0, 99) else 0
+                                        updateSoftwareState(key, softwareId) {
+                                            it.copy(
+                                                isDownloading = true,
+                                                progressPercent = pct,
+                                                bytesDownloaded = copied,
+                                                totalBytes = total,
+                                                statusMessage = if (total > 0L) {
+                                                    "Downloading $pct% (${DiskImageParser.formatSize(copied)} / ${DiskImageParser.formatSize(total)})"
+                                                } else {
+                                                    "Downloading ${DiskImageParser.formatSize(copied)}..."
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                fos.flush()
+                            }
+                        }
+                        if (partFile.exists() && partFile.length() > 1024L) {
+                            if (outFile.exists()) outFile.delete()
+                            if (!partFile.renameTo(outFile)) {
+                                partFile.copyTo(outFile, overwrite = true)
+                                partFile.delete()
+                            }
+                            downloadedFile = outFile
+                        }
+                    }
+                    if (downloadedFile != null) break
+                } catch (e: CancellationException) {
+                    partFile.delete()
+                    updateSoftwareState(key, softwareId) {
+                        it.copy(isDownloading = false, isPackagingIso = false, statusMessage = "Download cancelled")
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    partFile.delete()
+                    lastError = e.message ?: e.javaClass.simpleName
+                }
+            }
+
+            val finalFile = downloadedFile
+            if (finalFile == null) {
+                updateSoftwareState(key, softwareId) {
+                    it.copy(
+                        isDownloading = false,
+                        isPackagingIso = false,
+                        statusMessage = "Download failed: $lastError"
+                    )
+                }
+                return@launch
+            }
+
+            val isWineEnv = WineContainerConfigStore.isWineEnvironment(vm)
+            updateSoftwareState(key, softwareId) {
+                it.copy(
+                    isDownloading = false,
+                    isPackagingIso = !isWineEnv,
+                    isDownloaded = true,
+                    progressPercent = 100,
+                    bytesDownloaded = finalFile.length(),
+                    totalBytes = finalFile.length(),
+                    localFilePath = finalFile.absolutePath,
+                    statusMessage = if (isWineEnv) {
+                        "Copying to Wine container Downloads..."
+                    } else {
+                        "Packaging into Software CD-ROM ISO..."
+                    }
+                )
+            }
+
+            if (isWineEnv) {
+                val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+                val wineDownloadsDir = File(prefixDir, "drive_c/users/root/Downloads").apply { mkdirs() }
+                val wineHubDir = File(prefixDir, "drive_c/SnapVM_Software").apply { mkdirs() }
+                val destInDownloads = File(wineDownloadsDir, finalFile.name)
+                val destInHub = File(wineHubDir, finalFile.name)
+                runCatching { finalFile.copyTo(destInDownloads, overwrite = true) }
+                runCatching { finalFile.copyTo(destInHub, overwrite = true) }
+                val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
+                runCatching {
+                    MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
+                        filesDir = context.filesDir,
+                        vm = vm,
+                        rootfsOrPrefixBaseDir = prefixDir,
+                        context = context,
+                        wineConfig = wineCfg
+                    )
+                }
+                updateSoftwareState(key, softwareId) {
+                    it.copy(
+                        isPackagingIso = false,
+                        statusMessage = "Ready in Downloads (${DiskImageParser.formatSize(finalFile.length())})"
+                    )
+                }
+                onPackagedIsoReady(
+                    destInDownloads,
+                    "Downloaded '${finalFile.name}' (${DiskImageParser.formatSize(finalFile.length())}) directly into Wine C:\\users\\root\\Downloads!"
+                )
+            } else if (finalFile.name.endsWith(".iso", ignoreCase = true)) {
+                _packagedIsos.update {
+                    it + (vm.id to VmPackagedSoftwareIsoInfo(
+                        vmId = vm.id,
+                        isoPath = finalFile.absolutePath,
+                        isoFileName = finalFile.name,
+                        isoSizeBytes = finalFile.length(),
+                        includedFiles = listOf(finalFile.name)
+                    ))
+                }
+                updateSoftwareState(key, softwareId) {
+                    it.copy(
+                        isPackagingIso = false,
+                        statusMessage = "Mounted ISO (${DiskImageParser.formatSize(finalFile.length())})"
+                    )
+                }
+                onPackagedIsoReady(finalFile, "Downloaded & mounted '${finalFile.name}' on '${vm.name}'")
+            } else {
+                val packaged = packageAllDownloadedForVmSync(vm)
+                updateSoftwareState(key, softwareId) {
+                    it.copy(
+                        isPackagingIso = false,
+                        statusMessage = if (packaged != null) {
+                            "Ready on CD-ROM (${DiskImageParser.formatSize(finalFile.length())})"
+                        } else {
+                            "Downloaded (${DiskImageParser.formatSize(finalFile.length())})"
+                        }
+                    )
+                }
+                if (packaged != null) {
+                    onPackagedIsoReady(
+                        File(packaged.isoPath),
+                        "Packaged ${packaged.includedFiles.size} app(s) into ${packaged.isoFileName} (${DiskImageParser.formatSize(packaged.isoSizeBytes)}) & mounted on '${vm.name}'"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelDownload(vmId: Int, softwareId: VmSoftwarePackageId) {
+        val key = "${vmId}_${softwareId.name}"
+        activeJobs[key]?.cancel()
+        activeJobs.remove(key)
+        updateSoftwareState(key, softwareId) {
+            it.copy(isDownloading = false, isPackagingIso = false, statusMessage = "Cancelled")
+        }
+    }
+
+    fun deleteDownloadedSoftware(vmId: Int, softwareId: VmSoftwarePackageId) {
+        scope.launch(Dispatchers.IO) {
+            val dir = vmSoftwareDir(vmId)
+            findDownloadedFileForSoftware(dir, softwareId)?.delete()
+            refreshVmSoftware(vmId)
+        }
+    }
+
+    fun clearVmSoftwareCache(vmId: Int, onDone: (String) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            vmSoftwareDir(vmId).listFiles()?.forEach { it.delete() }
+            packagedIsoFile(vmId).delete()
+            refreshVmSoftware(vmId)
+            onDone("Cleared cached software & ISO for VM #$vmId")
+        }
+    }
+
+    fun downloadCustomSoftwareUrlAndPackage(
+        vm: VirtualMachineEntity,
+        rawUrl: String,
+        onComplete: (isoFile: File?, message: String) -> Unit
+    ) {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            onComplete(null, "Please enter a valid http:// or https:// software download URL.")
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            _isPackaging.update { it + (vm.id to true) }
+            try {
+                val dir = vmSoftwareDir(vm.id)
+                val guessedName = sanitizeFileName(
+                    trimmed.substringAfterLast('/').substringBefore('?').ifBlank { "custom_software.exe" }
+                )
+                val outFile = File(dir, guessedName)
+                val partFile = File(dir, "$guessedName.part")
+
+                val req = Request.Builder()
+                    .url(trimmed)
+                    .header("User-Agent", "SnapVMStudio-Android/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        onComplete(null, "Custom software download failed (HTTP ${resp.code}).")
+                        return@launch
+                    }
+                    val body = resp.body ?: run {
+                        onComplete(null, "Custom software URL returned empty body.")
+                        return@launch
+                    }
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { fos ->
+                            input.copyTo(fos, bufferSize = 64 * 1024)
+                            fos.flush()
+                        }
+                    }
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!partFile.renameTo(outFile)) {
+                    partFile.copyTo(outFile, overwrite = true)
+                    partFile.delete()
+                }
+                if (outFile.name.endsWith(".iso", ignoreCase = true)) {
+                    refreshVmSoftware(vm.id)
+                    onComplete(outFile, "Downloaded & mounted custom software ISO '${outFile.name}' (${DiskImageParser.formatSize(outFile.length())})")
+                } else {
+                    val info = packageAllDownloadedForVmSync(vm)
+                    refreshVmSoftware(vm.id)
+                    if (info != null) {
+                        onComplete(
+                            File(info.isoPath),
+                            "Packaged '${outFile.name}' into ${info.isoFileName} (${DiskImageParser.formatSize(info.isoSizeBytes)}) & mounted on '${vm.name}'"
+                        )
+                    } else {
+                        onComplete(null, "Failed to package '${outFile.name}' into ISO.")
+                    }
+                }
+            } catch (e: Exception) {
+                onComplete(null, "Custom software download error: ${e.message}")
+            } finally {
+                _isPackaging.update { it + (vm.id to false) }
+            }
+        }
+    }
+
+    fun repackageAllForVm(
+        vm: VirtualMachineEntity,
+        onComplete: (isoFile: File?, message: String) -> Unit
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val info = packageAllDownloadedForVmSync(vm)
+            if (info != null) {
+                onComplete(
+                    File(info.isoPath),
+                    "Built ${info.isoFileName} (${DiskImageParser.formatSize(info.isoSizeBytes)}, ${info.includedFiles.size} app(s)) & mounted on '${vm.name}'"
+                )
+            } else {
+                onComplete(null, "No downloaded software installers yet for '${vm.name}'. Download an app below first.")
+            }
+        }
+    }
+
+    private fun packageAllDownloadedForVmSync(vm: VirtualMachineEntity): VmPackagedSoftwareIsoInfo? {
+        _isPackaging.update { it + (vm.id to true) }
+        return try {
+            val dir = vmSoftwareDir(vm.id)
+            val files = dir.listFiles()
+                ?.filter { it.isFile && !it.name.endsWith(".part") && it.length() > 0L }
+                ?.sortedBy { it.name.lowercase() }
+                .orEmpty()
+            if (files.isEmpty()) return null
+
+            val readme = buildString {
+                append("SnapVM Studio — Per-VM Software Catalog CD-ROM\r\n")
+                append("VM: ${vm.name} (${vm.osFamily} / ${vm.architecture})\r\n")
+                append("Packaged installers (${files.size}):\r\n")
+                files.forEach { append("  - ${it.name} (${DiskImageParser.formatSize(it.length())})\r\n") }
+                append("\r\nHow to install:\r\n")
+                if (vm.osFamily.equals("Windows", ignoreCase = true)) {
+                    append("1. Open Computer / This PC -> CD Drive (SNAPVM_APPS).\r\n")
+                    append("2. Double-click any installer (.exe / .msi) or run Install_Drivers.bat to run all.\r\n")
+                } else {
+                    append("1. Mount the CD-ROM (sudo mount /dev/sr0 /mnt).\r\n")
+                    append("2. Copy .AppImage or install .deb packages with: sudo apt install /mnt/*.deb\r\n")
+                }
+            }
+
+            val outIso = packagedIsoFile(vm.id)
+            val result = IsoImagePackager.packageFilesToIso(
+                sourceFiles = files,
+                outputIsoFile = outIso,
+                volumeLabel = "SNAPVM_APPS",
+                readmeText = readme
+            )
+            val info = VmPackagedSoftwareIsoInfo(
+                vmId = vm.id,
+                isoPath = result.isoFile.absolutePath,
+                isoFileName = result.isoFile.name,
+                isoSizeBytes = result.isoSizeBytes,
+                includedFiles = files.map { it.name }
+            )
+            _packagedIsos.update { it + (vm.id to info) }
+            info
+        } catch (_: Exception) {
+            null
+        } finally {
+            _isPackaging.update { it + (vm.id to false) }
+        }
+    }
+
+    private fun resolveGithubReleaseAsset(repo: String, pattern: String): Pair<String, String>? {
+        return try {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/$repo/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "SnapVMStudio-Android/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string() ?: return null
+                val json = JSONObject(body)
+                val assets = json.optJSONArray("assets") ?: return null
+                var fallbackPair: Pair<String, String>? = null
+                for (i in 0 until assets.length()) {
+                    val obj = assets.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "")
+                    val dlUrl = obj.optString("browser_download_url", "")
+                    if (name.isBlank() || dlUrl.isBlank()) continue
+                    if (name.endsWith(".sha256", ignoreCase = true) ||
+                        name.endsWith(".sig", ignoreCase = true) ||
+                        name.endsWith(".asc", ignoreCase = true)
+                    ) continue
+                    if (name.contains(pattern, ignoreCase = true)) {
+                        return dlUrl to name
+                    }
+                    if (fallbackPair == null && (
+                            name.endsWith(".exe", ignoreCase = true) ||
+                                name.endsWith(".msi", ignoreCase = true) ||
+                                name.endsWith(".zip", ignoreCase = true) ||
+                                name.endsWith(".deb", ignoreCase = true) ||
+                                name.endsWith(".AppImage", ignoreCase = true)
+                            )
+                    ) {
+                        fallbackPair = dlUrl to name
+                    }
+                }
+                fallbackPair
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findDownloadedFileForSoftware(dir: File, pkg: VmSoftwarePackageId): File? {
+        val exact = File(dir, pkg.fileName)
+        if (exact.exists() && exact.length() > 1024L) return exact
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") && it.length() > 1024L } ?: return null
+        return when (pkg) {
+            VmSoftwarePackageId.SUPERMIUM_WIN7_X64 ->
+                files.firstOrNull { it.name.contains("supermium", ignoreCase = true) && it.name.contains("64", ignoreCase = true) }
+            VmSoftwarePackageId.SUPERMIUM_WIN7_X86 ->
+                files.firstOrNull { it.name.contains("supermium", ignoreCase = true) && it.name.contains("32", ignoreCase = true) }
+            VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64 ->
+                files.firstOrNull { it.name.contains("npp", ignoreCase = true) }
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64 ->
+                files.firstOrNull { it.name.contains("7z", ignoreCase = true) && it.name.contains("x64", ignoreCase = true) }
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_ARM64 ->
+                files.firstOrNull { it.name.contains("7z", ignoreCase = true) && it.name.contains("arm64", ignoreCase = true) }
+            VmSoftwarePackageId.SHAREX_SCREENSHOT ->
+                files.firstOrNull { it.name.contains("sharex", ignoreCase = true) }
+            VmSoftwarePackageId.AUDACITY_WIN64 ->
+                files.firstOrNull { it.name.contains("audacity", ignoreCase = true) }
+            VmSoftwarePackageId.GIT_FOR_WINDOWS_X64 ->
+                files.firstOrNull { it.name.contains("git", ignoreCase = true) && it.name.contains("64-bit", ignoreCase = true) }
+            VmSoftwarePackageId.VSCODIUM_WIN_X64 ->
+                files.firstOrNull { it.name.contains("vscodium", ignoreCase = true) && it.name.endsWith(".exe", ignoreCase = true) }
+            VmSoftwarePackageId.KEEPASSXC_WIN_X64 ->
+                files.firstOrNull { it.name.contains("keepassxc", ignoreCase = true) && it.name.endsWith(".msi", ignoreCase = true) }
+            VmSoftwarePackageId.ONLYOFFICE_WIN_X64 ->
+                files.firstOrNull { it.name.contains("desktopeditors", ignoreCase = true) && it.name.endsWith(".exe", ignoreCase = true) }
+            VmSoftwarePackageId.STEAM_CLIENT_WIN ->
+                files.firstOrNull { it.name.contains("steamsetup", ignoreCase = true) && it.name.endsWith(".exe", ignoreCase = true) }
+            VmSoftwarePackageId.WINE_MONO_RUNTIME ->
+                files.firstOrNull { it.name.contains("wine-mono", ignoreCase = true) && it.name.endsWith(".msi", ignoreCase = true) }
+            VmSoftwarePackageId.WINE_GECKO_X64 ->
+                files.firstOrNull { it.name.contains("wine-gecko", ignoreCase = true) && it.name.endsWith(".msi", ignoreCase = true) }
+            VmSoftwarePackageId.VCREDIST_AIO_WIN ->
+                files.firstOrNull { it.name.contains("visualcppredist", ignoreCase = true) || it.name.contains("vcredist", ignoreCase = true) }
+            VmSoftwarePackageId.DOSBOX_STAGING_WIN ->
+                files.firstOrNull { it.name.contains("dosbox-staging", ignoreCase = true) }
+            VmSoftwarePackageId.LINUX_NEOVIM_X64 ->
+                files.firstOrNull { it.name.contains("nvim", ignoreCase = true) && it.name.contains("x86_64", ignoreCase = true) }
+            VmSoftwarePackageId.LINUX_NEOVIM_ARM64 ->
+                files.firstOrNull { it.name.contains("nvim", ignoreCase = true) && it.name.contains("arm64", ignoreCase = true) }
+            VmSoftwarePackageId.LINUX_FASTFETCH_X64 ->
+                files.firstOrNull { it.name.contains("fastfetch", ignoreCase = true) && it.name.contains("amd64", ignoreCase = true) }
+            VmSoftwarePackageId.LINUX_FASTFETCH_ARM64 ->
+                files.firstOrNull { it.name.contains("fastfetch", ignoreCase = true) && it.name.contains("aarch64", ignoreCase = true) }
+            VmSoftwarePackageId.LINUX_VSCODIUM_X64 ->
+                files.firstOrNull { it.name.contains("codium", ignoreCase = true) && it.name.contains("amd64", ignoreCase = true) }
+            VmSoftwarePackageId.LINUX_VSCODIUM_ARM64 ->
+                files.firstOrNull { it.name.contains("codium", ignoreCase = true) && it.name.contains("arm64", ignoreCase = true) }
+            VmSoftwarePackageId.LINUX_KEEPASSXC_X64 ->
+                files.firstOrNull { it.name.contains("keepassxc", ignoreCase = true) && it.name.endsWith(".appimage", ignoreCase = true) }
+            else -> null
+        }
+    }
+
+    private fun sanitizeFileName(raw: String): String =
+        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "software.bin" }
+
+    private fun updateSoftwareState(
+        key: String,
+        softwareId: VmSoftwarePackageId,
+        transform: (VmSoftwareDownloadState) -> VmSoftwareDownloadState
+    ) {
+        _softwareStates.update { current ->
+            val prev = current[key] ?: VmSoftwareDownloadState(softwareId = softwareId)
+            current + (key to transform(prev))
+        }
+    }
+
+    fun recommendedSoftwareIdsForVm(vm: VirtualMachineEntity): Set<VmSoftwarePackageId> =
+        Companion.recommendedSoftwareIdsForVm(vm)
+
+    companion object {
+        fun compatibleSoftwareForVm(vm: VirtualMachineEntity): List<VmSoftwarePackageId> {
+            val isBox64OrWine = MicrodroidEl2RootfsBridge.isBox64WineEl2Profile(vm) ||
+                vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                vm.engineType == VirtualizationEngineType.BOX64_FEX ||
+                vm.name.contains("Wine", ignoreCase = true) ||
+                vm.name.contains("Box64", ignoreCase = true)
+            val isLinux = vm.osFamily.equals("Linux", ignoreCase = true) && !isBox64OrWine
+            val isWindows = isBox64OrWine ||
+                vm.osFamily.equals("Windows", ignoreCase = true) ||
+                vm.name.contains("Win", ignoreCase = true)
+            val all = VmSoftwarePackageId.entries.toList()
+            val filtered = all.filter { pkg ->
+                val archMatch = if (isBox64OrWine) {
+                    pkg.supportedArchs.isEmpty() ||
+                        QemuCommandBuilder.ARCH_X86_64 in pkg.supportedArchs ||
+                        QemuCommandBuilder.ARCH_I386 in pkg.supportedArchs ||
+                        vm.architecture in pkg.supportedArchs
+                } else {
+                    pkg.supportedArchs.isEmpty() || vm.architecture in pkg.supportedArchs
+                }
+                val osMatch = when {
+                    isBox64OrWine -> "Windows" in pkg.supportedOsFamilies || "Linux" in pkg.supportedOsFamilies
+                    isLinux -> "Linux" in pkg.supportedOsFamilies
+                    isWindows -> "Windows" in pkg.supportedOsFamilies
+                    else -> true
+                }
+                archMatch && osMatch
+            }
+            return filtered.ifEmpty { all }
+        }
+
+        /** On-demand official installers recommended for Wine Productivity containers (0 binaries bundled in APK). */
+        val WINE_PRODUCTIVITY_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.VCREDIST_AIO_WIN,
+            VmSoftwarePackageId.WINE_MONO_RUNTIME,
+            VmSoftwarePackageId.WINE_GECKO_X64,
+            VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
+            VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64,
+            VmSoftwarePackageId.SUMATRA_PDF_X64,
+            VmSoftwarePackageId.ONLYOFFICE_WIN_X64,
+            VmSoftwarePackageId.LIBREOFFICE_WIN_X64,
+            VmSoftwarePackageId.FIREFOX_LATEST_WIN_X64,
+            VmSoftwarePackageId.THUNDERBIRD_WIN_X64,
+            VmSoftwarePackageId.KEEPASSXC_WIN_X64,
+            VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64,
+            VmSoftwarePackageId.EVERYTHING_SEARCH_X64,
+            VmSoftwarePackageId.SHAREX_SCREENSHOT
+        )
+
+        /** On-demand official installers recommended for Wine Gaming & Steam containers (0 binaries bundled in APK). */
+        val WINE_GAMING_STEAM_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.STEAM_CLIENT_WIN,
+            VmSoftwarePackageId.HEROIC_GAMES_LAUNCHER_WIN,
+            VmSoftwarePackageId.PLAYNITE_GAME_LAUNCHER_WIN,
+            VmSoftwarePackageId.DISCORD_DESKTOP_WIN,
+            VmSoftwarePackageId.DIRECTX_END_USER_RUNTIME,
+            VmSoftwarePackageId.VCREDIST_AIO_WIN,
+            VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
+            VmSoftwarePackageId.WINE_MONO_RUNTIME,
+            VmSoftwarePackageId.OPENAL_AUDIO_RUNTIME,
+            VmSoftwarePackageId.MOD_ORGANIZER_2_WIN,
+            VmSoftwarePackageId.RETROARCH_WIN_X64,
+            VmSoftwarePackageId.PPSSPP_WIN_X64,
+            VmSoftwarePackageId.DOSBOX_STAGING_WIN,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64
+        )
+
+        /** On-demand official installers for Creative & Media Studio Wine containers. */
+        val WINE_CREATIVE_STUDIO_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.VCREDIST_AIO_WIN,
+            VmSoftwarePackageId.WINE_MONO_RUNTIME,
+            VmSoftwarePackageId.GIMP_WIN_X64,
+            VmSoftwarePackageId.KRITA_WIN_X64,
+            VmSoftwarePackageId.INKSCAPE_WIN_X64,
+            VmSoftwarePackageId.BLENDER_WIN_X64,
+            VmSoftwarePackageId.AUDACITY_WIN64,
+            VmSoftwarePackageId.OBS_STUDIO_WIN_X64,
+            VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64
+        )
+
+        /** On-demand official installers for Developer & DevOps IDE Wine containers. */
+        val WINE_DEVELOPER_IDE_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.VCREDIST_AIO_WIN,
+            VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
+            VmSoftwarePackageId.VSCODE_WIN_X64,
+            VmSoftwarePackageId.VSCODIUM_WIN_X64,
+            VmSoftwarePackageId.GIT_FOR_WINDOWS_X64,
+            VmSoftwarePackageId.PYTHON_312_WIN_X64,
+            VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
+            VmSoftwarePackageId.SYSINTERNALS_PROCEXP
+        )
+
+        /** On-demand official installers for Retro & Classic Win9x/XP Wine containers. */
+        val WINE_RETRO_CLASSIC_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.DIRECTX_END_USER_RUNTIME,
+            VmSoftwarePackageId.OPENAL_AUDIO_RUNTIME,
+            VmSoftwarePackageId.VCREDIST_AIO_WIN,
+            VmSoftwarePackageId.RETROARCH_WIN_X64,
+            VmSoftwarePackageId.DOSBOX_STAGING_WIN,
+            VmSoftwarePackageId.PPSSPP_WIN_X64,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64
+        )
+
+        /** On-demand minimal core runtimes for Ultra-Lite Safe Mode Wine containers. */
+        val WINE_ULTRA_LITE_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.VCREDIST_AIO_WIN,
+            VmSoftwarePackageId.WINE_MONO_RUNTIME,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
+            VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64,
+            VmSoftwarePackageId.SUMATRA_PDF_X64
+        )
+
+        fun starterPackForEnvironment(
+            envType: SnapVmUserspaceContainerTuner.WineEnvironmentType
+        ): List<VmSoftwarePackageId> = when (envType) {
+            SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING -> WINE_GAMING_STEAM_ON_DEMAND_PACK
+            SnapVmUserspaceContainerTuner.WineEnvironmentType.CREATIVE_STUDIO -> WINE_CREATIVE_STUDIO_ON_DEMAND_PACK
+            SnapVmUserspaceContainerTuner.WineEnvironmentType.DEVELOPER_WORKSTATION -> WINE_DEVELOPER_IDE_ON_DEMAND_PACK
+            SnapVmUserspaceContainerTuner.WineEnvironmentType.RETRO_CLASSIC -> WINE_RETRO_CLASSIC_ON_DEMAND_PACK
+            SnapVmUserspaceContainerTuner.WineEnvironmentType.ULTRA_LITE_STABLE -> WINE_ULTRA_LITE_ON_DEMAND_PACK
+            SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE -> WINE_PRODUCTIVITY_ON_DEMAND_PACK
+        }
+
+        fun recommendedSoftwareIdsForVm(vm: VirtualMachineEntity): Set<VmSoftwarePackageId> {
+            val rec = mutableSetOf<VmSoftwarePackageId>()
+            val isBox64OrWine = MicrodroidEl2RootfsBridge.isBox64WineEl2Profile(vm) ||
+                vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                vm.engineType == VirtualizationEngineType.BOX64_FEX ||
+                vm.name.contains("Wine", ignoreCase = true) ||
+                vm.name.contains("Box64", ignoreCase = true)
+            if (isBox64OrWine) {
+                val envType = if (vm.wineEnvironmentType.isNotBlank()) {
+                    SnapVmUserspaceContainerTuner.WineEnvironmentType.fromId(vm.wineEnvironmentType)
+                } else if (vm.name.contains("gaming", ignoreCase = true) || vm.name.contains("steam", ignoreCase = true)) {
+                    SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
+                } else {
+                    SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
+                }
+                rec.addAll(starterPackForEnvironment(envType))
+                return rec
+            }
+
+            val isArm64 = vm.architecture == QemuCommandBuilder.ARCH_AARCH64
+            val is32Bit = vm.architecture == QemuCommandBuilder.ARCH_I386
+            val nameLow = "${vm.name} ${vm.primaryImageName}".lowercase()
+            val isWin7 = nameLow.contains("win7") || nameLow.contains("win 7") ||
+                nameLow.contains("windows 7") || nameLow.contains("vista")
+            val isLinux = vm.osFamily.equals("Linux", ignoreCase = true)
+            val isWindows = vm.osFamily.equals("Windows", ignoreCase = true) || nameLow.contains("win")
+
+            if (isLinux) {
+                if (isArm64) {
+                    rec.add(VmSoftwarePackageId.LINUX_FASTFETCH_ARM64)
+                    rec.add(VmSoftwarePackageId.LINUX_NEOVIM_ARM64)
+                    rec.add(VmSoftwarePackageId.LINUX_VSCODIUM_ARM64)
+                } else {
+                    rec.add(VmSoftwarePackageId.LINUX_FASTFETCH_X64)
+                    rec.add(VmSoftwarePackageId.LINUX_NEOVIM_X64)
+                    rec.add(VmSoftwarePackageId.LINUX_VSCODIUM_X64)
+                    rec.add(VmSoftwarePackageId.LINUX_KEEPASSXC_X64)
+                }
+                return rec
+            }
+
+            if (isWindows) {
+                when {
+                    isArm64 -> {
+                        rec.add(VmSoftwarePackageId.FIREFOX_LATEST_WIN_ARM64)
+                        rec.add(VmSoftwarePackageId.SEVEN_ZIP_WIN_ARM64)
+                        rec.add(VmSoftwarePackageId.SYSINTERNALS_PROCEXP)
+                    }
+                    is32Bit -> {
+                        rec.add(VmSoftwarePackageId.SUPERMIUM_WIN7_X86)
+                        rec.add(VmSoftwarePackageId.SEVEN_ZIP_WIN_X86)
+                        rec.add(VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN32)
+                        rec.add(VmSoftwarePackageId.VCREDIST_AIO_WIN)
+                    }
+                    isWin7 -> {
+                        rec.add(VmSoftwarePackageId.SUPERMIUM_WIN7_X64)
+                        rec.add(VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64)
+                        rec.add(VmSoftwarePackageId.SEVEN_ZIP_WIN_X64)
+                        rec.add(VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64)
+                        rec.add(VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64)
+                        rec.add(VmSoftwarePackageId.SUMATRA_PDF_X64)
+                        rec.add(VmSoftwarePackageId.VCREDIST_AIO_WIN)
+                        rec.add(VmSoftwarePackageId.PYTHON_38_WIN7_X64)
+                    }
+                    else -> {
+                        rec.add(VmSoftwarePackageId.FIREFOX_LATEST_WIN_X64)
+                        rec.add(VmSoftwarePackageId.SEVEN_ZIP_WIN_X64)
+                        rec.add(VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64)
+                        rec.add(VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64)
+                        rec.add(VmSoftwarePackageId.GIT_FOR_WINDOWS_X64)
+                        rec.add(VmSoftwarePackageId.VSCODIUM_WIN_X64)
+                        rec.add(VmSoftwarePackageId.VCREDIST_AIO_WIN)
+                    }
+                }
+            }
+            return rec
+        }
+    }
+}

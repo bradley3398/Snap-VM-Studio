@@ -1,0 +1,2302 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import android.os.Environment
+import android.system.Os
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Winlator / Mobox / FEX-Emu / Horizon-inspired Wine Userspace Environment Configuration Engine.
+ *
+ * Unlike a QEMU virtual machine (which emulates BIOS/UEFI, PCI buses, virtual disks, and NICs),
+ * a Wine Environment is a userspace Windows compatibility container backed by:
+ * - A Wine prefix (`WINEPREFIX`) with Windows registry (`user.reg`/`system.reg`) & `dosdevices/` drive links
+ * - An x86/x86_64 -> ARM64 translator (`Box64` Dynarec presets or `FEX-Emu` TSO/Multiblock config)
+ * - A host graphics ICD & DirectX wrapper (`Turnip`/`Vortek`/`VirGL`/`Zink` + `DXVK`/`VKD3D-Proton`/`WineD3D`)
+ * - WinComponents DLL overrides (`WINEDLLOVERRIDES`), CPU affinity masks, and custom environment variables.
+ *
+ * Configuration is persisted per container as `filesDir/wine_containers/container_<id>/container.json`
+ * (mirroring Winlator's `Container.java` JSON layout) and applied live at launch time.
+ */
+
+enum class WineGraphicsDriverOption(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    TURNIP_ADRENO(
+        id = "TURNIP_ADRENO",
+        label = "Turnip 25.x (Adreno 6xx/7xx Vulkan 1.3)",
+        subtitle = "Mesa Freedreno Turnip ICD — best speed & DXVK accuracy on Snapdragon Adreno 6xx/7xx"
+    ),
+    TURNIP_ADRENO_8XX_GEN(
+        id = "TURNIP_ADRENO_8XX_GEN",
+        label = "Turnip Adreno 8xx / 8 Elite (Sysmem Safe)",
+        subtitle = "Mesa Turnip tuned with sysmem + UBWC workaround for Snapdragon 8 Elite (Adreno 830)"
+    ),
+    VORTEK_UNIVERSAL(
+        id = "VORTEK_UNIVERSAL",
+        label = "Vortek Universal (Vulkan Wrapper)",
+        subtitle = "Winlator-style system Vulkan passthrough for Adreno / Mali / Dimensity / Xclipse"
+    ),
+    ADRENO_PROPRIETARY_VK(
+        id = "ADRENO_PROPRIETARY_VK",
+        label = "Qualcomm Adreno System Vulkan (OEM ICD)",
+        subtitle = "Stock Qualcomm libvulkan_adreno with native BCn texture compression & low overhead"
+    ),
+    XCLIPSE_RDNA_VULKAN(
+        id = "XCLIPSE_RDNA_VULKAN",
+        label = "Samsung Xclipse RDNA2/3 (AMD Vulkan)",
+        subtitle = "Exynos AMD RDNA Vulkan ICD with native BCn & desktop-class shader pipeline"
+    ),
+    MALI_PANVK_ZINK(
+        id = "MALI_PANVK_ZINK",
+        label = "ARM Mali / Immortalis (Zink + WSI FIFO)",
+        subtitle = "Optimized Vulkan-to-OpenGL & DXVK-Sarek pipeline for Tensor / Dimensity Mali GPUs"
+    ),
+    ZINK_VULKAN_GL(
+        id = "ZINK_VULKAN_GL",
+        label = "Zink (Desktop OpenGL 4.6 over Vulkan)",
+        subtitle = "Translates Blender, GIMP, CAD & OpenGL 4.6 apps cleanly through host Vulkan"
+    ),
+    VIRGL_OPENGL(
+        id = "VIRGL_OPENGL",
+        label = "VirGL (OpenGL ES 3.2 Gallium Bridge)",
+        subtitle = "Universal VirGL gallium pipe for older DirectX 7–9 & OpenGL 3.x–4.5 apps"
+    ),
+    LLVMPIPE_CPU(
+        id = "LLVMPIPE_CPU",
+        label = "LLVMpipe (Software CPU Render — Max Safe)",
+        subtitle = "Pure CPU software renderer — zero GPU driver crashes for tricky installers & Safe Mode"
+    );
+
+    companion object {
+        fun fromId(raw: String?): WineGraphicsDriverOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: TURNIP_ADRENO
+    }
+}
+
+enum class WineDxWrapperOption(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val dllOverrides: String
+) {
+    DXVK_GPLASYNC(
+        id = "DXVK_GPLASYNC",
+        label = "DXVK-GPLAsync 2.4 (Zero-Stutter D3D8–11)",
+        subtitle = "Async pipeline compilation via Vulkan 1.3 — smoothest 3D gaming on Adreno/Xclipse",
+        dllOverrides = "d3d8,d3d9,d3d10core,d3d11,dxgi=n,b"
+    ),
+    DXVK_SAREK(
+        id = "DXVK_SAREK",
+        label = "DXVK-Sarek 1.10.3 (Vulkan 1.1 / Mali / Older GPU)",
+        subtitle = "Lightweight DXVK fork requiring only Vulkan 1.1 — rock-solid on Mali & Adreno 6xx",
+        dllOverrides = "d3d9,d3d10core,d3d11,dxgi=n,b"
+    ),
+    DXVK_STANDARD(
+        id = "DXVK_STANDARD",
+        label = "DXVK 2.5.1 (Upstream D3D8–11 → Vulkan)",
+        subtitle = "Upstream strict DXVK for DirectX 8/9/10/11 over Vulkan 1.3",
+        dllOverrides = "d3d8,d3d9,d3d10core,d3d11,dxgi=n,b"
+    ),
+    VKD3D_PROTON(
+        id = "VKD3D_PROTON",
+        label = "VKD3D-Proton 2.13 (DirectX 12 + DXVK 9–11)",
+        subtitle = "Direct3D 12 + DXVK 9–11 Vulkan translation stack for modern AAA games",
+        dllOverrides = "d3d9,d3d10core,d3d11,d3d12,d3d12core,dxgi=n,b"
+    ),
+    WINED3D_VULKAN(
+        id = "WINED3D_VULKAN",
+        label = "WineD3D Vulkan (Built-in Wine D3D → Vulkan)",
+        subtitle = "Wine 9+ native Vulkan renderer — great balance for creative apps & mixed 2D/3D",
+        dllOverrides = "d3d9,d3d10core,d3d11,dxgi=b"
+    ),
+    WINED3D_OPENGL(
+        id = "WINED3D_OPENGL",
+        label = "WineD3D OpenGL (Software & Office Safe)",
+        subtitle = "Built-in Wine Direct3D over OpenGL — highest stability for Office, IDEs & installers",
+        dllOverrides = "d3d9,d3d10core,d3d11,dxgi=b"
+    ),
+    CNC_DDRAW(
+        id = "CNC_DDRAW",
+        label = "CNC-DDraw (Classic Win9x/XP DirectDraw 2D)",
+        subtitle = "Retro Windows 95/98/XP 2D games with crisp integer scaling & vsync",
+        dllOverrides = "ddraw=n,b"
+    ),
+    DGVOODOO2_WRAPPER(
+        id = "DGVOODOO2_WRAPPER",
+        label = "dgVoodoo2 (3dfx Glide / DirectX 1–8 → D3D11)",
+        subtitle = "Translates vintage 3dfx Glide & Direct3D 1–8 classics cleanly into D3D11/Vulkan",
+        dllOverrides = "ddraw,d3dimm,d3d8,glide,glide2x,glide3x=n,b"
+    );
+
+    companion object {
+        fun fromId(raw: String?): WineDxWrapperOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: DXVK_GPLASYNC
+    }
+}
+
+enum class WineTranslatorOption(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    AUTO("AUTO", "Auto (FEX-Emu → Box64 → QEMU-User)", "Automatically picks the fastest installed ARM64 translator"),
+    BOX64("BOX64", "Box64 Dynarec (Winlator / Mobox)", "ptitSeb Box64 x86_64 dynamic recompiler with granular Dynarec presets"),
+    FEX_EMU("FEX_EMU", "FEX-Emu / FEXCore (ARM64EC)", "FEXCore x86_64 JIT with TSO & multiblock optimization"),
+    QEMU_USER("QEMU_USER", "QEMU User-Mode x86_64", "Bundled libqemu-x86_64.so user-space translator (high compatibility)");
+
+    companion object {
+        fun fromId(raw: String?): WineTranslatorOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+/**
+ * Authentic Winlator `Box64PresetManager.java` Dynarec presets.
+ */
+enum class WinlatorBox64Preset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val envVars: Map<String, String>
+) {
+    STABILITY(
+        id = "STABILITY",
+        label = "Stability",
+        subtitle = "Strictest flags & STRONGMEM=2 — best for installers & anti-crash debugging",
+        envVars = mapOf(
+            "BOX64_DYNAREC_SAFEFLAGS" to "2",
+            "BOX64_DYNAREC_FASTNAN" to "0",
+            "BOX64_DYNAREC_FASTROUND" to "0",
+            "BOX64_DYNAREC_X87DOUBLE" to "1",
+            "BOX64_DYNAREC_BIGBLOCK" to "0",
+            "BOX64_DYNAREC_STRONGMEM" to "2",
+            "BOX64_DYNAREC_FORWARD" to "128",
+            "BOX64_DYNAREC_CALLRET" to "0",
+            "BOX64_DYNAREC_WEAKBARRIER" to "0",
+            "BOX64_DYNAREC_WAIT" to "1"
+        )
+    ),
+    COMPATIBILITY(
+        id = "COMPATIBILITY",
+        label = "Compatibility",
+        subtitle = "Winlator default for Windows apps, Office, launchers & Electron/CEF",
+        envVars = mapOf(
+            "BOX64_DYNAREC_SAFEFLAGS" to "2",
+            "BOX64_DYNAREC_FASTNAN" to "0",
+            "BOX64_DYNAREC_FASTROUND" to "0",
+            "BOX64_DYNAREC_X87DOUBLE" to "1",
+            "BOX64_DYNAREC_BIGBLOCK" to "1",
+            "BOX64_DYNAREC_STRONGMEM" to "1",
+            "BOX64_DYNAREC_FORWARD" to "128",
+            "BOX64_DYNAREC_CALLRET" to "0",
+            "BOX64_DYNAREC_WEAKBARRIER" to "1",
+            "BOX64_DYNAREC_WAIT" to "1"
+        )
+    ),
+    INTERMEDIATE(
+        id = "INTERMEDIATE",
+        label = "Intermediate",
+        subtitle = "Balanced speed & accuracy (FASTNAN=1, CALLRET=1, STRONGMEM=1)",
+        envVars = mapOf(
+            "BOX64_DYNAREC_SAFEFLAGS" to "2",
+            "BOX64_DYNAREC_FASTNAN" to "1",
+            "BOX64_DYNAREC_FASTROUND" to "1",
+            "BOX64_DYNAREC_X87DOUBLE" to "1",
+            "BOX64_DYNAREC_BIGBLOCK" to "1",
+            "BOX64_DYNAREC_STRONGMEM" to "1",
+            "BOX64_DYNAREC_FORWARD" to "256",
+            "BOX64_DYNAREC_CALLRET" to "1",
+            "BOX64_DYNAREC_WEAKBARRIER" to "1",
+            "BOX64_DYNAREC_WAIT" to "1"
+        )
+    ),
+    PERFORMANCE(
+        id = "PERFORMANCE",
+        label = "Performance",
+        subtitle = "High-FPS 3D gaming (BIGBLOCK=3, FORWARD=512, STRONGMEM=0, WEAKBARRIER=2)",
+        envVars = mapOf(
+            "BOX64_DYNAREC_SAFEFLAGS" to "1",
+            "BOX64_DYNAREC_FASTNAN" to "1",
+            "BOX64_DYNAREC_FASTROUND" to "1",
+            "BOX64_DYNAREC_X87DOUBLE" to "0",
+            "BOX64_DYNAREC_BIGBLOCK" to "3",
+            "BOX64_DYNAREC_STRONGMEM" to "0",
+            "BOX64_DYNAREC_FORWARD" to "512",
+            "BOX64_DYNAREC_CALLRET" to "1",
+            "BOX64_DYNAREC_WEAKBARRIER" to "2",
+            "BOX64_DYNAREC_WAIT" to "1"
+        )
+    ),
+    EXTREME(
+        id = "EXTREME",
+        label = "Extreme (Mobox Max)",
+        subtitle = "Aggressive Dynarec (SAFEFLAGS=0, FORWARD=1024, CALLRET=2, ALIGNED_ATOMICS=1)",
+        envVars = mapOf(
+            "BOX64_DYNAREC_SAFEFLAGS" to "0",
+            "BOX64_DYNAREC_FASTNAN" to "1",
+            "BOX64_DYNAREC_FASTROUND" to "1",
+            "BOX64_DYNAREC_X87DOUBLE" to "0",
+            "BOX64_DYNAREC_BIGBLOCK" to "3",
+            "BOX64_DYNAREC_STRONGMEM" to "0",
+            "BOX64_DYNAREC_FORWARD" to "1024",
+            "BOX64_DYNAREC_CALLRET" to "2",
+            "BOX64_DYNAREC_WEAKBARRIER" to "2",
+            "BOX64_DYNAREC_ALIGNED_ATOMICS" to "1",
+            "BOX64_DYNAREC_NATIVEFLAGS" to "1",
+            "BOX64_DYNAREC_WAIT" to "1"
+        )
+    ),
+    UNITY(
+        id = "UNITY",
+        label = "Unity / Mono Games",
+        subtitle = "Prevents Unity IL2CPP / Mono GC crashes (BIGBLOCK=0, STRONGMEM=1, CALLRET=0)",
+        envVars = mapOf(
+            "BOX64_DYNAREC_SAFEFLAGS" to "2",
+            "BOX64_DYNAREC_FASTNAN" to "0",
+            "BOX64_DYNAREC_FASTROUND" to "0",
+            "BOX64_DYNAREC_X87DOUBLE" to "1",
+            "BOX64_DYNAREC_BIGBLOCK" to "0",
+            "BOX64_DYNAREC_STRONGMEM" to "1",
+            "BOX64_DYNAREC_FORWARD" to "128",
+            "BOX64_DYNAREC_CALLRET" to "0",
+            "BOX64_DYNAREC_WEAKBARRIER" to "1",
+            "BOX64_DYNAREC_BLEEDING_EDGE" to "0",
+            "BOX64_DYNAREC_WAIT" to "1"
+        )
+    );
+
+    companion object {
+        fun fromId(raw: String?): WinlatorBox64Preset = when (raw?.uppercase()) {
+            "SAFE_DEFAULT", "COMPATIBILITY" -> COMPATIBILITY
+            "STABILITY" -> STABILITY
+            "INTERMEDIATE" -> INTERMEDIATE
+            "PERFORMANCE" -> PERFORMANCE
+            "EXTREME" -> EXTREME
+            "UNITY" -> UNITY
+            else -> COMPATIBILITY
+        }
+    }
+}
+
+enum class WineSyncPrimitiveOption(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    ESYNC("ESYNC", "ESync (eventfd)", "Fast low-overhead Win32 sync for Android kernels"),
+    FSYNC("FSYNC", "FSync (futex2)", "Faster futex-based sync when host kernel supports futex_waitv"),
+    NTSYNC("NTSYNC", "NTSync (Kernel 6.1+)", "Native NT synchronization primitive for Wine 9+/10+"),
+    SERVER("SERVER", "Wineserver (Fallback)", "Classic wineserver RPC sync if ESync hits fd limits");
+
+    companion object {
+        fun fromId(raw: String?): WineSyncPrimitiveOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: ESYNC
+    }
+}
+
+enum class WineAudioDriverOption(
+    val id: String,
+    val label: String
+) {
+    PULSE_AAUDIO("PULSE_AAUDIO", "PulseAudio / Android AAudio"),
+    ALSA("ALSA", "ALSA Direct"),
+    DISABLED("DISABLED", "Disabled (Muted / Max FPS)");
+
+    companion object {
+        fun fromId(raw: String?): WineAudioDriverOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: PULSE_AAUDIO
+    }
+}
+
+enum class WineStartupSelectionOption(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    NORMAL("NORMAL", "Normal (All Services)", "Loads all default Wine background services"),
+    ESSENTIAL("ESSENTIAL", "Essential Only (Winlator Default)", "Disables winemenubuilder & tray bloat for faster startup"),
+    AGGRESSIVE("AGGRESSIVE", "Aggressive (Stop Services on Launch)", "Minimal services for lowest RAM usage in games");
+
+    companion object {
+        fun fromId(raw: String?): WineStartupSelectionOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: ESSENTIAL
+    }
+}
+
+/**
+ * Branded SnapVM Studio Wine Container Desktop Themes applied directly inside Wine's registry
+ * (`Control Panel\Colors`, `WindowMetrics`, `Themes\Personalize`, ClearType, and App-Icon Wallpaper).
+ */
+enum class WineDesktopThemeOption(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    SNAPVM_CYBER(
+        id = "SNAPVM_CYBER",
+        label = "SnapVM Cyber Obsidian",
+        subtitle = "Holographic app-icon wallpaper + obsidian dark chrome & electric cyan/emerald accents"
+    ),
+    SNAPVM_EMERALD_PRO(
+        id = "SNAPVM_EMERALD_PRO",
+        label = "SnapVM Productivity Studio",
+        subtitle = "Holographic app-icon wallpaper + refined slate/emerald workspace & crisp ClearType"
+    ),
+    SNAPVM_ARENA_GAMING(
+        id = "SNAPVM_ARENA_GAMING",
+        label = "SnapVM Gaming Arena",
+        subtitle = "Holographic app-icon wallpaper + ultra-dark carbon chrome & neon cyan/violet accents"
+    );
+
+    companion object {
+        fun fromId(raw: String?): WineDesktopThemeOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: SNAPVM_CYBER
+    }
+}
+
+/**
+ * 6 Distinct Real Game Controller Hardware & Driver Emulation Profiles for Wine Game Mode.
+ * Configures WineBus (SDL2 / HIDRAW / XInput / DirectInput), button labeling, deadzone & rumble.
+ */
+enum class WineGameControllerProfile(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val vendorIdHex: String,
+    val productIdHex: String,
+    val driverType: String,
+    val envVars: Map<String, String>
+) {
+    XBOX_SERIES_XINPUT(
+        id = "XBOX_SERIES_XINPUT",
+        label = "Xbox Series X|S / Xbox 360",
+        subtitle = "Native XInput + Analog Triggers (045e:028e) — universal PC game compatibility",
+        vendorIdHex = "045e",
+        productIdHex = "028e",
+        driverType = "XInput",
+        envVars = mapOf(
+            "SDL_GAMECONTROLLER_USE_BUTTON_LABELS" to "1",
+            "SDL_JOYSTICK_HIDAPI_XBOX" to "1",
+            "WINE_ENABLE_XINPUT" to "1",
+            "WINE_GAMEPAD_PROFILE" to "XBOX_SERIES_XINPUT"
+        )
+    ),
+    PLAYSTATION_DUALSENSE(
+        id = "PLAYSTATION_DUALSENSE",
+        label = "PlayStation DualSense / DS4",
+        subtitle = "HIDRAW + Adaptive Triggers, Touchpad & Gyro (054c:0ce6)",
+        vendorIdHex = "054c",
+        productIdHex = "0ce6",
+        driverType = "HIDRAW",
+        envVars = mapOf(
+            "SDL_JOYSTICK_HIDAPI_PS5" to "1",
+            "SDL_JOYSTICK_HIDAPI_PS4" to "1",
+            "SDL_JOYSTICK_HIDAPI_PS5_RUMBLE" to "1",
+            "WINE_ENABLE_HIDRAW" to "1",
+            "WINE_GAMEPAD_PROFILE" to "PLAYSTATION_DUALSENSE"
+        )
+    ),
+    NINTENDO_SWITCH_PRO(
+        id = "NINTENDO_SWITCH_PRO",
+        label = "Nintendo Switch Pro / Joy-Con",
+        subtitle = "Nintendo A/B & X/Y Face Layout + HD Rumble & Gyro (057e:2009)",
+        vendorIdHex = "057e",
+        productIdHex = "2009",
+        driverType = "HIDAPI",
+        envVars = mapOf(
+            "SDL_GAMECONTROLLER_USE_BUTTON_LABELS" to "0",
+            "SDL_JOYSTICK_HIDAPI_SWITCH" to "1",
+            "SDL_JOYSTICK_HIDAPI_JOY_CONS" to "1",
+            "WINE_GAMEPAD_PROFILE" to "NINTENDO_SWITCH_PRO"
+        )
+    ),
+    STEAM_DECK_VALVE(
+        id = "STEAM_DECK_VALVE",
+        label = "Steam Deck / Valve Steam Input",
+        subtitle = "Virtual Valve Gamepad + Dual Trackpads & Back Grips L4/R4/L5/R5 (28de:1205)",
+        vendorIdHex = "28de",
+        productIdHex = "1205",
+        driverType = "SteamInput",
+        envVars = mapOf(
+            "SDL_JOYSTICK_HIDAPI_STEAMDECK" to "1",
+            "SDL_JOYSTICK_HIDAPI_STEAM" to "1",
+            "STEAM_VIRTUAL_GAMEPAD" to "1",
+            "WINE_ENABLE_XINPUT" to "1",
+            "WINE_GAMEPAD_PROFILE" to "STEAM_DECK_VALVE"
+        )
+    ),
+    ARCADE_FIGHTSTICK(
+        id = "ARCADE_FIGHTSTICK",
+        label = "Arcade FightStick / Retro 8-Way",
+        subtitle = "Zero-Latency Digital 8-Way Gate + 8-Button Fight Pad Layout (0f0d:0092)",
+        vendorIdHex = "0f0d",
+        productIdHex = "0092",
+        driverType = "DirectInput",
+        envVars = mapOf(
+            "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS" to "1",
+            "WINE_DINPUT_DIGITAL_GATE" to "1",
+            "WINE_GAMEPAD_PROFILE" to "ARCADE_FIGHTSTICK"
+        )
+    ),
+    FLIGHT_HOTAS_RACING(
+        id = "FLIGHT_HOTAS_RACING",
+        label = "Flight Stick HOTAS / Racing Wheel",
+        subtitle = "High-Precision 16-Bit Multi-Axis Throttle, Rudder & Force Feedback (044f:b10a)",
+        vendorIdHex = "044f",
+        productIdHex = "b10a",
+        driverType = "DirectInput+FFB",
+        envVars = mapOf(
+            "SDL_JOYSTICK_HIDAPI" to "1",
+            "WINE_DINPUT_FORCE_FEEDBACK" to "1",
+            "WINE_JOYSTICK_HIGH_PRECISION_AXES" to "1",
+            "WINE_GAMEPAD_PROFILE" to "FLIGHT_HOTAS_RACING"
+        )
+    );
+
+    companion object {
+        fun fromId(raw: String?): WineGameControllerProfile =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: XBOX_SERIES_XINPUT
+    }
+}
+
+enum class WineBackgroundStyleOption(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    TWO_TONE_CIRCUIT(
+        id = "TWO_TONE_CIRCUIT",
+        label = "Blue & Green Two-Tone Circuit",
+        subtitle = "Custom blue-and-green dual-tone geometric canvas with your name centered"
+    ),
+    USER_CUSTOM_WALLPAPER(
+        id = "USER_CUSTOM_WALLPAPER",
+        label = "Uploaded Studio Wallpaper + Name",
+        subtitle = "Uses your uploaded SnapVM studio artwork blended with your owner plaque"
+    ),
+    USER_CUSTOM_EMBLEM(
+        id = "USER_CUSTOM_EMBLEM",
+        label = "Uploaded App Emblem + Name",
+        subtitle = "Features your uploaded SnapVM emblem centerpiece & name signature"
+    ),
+    HOLOGRAPHIC_WATERMARK(
+        id = "HOLOGRAPHIC_WATERMARK",
+        label = "SnapVM Holographic + Signature",
+        subtitle = "Holographic SnapVM app artwork with high-contrast signature badge"
+    ),
+    OBSIDIAN_MONOGRAM(
+        id = "OBSIDIAN_MONOGRAM",
+        label = "Obsidian Monogram Studio",
+        subtitle = "Sleek obsidian dark studio backdrop with glowing emblem & custom name"
+    );
+
+    companion object {
+        fun fromId(raw: String?): WineBackgroundStyleOption =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: TWO_TONE_CIRCUIT
+    }
+}
+
+enum class WineWindowManagerMode(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    DESKTOP_MANAGED(
+        id = "DESKTOP_MANAGED",
+        label = "Virtual Desktop (Branded)",
+        subtitle = "Runs Windows apps inside the self-contained SnapVM branded desktop"
+    ),
+    SEAMLESS_WINDOWS(
+        id = "SEAMLESS_WINDOWS",
+        label = "Multi-Window Seamless",
+        subtitle = "Resizable floating Windows productivity apps with native X11 window chrome"
+    );
+
+    companion object {
+        fun fromId(raw: String?): WineWindowManagerMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: DESKTOP_MANAGED
+    }
+}
+
+/**
+ * Winlator `gpu_cards.json` spoof table — reports a real desktop PCI Vendor/Device ID to Windows
+ * Direct3D apps so installers and games pass GPU feature checks cleanly.
+ */
+data class WineGpuSpoofCard(
+    val id: String,
+    val name: String,
+    val vendorIdHex: String,
+    val deviceIdHex: String
+)
+
+data class WineDriveMapping(
+    val letter: String, // e.g. "D", "E"
+    val hostPath: String
+)
+
+/**
+ * Complete Winlator / Mobox / FEX Wine Environment Container configuration.
+ */
+data class WineContainerConfig(
+    val containerId: Int,
+    val name: String = "Wine: Software & Productivity",
+    val environmentType: WineEnvironmentType = WineEnvironmentType.SOFTWARE,
+    val screenSize: String = "1280x720",
+    val windowsVersion: String = "win10",
+    val dpiScale: Int = 96,
+    val wineDesktopTheme: String = WineDesktopThemeOption.SNAPVM_CYBER.id,
+    val brandedAppIconWallpaperEnabled: Boolean = true,
+    val wallpaperOwnerName: String = "Lord Bradley Callison",
+    val customBackgroundStyle: String = WineBackgroundStyleOption.TWO_TONE_CIRCUIT.id,
+    val wineLocale: String = "en_US.UTF-8",
+    val mouseWarpOverride: String = "enable",
+    val productivityCompatFixesEnabled: Boolean = true,
+    val steamGamingFixesEnabled: Boolean = false,
+    val showFpsOverlay: Boolean = false,
+    val launchExecutablePath: String = "",
+    // Game Mode: 6 Game Controllers & Frame Pacing
+    val gameControllerProfile: WineGameControllerProfile = WineGameControllerProfile.XBOX_SERIES_XINPUT,
+    val controllerDeadzonePercent: Int = 8,
+    val controllerRumbleEnabled: Boolean = true,
+    val autoShowTouchGamepadOverlay: Boolean = false,
+    val fpsLimit: Int = 0, // 0 = Unlimited, or 30/45/60/90/120
+    // Productivity Pro Workstation Features
+    val clipboardSyncEnabled: Boolean = true,
+    val virtualPdfPrinterEnabled: Boolean = true,
+    val autoMountAndroidStorage: Boolean = true,
+    val windowManagerMode: WineWindowManagerMode = WineWindowManagerMode.DESKTOP_MANAGED,
+    val clearTypeSubpixelEnabled: Boolean = true,
+    // Graphics & DirectX Wrapper
+    val graphicsDriver: WineGraphicsDriverOption = WineGraphicsDriverOption.TURNIP_ADRENO,
+    val dxWrapper: WineDxWrapperOption = WineDxWrapperOption.DXVK_GPLASYNC,
+    val gpuSpoofCardId: String = "GTX_1070",
+    val videoMemorySizeMb: Int = 4096,
+    val offscreenRenderingMode: String = "fbo",
+    val csmtEnabled: Boolean = true,
+    val strictShaderMath: Boolean = false,
+    val tuDebugSysmem: Boolean = false,
+    val mesaShaderCacheEnabled: Boolean = true,
+    // Translator & CPU
+    val translatorEngine: WineTranslatorOption = WineTranslatorOption.AUTO,
+    val box64Preset: WinlatorBox64Preset = WinlatorBox64Preset.COMPATIBILITY,
+    val fexTsoMode: String = "ENABLED_SAFE",
+    val fexMultiblock: Boolean = true,
+    val fexMaxInst: Int = 2500,
+    val fexX87ReducedPrecision: Boolean = true,
+    val syncPrimitive: WineSyncPrimitiveOption = WineSyncPrimitiveOption.ESYNC,
+    val cpuAffinityMask: Int = 0xFF, // bitmask for cores 0..7
+    val wow64CpuAffinityMask: Int = 0xF0, // upper perf cores for 32-bit WoW64
+    // Audio, WinComponents & Drives
+    val audioDriver: WineAudioDriverOption = WineAudioDriverOption.PULSE_AAUDIO,
+    val startupSelection: WineStartupSelectionOption = WineStartupSelectionOption.ESSENTIAL,
+    val winComponents: Map<String, String> = defaultWinComponents(WineEnvironmentType.SOFTWARE),
+    val drives: List<WineDriveMapping> = defaultDrives(),
+    // Custom Env Vars
+    val customEnvVars: Map<String, String> = mapOf(
+        "WINEDEBUG" to "-all",
+        "WINE_LARGE_ADDRESS_AWARE" to "1",
+        "MESA_VK_WSI_PRESENT_MODE" to "mailbox"
+    )
+) {
+    companion object {
+        val FPS_LIMIT_OPTIONS = listOf(0, 30, 45, 60, 90, 120)
+        val LOCALE_OPTIONS = listOf(
+            "en_US.UTF-8" to "English (US)",
+            "en_GB.UTF-8" to "English (UK)",
+            "ja_JP.UTF-8" to "Japanese (JP)",
+            "zh_CN.UTF-8" to "Chinese (CN)",
+            "ko_KR.UTF-8" to "Korean (KR)",
+            "de_DE.UTF-8" to "German (DE)",
+            "fr_FR.UTF-8" to "French (FR)",
+            "es_ES.UTF-8" to "Spanish (ES)"
+        )
+        val MOUSE_WARP_OPTIONS = listOf(
+            "enable" to "Enable (Default)",
+            "force" to "Force (3D / FPS Capture)",
+            "disable" to "Disable (Absolute Cursor)"
+        )
+        val SCREEN_SIZE_OPTIONS = listOf(
+            "800x600",
+            "1024x768",
+            "1280x720",
+            "1366x768",
+            "1600x900",
+            "1920x1080",
+            "2560x1440"
+        )
+
+        val ULTRAWIDE_SCREEN_SIZE_OPTIONS = listOf(
+            "1600x720" to "1600×720 (20:9)",
+            "2160x1080" to "2160×1080 (18:9)",
+            "2400x1080" to "2400×1080 (20:9)",
+            "2560x1080" to "2560×1080 (21:9)",
+            "3440x1440" to "3440×1440 (21:9 UWQHD)",
+            "3840x1080" to "3840×1080 (32:9 Super UW)"
+        )
+
+        val WINDOWS_VERSION_OPTIONS = listOf(
+            "win11" to "Windows 11",
+            "win10" to "Windows 10",
+            "win81" to "Windows 8.1",
+            "win7" to "Windows 7",
+            "winxp" to "Windows XP"
+        )
+
+        val DPI_OPTIONS = listOf(
+            96 to "96 DPI (100%)",
+            120 to "120 DPI (125%)",
+            144 to "144 DPI (150%)",
+            192 to "192 DPI (200%)"
+        )
+
+        val VRAM_SIZE_OPTIONS = listOf(512, 1024, 2048, 4096, 8192)
+
+        val GPU_SPOOF_CARDS = listOf(
+            WineGpuSpoofCard("GTX_1070", "NVIDIA GeForce GTX 1070", "10de", "1b81"),
+            WineGpuSpoofCard("RTX_2060", "NVIDIA GeForce RTX 2060", "10de", "1f08"),
+            WineGpuSpoofCard("RTX_3060", "NVIDIA GeForce RTX 3060", "10de", "2504"),
+            WineGpuSpoofCard("RTX_4060", "NVIDIA GeForce RTX 4060", "10de", "2882"),
+            WineGpuSpoofCard("RX_580", "AMD Radeon RX 580", "1002", "67df"),
+            WineGpuSpoofCard("RX_6600", "AMD Radeon RX 6600", "1002", "73ff"),
+            WineGpuSpoofCard("INTEL_HD_630", "Intel HD Graphics 630", "8086", "5912")
+        )
+
+        val QUICK_ENV_VAR_CHIPS = listOf(
+            "WINEDEBUG" to "-all",
+            "WINE_LARGE_ADDRESS_AWARE" to "1",
+            "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
+            "TU_DEBUG" to "noconform",
+            "DXVK_FRAME_RATE" to "60",
+            "STAGING_SHARED_MEMORY" to "1",
+            "BOX64_LOG" to "1",
+            "PROTON_ENABLE_NVAPI" to "0"
+        )
+
+        fun defaultWinComponents(envType: WineEnvironmentType): Map<String, String> =
+            if (envType.isGamingOriented) {
+                linkedMapOf(
+                    "direct3d" to "native",
+                    "directsound" to "builtin",
+                    "directmusic" to "builtin",
+                    "directshow" to "builtin",
+                    "directplay" to "builtin",
+                    "vcrun2010" to "native,builtin",
+                    "wmdecoder" to "builtin",
+                    "opengl" to "builtin"
+                )
+            } else {
+                linkedMapOf(
+                    "direct3d" to "builtin",
+                    "directsound" to "builtin",
+                    "directmusic" to "builtin",
+                    "directshow" to "builtin",
+                    "directplay" to "builtin",
+                    "vcrun2010" to "native,builtin",
+                    "wmdecoder" to "builtin",
+                    "opengl" to "builtin"
+                )
+            }
+
+        fun defaultDrives(): List<WineDriveMapping> {
+            val downloads = runCatching {
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0/Download"
+            return listOf(
+                WineDriveMapping("D", downloads)
+            )
+        }
+
+        fun presetFor(
+            containerId: Int,
+            name: String,
+            envType: WineEnvironmentType,
+            profile: DeviceHardwareProfile? = null
+        ): WineContainerConfig {
+            val auto = WineDeviceAutoDetector.detectOptimalProfile(profile, envType)
+            return when (envType) {
+                WineEnvironmentType.GAMING -> WineContainerConfig(
+                    containerId = containerId,
+                    name = name.ifBlank { envType.presetTitle },
+                    environmentType = WineEnvironmentType.GAMING,
+                    screenSize = auto.recommendedScreenSize,
+                    windowsVersion = "win10",
+                    dpiScale = 96,
+                    wineDesktopTheme = WineDesktopThemeOption.SNAPVM_ARENA_GAMING.id,
+                    brandedAppIconWallpaperEnabled = true,
+                    productivityCompatFixesEnabled = true,
+                    steamGamingFixesEnabled = true,
+                    showFpsOverlay = false,
+                    gameControllerProfile = WineGameControllerProfile.XBOX_SERIES_XINPUT,
+                    controllerDeadzonePercent = 8,
+                    controllerRumbleEnabled = true,
+                    autoShowTouchGamepadOverlay = true,
+                    fpsLimit = auto.recommendedFpsLimit,
+                    clipboardSyncEnabled = true,
+                    virtualPdfPrinterEnabled = false,
+                    autoMountAndroidStorage = true,
+                    windowManagerMode = WineWindowManagerMode.DESKTOP_MANAGED,
+                    clearTypeSubpixelEnabled = true,
+                    graphicsDriver = auto.graphicsDriver,
+                    dxWrapper = auto.dxWrapper,
+                    gpuSpoofCardId = auto.gpuSpoofCardId,
+                    videoMemorySizeMb = auto.videoMemorySizeMb,
+                    csmtEnabled = true,
+                    tuDebugSysmem = auto.tuDebugSysmem,
+                    translatorEngine = WineTranslatorOption.AUTO,
+                    box64Preset = auto.box64Preset,
+                    fexTsoMode = "AUTO_UNALIGNED",
+                    fexMultiblock = true,
+                    fexMaxInst = 5000,
+                    fexX87ReducedPrecision = true,
+                    syncPrimitive = auto.syncPrimitive,
+                    cpuAffinityMask = auto.cpuAffinityMask,
+                    wow64CpuAffinityMask = auto.wow64CpuAffinityMask,
+                    audioDriver = WineAudioDriverOption.PULSE_AAUDIO,
+                    startupSelection = WineStartupSelectionOption.AGGRESSIVE,
+                    winComponents = defaultWinComponents(WineEnvironmentType.GAMING),
+                    drives = defaultDrives(),
+                    customEnvVars = linkedMapOf(
+                        "WINEDEBUG" to "-all",
+                        "WINE_LARGE_ADDRESS_AWARE" to "1",
+                        "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
+                        "STAGING_SHARED_MEMORY" to "1"
+                    )
+                )
+
+                WineEnvironmentType.CREATIVE_STUDIO -> WineContainerConfig(
+                    containerId = containerId,
+                    name = name.ifBlank { envType.presetTitle },
+                    environmentType = WineEnvironmentType.CREATIVE_STUDIO,
+                    screenSize = "1920x1080",
+                    windowsVersion = "win10",
+                    dpiScale = 120,
+                    wineDesktopTheme = WineDesktopThemeOption.SNAPVM_CYBER.id,
+                    brandedAppIconWallpaperEnabled = true,
+                    productivityCompatFixesEnabled = true,
+                    steamGamingFixesEnabled = false,
+                    showFpsOverlay = false,
+                    gameControllerProfile = WineGameControllerProfile.XBOX_SERIES_XINPUT,
+                    controllerDeadzonePercent = 8,
+                    controllerRumbleEnabled = false,
+                    autoShowTouchGamepadOverlay = false,
+                    fpsLimit = 60,
+                    clipboardSyncEnabled = true,
+                    virtualPdfPrinterEnabled = true,
+                    autoMountAndroidStorage = true,
+                    windowManagerMode = WineWindowManagerMode.SEAMLESS_WINDOWS,
+                    clearTypeSubpixelEnabled = true,
+                    graphicsDriver = auto.graphicsDriver,
+                    dxWrapper = auto.dxWrapper,
+                    gpuSpoofCardId = auto.gpuSpoofCardId,
+                    videoMemorySizeMb = auto.videoMemorySizeMb,
+                    csmtEnabled = true,
+                    tuDebugSysmem = auto.tuDebugSysmem,
+                    translatorEngine = WineTranslatorOption.AUTO,
+                    box64Preset = auto.box64Preset,
+                    fexTsoMode = "ENABLED_SAFE",
+                    fexMultiblock = true,
+                    fexMaxInst = 3500,
+                    fexX87ReducedPrecision = false,
+                    syncPrimitive = auto.syncPrimitive,
+                    cpuAffinityMask = auto.cpuAffinityMask,
+                    wow64CpuAffinityMask = auto.wow64CpuAffinityMask,
+                    audioDriver = WineAudioDriverOption.PULSE_AAUDIO,
+                    startupSelection = WineStartupSelectionOption.ESSENTIAL,
+                    winComponents = defaultWinComponents(WineEnvironmentType.CREATIVE_STUDIO),
+                    drives = defaultDrives(),
+                    customEnvVars = linkedMapOf(
+                        "WINEDEBUG" to "-all",
+                        "WINE_LARGE_ADDRESS_AWARE" to "1",
+                        "MESA_GL_VERSION_OVERRIDE" to "4.6",
+                        "STAGING_SHARED_MEMORY" to "1"
+                    )
+                )
+
+                WineEnvironmentType.DEVELOPER_WORKSTATION -> WineContainerConfig(
+                    containerId = containerId,
+                    name = name.ifBlank { envType.presetTitle },
+                    environmentType = WineEnvironmentType.DEVELOPER_WORKSTATION,
+                    screenSize = "1920x1080",
+                    windowsVersion = "win11",
+                    dpiScale = 120,
+                    wineDesktopTheme = WineDesktopThemeOption.SNAPVM_EMERALD_PRO.id,
+                    brandedAppIconWallpaperEnabled = true,
+                    productivityCompatFixesEnabled = true,
+                    steamGamingFixesEnabled = false,
+                    showFpsOverlay = false,
+                    gameControllerProfile = WineGameControllerProfile.XBOX_SERIES_XINPUT,
+                    controllerDeadzonePercent = 8,
+                    controllerRumbleEnabled = false,
+                    autoShowTouchGamepadOverlay = false,
+                    fpsLimit = 0,
+                    clipboardSyncEnabled = true,
+                    virtualPdfPrinterEnabled = true,
+                    autoMountAndroidStorage = true,
+                    windowManagerMode = WineWindowManagerMode.SEAMLESS_WINDOWS,
+                    clearTypeSubpixelEnabled = true,
+                    graphicsDriver = auto.graphicsDriver,
+                    dxWrapper = auto.dxWrapper,
+                    gpuSpoofCardId = "GTX_1070",
+                    videoMemorySizeMb = auto.videoMemorySizeMb,
+                    csmtEnabled = true,
+                    tuDebugSysmem = auto.tuDebugSysmem,
+                    translatorEngine = WineTranslatorOption.AUTO,
+                    box64Preset = auto.box64Preset,
+                    fexTsoMode = "ENABLED_SAFE",
+                    fexMultiblock = true,
+                    fexMaxInst = 3000,
+                    fexX87ReducedPrecision = false,
+                    syncPrimitive = auto.syncPrimitive,
+                    cpuAffinityMask = auto.cpuAffinityMask,
+                    wow64CpuAffinityMask = auto.wow64CpuAffinityMask,
+                    audioDriver = WineAudioDriverOption.PULSE_AAUDIO,
+                    startupSelection = WineStartupSelectionOption.ESSENTIAL,
+                    winComponents = defaultWinComponents(WineEnvironmentType.DEVELOPER_WORKSTATION),
+                    drives = defaultDrives(),
+                    customEnvVars = linkedMapOf(
+                        "WINEDEBUG" to "-all",
+                        "WINE_LARGE_ADDRESS_AWARE" to "1",
+                        "ELECTRON_DISABLE_GPU" to "1",
+                        "STAGING_SHARED_MEMORY" to "1"
+                    )
+                )
+
+                WineEnvironmentType.RETRO_CLASSIC -> WineContainerConfig(
+                    containerId = containerId,
+                    name = name.ifBlank { envType.presetTitle },
+                    environmentType = WineEnvironmentType.RETRO_CLASSIC,
+                    screenSize = "1024x768",
+                    windowsVersion = "winxp",
+                    dpiScale = 96,
+                    wineDesktopTheme = WineDesktopThemeOption.SNAPVM_ARENA_GAMING.id,
+                    brandedAppIconWallpaperEnabled = true,
+                    productivityCompatFixesEnabled = true,
+                    steamGamingFixesEnabled = false,
+                    showFpsOverlay = false,
+                    gameControllerProfile = WineGameControllerProfile.ARCADE_FIGHTSTICK,
+                    controllerDeadzonePercent = 4,
+                    controllerRumbleEnabled = true,
+                    autoShowTouchGamepadOverlay = true,
+                    fpsLimit = 60,
+                    clipboardSyncEnabled = true,
+                    virtualPdfPrinterEnabled = false,
+                    autoMountAndroidStorage = true,
+                    windowManagerMode = WineWindowManagerMode.DESKTOP_MANAGED,
+                    clearTypeSubpixelEnabled = true,
+                    graphicsDriver = auto.graphicsDriver,
+                    dxWrapper = auto.dxWrapper,
+                    gpuSpoofCardId = "GTX_1070",
+                    videoMemorySizeMb = 1024,
+                    csmtEnabled = true,
+                    tuDebugSysmem = auto.tuDebugSysmem,
+                    translatorEngine = WineTranslatorOption.AUTO,
+                    box64Preset = WinlatorBox64Preset.STABILITY,
+                    fexTsoMode = "ENABLED_SAFE",
+                    fexMultiblock = true,
+                    fexMaxInst = 2000,
+                    fexX87ReducedPrecision = false,
+                    syncPrimitive = WineSyncPrimitiveOption.ESYNC,
+                    cpuAffinityMask = auto.cpuAffinityMask,
+                    wow64CpuAffinityMask = auto.wow64CpuAffinityMask,
+                    audioDriver = WineAudioDriverOption.PULSE_AAUDIO,
+                    startupSelection = WineStartupSelectionOption.ESSENTIAL,
+                    winComponents = defaultWinComponents(WineEnvironmentType.RETRO_CLASSIC),
+                    drives = defaultDrives(),
+                    customEnvVars = linkedMapOf(
+                        "WINEDEBUG" to "-all",
+                        "WINE_LARGE_ADDRESS_AWARE" to "1",
+                        "STAGING_SHARED_MEMORY" to "1"
+                    )
+                )
+
+                WineEnvironmentType.ULTRA_LITE_STABLE -> WineContainerConfig(
+                    containerId = containerId,
+                    name = name.ifBlank { envType.presetTitle },
+                    environmentType = WineEnvironmentType.ULTRA_LITE_STABLE,
+                    screenSize = "1024x768",
+                    windowsVersion = "win10",
+                    dpiScale = 96,
+                    wineDesktopTheme = WineDesktopThemeOption.SNAPVM_CYBER.id,
+                    brandedAppIconWallpaperEnabled = true,
+                    productivityCompatFixesEnabled = true,
+                    steamGamingFixesEnabled = false,
+                    showFpsOverlay = false,
+                    gameControllerProfile = WineGameControllerProfile.XBOX_SERIES_XINPUT,
+                    controllerDeadzonePercent = 8,
+                    controllerRumbleEnabled = false,
+                    autoShowTouchGamepadOverlay = false,
+                    fpsLimit = 30,
+                    clipboardSyncEnabled = true,
+                    virtualPdfPrinterEnabled = true,
+                    autoMountAndroidStorage = true,
+                    windowManagerMode = WineWindowManagerMode.DESKTOP_MANAGED,
+                    clearTypeSubpixelEnabled = true,
+                    graphicsDriver = auto.graphicsDriver,
+                    dxWrapper = WineDxWrapperOption.WINED3D_OPENGL,
+                    gpuSpoofCardId = "INTEL_HD_630",
+                    videoMemorySizeMb = 1024,
+                    csmtEnabled = false,
+                    tuDebugSysmem = true,
+                    translatorEngine = WineTranslatorOption.AUTO,
+                    box64Preset = WinlatorBox64Preset.STABILITY,
+                    fexTsoMode = "ENABLED_SAFE",
+                    fexMultiblock = false,
+                    fexMaxInst = 1500,
+                    fexX87ReducedPrecision = false,
+                    syncPrimitive = WineSyncPrimitiveOption.SERVER,
+                    cpuAffinityMask = auto.cpuAffinityMask,
+                    wow64CpuAffinityMask = auto.wow64CpuAffinityMask,
+                    audioDriver = WineAudioDriverOption.PULSE_AAUDIO,
+                    startupSelection = WineStartupSelectionOption.AGGRESSIVE,
+                    winComponents = defaultWinComponents(WineEnvironmentType.ULTRA_LITE_STABLE),
+                    drives = defaultDrives(),
+                    customEnvVars = linkedMapOf(
+                        "WINEDEBUG" to "-all",
+                        "WINE_LARGE_ADDRESS_AWARE" to "1",
+                        "LIBGL_ALWAYS_SOFTWARE" to "1"
+                    )
+                )
+
+                WineEnvironmentType.SOFTWARE -> WineContainerConfig(
+                    containerId = containerId,
+                    name = name.ifBlank { envType.presetTitle },
+                    environmentType = WineEnvironmentType.SOFTWARE,
+                    screenSize = "1920x1080",
+                    windowsVersion = "win10",
+                    dpiScale = 120,
+                    wineDesktopTheme = WineDesktopThemeOption.SNAPVM_EMERALD_PRO.id,
+                    brandedAppIconWallpaperEnabled = true,
+                    productivityCompatFixesEnabled = true,
+                    steamGamingFixesEnabled = false,
+                    showFpsOverlay = false,
+                    gameControllerProfile = WineGameControllerProfile.XBOX_SERIES_XINPUT,
+                    controllerDeadzonePercent = 8,
+                    controllerRumbleEnabled = false,
+                    autoShowTouchGamepadOverlay = false,
+                    fpsLimit = 0,
+                    clipboardSyncEnabled = true,
+                    virtualPdfPrinterEnabled = true,
+                    autoMountAndroidStorage = true,
+                    windowManagerMode = WineWindowManagerMode.DESKTOP_MANAGED,
+                    clearTypeSubpixelEnabled = true,
+                    graphicsDriver = auto.graphicsDriver,
+                    dxWrapper = auto.dxWrapper,
+                    gpuSpoofCardId = "GTX_1070",
+                    videoMemorySizeMb = auto.videoMemorySizeMb,
+                    csmtEnabled = true,
+                    tuDebugSysmem = auto.tuDebugSysmem,
+                    translatorEngine = WineTranslatorOption.AUTO,
+                    box64Preset = auto.box64Preset,
+                    fexTsoMode = "ENABLED_SAFE",
+                    fexMultiblock = true,
+                    fexMaxInst = 2500,
+                    fexX87ReducedPrecision = false,
+                    syncPrimitive = auto.syncPrimitive,
+                    cpuAffinityMask = auto.cpuAffinityMask,
+                    wow64CpuAffinityMask = auto.wow64CpuAffinityMask,
+                    audioDriver = WineAudioDriverOption.PULSE_AAUDIO,
+                    startupSelection = WineStartupSelectionOption.ESSENTIAL,
+                    winComponents = defaultWinComponents(WineEnvironmentType.SOFTWARE),
+                    drives = defaultDrives(),
+                    customEnvVars = linkedMapOf(
+                        "WINEDEBUG" to "-all",
+                        "WINE_LARGE_ADDRESS_AWARE" to "1",
+                        "STAGING_SHARED_MEMORY" to "1"
+                    )
+                )
+            }
+        }
+    }
+
+    fun gpuSpoofCard(): WineGpuSpoofCard =
+        GPU_SPOOF_CARDS.firstOrNull { it.id == gpuSpoofCardId } ?: GPU_SPOOF_CARDS.first()
+
+    /**
+     * Builds the exact runtime environment variable map applied to `ProcessBuilder` when launching
+     * this Wine container — combining Winlator Box64 presets, FEX-Emu flags, graphics ICD routing,
+     * DXVK/VKD3D/WineD3D overrides, WinComponents DLL overrides, and user custom variables.
+     */
+    fun buildRuntimeEnvironment(
+        baseEnv: MutableMap<String, String>,
+        cacheDir: File,
+        nativeLibraryDir: String
+    ): MutableMap<String, String> {
+        val env = LinkedHashMap<String, String>(baseEnv)
+
+        // 1. Box64 Dynarec Preset (Winlator Box64PresetManager)
+        env.putAll(box64Preset.envVars)
+        env["BOX64_NOBANNER"] = "1"
+        env["BOX64_DYNACACHE"] = "1"
+        env["BOX64_DYNACACHE_PATH"] = File(cacheDir, "box64_cache").apply { mkdirs() }.absolutePath
+
+        // 2. FEX-Emu / FEXCore Tuning
+        env["FEX_TSOENABLED"] = when (fexTsoMode.uppercase()) {
+            "DISABLED_MAX_FPS", "NONE", "0" -> "0"
+            else -> "1"
+        }
+        env["FEX_HALFBARRIERTSOENABLED"] = if (fexTsoMode.equals("AUTO_UNALIGNED", true) || fexTsoMode.equals("FAST", true)) "1" else "0"
+        env["FEX_MULTIBLOCK"] = if (fexMultiblock) "1" else "0"
+        env["FEX_MAXINST"] = fexMaxInst.coerceIn(500, 10000).toString()
+        env["FEX_X87REDUCEDPRECISION"] = if (fexX87ReducedPrecision) "1" else "0"
+
+        // 3. Synchronization Primitive
+        env["WINEESYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.ESYNC) "1" else "0"
+        env["WINEFSYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.FSYNC) "1" else "0"
+        env["WINENTSYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.NTSYNC) "1" else "0"
+        env["WINE_CSMT"] = if (csmtEnabled) "1" else "0"
+
+        // 4. Graphics Driver ICD & Shader Cache
+        when (graphicsDriver) {
+            WineGraphicsDriverOption.TURNIP_ADRENO -> {
+                env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                env["GALLIUM_DRIVER"] = "zink"
+                env["TU_DEBUG"] = if (tuDebugSysmem) "sysmem,noconform" else "noconform"
+                val turnipIcd = File(nativeLibraryDir, "libvulkan_freedreno.so")
+                if (turnipIcd.exists()) {
+                    env["SNAPVM_TURNIP_ICD_LIB"] = turnipIcd.absolutePath
+                }
+            }
+            WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN -> {
+                env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                env["GALLIUM_DRIVER"] = "zink"
+                env["TU_DEBUG"] = "sysmem,noconform,noubwc"
+                env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+                val turnipIcd = File(nativeLibraryDir, "libvulkan_freedreno.so")
+                if (turnipIcd.exists()) {
+                    env["SNAPVM_TURNIP_ICD_LIB"] = turnipIcd.absolutePath
+                }
+            }
+            WineGraphicsDriverOption.VORTEK_UNIVERSAL -> {
+                env["GALLIUM_DRIVER"] = "zink"
+                env["MESA_VK_WSI_PRESENT_MODE"] = "fifo"
+                env["SNAPVM_VORTEK_UNIVERSAL"] = "1"
+            }
+            WineGraphicsDriverOption.ADRENO_PROPRIETARY_VK -> {
+                env["GALLIUM_DRIVER"] = "zink"
+                env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+                env["SNAPVM_VK_ICD_MODE"] = "adreno_system"
+            }
+            WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN -> {
+                env["GALLIUM_DRIVER"] = "zink"
+                env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+                env["SNAPVM_VK_ICD_MODE"] = "xclipse_rdna"
+            }
+            WineGraphicsDriverOption.MALI_PANVK_ZINK -> {
+                env["GALLIUM_DRIVER"] = "zink"
+                env["MESA_VK_WSI_PRESENT_MODE"] = "fifo"
+                env["ZINK_DESCRIPTORS"] = "lazy"
+                env["SNAPVM_VK_ICD_MODE"] = "mali_zink"
+            }
+            WineGraphicsDriverOption.ZINK_VULKAN_GL -> {
+                env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                env["GALLIUM_DRIVER"] = "zink"
+                env["MESA_GL_VERSION_OVERRIDE"] = "4.6"
+            }
+            WineGraphicsDriverOption.VIRGL_OPENGL -> {
+                env["GALLIUM_DRIVER"] = "virpipe"
+                env["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                env["MESA_GLSL_VERSION_OVERRIDE"] = "450"
+            }
+            WineGraphicsDriverOption.LLVMPIPE_CPU -> {
+                env["GALLIUM_DRIVER"] = "llvmpipe"
+                env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+            }
+        }
+        if (mesaShaderCacheEnabled) {
+            env["MESA_SHADER_CACHE_DISABLE"] = "false"
+            env["MESA_SHADER_CACHE_MAX_SIZE"] = SnapVmUserspaceContainerTuner.UFS4_SHADER_CACHE_MAX_SIZE_GIB
+            env["MESA_SHADER_CACHE_DIR"] = File(cacheDir, "mesa_shader_cache").apply { mkdirs() }.absolutePath
+        } else {
+            env["MESA_SHADER_CACHE_DISABLE"] = "true"
+        }
+
+        // 5. DirectX Wrapper & WinComponents WINEDLLOVERRIDES
+        val overrideParts = mutableListOf<String>()
+        overrideParts.add(dxWrapper.dllOverrides)
+        if (startupSelection != WineStartupSelectionOption.NORMAL) {
+            overrideParts.add("winemenubuilder.exe=d")
+        }
+        if (startupSelection == WineStartupSelectionOption.AGGRESSIVE) {
+            overrideParts.add("services.exe=d")
+        }
+        winComponents.forEach { (comp, mode) ->
+            val dlls = when (comp) {
+                "directsound" -> "dsound"
+                "directmusic" -> "dmusic,dmime,dmloader"
+                "directshow" -> "quartz,qcap"
+                "directplay" -> "dplayx"
+                "vcrun2010" -> "msvcp100,msvcr100,atl100"
+                "wmdecoder" -> "wmvdecod"
+                "opengl" -> "opengl32"
+                else -> null
+            }
+            if (dlls != null) {
+                val mapped = when (mode.lowercase()) {
+                    "native" -> "n"
+                    "native,builtin" -> "n,b"
+                    "disabled" -> "d"
+                    else -> "b"
+                }
+                overrideParts.add("$dlls=$mapped")
+            }
+        }
+        if (productivityCompatFixesEnabled) {
+            overrideParts.add("msvcp140,vcruntime140,vcruntime140_1,ucrtbase,concrt140,vcomp140=n,b")
+            overrideParts.add("mscoree,mshtml=b")
+        }
+        if (steamGamingFixesEnabled) {
+            overrideParts.add("xinput1_3,xinput1_4,dinput8=b,n")
+            overrideParts.add("d3dcompiler_43,d3dcompiler_47,d3dx9_43=n,b")
+        }
+        env["WINEDLLOVERRIDES"] = overrideParts.joinToString(";")
+
+        // DXVK / VKD3D / WineD3D-Vulkan cache & async tuning
+        val isDxvkFamily = dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC ||
+            dxWrapper == WineDxWrapperOption.DXVK_SAREK ||
+            dxWrapper == WineDxWrapperOption.DXVK_STANDARD ||
+            dxWrapper == WineDxWrapperOption.VKD3D_PROTON
+        if (isDxvkFamily) {
+            env["DXVK_ASYNC"] = if (dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC || dxWrapper == WineDxWrapperOption.DXVK_SAREK) "1" else "0"
+            env["DXVK_GPLASYNCCACHE"] = if (dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC) "1" else "0"
+            env["DXVK_STATE_CACHE"] = "1"
+            env["DXVK_STATE_CACHE_PATH"] = File(cacheDir, "dxvk_cache").apply { mkdirs() }.absolutePath
+            if (dxWrapper == WineDxWrapperOption.VKD3D_PROTON) {
+                env["VKD3D_CONFIG"] = "dxr11,force_static_cbv"
+                env["VKD3D_SHADER_CACHE_PATH"] = File(cacheDir, "vkd3d_cache").apply { mkdirs() }.absolutePath
+            }
+            if (showFpsOverlay) {
+                env["DXVK_HUD"] = "fps,gpuload,frametimes,api,version"
+            }
+        } else {
+            if (dxWrapper == WineDxWrapperOption.WINED3D_VULKAN) {
+                env["WINE_D3D_CONFIG"] = "renderer=vulkan"
+            } else if (dxWrapper == WineDxWrapperOption.DGVOODOO2_WRAPPER) {
+                env["SNAPVM_DGVOODOO2_ACTIVE"] = "1"
+            }
+            if (showFpsOverlay) {
+                env["GALLIUM_HUD"] = "fps"
+            }
+        }
+
+        // Core Wine stability hardening (32-bit LAA, shared memory, crash suppression)
+        env["WINE_LARGE_ADDRESS_AWARE"] = "1"
+        env["STAGING_SHARED_MEMORY"] = "1"
+
+        // 5b. Productivity All-Apps Compatibility Suite (Office, Electron, Qt, .NET, Python, MSI)
+        if (productivityCompatFixesEnabled) {
+            env["QT_QPA_PLATFORM"] = "windows"
+            if (environmentType == WineEnvironmentType.SOFTWARE && !steamGamingFixesEnabled) {
+                env["ELECTRON_DISABLE_GPU"] = "1"
+            }
+        }
+
+        // 5c. Steam & 3D PC Gaming Compatibility Suite (ARM64 WoW64, CEF No-Sandbox, AVX, WriteCopy)
+        if (steamGamingFixesEnabled) {
+            env["BOX64_MMAP32"] = "1"
+            env["BOX64_AVX"] = "1"
+            env["WINE_SIMULATE_WRITECOPY"] = "1"
+            env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = "C:\\Program Files (x86)\\Steam"
+            env["SNAPVM_STEAM_CEF_ARGS"] = "-no-cef-sandbox -cef-disable-gpu -cef-disable-gpu-compositing -in-process-gpu"
+            env["DXVK_ENABLE_NVAPI"] = "1"
+            env["WINE_HIDE_NVIDIA_GPU"] = "0"
+            env["MESA_GLTHREAD"] = "true"
+            env["__GL_THREADED_OPTIMIZATIONS"] = "1"
+        }
+
+        // 5d. Game Controller Emulation (6 Distinct Hardware Profiles) & FPS Limiter
+        env.putAll(gameControllerProfile.envVars)
+        env["SNAPVM_WINE_CONTROLLER_ID"] = gameControllerProfile.id
+        env["SNAPVM_WINE_CONTROLLER_VID_PID"] = "${gameControllerProfile.vendorIdHex}:${gameControllerProfile.productIdHex}"
+        env["SNAPVM_WINE_CONTROLLER_DRIVER"] = gameControllerProfile.driverType
+        env["SDL_JOYSTICK_DEADZONE_PCT"] = controllerDeadzonePercent.coerceIn(0, 25).toString()
+        env["SDL_HAPTIC_ENABLED"] = if (controllerRumbleEnabled) "1" else "0"
+        env["SNAPVM_TOUCH_GAMEPAD_OVERLAY"] = if (autoShowTouchGamepadOverlay) "1" else "0"
+        if (fpsLimit > 0) {
+            env["DXVK_FRAME_RATE"] = fpsLimit.toString()
+            env["MESA_VK_WSI_FRAME_RATE"] = fpsLimit.toString()
+        }
+
+        // 5e. Productivity Workstation Suite (Shared Clipboard, Virtual PDF Printer, Window Mode, ClearType)
+        env["SNAPVM_WINE_CLIPBOARD_SYNC"] = if (clipboardSyncEnabled) "1" else "0"
+        env["SNAPVM_WINE_PDF_PRINTER"] = if (virtualPdfPrinterEnabled) "1" else "0"
+        env["SNAPVM_WINE_AUTO_MOUNT_STORAGE"] = if (autoMountAndroidStorage) "1" else "0"
+        env["SNAPVM_WINE_WINDOW_MODE"] = windowManagerMode.id
+        env["SNAPVM_WINE_CLEARTYPE"] = if (clearTypeSubpixelEnabled) "1" else "0"
+
+        // 6. Audio Driver
+        when (audioDriver) {
+            WineAudioDriverOption.PULSE_AAUDIO -> env["WINE_AUDIO_DRIVER"] = "pulse"
+            WineAudioDriverOption.ALSA -> env["WINE_AUDIO_DRIVER"] = "alsa"
+            WineAudioDriverOption.DISABLED -> env["WINE_AUDIO_DRIVER"] = "disabled"
+        }
+
+        // 7. CPU Affinity, Locale & Branded Theme Metadata
+        env["SNAPVM_WINE_CPU_AFFINITY_MASK"] = "0x${cpuAffinityMask.toString(16)}"
+        env["SNAPVM_WINE_WOW64_AFFINITY_MASK"] = "0x${wow64CpuAffinityMask.toString(16)}"
+        env["SNAPVM_WINE_WINVER"] = windowsVersion
+        env["SNAPVM_WINE_DPI"] = dpiScale.toString()
+        env["SNAPVM_WINE_THEME"] = wineDesktopTheme
+        val safeOwner = wallpaperOwnerName.trim().ifBlank { "Lord Bradley Callison" }
+        env["SNAPVM_WINE_OWNER"] = safeOwner
+        env["SNAPVM_WINE_BG_STYLE"] = customBackgroundStyle
+        env["SNAPVM_WINE_BRAND"] = "SnapVM Studio • By $safeOwner"
+        val safeLocale = wineLocale.trim().ifBlank { "en_US.UTF-8" }
+        env["LC_ALL"] = safeLocale
+        env["LANG"] = safeLocale
+
+        // 8. Custom User Env Vars (highest precedence — overrides defaults just like Winlator)
+        customEnvVars.forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty()) env[key] = v.trim()
+        }
+        return env
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("containerId", containerId)
+        put("name", name)
+        put("environmentType", environmentType.id)
+        put("screenSize", screenSize)
+        put("windowsVersion", windowsVersion)
+        put("dpiScale", dpiScale)
+        put("wineDesktopTheme", wineDesktopTheme)
+        put("brandedAppIconWallpaperEnabled", brandedAppIconWallpaperEnabled)
+        put("wallpaperOwnerName", wallpaperOwnerName)
+        put("customBackgroundStyle", customBackgroundStyle)
+        put("wineLocale", wineLocale)
+        put("mouseWarpOverride", mouseWarpOverride)
+        put("productivityCompatFixesEnabled", productivityCompatFixesEnabled)
+        put("steamGamingFixesEnabled", steamGamingFixesEnabled)
+        put("showFpsOverlay", showFpsOverlay)
+        put("launchExecutablePath", launchExecutablePath)
+        put("gameControllerProfile", gameControllerProfile.id)
+        put("controllerDeadzonePercent", controllerDeadzonePercent)
+        put("controllerRumbleEnabled", controllerRumbleEnabled)
+        put("autoShowTouchGamepadOverlay", autoShowTouchGamepadOverlay)
+        put("fpsLimit", fpsLimit)
+        put("clipboardSyncEnabled", clipboardSyncEnabled)
+        put("virtualPdfPrinterEnabled", virtualPdfPrinterEnabled)
+        put("autoMountAndroidStorage", autoMountAndroidStorage)
+        put("windowManagerMode", windowManagerMode.id)
+        put("clearTypeSubpixelEnabled", clearTypeSubpixelEnabled)
+        put("graphicsDriver", graphicsDriver.id)
+        put("dxWrapper", dxWrapper.id)
+        put("gpuSpoofCardId", gpuSpoofCardId)
+        put("videoMemorySizeMb", videoMemorySizeMb)
+        put("offscreenRenderingMode", offscreenRenderingMode)
+        put("csmtEnabled", csmtEnabled)
+        put("strictShaderMath", strictShaderMath)
+        put("tuDebugSysmem", tuDebugSysmem)
+        put("mesaShaderCacheEnabled", mesaShaderCacheEnabled)
+        put("translatorEngine", translatorEngine.id)
+        put("box64Preset", box64Preset.id)
+        put("fexTsoMode", fexTsoMode)
+        put("fexMultiblock", fexMultiblock)
+        put("fexMaxInst", fexMaxInst)
+        put("fexX87ReducedPrecision", fexX87ReducedPrecision)
+        put("syncPrimitive", syncPrimitive.id)
+        put("cpuAffinityMask", cpuAffinityMask)
+        put("wow64CpuAffinityMask", wow64CpuAffinityMask)
+        put("audioDriver", audioDriver.id)
+        put("startupSelection", startupSelection.id)
+
+        val compObj = JSONObject()
+        winComponents.forEach { (k, v) -> compObj.put(k, v) }
+        put("winComponents", compObj)
+
+        val drivesArr = JSONArray()
+        drives.forEach { d ->
+            drivesArr.put(JSONObject().apply {
+                put("letter", d.letter)
+                put("hostPath", d.hostPath)
+            })
+        }
+        put("drives", drivesArr)
+
+        val envObj = JSONObject()
+        customEnvVars.forEach { (k, v) -> envObj.put(k, v) }
+        put("customEnvVars", envObj)
+    }
+}
+
+object WineContainerConfigStore {
+
+    /**
+     * Returns true when a `VirtualMachineEntity` represents a userspace Wine Compatibility
+     * Environment / Container rather than a full-system QEMU/AVF virtual machine.
+     */
+    fun isWineEnvironment(vm: VirtualMachineEntity): Boolean {
+        val isDiskImage = vm.primaryImageName.lowercase().let { p ->
+            p.endsWith(".qcow2") || p.endsWith(".iso") || p.endsWith(".img") ||
+                p.endsWith(".raw") || p.endsWith(".vmdk") || p.endsWith(".vhdx")
+        }
+        if (isDiskImage) return false
+        return vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            vm.engineType == VirtualizationEngineType.BOX64_FEX ||
+            vm.wineEnvironmentType.isNotBlank() ||
+            vm.primaryImageFormat.equals("ROOTFS", ignoreCase = true) ||
+            vm.vmFolderTag.equals("Wine Containers", ignoreCase = true)
+    }
+
+    fun containerDir(filesDir: File, containerId: Int): File =
+        File(filesDir, "wine_containers/container_$containerId").apply { mkdirs() }
+
+    fun configFile(filesDir: File, containerId: Int): File =
+        File(containerDir(filesDir, containerId), "container.json")
+
+    fun loadOrCreate(context: Context, vm: VirtualMachineEntity): WineContainerConfig {
+        val file = configFile(context.filesDir, vm.id)
+        if (file.exists() && file.length() > 2L) {
+            runCatching {
+                return fromJson(JSONObject(file.readText()), vm.id)
+            }
+        }
+        val envType = if (vm.wineEnvironmentType.isNotBlank()) {
+            WineEnvironmentType.fromId(vm.wineEnvironmentType)
+        } else if (vm.name.contains("gaming", ignoreCase = true) || vm.name.contains("3d", ignoreCase = true)) {
+            WineEnvironmentType.GAMING
+        } else {
+            WineEnvironmentType.SOFTWARE
+        }
+        val profile = runCatching { DeviceHardwareProfiler.getOrProbeProfile(context) }.getOrNull()
+        val preset = WineContainerConfig.presetFor(
+            containerId = vm.id,
+            name = vm.name,
+            envType = envType,
+            profile = profile
+        ).copy(
+            screenSize = vm.displayResolution.ifBlank { if (envType == WineEnvironmentType.SOFTWARE) "1920x1080" else "1280x720" },
+            showFpsOverlay = vm.dxvkHudEnabled,
+            box64Preset = WinlatorBox64Preset.fromId(vm.box64DynarecPreset),
+            fexTsoMode = vm.fexTsoMode.ifBlank { if (envType == WineEnvironmentType.SOFTWARE) "ENABLED_SAFE" else "AUTO_UNALIGNED" },
+            syncPrimitive = if (vm.wineEsyncEnabled) WineSyncPrimitiveOption.ESYNC else WineSyncPrimitiveOption.SERVER,
+            tuDebugSysmem = vm.tuDebugSysmemEnabled
+        )
+        save(context.filesDir, preset)
+        return preset
+    }
+
+    fun save(filesDir: File, config: WineContainerConfig): File {
+        val file = configFile(filesDir, config.containerId)
+        file.parentFile?.mkdirs()
+        file.writeText(config.toJson().toString(2))
+        return file
+    }
+
+    /**
+     * Applies Winlator-style Wine prefix files directly to disk (`dxvk.conf`, `user.reg` Direct3D
+     * GPU spoof / VRAM / DPI / Windows version, and `dosdevices/` drive letter symlinks).
+     */
+    fun applyConfigToPrefix(
+        filesDir: File,
+        prefixDir: File,
+        config: WineContainerConfig,
+        context: Context? = null
+    ) {
+        prefixDir.mkdirs()
+        val driveCDir = File(prefixDir, "drive_c").apply { mkdirs() }
+        File(driveCDir, "windows/system32").mkdirs()
+        val wallpaperDir = File(driveCDir, "windows/web/wallpaper").apply { mkdirs() }
+        val softwareHubDir = File(driveCDir, "SnapVM_Software").apply { mkdirs() }
+        File(driveCDir, "users/root/Downloads").mkdirs()
+        if (config.virtualPdfPrinterEnabled) {
+            File(driveCDir, "users/root/Documents/Printed_PDFs").mkdirs()
+        }
+        val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
+
+        // 1. Materialize C:, Z:, Android storage (D:/E:), and custom drive letters as real symlinks
+        ensureSymlink(File(dosDevices, "c:"), "../drive_c")
+        ensureSymlink(File(dosDevices, "z:"), "/")
+        val configuredLetters = config.drives.map { it.letter.trim().lowercase().take(1) }.toSet()
+        if (config.autoMountAndroidStorage) {
+            if ("d" !in configuredLetters) {
+                val downloads = runCatching {
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0/Download"
+                ensureSymlink(File(dosDevices, "d:"), downloads)
+            }
+            if ("e" !in configuredLetters) {
+                val docs = runCatching {
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)?.absolutePath
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0/Documents"
+                ensureSymlink(File(dosDevices, "e:"), docs)
+            }
+        }
+        config.drives.forEach { mapping ->
+            val letter = mapping.letter.trim().lowercase().take(1)
+            if (letter.length == 1 && letter[0] in 'd'..'y' && mapping.hostPath.isNotBlank()) {
+                ensureSymlink(File(dosDevices, "$letter:"), mapping.hostPath.trim())
+            }
+        }
+
+        // 1b. Write Branded SnapVM App-Icon / Custom Signature Wallpaper BMP + Branded Theme REG
+        val wallpaperFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
+        runCatching {
+            val bmpBytes = if (config.brandedAppIconWallpaperEnabled) {
+                MicrodroidEl2RootfsBridge.generateBrandedWineWallpaperBmp(
+                    context = context,
+                    width = 1280,
+                    height = 720,
+                    ownerName = config.wallpaperOwnerName,
+                    containerName = config.name,
+                    themeId = config.wineDesktopTheme,
+                    backgroundStyle = config.customBackgroundStyle
+                )
+            } else {
+                MicrodroidEl2RootfsBridge.generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
+            }
+            wallpaperFile.writeBytes(bmpBytes)
+        }
+        val themeRegContent = MicrodroidEl2RootfsBridge.generateSnapVmWineThemeReg(config.wineDesktopTheme)
+        runCatching {
+            File(softwareHubDir, "snapvm_cyber_theme.reg").writeText(themeRegContent)
+        }
+
+        // 2. Write dxvk.conf (matching Winlator DXVKConfigDialog)
+        val dxvkConf = buildString {
+            appendLine("# SnapVM Studio Wine Container dxvk.conf")
+            appendLine("dxvk.enableAsync = ${if (config.dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC) "True" else "False"}")
+            appendLine("dxvk.gplAsyncCache = ${if (config.dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC) "True" else "False"}")
+            appendLine("dxgi.maxDeviceMemory = ${config.videoMemorySizeMb}")
+            appendLine("d3d9.maxAvailableMemory = ${config.videoMemorySizeMb}")
+            appendLine("d3d9.strictPow = ${if (config.strictShaderMath) "True" else "False"}")
+            if (config.steamGamingFixesEnabled) {
+                appendLine("dxgi.nvapiHack = False")
+                appendLine("d3d11.cachedDynamicResources = \"vi\"")
+            }
+            val effectiveFrameRate = config.fpsLimit.takeIf { it > 0 }
+                ?: config.customEnvVars["DXVK_FRAME_RATE"]?.toIntOrNull()
+            if (effectiveFrameRate != null && effectiveFrameRate > 0) {
+                appendLine("dxgi.maxFrameRate = $effectiveFrameRate")
+                appendLine("d3d9.maxFrameRate = $effectiveFrameRate")
+            }
+        }
+        File(prefixDir, "dxvk.conf").writeText(dxvkConf)
+
+        // 3. Write Wine Direct3D GPU Spoof, Branded Theme, Controller, Productivity & Steam Registry Patch
+        val card = config.gpuSpoofCard()
+        val ctrl = config.gameControllerProfile
+        val regContent = buildString {
+            appendLine("Windows Registry Editor Version 5.00")
+            appendLine()
+            appendLine("[HKEY_CURRENT_USER\\Software\\Wine]")
+            appendLine("\"Version\"=\"${config.windowsVersion}\"")
+            appendLine()
+            appendLine("[HKEY_CURRENT_USER\\Control Panel\\Desktop]")
+            appendLine("\"Wallpaper\"=\"${MicrodroidEl2RootfsBridge.WALLPAPER_WIN_PATH}\"")
+            appendLine("\"WallpaperStyle\"=\"10\"")
+            appendLine("\"TileWallpaper\"=\"0\"")
+            appendLine("\"LogPixels\"=dword:${config.dpiScale.toString(16).padStart(8, '0')}")
+            appendLine("\"FontSmoothing\"=\"${if (config.clearTypeSubpixelEnabled) "2" else "0"}\"")
+            appendLine("\"FontSmoothingType\"=dword:${if (config.clearTypeSubpixelEnabled) "00000002" else "00000001"}")
+            appendLine("\"FontSmoothingOrientation\"=dword:00000001")
+            appendLine()
+            appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\Direct3D]")
+            appendLine("\"VideoMemorySize\"=\"${config.videoMemorySizeMb}\"")
+            appendLine("\"VideoDescription\"=\"${card.name}\"")
+            appendLine("\"VideoPciVendorID\"=dword:0000${card.vendorIdHex}")
+            appendLine("\"VideoPciDeviceID\"=dword:0000${card.deviceIdHex}")
+            appendLine("\"OffscreenRenderingMode\"=\"${config.offscreenRenderingMode}\"")
+            appendLine("\"csmt\"=dword:${if (config.csmtEnabled) "00000001" else "00000000"}")
+            appendLine("\"StrictDrawOrdering\"=\"${if (config.strictShaderMath) "enabled" else "disabled"}\"")
+            appendLine()
+            appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\Drivers]")
+            val audioVal = when (config.audioDriver) {
+                WineAudioDriverOption.PULSE_AAUDIO -> "pulse"
+                WineAudioDriverOption.ALSA -> "alsa"
+                WineAudioDriverOption.DISABLED -> ""
+            }
+            appendLine("\"Audio\"=\"$audioVal\"")
+            appendLine()
+            appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\WineDbg]")
+            appendLine("\"ShowCrashDialog\"=dword:00000000")
+            appendLine()
+            appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver]")
+            appendLine("\"UseTakeFocus\"=\"N\"")
+            appendLine("\"UseClipboard\"=\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"")
+            appendLine("\"Decorated\"=\"Y\"")
+            appendLine("\"Managed\"=\"${if (config.windowManagerMode == WineWindowManagerMode.SEAMLESS_WINDOWS) "Y" else "Y"}\"")
+            appendLine("\"GrabFullscreen\"=\"${if (config.steamGamingFixesEnabled) "Y" else "N"}\"")
+            appendLine()
+            appendLine("; Game Controller Hardware Profile (${ctrl.label} • ${ctrl.vendorIdHex}:${ctrl.productIdHex})")
+            appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\DirectInput]")
+            val effectiveWarp = if (config.mouseWarpOverride.isNotBlank()) config.mouseWarpOverride else if (config.steamGamingFixesEnabled) "force" else "enable"
+            appendLine("\"MouseWarpOverride\"=\"$effectiveWarp\"")
+            appendLine("\"SnapVMControllerProfile\"=\"${ctrl.id}\"")
+            appendLine("\"SnapVMControllerVidPid\"=\"${ctrl.vendorIdHex}:${ctrl.productIdHex}\"")
+            appendLine("\"DeadzonePercent\"=dword:${config.controllerDeadzonePercent.coerceIn(0, 25).toString(16).padStart(8, '0')}")
+            appendLine("\"ForceFeedback\"=dword:${if (config.controllerRumbleEnabled) "00000001" else "00000000"}")
+            appendLine()
+            appendLine("[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\WineBus]")
+            appendLine("\"Enable SDL\"=dword:00000001")
+            appendLine("\"Map Controllers\"=dword:00000001")
+            appendLine("\"DisableHidraw\"=dword:${if (ctrl == WineGameControllerProfile.PLAYSTATION_DUALSENSE) "00000000" else "00000001"}")
+
+            if (config.virtualPdfPrinterEnabled) {
+                appendLine()
+                appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\Printing\\Spooler]")
+                appendLine("\"LPR:SnapVM_PDF_Printer\"=\"C:\\\\users\\\\root\\\\Documents\\\\Printed_PDFs\"")
+            }
+
+            if (config.productivityCompatFixesEnabled) {
+                appendLine()
+                appendLine("; Productivity All-Apps Compatibility Fixes (TLS 1.2/1.3, Win10 19045, Font Replacements, Direct2D)")
+                appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion]")
+                appendLine("\"CurrentVersion\"=\"6.3\"")
+                appendLine("\"CurrentMajorVersionNumber\"=dword:0000000a")
+                appendLine("\"CurrentMinorVersionNumber\"=dword:00000000")
+                appendLine("\"CurrentBuild\"=\"19045\"")
+                appendLine("\"CurrentBuildNumber\"=\"19045\"")
+                appendLine("\"ProductName\"=\"Windows 10 Pro\"")
+                appendLine()
+                appendLine("[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols\\TLS 1.2\\Client]")
+                appendLine("\"Enabled\"=dword:00000001")
+                appendLine("\"DisabledByDefault\"=dword:00000000")
+                appendLine()
+                appendLine("[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings]")
+                appendLine("\"SecureProtocols\"=dword:00000a80")
+                if (config.environmentType == WineEnvironmentType.SOFTWARE && !config.steamGamingFixesEnabled) {
+                    appendLine()
+                    appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\Direct2D]")
+                    appendLine("\"max_version_factory\"=dword:00000000")
+                }
+            }
+
+            if (config.steamGamingFixesEnabled) {
+                appendLine()
+                appendLine("; Steam CEF No-Sandbox + 3D PC Gaming Input & Low-Latency Fixes")
+                appendLine("[HKEY_CURRENT_USER\\Software\\Valve\\Steam]")
+                appendLine("\"GPUAccelWebViewsV3\"=dword:00000000")
+                appendLine("\"H264HWAccel\"=dword:00000000")
+                appendLine("\"SmoothScrollWebViews\"=dword:00000000")
+                appendLine("\"DPIScaling\"=dword:00000000")
+                appendLine()
+                appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile]")
+                appendLine("\"SystemResponsiveness\"=dword:00000000")
+                appendLine("\"NetworkThrottlingIndex\"=dword:ffffffff")
+            }
+        }
+        File(prefixDir, "snapvm_wine_env.reg").writeText(regContent)
+
+        // 3b. Automatically write/merge Branded Wallpaper, Theme, Dark Mode, Controller & Workstation keys
+        //     directly into Wine's live native `user.reg` so they are active immediately on first boot!
+        upsertWineUserReg(prefixDir, config)
+
+        // 4. Write container.json copy alongside prefix for easy inspection/export
+        save(filesDir, config)
+    }
+
+    /**
+     * Writes or updates Wine's native `user.reg` (`WINE REGISTRY Version 2`) directly on disk so the
+     * branded "SnapVM Studio • By Lord Bradley Callison" wallpaper, active dark desktop theme,
+     * ClearType fonts, selected 6-controller profile, productivity tools, and Steam CEF fixes are
+     * automatically active the instant Wine boots — without needing manual `regedit` imports.
+     */
+    fun upsertWineUserReg(prefixDir: File, config: WineContainerConfig): File {
+        prefixDir.mkdirs()
+        val userRegFile = File(prefixDir, "user.reg")
+        val normalizedTheme = config.wineDesktopTheme.uppercase()
+        val activeTitle = when (normalizedTheme) {
+            "SNAPVM_EMERALD_PRO" -> "13 148 136"
+            "SNAPVM_ARENA_GAMING" -> "56 189 248"
+            else -> "0 184 212"
+        }
+        val gradActiveTitle = when (normalizedTheme) {
+            "SNAPVM_EMERALD_PRO" -> "6 78 59"
+            "SNAPVM_ARENA_GAMING" -> "124 58 237"
+            else -> "16 185 129"
+        }
+        val highlight = when (normalizedTheme) {
+            "SNAPVM_EMERALD_PRO" -> "16 185 129"
+            "SNAPVM_ARENA_GAMING" -> "56 189 248"
+            else -> "0 229 255"
+        }
+        val bgRgb = when (normalizedTheme) {
+            "SNAPVM_EMERALD_PRO" -> "12 18 26"
+            "SNAPVM_ARENA_GAMING" -> "8 10 16"
+            else -> "10 14 23"
+        }
+        val windowRgb = when (normalizedTheme) {
+            "SNAPVM_EMERALD_PRO" -> "18 25 36"
+            "SNAPVM_ARENA_GAMING" -> "12 15 24"
+            else -> "15 21 34"
+        }
+        val buttonFaceRgb = when (normalizedTheme) {
+            "SNAPVM_EMERALD_PRO" -> "24 34 48"
+            "SNAPVM_ARENA_GAMING" -> "18 22 36"
+            else -> "20 28 44"
+        }
+
+        val card = config.gpuSpoofCard()
+        val ctrl = config.gameControllerProfile
+        val sections = linkedMapOf<String, LinkedHashMap<String, String>>(
+            "Control Panel\\\\Colors" to linkedMapOf(
+                "ActiveBorder" to "\"22 34 52\"",
+                "ActiveTitle" to "\"$activeTitle\"",
+                "AppWorkSpace" to "\"$bgRgb\"",
+                "Background" to "\"$bgRgb\"",
+                "ButtonFace" to "\"$buttonFaceRgb\"",
+                "ButtonHilight" to "\"$highlight\"",
+                "ButtonText" to "\"236 244 252\"",
+                "GradientActiveTitle" to "\"$gradActiveTitle\"",
+                "Hilight" to "\"$highlight\"",
+                "HilightText" to "\"8 12 20\"",
+                "Menu" to "\"16 23 36\"",
+                "MenuHilight" to "\"$activeTitle\"",
+                "MenuText" to "\"236 244 252\"",
+                "TitleText" to "\"255 255 255\"",
+                "Window" to "\"$windowRgb\"",
+                "WindowFrame" to "\"$activeTitle\"",
+                "WindowText" to "\"236 244 252\""
+            ),
+            "Control Panel\\\\Desktop" to linkedMapOf(
+                "Wallpaper" to "\"${MicrodroidEl2RootfsBridge.WALLPAPER_WIN_PATH}\"",
+                "WallpaperStyle" to "\"10\"",
+                "TileWallpaper" to "\"0\"",
+                "LogPixels" to "dword:${config.dpiScale.toString(16).padStart(8, '0')}",
+                "FontSmoothing" to "\"${if (config.clearTypeSubpixelEnabled) "2" else "0"}\"",
+                "FontSmoothingType" to "dword:${if (config.clearTypeSubpixelEnabled) "00000002" else "00000001"}",
+                "FontSmoothingOrientation" to "dword:00000001",
+                "DragFullWindows" to "\"1\""
+            ),
+            "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Themes\\\\Personalize" to linkedMapOf(
+                "AppsUseLightTheme" to "dword:00000000",
+                "SystemUsesLightTheme" to "dword:00000000"
+            ),
+            "Software\\\\Wine" to linkedMapOf(
+                "Version" to "\"${config.windowsVersion}\"",
+                "SnapVmTheme" to "\"$normalizedTheme\"",
+                "SnapVmOwner" to "\"${config.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" }}\"",
+                "SnapVmBgStyle" to "\"${config.customBackgroundStyle}\"",
+                "SnapVmBrand" to "\"SnapVM Studio • By ${config.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" }}\""
+            ),
+            "Software\\\\Wine\\\\Direct3D" to linkedMapOf(
+                "VideoMemorySize" to "\"${config.videoMemorySizeMb}\"",
+                "VideoDescription" to "\"${card.name}\"",
+                "VideoPciVendorID" to "dword:0000${card.vendorIdHex}",
+                "VideoPciDeviceID" to "dword:0000${card.deviceIdHex}",
+                "OffscreenRenderingMode" to "\"${config.offscreenRenderingMode}\"",
+                "csmt" to "dword:${if (config.csmtEnabled) "00000001" else "00000000"}"
+            ),
+            "Software\\\\Wine\\\\DirectInput" to linkedMapOf(
+                "MouseWarpOverride" to "\"${config.mouseWarpOverride.ifBlank { if (config.steamGamingFixesEnabled) "force" else "enable" }}\"",
+                "SnapVMControllerProfile" to "\"${ctrl.id}\"",
+                "SnapVMControllerVidPid" to "\"${ctrl.vendorIdHex}:${ctrl.productIdHex}\"",
+                "DeadzonePercent" to "dword:${config.controllerDeadzonePercent.coerceIn(0, 25).toString(16).padStart(8, '0')}",
+                "ForceFeedback" to "dword:${if (config.controllerRumbleEnabled) "00000001" else "00000000"}"
+            ),
+            "Software\\\\Wine\\\\X11 Driver" to linkedMapOf(
+                "UseTakeFocus" to "\"N\"",
+                "UseClipboard" to "\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"",
+                "Decorated" to "\"Y\"",
+                "Managed" to "\"Y\"",
+                "GrabFullscreen" to "\"${if (config.steamGamingFixesEnabled) "Y" else "N"}\"",
+                "WindowManagerMode" to "\"${config.windowManagerMode.id}\""
+            ),
+            "Software\\\\Wine\\\\Fonts\\\\Replacements" to linkedMapOf(
+                "Arial" to "\"Liberation Sans\"",
+                "Calibri" to "\"Carlito\"",
+                "Courier New" to "\"Liberation Mono\"",
+                "Segoe UI" to "\"Liberation Sans\"",
+                "Times New Roman" to "\"Liberation Serif\""
+            )
+        )
+
+        if (config.virtualPdfPrinterEnabled) {
+            sections["Software\\\\Wine\\\\Printing\\\\Spooler"] = linkedMapOf(
+                "LPR:SnapVM_PDF_Printer" to "\"C:\\\\users\\\\root\\\\Documents\\\\Printed_PDFs\"",
+                "DefaultPrinter" to "\"SnapVM PDF Printer\""
+            )
+        }
+        if (config.steamGamingFixesEnabled) {
+            sections["Software\\\\Valve\\\\Steam"] = linkedMapOf(
+                "GPUAccelWebViewsV3" to "dword:00000000",
+                "H264HWAccel" to "dword:00000000",
+                "SmoothScrollWebViews" to "dword:00000000",
+                "DPIScaling" to "dword:00000000"
+            )
+        }
+
+        // Preserve any unrelated existing sections in user.reg while replacing our managed sections cleanly
+        val managedLowerKeys = sections.keys.map { it.lowercase() }.toSet()
+        val preservedLines = mutableListOf<String>()
+        if (userRegFile.exists() && userRegFile.length() > 0L) {
+            val existingLines = runCatching { userRegFile.readLines() }.getOrDefault(emptyList())
+            var skipping = false
+            for (line in existingLines) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("WINE REGISTRY Version", ignoreCase = true) ||
+                    trimmed.startsWith(";; SnapVM Studio Auto-Applied", ignoreCase = true)
+                ) {
+                    continue
+                }
+                if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                    val sectionName = trimmed.substringAfter("[").substringBefore("]").trim().lowercase()
+                    skipping = sectionName in managedLowerKeys
+                }
+                if (!skipping) {
+                    preservedLines.add(line)
+                }
+            }
+        }
+
+        val epochSec = System.currentTimeMillis() / 1000L
+        val output = buildString {
+            appendLine("WINE REGISTRY Version 2")
+            appendLine(";; SnapVM Studio Auto-Applied Branded Theme, Wallpaper & Controller Config")
+            appendLine()
+            val trimmedPreserved = preservedLines.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }
+            if (trimmedPreserved.isNotEmpty()) {
+                trimmedPreserved.forEach { appendLine(it) }
+                appendLine()
+            }
+            sections.forEach { (sectionPath, entries) ->
+                appendLine("[$sectionPath] $epochSec")
+                entries.forEach { (k, v) ->
+                    appendLine("\"$k\"=$v")
+                }
+                appendLine()
+            }
+        }
+        runCatching { userRegFile.writeText(output) }
+        return userRegFile
+    }
+
+    data class WinePrefixRepairReport(
+        val staleLocksRemoved: Int,
+        val wallpaperBytes: Long,
+        val desktopLaunchersWritten: Int,
+        val syncedInstallersCount: Int,
+        val summary: String
+    )
+
+    /**
+     * One-tap Wine Prefix Stability Repair & Optimization:
+     * 1. Cleans stale `.lock`, `.tmp`, and orphaned `wineserver` sockets to recover from deadlocks.
+     * 2. Rebuilds `dosdevices` symlinks, `dxvk.conf`, branded Bradley Callison app-icon wallpaper BMP,
+     *    branded theme `.reg`, and Productivity / Steam Gaming registry patches.
+     * 3. Writes desktop quick-launch utilities (`Start_Wine_Explorer.bat`, `Run_Task_Manager.bat`,
+     *    `Launch_Steam_Fixed.bat`, `Install_Productivity_Pack.bat`) and re-syncs Downloads installers.
+     */
+    fun repairAndOptimizeWinePrefix(
+        filesDir: File,
+        vm: VirtualMachineEntity,
+        prefixDir: File,
+        config: WineContainerConfig,
+        context: Context? = null
+    ): WinePrefixRepairReport {
+        var removedLocks = 0
+        if (prefixDir.exists()) {
+            prefixDir.walkTopDown().maxDepth(3).forEach { f ->
+                val n = f.name.lowercase()
+                if (f.isFile && (n.endsWith(".lock") || n.endsWith(".sock") || n.startsWith(".wineserver") || n.endsWith(".part"))) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        removedLocks++
+                    }
+                }
+            }
+        }
+        applyConfigToPrefix(filesDir, prefixDir, config, context)
+        val provisioned = MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
+            filesDir = filesDir,
+            vm = vm,
+            rootfsOrPrefixBaseDir = prefixDir,
+            context = context,
+            wineConfig = config
+        )
+
+        val desktopDir = File(prefixDir, "drive_c/users/root/Desktop").apply { mkdirs() }
+        var launchersWritten = 0
+        runCatching {
+            File(desktopDir, "Start_Wine_Explorer.bat").writeText(
+                "@echo off\r\nstart \"\" explorer.exe /desktop=SnapVM,${config.screenSize}\r\n"
+            )
+            launchersWritten++
+        }
+        runCatching {
+            File(desktopDir, "Run_Task_Manager.bat").writeText(
+                "@echo off\r\nstart \"\" taskmgr.exe\r\n"
+            )
+            launchersWritten++
+        }
+        if (File(desktopDir, "Launch_Steam_Fixed.bat").exists()) launchersWritten++
+        if (File(desktopDir, "Install_Productivity_Pack.bat").exists()) launchersWritten++
+
+        val wpSize = provisioned.wallpaperBmpFile.length()
+        val summary = "Prefix repaired: $removedLocks lock(s) cleared, ${wpSize / 1024} KB branded wallpaper verified, $launchersWritten desktop tools & ${provisioned.provisionedSoftwareFiles.size} installer(s) ready in Downloads."
+        return WinePrefixRepairReport(
+            staleLocksRemoved = removedLocks,
+            wallpaperBytes = wpSize,
+            desktopLaunchersWritten = launchersWritten,
+            syncedInstallersCount = provisioned.provisionedSoftwareFiles.size,
+            summary = summary
+        )
+    }
+
+    private fun ensureSymlink(linkFile: File, targetPath: String) {
+        runCatching {
+            if (linkFile.exists()) linkFile.delete()
+            Os.symlink(targetPath, linkFile.absolutePath)
+        }
+    }
+
+    fun fromJson(obj: JSONObject, fallbackContainerId: Int): WineContainerConfig {
+        val envType = WineEnvironmentType.fromId(obj.optString("environmentType", "SOFTWARE"))
+        val compMap = linkedMapOf<String, String>()
+        val compObj = obj.optJSONObject("winComponents")
+        if (compObj != null) {
+            val keys = compObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                compMap[k] = compObj.optString(k, "builtin")
+            }
+        } else {
+            compMap.putAll(WineContainerConfig.defaultWinComponents(envType))
+        }
+
+        val drives = mutableListOf<WineDriveMapping>()
+        val drivesArr = obj.optJSONArray("drives")
+        if (drivesArr != null) {
+            for (i in 0 until drivesArr.length()) {
+                val d = drivesArr.optJSONObject(i) ?: continue
+                val letter = d.optString("letter", "").trim()
+                val path = d.optString("hostPath", "").trim()
+                if (letter.isNotEmpty() && path.isNotEmpty()) {
+                    drives.add(WineDriveMapping(letter, path))
+                }
+            }
+        } else {
+            drives.addAll(WineContainerConfig.defaultDrives())
+        }
+
+        val customEnv = linkedMapOf<String, String>()
+        val envObj = obj.optJSONObject("customEnvVars")
+        if (envObj != null) {
+            val keys = envObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                customEnv[k] = envObj.optString(k, "")
+            }
+        }
+
+        return WineContainerConfig(
+            containerId = obj.optInt("containerId", fallbackContainerId),
+            name = obj.optString("name", envType.presetTitle),
+            environmentType = envType,
+            screenSize = obj.optString("screenSize", "1280x720"),
+            windowsVersion = obj.optString("windowsVersion", "win10"),
+            dpiScale = obj.optInt("dpiScale", 96),
+            wineDesktopTheme = obj.optString("wineDesktopTheme", WineDesktopThemeOption.SNAPVM_CYBER.id),
+            brandedAppIconWallpaperEnabled = obj.optBoolean("brandedAppIconWallpaperEnabled", true),
+            wallpaperOwnerName = obj.optString("wallpaperOwnerName", "Lord Bradley Callison").ifBlank { "Lord Bradley Callison" },
+            customBackgroundStyle = obj.optString("customBackgroundStyle", WineBackgroundStyleOption.TWO_TONE_CIRCUIT.id),
+            wineLocale = obj.optString("wineLocale", "en_US.UTF-8").ifBlank { "en_US.UTF-8" },
+            mouseWarpOverride = obj.optString("mouseWarpOverride", "enable").ifBlank { "enable" },
+            productivityCompatFixesEnabled = obj.optBoolean("productivityCompatFixesEnabled", true),
+            steamGamingFixesEnabled = obj.optBoolean("steamGamingFixesEnabled", envType == WineEnvironmentType.GAMING),
+            showFpsOverlay = obj.optBoolean("showFpsOverlay", false),
+            launchExecutablePath = obj.optString("launchExecutablePath", ""),
+            gameControllerProfile = WineGameControllerProfile.fromId(obj.optString("gameControllerProfile", "XBOX_SERIES_XINPUT")),
+            controllerDeadzonePercent = obj.optInt("controllerDeadzonePercent", 8).coerceIn(0, 25),
+            controllerRumbleEnabled = obj.optBoolean("controllerRumbleEnabled", envType == WineEnvironmentType.GAMING),
+            autoShowTouchGamepadOverlay = obj.optBoolean("autoShowTouchGamepadOverlay", envType == WineEnvironmentType.GAMING),
+            fpsLimit = obj.optInt("fpsLimit", if (envType == WineEnvironmentType.GAMING) 60 else 0),
+            clipboardSyncEnabled = obj.optBoolean("clipboardSyncEnabled", true),
+            virtualPdfPrinterEnabled = obj.optBoolean("virtualPdfPrinterEnabled", envType == WineEnvironmentType.SOFTWARE),
+            autoMountAndroidStorage = obj.optBoolean("autoMountAndroidStorage", true),
+            windowManagerMode = WineWindowManagerMode.fromId(obj.optString("windowManagerMode", "DESKTOP_MANAGED")),
+            clearTypeSubpixelEnabled = obj.optBoolean("clearTypeSubpixelEnabled", true),
+            graphicsDriver = WineGraphicsDriverOption.fromId(obj.optString("graphicsDriver", "TURNIP_ADRENO")),
+            dxWrapper = WineDxWrapperOption.fromId(obj.optString("dxWrapper", "DXVK_GPLASYNC")),
+            gpuSpoofCardId = obj.optString("gpuSpoofCardId", "GTX_1070"),
+            videoMemorySizeMb = obj.optInt("videoMemorySizeMb", 4096),
+            offscreenRenderingMode = obj.optString("offscreenRenderingMode", "fbo"),
+            csmtEnabled = obj.optBoolean("csmtEnabled", true),
+            strictShaderMath = obj.optBoolean("strictShaderMath", false),
+            tuDebugSysmem = obj.optBoolean("tuDebugSysmem", false),
+            mesaShaderCacheEnabled = obj.optBoolean("mesaShaderCacheEnabled", true),
+            translatorEngine = WineTranslatorOption.fromId(obj.optString("translatorEngine", "AUTO")),
+            box64Preset = WinlatorBox64Preset.fromId(obj.optString("box64Preset", "COMPATIBILITY")),
+            fexTsoMode = obj.optString("fexTsoMode", "ENABLED_SAFE"),
+            fexMultiblock = obj.optBoolean("fexMultiblock", true),
+            fexMaxInst = obj.optInt("fexMaxInst", 2500),
+            fexX87ReducedPrecision = obj.optBoolean("fexX87ReducedPrecision", true),
+            syncPrimitive = WineSyncPrimitiveOption.fromId(obj.optString("syncPrimitive", "ESYNC")),
+            cpuAffinityMask = obj.optInt("cpuAffinityMask", 0xFF),
+            wow64CpuAffinityMask = obj.optInt("wow64CpuAffinityMask", 0xF0),
+            audioDriver = WineAudioDriverOption.fromId(obj.optString("audioDriver", "PULSE_AAUDIO")),
+            startupSelection = WineStartupSelectionOption.fromId(obj.optString("startupSelection", "ESSENTIAL")),
+            winComponents = compMap,
+            drives = drives,
+            customEnvVars = customEnv
+        )
+    }
+
+    /**
+     * Syncs summary fields back onto the Room `VirtualMachineEntity` so the Machines dashboard card
+     * immediately reflects the updated Wine container name, resolution, preset, and flags.
+     */
+    fun applyConfigToEntity(vm: VirtualMachineEntity, config: WineContainerConfig): VirtualMachineEntity =
+        vm.copy(
+            name = config.name.ifBlank { vm.name },
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+            wineEnvironmentType = config.environmentType.id,
+            displayResolution = config.screenSize,
+            dxvkHudEnabled = config.showFpsOverlay,
+            box64DynarecPreset = config.box64Preset.id,
+            fexTsoMode = config.fexTsoMode,
+            wineEsyncEnabled = config.syncPrimitive != WineSyncPrimitiveOption.SERVER,
+            adrenoDriverMode = config.graphicsDriver.id,
+            tuDebugSysmemEnabled = config.tuDebugSysmem,
+            enable3dAcceleration = config.graphicsDriver != WineGraphicsDriverOption.LLVMPIPE_CPU,
+            turnipZinkEnabled = config.graphicsDriver in setOf(
+                WineGraphicsDriverOption.TURNIP_ADRENO,
+                WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN,
+                WineGraphicsDriverOption.ZINK_VULKAN_GL,
+                WineGraphicsDriverOption.VORTEK_UNIVERSAL,
+                WineGraphicsDriverOption.ADRENO_PROPRIETARY_VK,
+                WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN,
+                WineGraphicsDriverOption.MALI_PANVK_ZINK
+            ),
+            primaryImageUri = config.launchExecutablePath.trim().ifBlank { vm.primaryImageUri },
+            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Wine 9.0 Environment" },
+            primaryImageFormat = "ROOTFS",
+            vmFolderTag = "Wine Containers"
+        )
+
+    fun prefixDir(filesDir: File, containerId: Int): File =
+        File(filesDir, "wine_prefix_vm_$containerId").apply { mkdirs() }
+
+    fun checkpointsDir(filesDir: File, containerId: Int): File =
+        File(containerDir(filesDir, containerId), "checkpoints").apply { mkdirs() }
+
+    /**
+     * Clones a Winlator Wine Environment Container (`container_<id>/container.json` and
+     * `wine_prefix_vm_<id>` prefix tree) cleanly without touching any QEMU/QCOW2 disk images.
+     */
+    fun cloneWineContainerEnvironment(
+        filesDir: File,
+        sourceVm: VirtualMachineEntity,
+        targetVmId: Int,
+        clonedName: String,
+        context: Context? = null
+    ): File {
+        val srcPrefix = prefixDir(filesDir, sourceVm.id)
+        val dstPrefix = prefixDir(filesDir, targetVmId)
+        if (srcPrefix.exists() && srcPrefix.isDirectory) {
+            copyDirectorySkippingSymlinks(srcPrefix, dstPrefix)
+        }
+        val baseConfig = if (context != null) {
+            loadOrCreate(context, sourceVm)
+        } else {
+            val file = configFile(filesDir, sourceVm.id)
+            val fallbackEnvType = SnapVmUserspaceContainerTuner.WineEnvironmentType.fromId(sourceVm.wineEnvironmentType)
+            if (file.exists() && file.length() > 2L) {
+                runCatching { fromJson(JSONObject(file.readText()), sourceVm.id) }
+                    .getOrElse { WineContainerConfig.presetFor(sourceVm.id, sourceVm.name, fallbackEnvType) }
+            } else {
+                WineContainerConfig.presetFor(sourceVm.id, sourceVm.name, fallbackEnvType)
+            }
+        }
+        val clonedConfig = baseConfig.copy(containerId = targetVmId, name = clonedName)
+        applyConfigToPrefix(filesDir, dstPrefix, clonedConfig, context)
+        return dstPrefix
+    }
+
+    fun createWineContainerCheckpoint(
+        filesDir: File,
+        vm: VirtualMachineEntity,
+        tag: String
+    ): Pair<Boolean, String> {
+        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
+        val prefix = prefixDir(filesDir, vm.id)
+        val ckptDir = File(checkpointsDir(filesDir, vm.id), cleanTag)
+        return try {
+            if (ckptDir.exists()) ckptDir.deleteRecursively()
+            ckptDir.mkdirs()
+            val ckptPrefixDir = File(ckptDir, "prefix").apply { mkdirs() }
+            if (prefix.exists()) {
+                copyDirectorySkippingSymlinks(prefix, ckptPrefixDir)
+            }
+            val cfgFile = configFile(filesDir, vm.id)
+            if (cfgFile.exists()) {
+                cfgFile.copyTo(File(ckptDir, "container.json"), overwrite = true)
+            }
+            true to "Saved Wine container checkpoint '$cleanTag'"
+        } catch (e: Exception) {
+            false to "Checkpoint failed: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    fun restoreWineContainerCheckpoint(
+        filesDir: File,
+        vm: VirtualMachineEntity,
+        tag: String,
+        context: Context? = null
+    ): Pair<Boolean, String> {
+        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
+        val ckptDir = File(checkpointsDir(filesDir, vm.id), cleanTag)
+        val ckptPrefixDir = File(ckptDir, "prefix")
+        if (!ckptDir.exists() || !ckptPrefixDir.exists()) {
+            return false to "Wine checkpoint '$cleanTag' not found on disk"
+        }
+        return try {
+            val prefix = prefixDir(filesDir, vm.id)
+            prefix.listFiles()?.forEach { child ->
+                if (child.name != "tmp" && child.name != "dosdevices") {
+                    child.deleteRecursively()
+                }
+            }
+            copyDirectorySkippingSymlinks(ckptPrefixDir, prefix)
+            val savedCfg = File(ckptDir, "container.json")
+            val fallbackEnvType = SnapVmUserspaceContainerTuner.WineEnvironmentType.fromId(vm.wineEnvironmentType)
+            val cfg = if (savedCfg.exists()) {
+                runCatching { fromJson(JSONObject(savedCfg.readText()), vm.id) }
+                    .getOrElse { if (context != null) loadOrCreate(context, vm) else WineContainerConfig.presetFor(vm.id, vm.name, fallbackEnvType) }
+            } else {
+                if (context != null) loadOrCreate(context, vm) else WineContainerConfig.presetFor(vm.id, vm.name, fallbackEnvType)
+            }
+            applyConfigToPrefix(filesDir, prefix, cfg, context)
+            true to "Restored Wine container '${vm.name}' to checkpoint '$cleanTag'"
+        } catch (e: Exception) {
+            false to "Restore failed: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    fun deleteWineContainerCheckpoint(filesDir: File, vmId: Int, tag: String): Boolean {
+        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
+        val ckptDir = File(checkpointsDir(filesDir, vmId), cleanTag)
+        return if (ckptDir.exists()) ckptDir.deleteRecursively() else false
+    }
+
+    private fun copyDirectorySkippingSymlinks(srcDir: File, dstDir: File) {
+        if (!srcDir.exists() || !srcDir.isDirectory) return
+        if (!dstDir.exists()) dstDir.mkdirs()
+        val children = srcDir.listFiles() ?: return
+        for (child in children) {
+            val name = child.name
+            if (name == "dosdevices" || name == "tmp" ||
+                name.endsWith(".lock") || name.endsWith(".sock") || name.startsWith(".wineserver")
+            ) {
+                continue
+            }
+            val isSymbolic = runCatching {
+                java.nio.file.Files.isSymbolicLink(child.toPath())
+            }.getOrDefault(false)
+            if (isSymbolic) continue
+
+            val dstChild = File(dstDir, name)
+            if (child.isDirectory) {
+                copyDirectorySkippingSymlinks(child, dstChild)
+            } else if (child.isFile) {
+                child.copyTo(dstChild, overwrite = true)
+            }
+        }
+    }
+}
+
+/**
+ * Live Android Device Hardware Auto-Detector for Wine Containers.
+ * Reads the real `DeviceHardwareProfile` (SoC, GPU family, Vulkan API version, RAM tier,
+ * big.LITTLE CPU core topology, refresh rate) and selects the exact driver, DX wrapper,
+ * Box64 Dynarec preset, VRAM, resolution, FPS cap, and CPU affinity masks for peak
+ * performance and stability on the user's actual device.
+ */
+data class WineDeviceAutoTuneReport(
+    val detectedHeadline: String,
+    val gpuSummary: String,
+    val graphicsDriver: WineGraphicsDriverOption,
+    val dxWrapper: WineDxWrapperOption,
+    val box64Preset: WinlatorBox64Preset,
+    val syncPrimitive: WineSyncPrimitiveOption,
+    val gpuSpoofCardId: String,
+    val videoMemorySizeMb: Int,
+    val recommendedScreenSize: String,
+    val recommendedFpsLimit: Int,
+    val tuDebugSysmem: Boolean,
+    val cpuAffinityMask: Int,
+    val wow64CpuAffinityMask: Int,
+    val rationale: String
+)
+
+object WineDeviceAutoDetector {
+
+    fun detectOptimalProfile(
+        profile: DeviceHardwareProfile?,
+        envType: WineEnvironmentType
+    ): WineDeviceAutoTuneReport {
+        val gpu = profile?.gpuFamily ?: HostGpuFamily.ADRENO_7XX
+        val ramTier = profile?.ramTier ?: HostRamTier.MID_8GB
+        val cores = (profile?.coreCount ?: 8).coerceIn(4, 16)
+        val allCoresMask = ((1 shl cores) - 1)
+        val bigCoreMask = if (profile != null && profile.bigCoreIndices.isNotEmpty()) {
+            profile.bigCoreIndices.fold(0) { acc, idx ->
+                if (idx in 0 until cores) acc or (1 shl idx) else acc
+            }.takeIf { it != 0 } ?: allCoresMask
+        } else {
+            val upperHalfStart = (cores / 2).coerceAtLeast(0)
+            (upperHalfStart until cores).fold(0) { acc, idx -> acc or (1 shl idx) }
+        }
+
+        val graphicsDriver = when {
+            envType == WineEnvironmentType.ULTRA_LITE_STABLE -> {
+                if (gpu == HostGpuFamily.OTHER_SOFTWARE || ramTier == HostRamTier.LOW_4_6GB) {
+                    WineGraphicsDriverOption.LLVMPIPE_CPU
+                } else {
+                    WineGraphicsDriverOption.VORTEK_UNIVERSAL
+                }
+            }
+            envType == WineEnvironmentType.CREATIVE_STUDIO -> when (gpu) {
+                HostGpuFamily.ADRENO_8XX -> WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN
+                HostGpuFamily.ADRENO_7XX, HostGpuFamily.ADRENO_6XX -> WineGraphicsDriverOption.ZINK_VULKAN_GL
+                HostGpuFamily.SAMSUNG_XCLIPSE_RDNA -> WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN
+                HostGpuFamily.ARM_MALI_IMMORTALIS -> WineGraphicsDriverOption.MALI_PANVK_ZINK
+                else -> WineGraphicsDriverOption.VORTEK_UNIVERSAL
+            }
+            else -> when (gpu) {
+                HostGpuFamily.ADRENO_8XX -> WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN
+                HostGpuFamily.ADRENO_7XX -> WineGraphicsDriverOption.TURNIP_ADRENO
+                HostGpuFamily.ADRENO_6XX -> WineGraphicsDriverOption.TURNIP_ADRENO
+                HostGpuFamily.SAMSUNG_XCLIPSE_RDNA -> WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN
+                HostGpuFamily.ARM_MALI_IMMORTALIS -> WineGraphicsDriverOption.MALI_PANVK_ZINK
+                HostGpuFamily.POWERVR -> WineGraphicsDriverOption.VIRGL_OPENGL
+                HostGpuFamily.OTHER_SOFTWARE -> WineGraphicsDriverOption.LLVMPIPE_CPU
+            }
+        }
+
+        val dxWrapper = when (envType) {
+            WineEnvironmentType.GAMING -> when (gpu) {
+                HostGpuFamily.ADRENO_8XX, HostGpuFamily.ADRENO_7XX, HostGpuFamily.SAMSUNG_XCLIPSE_RDNA ->
+                    WineDxWrapperOption.DXVK_GPLASYNC
+                HostGpuFamily.ADRENO_6XX, HostGpuFamily.ARM_MALI_IMMORTALIS ->
+                    WineDxWrapperOption.DXVK_SAREK
+                HostGpuFamily.POWERVR -> WineDxWrapperOption.WINED3D_OPENGL
+                HostGpuFamily.OTHER_SOFTWARE -> WineDxWrapperOption.WINED3D_OPENGL
+            }
+            WineEnvironmentType.RETRO_CLASSIC -> WineDxWrapperOption.CNC_DDRAW
+            WineEnvironmentType.CREATIVE_STUDIO -> when (gpu) {
+                HostGpuFamily.ADRENO_8XX, HostGpuFamily.ADRENO_7XX, HostGpuFamily.SAMSUNG_XCLIPSE_RDNA ->
+                    WineDxWrapperOption.WINED3D_VULKAN
+                else -> WineDxWrapperOption.WINED3D_OPENGL
+            }
+            WineEnvironmentType.SOFTWARE,
+            WineEnvironmentType.DEVELOPER_WORKSTATION,
+            WineEnvironmentType.ULTRA_LITE_STABLE -> WineDxWrapperOption.WINED3D_OPENGL
+        }
+
+        val box64Preset = when (envType) {
+            WineEnvironmentType.GAMING -> when (ramTier) {
+                HostRamTier.ULTRA_16GB_PLUS, HostRamTier.FLAGSHIP_12GB -> WinlatorBox64Preset.PERFORMANCE
+                HostRamTier.MID_8GB -> WinlatorBox64Preset.PERFORMANCE
+                HostRamTier.LOW_4_6GB -> WinlatorBox64Preset.INTERMEDIATE
+            }
+            WineEnvironmentType.CREATIVE_STUDIO -> WinlatorBox64Preset.INTERMEDIATE
+            WineEnvironmentType.DEVELOPER_WORKSTATION,
+            WineEnvironmentType.SOFTWARE -> WinlatorBox64Preset.COMPATIBILITY
+            WineEnvironmentType.RETRO_CLASSIC,
+            WineEnvironmentType.ULTRA_LITE_STABLE -> WinlatorBox64Preset.STABILITY
+        }
+
+        val vramMb = when {
+            envType == WineEnvironmentType.ULTRA_LITE_STABLE || envType == WineEnvironmentType.RETRO_CLASSIC -> 1024
+            ramTier == HostRamTier.ULTRA_16GB_PLUS -> 8192
+            ramTier == HostRamTier.FLAGSHIP_12GB -> 4096
+            ramTier == HostRamTier.MID_8GB -> if (envType == WineEnvironmentType.GAMING || envType == WineEnvironmentType.CREATIVE_STUDIO) 4096 else 2048
+            else -> 1024
+        }
+
+        val gpuSpoof = when {
+            envType == WineEnvironmentType.ULTRA_LITE_STABLE -> "INTEL_HD_630"
+            gpu == HostGpuFamily.SAMSUNG_XCLIPSE_RDNA -> "RX_6600"
+            ramTier == HostRamTier.ULTRA_16GB_PLUS && envType == WineEnvironmentType.GAMING -> "RTX_4060"
+            ramTier == HostRamTier.FLAGSHIP_12GB && envType == WineEnvironmentType.GAMING -> "RTX_3060"
+            envType == WineEnvironmentType.GAMING -> "RTX_2060"
+            else -> "GTX_1070"
+        }
+
+        val screenSize = when (envType) {
+            WineEnvironmentType.GAMING -> when (ramTier) {
+                HostRamTier.ULTRA_16GB_PLUS -> "1600x900"
+                HostRamTier.FLAGSHIP_12GB, HostRamTier.MID_8GB -> "1280x720"
+                HostRamTier.LOW_4_6GB -> "800x600"
+            }
+            WineEnvironmentType.RETRO_CLASSIC, WineEnvironmentType.ULTRA_LITE_STABLE -> "1024x768"
+            WineEnvironmentType.SOFTWARE,
+            WineEnvironmentType.CREATIVE_STUDIO,
+            WineEnvironmentType.DEVELOPER_WORKSTATION -> if (ramTier == HostRamTier.LOW_4_6GB) "1280x720" else "1920x1080"
+        }
+
+        val maxRefresh = profile?.supportedRefreshRatesHz?.maxOrNull() ?: 60
+        val fpsLimit = when (envType) {
+            WineEnvironmentType.GAMING -> when {
+                ramTier == HostRamTier.LOW_4_6GB -> 30
+                maxRefresh >= 120 && ramTier == HostRamTier.ULTRA_16GB_PLUS -> 90
+                else -> 60
+            }
+            WineEnvironmentType.RETRO_CLASSIC -> 60
+            WineEnvironmentType.ULTRA_LITE_STABLE -> 30
+            else -> 0
+        }
+
+        val sync = if (envType == WineEnvironmentType.ULTRA_LITE_STABLE) {
+            WineSyncPrimitiveOption.SERVER
+        } else {
+            WineSyncPrimitiveOption.ESYNC
+        }
+        val tuDebugSysmem = gpu == HostGpuFamily.ADRENO_8XX || envType == WineEnvironmentType.ULTRA_LITE_STABLE
+
+        val ramGb = profile?.let { ((it.totalRamMb + 512) / 1024).coerceAtLeast(2) } ?: 8
+        val headline = profile?.toSummaryHeadline()
+            ?: "ARM64 Device • ${gpu.displayName} • ${ramGb} GB RAM"
+        val gpuSummary = "${gpu.displayName} (Vulkan ${profile?.vulkanApiVersion ?: "1.3"}) • ${cores} CPU cores • ${ramGb} GB RAM"
+        val rationale = "Auto-tuned for ${profile?.socModel ?: "this device"} (${gpu.displayName}, ${ramGb} GB RAM): " +
+            "${graphicsDriver.label} + ${dxWrapper.label}, Box64 ${box64Preset.label}, ${vramMb} MB VRAM, $screenSize" +
+            if (fpsLimit > 0) " @ $fpsLimit FPS cap." else "."
+
+        return WineDeviceAutoTuneReport(
+            detectedHeadline = headline,
+            gpuSummary = gpuSummary,
+            graphicsDriver = graphicsDriver,
+            dxWrapper = dxWrapper,
+            box64Preset = box64Preset,
+            syncPrimitive = sync,
+            gpuSpoofCardId = gpuSpoof,
+            videoMemorySizeMb = vramMb,
+            recommendedScreenSize = screenSize,
+            recommendedFpsLimit = fpsLimit,
+            tuDebugSysmem = tuDebugSysmem,
+            cpuAffinityMask = allCoresMask,
+            wow64CpuAffinityMask = bigCoreMask,
+            rationale = rationale
+        )
+    }
+
+    fun applyAutoDetectedProfile(
+        config: WineContainerConfig,
+        profile: DeviceHardwareProfile?
+    ): Pair<WineContainerConfig, WineDeviceAutoTuneReport> {
+        val report = detectOptimalProfile(profile, config.environmentType)
+        val tuned = config.copy(
+            graphicsDriver = report.graphicsDriver,
+            dxWrapper = report.dxWrapper,
+            box64Preset = report.box64Preset,
+            syncPrimitive = report.syncPrimitive,
+            gpuSpoofCardId = report.gpuSpoofCardId,
+            videoMemorySizeMb = report.videoMemorySizeMb,
+            screenSize = report.recommendedScreenSize,
+            fpsLimit = report.recommendedFpsLimit,
+            tuDebugSysmem = report.tuDebugSysmem,
+            cpuAffinityMask = report.cpuAffinityMask,
+            wow64CpuAffinityMask = report.wow64CpuAffinityMask
+        )
+        return tuned to report
+    }
+}
