@@ -83,6 +83,7 @@ fun VmFloatingErrorWindow(
     crashDiagnosis: QemuCrashDiagnosis? = null,
     onAutoFixAndRelaunch: (() -> Unit)? = null,
     onOpenAdbBridge: (() -> Unit)? = null,
+    onExitWine: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var offsetX by remember(vmName) { mutableFloatStateOf(0f) }
@@ -351,15 +352,34 @@ fun VmFloatingErrorWindow(
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF64748B)
                 )
-                OutlinedButton(
-                    onClick = onOpenFullLog,
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("error_window_full_log_btn")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Full Log", style = MaterialTheme.typography.labelSmall)
+                    if (onExitWine != null) {
+                        Button(
+                            onClick = onExitWine,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFEF4444),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("error_window_exit_wine_btn")
+                        ) {
+                            Text("Exit Wine", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenFullLog,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("error_window_full_log_btn")
+                    ) {
+                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Full Log", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }

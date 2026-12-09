@@ -447,7 +447,17 @@ class ExampleRobolectricTest {
             java.io.File(sysroot, "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").writeBytes(elfStub)
             java.io.File(wineRootfs, "bin").mkdirs()
             java.io.File(wineRootfs, "bin/wine64").writeBytes(elfStub)
-            java.io.File(wineRootfs, "bin/wineserver").writeBytes(elfStub)
+            val fakeWsBytes = elfStub + "\u0000/tmp/.wine-%u/server-%llx-%llx\u0000".toByteArray(Charsets.US_ASCII)
+            val wineServerFile = java.io.File(wineRootfs, "bin/wineserver").apply { writeBytes(fakeWsBytes) }
+            org.junit.Assert.assertTrue(
+                com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServerFile)
+            )
+            val patchedWsBytes = wineServerFile.readBytes()
+            assertEquals(fakeWsBytes.size, patchedWsBytes.size)
+            org.junit.Assert.assertTrue(
+                patchedWsBytes.toString(Charsets.US_ASCII).contains("tmp//.wine-%u/server-%llx-%llx")
+            )
+            assertFalse(patchedWsBytes.toString(Charsets.US_ASCII).contains("/tmp/.wine-"))
 
             val expectedDirName = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.computeWineServerDirName(prefixDir)
             org.junit.Assert.assertNotNull(expectedDirName)

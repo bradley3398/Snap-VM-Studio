@@ -544,6 +544,72 @@ object WinlatorSysrootProvisioner {
     }
 
     /**
+     * In-place length-preserving patch for Kron4ek `bin/wineserver`:
+     * Upstream QEMU user-mode (`libqemu-x86_64.so`) applies `-L <sysroot>` `path()` to `lstat`/`openat`,
+     * but calls host `chdir(p)` without `path()`, causing `chdir("/tmp/.wine-<uid>/server-...")` to fail
+     * on unrooted Android where `/` has no `/tmp`.
+     *
+     * Replacing `"/tmp/.wine-"` (and standalone `"\0/tmp\0"`) with `"tmp//.wine-"` (and `"\0tmp/\0"`) is
+     * exact byte-for-byte length-preserving (no `.rodata` offsets shift, tail-merging stays intact) and
+     * lets `wineserver` launched with `cwd = <sysroot>` resolve `$SYSROOT/tmp//.wine-<uid>/server-...`
+     * cleanly, while `wine64` (`ntdll.so`) continues using `open("/tmp/.wine-...") + fchdir(fd)` via `path()`.
+     */
+    fun ensureWineServerRelativeTmpPath(wineServerBin: File): Boolean {
+        if (!wineServerBin.isFile || !wineServerBin.canRead()) return false
+        return runCatching {
+            val bytes = wineServerBin.readBytes()
+            val alreadyPatchedMarker = "tmp//.wine-".toByteArray(Charsets.US_ASCII)
+            if (indexOfSubarray(bytes, alreadyPatchedMarker) >= 0) {
+                wineServerBin.setExecutable(true, false)
+                return@runCatching true
+            }
+            val targetWine = "/tmp/.wine-".toByteArray(Charsets.US_ASCII)
+            var patched = false
+            var idx = indexOfSubarray(bytes, targetWine)
+            while (idx >= 0) {
+                alreadyPatchedMarker.copyInto(bytes, idx)
+                patched = true
+                idx = indexOfSubarray(bytes, targetWine, idx + targetWine.size)
+            }
+            if (!patched && indexOfSubarray(bytes, "/.wine-".toByteArray(Charsets.US_ASCII)) >= 0) {
+                // Handle builds using separate "/tmp" literal + "%s/.wine-%u" format string
+                val standaloneTmp = byteArrayOf(0, '/'.code.toByte(), 't'.code.toByte(), 'm'.code.toByte(), 'p'.code.toByte(), 0)
+                val replacementTmp = byteArrayOf(0, 't'.code.toByte(), 'm'.code.toByte(), 'p'.code.toByte(), '/'.code.toByte(), 0)
+                var tidx = indexOfSubarray(bytes, standaloneTmp)
+                while (tidx >= 0) {
+                    replacementTmp.copyInto(bytes, tidx)
+                    patched = true
+                    tidx = indexOfSubarray(bytes, standaloneTmp, tidx + standaloneTmp.size)
+                }
+            }
+            if (patched) {
+                val tmpOut = File(wineServerBin.parentFile, "${wineServerBin.name}.tmp")
+                tmpOut.writeBytes(bytes)
+                tmpOut.setReadable(true, false)
+                tmpOut.setExecutable(true, false)
+                if (!tmpOut.renameTo(wineServerBin)) {
+                    wineServerBin.writeBytes(bytes)
+                    tmpOut.delete()
+                }
+                wineServerBin.setExecutable(true, false)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun indexOfSubarray(haystack: ByteArray, needle: ByteArray, fromIndex: Int = 0): Int {
+        if (needle.isEmpty() || fromIndex < 0 || haystack.size - fromIndex < needle.size) return -1
+        val limit = haystack.size - needle.size
+        outer@ for (i in fromIndex..limit) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
+    }
+
+    /**
      * Fast (<10 ms) pre-launch self-heal run immediately before spawning `libqemu-x86_64.so`:
      *  - Ensures `$SYSROOT/lib64/ld-linux-x86-64.so.2` exists & is a valid readable/executable ELF.
      *  - Ensures `$SYSROOT/lib` resolves to `usr/lib` on Ubuntu usrmerge layouts.

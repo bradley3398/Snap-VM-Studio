@@ -961,6 +961,7 @@ fun DisplayAndConsoleScreen(
                         onClearVmErrors()
                         dismissedErrorCount = 0
                     },
+                    onExitWineOrVm = onExitWineOrVm,
                     onOpenFullLogFromError = {
                         onToggleFullscreen(false)
                         consoleSubTab = 1
@@ -2447,7 +2448,8 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayViewportOverlays(
     physicalInputState: PhysicalHardwareInputState,
     overrideHardwareAutoHide: Boolean,
     onOverrideHardwareAutoHide: () -> Unit,
-    onSaveGamepadConfig: (com.ruralerides.snapvm.engine.GamepadOverlayConfig) -> Unit
+    onSaveGamepadConfig: (com.ruralerides.snapvm.engine.GamepadOverlayConfig) -> Unit,
+    onExitWineOrVm: () -> Unit = {}
 ) {
     // Invisible Live-IME Input Proxy
     BasicTextField(
@@ -2591,6 +2593,7 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayViewportOverlays(
             onCopyReport = onCopyLogs,
             onDismiss = onDismissLiveErrorWindow,
             onOpenAdbBridge = onOpenAdbBridgeDialog,
+            onExitWine = if (activeVm?.let { com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) } == true) onExitWineOrVm else null,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 10.dp, top = if (isImmersiveFullscreen) 56.dp else 10.dp, end = 10.dp)

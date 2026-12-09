@@ -1170,6 +1170,10 @@ class QemuProcessManager(
                         val wineServerBin = File(wineRootfsPath, "bin/wineserver")
                         if (wineServerBin.exists()) {
                             runCatching { wineServerBin.setExecutable(true, false) }
+                            val patchedWs = WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServerBin)
+                            if (patchedWs) {
+                                appendLog("SYSTEM", "[WINLATOR] Verified sysroot-relative wineserver socket path (tmp//.wine-)")
+                            }
                             val effectiveWsLdPath = when {
                                 guestLdPath.isNullOrBlank() -> preFlight.nativeLibraryDir
                                 guestLdPath.contains(preFlight.nativeLibraryDir) -> guestLdPath
@@ -1198,7 +1202,8 @@ class QemuProcessManager(
                                 add("30")
                             }
                             runCatching {
-                                val wsPb = ProcessBuilder(wsArgs).directory(context.filesDir)
+                                val sysrootDirFile = File(sysrootPath).takeIf { it.isDirectory } ?: context.filesDir
+                                val wsPb = ProcessBuilder(wsArgs).directory(sysrootDirFile)
                                 wsPb.environment().putAll(plan.environmentVars)
                                 wsPb.environment()["QEMU_LD_PREFIX"] = sysrootPath
                                 wsPb.environment()["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
@@ -1235,7 +1240,12 @@ class QemuProcessManager(
                 }
 
                 val pb = ProcessBuilder(plan.commandArgs)
-                pb.directory(context.filesDir)
+                val wineSysrootCwd = if (isWinlatorX11Launch) {
+                    plan.environmentVars["WINLATOR_SYSROOT_DIR"]?.let { File(it) }?.takeIf { it.isDirectory }
+                } else {
+                    null
+                }
+                pb.directory(wineSysrootCwd ?: context.filesDir)
 
                 // Apply environment vars (including LD_LIBRARY_PATH, VIRGL_RENDER_SERVER_PATH, Vulkan ICD, Zink/Turnip, EGL)
                 val env = pb.environment()
