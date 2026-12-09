@@ -102,15 +102,6 @@ class VncClient(private val scope: CoroutineScope) {
     private var lastPassword: String? = null
 
     @Volatile
-    private var attachedWinlatorXServer: WinlatorXServer? = null
-    @Volatile
-    private var winlatorFrameListener: WinlatorXServer.FrameListener? = null
-    @Volatile
-    private var winlatorFpsFrames: Int = 0
-    @Volatile
-    private var winlatorFpsWindowStartMs: Long = 0L
-
-    @Volatile
     private var fbWidth: Int = 0
 
     @Volatile
@@ -156,7 +147,6 @@ class VncClient(private val scope: CoroutineScope) {
     fun setTurboVideoMode(enabled: Boolean) {
         if (_turboVideoMode.value == enabled) return
         _turboVideoMode.value = enabled
-        if (attachedWinlatorXServer != null) return
         val isLive = _connectionState.value is VncConnectionState.Connected
         if (isLive) {
             connectInternal(
@@ -235,60 +225,6 @@ class VncClient(private val scope: CoroutineScope) {
             retryDurationMs = retryDurationMs,
             preserveLastFrame = preserveLastFrame
         )
-    }
-
-    /**
-     * Attaches the Display viewport directly to SnapVM's embedded [WinlatorXServer] (zero VNC TCP/Unix sockets).
-     * All live X11 framebuffer blits, pointer motion, clicks, scroll, keyboard, and 6-controller gamepad inputs
-     * flow straight between Compose and the in-process X11R6 display server.
-     */
-    fun attachWinlatorXServer(xServer: WinlatorXServer, desktopName: String = "Winlator X11 Desktop") {
-        disconnect(clearFramebuffer = false)
-        attachedWinlatorXServer = xServer
-        fbWidth = xServer.screenWidth
-        fbHeight = xServer.screenHeight
-        winlatorFpsFrames = 0
-        winlatorFpsWindowStartMs = System.currentTimeMillis()
-        _currentFps.value = 60
-        _connectionState.value = VncConnectionState.Connected(
-            width = xServer.screenWidth,
-            height = xServer.screenHeight,
-            desktopName = desktopName
-        )
-
-        val listener = WinlatorXServer.FrameListener { srcBitmap, w, h ->
-            if (attachedWinlatorXServer !== xServer) return@FrameListener
-            fbWidth = w
-            fbHeight = h
-            val frameCopy = runCatching { srcBitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return@FrameListener
-            latestNativeBitmapRef.set(frameCopy)
-            _framebuffer.value = frameCopy.asImageBitmap()
-            frameRecorderCallback?.invoke(frameCopy)
-            for (nativeListener in nativeFrameListeners) {
-                nativeListener.onFrameReady(frameCopy, w, h)
-            }
-            winlatorFpsFrames++
-            val now = System.currentTimeMillis()
-            val elapsed = now - winlatorFpsWindowStartMs
-            if (elapsed >= 1000L) {
-                val measured = ((winlatorFpsFrames * 1000L) / elapsed).toInt().coerceIn(1, 144)
-                _currentFps.value = measured
-                winlatorFpsFrames = 0
-                winlatorFpsWindowStartMs = now
-            }
-        }
-        winlatorFrameListener = listener
-        xServer.addFrameListener(listener)
-    }
-
-    fun detachWinlatorXServer() {
-        val xServer = attachedWinlatorXServer
-        val listener = winlatorFrameListener
-        attachedWinlatorXServer = null
-        winlatorFrameListener = null
-        if (xServer != null && listener != null) {
-            xServer.removeFrameListener(listener)
-        }
     }
 
     private fun connectInternal(
@@ -980,6 +916,7 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun sendPointerEvent(buttonMask: Int, x: Int, y: Int) {
+        val ch = writeChannel ?: return
         val maxX = if (fbWidth > 0) fbWidth - 1 else 4095
         val maxY = if (fbHeight > 0) fbHeight - 1 else 4095
         val clampedX = x.coerceIn(0, maxX.coerceAtLeast(0))
@@ -988,15 +925,6 @@ class VncClient(private val scope: CoroutineScope) {
         lastPointerY = clampedY
 
         val effectiveMask = buttonMask or heldHardwareButtonMask
-        val xServer = attachedWinlatorXServer
-        if (xServer != null) {
-            lastSentButtonMask = effectiveMask
-            _activeButtonMask.value = effectiveMask and 0b111
-            xServer.injectPointerEvent(clampedX, clampedY, effectiveMask)
-            return
-        }
-
-        val ch = writeChannel ?: return
         val isButtonTransition = effectiveMask != lastSentButtonMask
         val isScrollEvent = (effectiveMask and 0b11000) != 0
 
@@ -1050,11 +978,6 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun sendKeyEvent(keysym: Int, down: Boolean) {
-        val xServer = attachedWinlatorXServer
-        if (xServer != null) {
-            xServer.injectKeyEvent(keysym, down)
-            return
-        }
         val ch = writeChannel ?: return
         ch.trySend { out ->
             synchronized(outputWriteLock) {
@@ -1072,23 +995,6 @@ class VncClient(private val scope: CoroutineScope) {
         superWin: Boolean = false,
         holdMs: Long = 90L
     ) {
-        val xServer = attachedWinlatorXServer
-        if (xServer != null) {
-            scope.launch(Dispatchers.IO) {
-                if (ctrl) xServer.injectKeyEvent(0xFFE3, true)
-                if (alt) xServer.injectKeyEvent(0xFFE9, true)
-                if (shift) xServer.injectKeyEvent(0xFFE1, true)
-                if (superWin) xServer.injectKeyEvent(0xFFEB, true)
-                xServer.injectKeyEvent(keysym, true)
-                if (holdMs > 0L) delay(holdMs)
-                xServer.injectKeyEvent(keysym, false)
-                if (superWin) xServer.injectKeyEvent(0xFFEB, false)
-                if (shift) xServer.injectKeyEvent(0xFFE1, false)
-                if (alt) xServer.injectKeyEvent(0xFFE9, false)
-                if (ctrl) xServer.injectKeyEvent(0xFFE3, false)
-            }
-            return
-        }
         val ch = writeChannel ?: return
         ch.trySend { out ->
             synchronized(outputWriteLock) {
@@ -1114,24 +1020,6 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun sendTextString(text: String) {
-        val xServer = attachedWinlatorXServer
-        if (xServer != null) {
-            scope.launch(Dispatchers.IO) {
-                for (rawChar in text) {
-                    if (rawChar == '\r') continue
-                    val sym = when (rawChar) {
-                        '\n' -> 0xFF0D
-                        '\t' -> 0xFF09
-                        else -> KeySymMap.unicodeToKeysym(rawChar.code)
-                    }
-                    xServer.injectKeyEvent(sym, true)
-                    delay(24L)
-                    xServer.injectKeyEvent(sym, false)
-                    delay(10L)
-                }
-            }
-            return
-        }
         val ch = writeChannel ?: return
         ch.trySend { out ->
             for (rawChar in text) {
@@ -1156,19 +1044,6 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun sendCtrlAltDel() {
-        val xServer = attachedWinlatorXServer
-        if (xServer != null) {
-            scope.launch(Dispatchers.IO) {
-                xServer.injectKeyEvent(0xFFE3, true)
-                xServer.injectKeyEvent(0xFFE9, true)
-                xServer.injectKeyEvent(0xFFFF, true)
-                delay(100L)
-                xServer.injectKeyEvent(0xFFFF, false)
-                xServer.injectKeyEvent(0xFFE9, false)
-                xServer.injectKeyEvent(0xFFE3, false)
-            }
-            return
-        }
         val ch = writeChannel ?: return
         ch.trySend { out ->
             val ctrl = 0xFFE3
@@ -1191,7 +1066,6 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun disconnect(clearFramebuffer: Boolean = true) {
-        detachWinlatorXServer()
         sessionGeneration.incrementAndGet()
         latestMovePointer.set(null)
         moveFlushScheduled.set(false)

@@ -21,8 +21,6 @@ data class GamepadOverlayConfig(
     val facePadXFraction: Float = 0.86f,
     val facePadYFraction: Float = 0.72f,
     val dpadAsWasd: Boolean = false,
-    val xinputLayout: Boolean = true,
-    val autoHideOnPhysicalGamepad: Boolean = true,
     val customMacros: List<GamepadMacroButtonSpec> = defaultMacros()
 ) {
     fun toJson(): String {
@@ -35,8 +33,6 @@ data class GamepadOverlayConfig(
         root.put("facePadXFraction", facePadXFraction.toDouble())
         root.put("facePadYFraction", facePadYFraction.toDouble())
         root.put("dpadAsWasd", dpadAsWasd)
-        root.put("xinputLayout", xinputLayout)
-        root.put("autoHideOnPhysicalGamepad", autoHideOnPhysicalGamepad)
         val arr = JSONArray()
         customMacros.forEach { m ->
             arr.put(
@@ -92,8 +88,6 @@ data class GamepadOverlayConfig(
                     facePadXFraction = root.optDouble("facePadXFraction", 0.86).toFloat().coerceIn(0.05f, 0.95f),
                     facePadYFraction = root.optDouble("facePadYFraction", 0.72).toFloat().coerceIn(0.10f, 0.92f),
                     dpadAsWasd = root.optBoolean("dpadAsWasd", false),
-                    xinputLayout = root.optBoolean("xinputLayout", true),
-                    autoHideOnPhysicalGamepad = root.optBoolean("autoHideOnPhysicalGamepad", true),
                     customMacros = macros
                 )
             } catch (_: Exception) {

@@ -593,222 +593,32 @@ object MicrodroidEl2RootfsBridge {
     }
 
     /**
-     * Generates the branded SnapVM Studio Wine Desktop Wallpaper as a 24-bit `.bmp` featuring
-     * the custom two-tone blue/green or emblem background with the user's signature name
-     * (default `"Lord Bradley Callison"`) composited directly onto the canvas.
-     * Falls back to the procedural Cyber Obsidian BMP on headless JVM unit tests (`context == null`).
+     * Generates the branded SnapVM Studio App-Icon Wine Desktop Wallpaper as a 24-bit `.bmp` by
+     * decoding `R.drawable.img_wine_wallpaper` when an Android `Context` is available, falling back
+     * to the procedural Cyber Obsidian BMP on headless JVM unit tests.
      */
     fun generateBrandedWineWallpaperBmp(
         context: android.content.Context?,
         width: Int = 1280,
-        height: Int = 720,
-        ownerName: String = "Lord Bradley Callison",
-        containerName: String = "Wine Environment",
-        themeId: String = "SNAPVM_CYBER",
-        backgroundStyle: String = "TWO_TONE_CIRCUIT"
+        height: Int = 720
     ): ByteArray {
-        val safeOwner = ownerName.trim().ifBlank { "Lord Bradley Callison" }
-        val safeContainer = containerName.trim().ifBlank { "Winlator Wine Container" }
         if (context != null) {
             val encoded = runCatching {
+                val decoded = android.graphics.BitmapFactory.decodeResource(
+                    context.resources,
+                    com.ruralerides.snapvm.R.drawable.img_wine_wallpaper
+                ) ?: return@runCatching null
                 val targetW = width.coerceIn(320, 1920)
                 val targetH = height.coerceIn(180, 1080)
-                val outBitmap = android.graphics.Bitmap.createBitmap(
-                    targetW,
-                    targetH,
-                    android.graphics.Bitmap.Config.ARGB_8888
-                )
-                val canvas = android.graphics.Canvas(outBitmap)
-
-                val decodedResId = when (backgroundStyle.uppercase()) {
-                    "USER_CUSTOM_WALLPAPER" -> com.ruralerides.snapvm.R.drawable.img_snapvm_wallpaper_1796769712096
-                    "USER_CUSTOM_EMBLEM" -> com.ruralerides.snapvm.R.drawable.img_app_icon_fg_1796167635038
-                    "HOLOGRAPHIC_WATERMARK" -> com.ruralerides.snapvm.R.drawable.img_wine_wallpaper
-                    else -> null
-                }
-                val decoded = decodedResId?.let { resId ->
-                    runCatching {
-                        android.graphics.BitmapFactory.decodeResource(context.resources, resId)
-                    }.getOrNull()
-                }
-
-                if (decoded != null) {
-                    canvas.drawBitmap(
-                        decoded,
-                        null,
-                        android.graphics.Rect(0, 0, targetW, targetH),
-                        android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-                    )
-                    decoded.recycle()
-                    // Subtle scrim so the owner signature plaque stays razor-sharp
-                    val scrim = android.graphics.Paint().apply {
-                        color = android.graphics.Color.argb(105, 6, 12, 22)
-                    }
-                    canvas.drawRect(0f, 0f, targetW.toFloat(), targetH.toFloat(), scrim)
-                    if (backgroundStyle.equals("USER_CUSTOM_EMBLEM", ignoreCase = true)) {
-                        runCatching {
-                            android.graphics.BitmapFactory.decodeResource(
-                                context.resources,
-                                com.ruralerides.snapvm.R.drawable.snapvm_icon_fg_1796769709107
-                            )
-                        }.getOrNull()?.let { badgeBmp ->
-                            val badgeSize = (targetH * 0.16f).toInt().coerceAtLeast(48)
-                            val margin = (targetH * 0.045f).toInt().coerceAtLeast(16)
-                            canvas.drawBitmap(
-                                badgeBmp,
-                                null,
-                                android.graphics.Rect(
-                                    targetW - badgeSize - margin,
-                                    margin,
-                                    targetW - margin,
-                                    margin + badgeSize
-                                ),
-                                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-                            )
-                            badgeBmp.recycle()
-                        }
+                val scaled = if (decoded.width != targetW || decoded.height != targetH) {
+                    android.graphics.Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                        if (it !== decoded) decoded.recycle()
                     }
                 } else {
-                    val primaryBlue = when (themeId.uppercase()) {
-                        "SNAPVM_EMERALD_PRO" -> android.graphics.Color.rgb(8, 36, 56)
-                        "SNAPVM_ARENA_GAMING" -> android.graphics.Color.rgb(12, 22, 54)
-                        else -> android.graphics.Color.rgb(9, 28, 52)
-                    }
-                    val secondaryGreen = when (themeId.uppercase()) {
-                        "SNAPVM_ARENA_GAMING" -> android.graphics.Color.rgb(12, 72, 64)
-                        "OBSIDIAN_MONOGRAM" -> android.graphics.Color.rgb(11, 44, 38)
-                        else -> android.graphics.Color.rgb(12, 86, 62)
-                    }
-                    val bgShader = android.graphics.LinearGradient(
-                        0f,
-                        0f,
-                        targetW.toFloat(),
-                        targetH.toFloat(),
-                        intArrayOf(
-                            android.graphics.Color.rgb(5, 11, 20),
-                            primaryBlue,
-                            secondaryGreen,
-                            android.graphics.Color.rgb(6, 16, 24)
-                        ),
-                        floatArrayOf(0f, 0.38f, 0.72f, 1f),
-                        android.graphics.Shader.TileMode.CLAMP
-                    )
-                    canvas.drawRect(
-                        0f,
-                        0f,
-                        targetW.toFloat(),
-                        targetH.toFloat(),
-                        android.graphics.Paint().apply { shader = bgShader }
-                    )
-
-                    // Two-tone Blue & Green technical grid lines
-                    val gridStep = (targetW / 20).coerceAtLeast(36)
-                    val blueGridPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.argb(46, 56, 189, 248)
-                        strokeWidth = 1.5f
-                    }
-                    val greenGridPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        color = android.graphics.Color.argb(40, 16, 185, 129)
-                        strokeWidth = 1.5f
-                    }
-                    var gx = 0
-                    while (gx <= targetW) {
-                        canvas.drawLine(gx.toFloat(), 0f, gx.toFloat(), targetH.toFloat(), blueGridPaint)
-                        gx += gridStep
-                    }
-                    var gy = 0
-                    while (gy <= targetH) {
-                        canvas.drawLine(0f, gy.toFloat(), targetW.toFloat(), gy.toFloat(), greenGridPaint)
-                        gy += gridStep
-                    }
-
-                    // Diagonal dual-tone energy accent arcs
-                    val arcPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                        style = android.graphics.Paint.Style.STROKE
-                        strokeWidth = (targetH * 0.0045f).coerceAtLeast(2.5f)
-                        shader = android.graphics.LinearGradient(
-                            0f,
-                            0f,
-                            targetW.toFloat(),
-                            targetH.toFloat(),
-                            android.graphics.Color.argb(140, 56, 189, 248),
-                            android.graphics.Color.argb(140, 34, 197, 94),
-                            android.graphics.Shader.TileMode.CLAMP
-                        )
-                    }
-                    canvas.drawCircle(targetW * 0.5f, targetH * 0.5f, targetH * 0.34f, arcPaint)
-                    canvas.drawCircle(targetW * 0.5f, targetH * 0.5f, targetH * 0.42f, arcPaint)
+                    decoded
                 }
-
-                // Centered translucent Glass Signature Plaque with Owner Name
-                val cardW = targetW * 0.64f
-                val cardH = targetH * 0.31f
-                val cardLeft = (targetW - cardW) / 2f
-                val cardTop = (targetH - cardH) / 2f
-                val cardRect = android.graphics.RectF(cardLeft, cardTop, cardLeft + cardW, cardTop + cardH)
-                val cornerRadius = (targetH * 0.03f).coerceAtLeast(16f)
-
-                val cardBgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.argb(190, 8, 16, 28)
-                    style = android.graphics.Paint.Style.FILL
-                }
-                val cardBorderPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    style = android.graphics.Paint.Style.STROKE
-                    strokeWidth = 3f
-                    shader = android.graphics.LinearGradient(
-                        cardRect.left,
-                        cardRect.top,
-                        cardRect.right,
-                        cardRect.bottom,
-                        android.graphics.Color.rgb(56, 189, 248),
-                        android.graphics.Color.rgb(34, 197, 94),
-                        android.graphics.Shader.TileMode.CLAMP
-                    )
-                }
-                canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardBgPaint)
-                canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardBorderPaint)
-
-                val cx = targetW / 2f
-                val kickerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.rgb(52, 211, 153)
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    textSize = (targetH * 0.026f).coerceIn(13f, 24f)
-                    isFakeBoldText = true
-                    letterSpacing = 0.14f
-                }
-                val namePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.WHITE
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    textSize = (targetH * 0.068f).coerceIn(26f, 64f)
-                    isFakeBoldText = true
-                }
-                val containerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.rgb(125, 211, 252)
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    textSize = (targetH * 0.028f).coerceIn(14f, 26f)
-                }
-
-                canvas.drawText(
-                    "SNAPVM STUDIO • WINLATOR CONTAINER",
-                    cx,
-                    cardTop + cardH * 0.28f,
-                    kickerPaint
-                )
-                canvas.drawText(
-                    safeOwner,
-                    cx,
-                    cardTop + cardH * 0.62f,
-                    namePaint
-                )
-                canvas.drawText(
-                    "$safeContainer • ${targetW}×${targetH}",
-                    cx,
-                    cardTop + cardH * 0.84f,
-                    containerPaint
-                )
-
-                val bytes = encodeBitmapTo24BitBmp(outBitmap)
-                outBitmap.recycle()
+                val bytes = encodeBitmapTo24BitBmp(scaled)
+                scaled.recycle()
                 bytes
             }.getOrNull()
             if (encoded != null && encoded.size > 54) return encoded
@@ -938,20 +748,12 @@ object MicrodroidEl2RootfsBridge {
             vm.wineEnvironmentType.equals("GAMING", ignoreCase = true) ||
             vm.name.contains("gaming", ignoreCase = true)
 
-        // 1. Write Branded SnapVM Custom Signature Wallpaper BMP (1280x720 real image when Context available)
+        // 1. Write Branded SnapVM App-Icon Wallpaper BMP (1280x720 real image when Context available)
         val wallpaperBmpFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
         runCatching {
             val useAppIconWallpaper = wineConfig?.brandedAppIconWallpaperEnabled ?: true
             val bmpBytes = if (useAppIconWallpaper) {
-                generateBrandedWineWallpaperBmp(
-                    context = context,
-                    width = 1280,
-                    height = 720,
-                    ownerName = wineConfig?.wallpaperOwnerName ?: "Lord Bradley Callison",
-                    containerName = wineConfig?.name ?: vm.name,
-                    themeId = themeId,
-                    backgroundStyle = wineConfig?.customBackgroundStyle ?: "TWO_TONE_CIRCUIT"
-                )
+                generateBrandedWineWallpaperBmp(context = context, width = 1280, height = 720)
             } else {
                 generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
             }

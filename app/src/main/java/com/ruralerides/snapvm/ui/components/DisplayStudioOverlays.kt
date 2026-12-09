@@ -51,7 +51,6 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -74,7 +73,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -94,9 +92,7 @@ import com.ruralerides.snapvm.engine.GamepadOverlayConfig
 import com.ruralerides.snapvm.engine.GuestSnapAndTextResult
 import com.ruralerides.snapvm.engine.HostBatterySnapshot
 import com.ruralerides.snapvm.engine.LanRemoteSessionState
-import com.ruralerides.snapvm.engine.PerformanceHudLogic
 import com.ruralerides.snapvm.engine.ProcTelemetryReader
-import com.ruralerides.snapvm.engine.ThermalWarningLevel
 import com.ruralerides.snapvm.engine.WebcamBridgeState
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
@@ -125,11 +121,8 @@ fun CornerPerfHudOverlay(
     allocatedRamMb: Int = 2048,
     targetFps: Int = 60,
     isThrottled: Boolean = false,
-    backendLabel: String = "QEMU TCG",
-    gpuDriverLabel: String = "SoftGPU",
     expandedFullContainer: Boolean = false,
     onExpandedChange: ((Boolean) -> Unit)? = null,
-    onCycleHudMode: (() -> Unit)? = null,
     onHideHud: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -138,7 +131,6 @@ fun CornerPerfHudOverlay(
     var rssMb by remember { mutableStateOf(0) }
     var diskIoKbPerSec by remember { mutableStateOf(0) }
     var localExpanded by remember { mutableStateOf(expandedFullContainer) }
-    var compactDragOffset by remember { mutableStateOf(Offset.Zero) }
 
     LaunchedEffect(expandedFullContainer) {
         localExpanded = expandedFullContainer
@@ -174,63 +166,33 @@ fun CornerPerfHudOverlay(
     val fpsProgress = (vncFps.toFloat() / safeTargetFps.toFloat()).coerceIn(0f, 1f)
     val cpuProgress = (cpuPct / 100f).coerceIn(0f, 1f)
     val ramProgress = (rssMb.toFloat() / safeAllocatedRam.toFloat()).coerceIn(0f, 1f)
-    val thermalLevel = PerformanceHudLogic.classifyThermalWarning(thermalTempC, isThrottled)
-    val tempColor = when (thermalLevel) {
-        ThermalWarningLevel.THROTTLING -> Color(0xFFFF6B6B)
-        ThermalWarningLevel.ELEVATED -> Color(0xFFFBBF24)
-        ThermalWarningLevel.NORMAL -> Color(0xFF10B981)
-    }
-    val hudBorderColor = if (thermalLevel == ThermalWarningLevel.THROTTLING) {
-        Color(0xAAFF6B6B)
-    } else {
-        Color(0x6600B4D8)
+    val tempColor = when {
+        thermalTempC >= 43f -> Color(0xFFFF6B6B)
+        thermalTempC >= 38f -> Color(0xFFFBBF24)
+        else -> Color(0xFF10B981)
     }
 
     if (!localExpanded) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xB8060A10),
-            border = BorderStroke(1.dp, hudBorderColor),
+            shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
+            color = Color(0xCC060A10),
+            border = BorderStroke(1.dp, Color(0x5500B4D8)),
             modifier = modifier
-                .offset {
-                    IntOffset(
-                        compactDragOffset.x.roundToInt(),
-                        compactDragOffset.y.roundToInt()
-                    )
-                }
-                .padding(horizontal = 8.dp, vertical = 4.dp)
                 .fillMaxWidth()
-                .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        compactDragOffset = Offset(
-                            x = (compactDragOffset.x + dragAmount.x).coerceIn(-220f, 220f),
-                            y = (compactDragOffset.y + dragAmount.y).coerceIn(0f, 480f)
-                        )
-                    }
-                }
-                .clickable {
-                    if (onCycleHudMode != null) {
-                        onCycleHudMode()
-                    } else {
-                        setExpanded(true)
-                    }
-                }
+                .clickable { setExpanded(true) }
                 .testTag("corner_perf_hud")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState())
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Text(
                         text = "FPS $vncFps",
@@ -254,39 +216,11 @@ fun CornerPerfHudOverlay(
                         maxLines = 1,
                         softWrap = false
                     )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0x2638BDF8)
-                    ) {
-                        Text(
-                            text = backendLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFF38BDF8),
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0x2610B981)
-                    ) {
-                        Text(
-                            text = gpuDriverLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFF10B981),
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
                     if (diskIoKbPerSec > 0) {
                         Text(
                             text = "IO $ioRateLabel",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = Color(0xFF94A3B8),
+                            color = Color(0xFF38BDF8),
                             maxLines = 1,
                             softWrap = false
                         )
@@ -296,38 +230,9 @@ fun CornerPerfHudOverlay(
                             text = "${thermalTempC.roundToInt()}°C",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = tempColor,
-                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
                         )
-                    }
-                    if (thermalLevel == ThermalWarningLevel.THROTTLING) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color(0x44EF4444),
-                            modifier = Modifier.testTag("perf_hud_throttle_warning_badge")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.WarningAmber,
-                                    contentDescription = "Thermal Throttling Warning",
-                                    tint = Color(0xFFFF6B6B),
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = "THROTTLE",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = Color(0xFFFF6B6B),
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
                     }
                 }
                 Row(
@@ -358,7 +263,7 @@ fun CornerPerfHudOverlay(
         }
     } else {
         Surface(
-            color = Color(0xE0060B12),
+            color = Color(0xEA060B12),
             modifier = modifier
                 .fillMaxSize()
                 .testTag("full_container_perf_overlay")
@@ -394,7 +299,7 @@ fun CornerPerfHudOverlay(
                             )
                             Column {
                                 Text(
-                                    text = "Live Performance & Thermal HUD",
+                                    text = "Live Performance Monitor",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
@@ -402,7 +307,7 @@ fun CornerPerfHudOverlay(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$vmName • $backendLabel • $gpuDriverLabel • PID ${activePid ?: "—"} • IO $ioRateLabel",
+                                    text = "$vmName • PID ${activePid ?: "—"} • $allocatedCores vCPU • Disk $ioRateLabel",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                     color = Color(0xFF94A3B8),
                                     maxLines = 1,
@@ -424,12 +329,12 @@ fun CornerPerfHudOverlay(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CloseFullscreen,
-                                    contentDescription = "Switch to Compact HUD",
+                                    contentDescription = "Minimize Performance Tab",
                                     tint = Color(0xFF38BDF8),
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Compact", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                Text("Bar", color = Color.White, style = MaterialTheme.typography.labelMedium)
                             }
                             if (onHideHud != null) {
                                 IconButton(
@@ -451,69 +356,6 @@ fun CornerPerfHudOverlay(
                         }
                     }
 
-                    // Active Engine & GPU Driver Tags
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0x2638BDF8),
-                            border = BorderStroke(1.dp, Color(0x6638BDF8))
-                        ) {
-                            Text(
-                                text = "Backend: $backendLabel",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = Color(0xFF38BDF8),
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0x2610B981),
-                            border = BorderStroke(1.dp, Color(0x6610B981))
-                        ) {
-                            Text(
-                                text = "GPU: $gpuDriverLabel",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = Color(0xFF10B981),
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    if (thermalLevel == ThermalWarningLevel.THROTTLING) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Color(0x33EF4444),
-                            border = BorderStroke(1.dp, Color(0xAAEF4444)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("full_perf_hud_throttle_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.WarningAmber,
-                                    contentDescription = "Thermal Throttling Active",
-                                    tint = Color(0xFFFF6B6B),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Battery thermal throttling active (${thermalTempC.roundToInt()}°C) — guest clock/FPS scaled to prevent overheating.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFFFCA5A5),
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-
                     // Responsive 2x2 grid in landscape/wide containers, stacked in compact portrait
                     if (isWide) {
                         Row(
@@ -531,7 +373,7 @@ fun CornerPerfHudOverlay(
                             PerfContainerMetricCard(
                                 title = "CPU UTILIZATION (/proc)",
                                 value = "${cpuPct.roundToInt()}%",
-                                subtitle = "$allocatedCores vCPU threads • $backendLabel",
+                                subtitle = "$allocatedCores vCPU threads allocated",
                                 progress = cpuProgress,
                                 accentColor = Color(0xFF38BDF8),
                                 modifier = Modifier.weight(1f)
@@ -570,7 +412,7 @@ fun CornerPerfHudOverlay(
                         PerfContainerMetricCard(
                             title = "CPU UTILIZATION (/proc)",
                             value = "${cpuPct.roundToInt()}%",
-                            subtitle = "$allocatedCores vCPU threads • $backendLabel",
+                            subtitle = "$allocatedCores vCPU threads allocated",
                             progress = cpuProgress,
                             accentColor = Color(0xFF38BDF8),
                             modifier = Modifier.fillMaxWidth()
@@ -1067,9 +909,8 @@ fun AudioMixerModalDialog(
 }
 
 /**
- * Editable On-Screen Touch Gamepad Overlay supporting Xbox/XInput layout, Play mode vs Edit Layout dragging,
- * customizable keyboard hotkeys (Esc, Tab, Ctrl+Alt+Del, Win, F1-F12), opacity slider, auto-hide toggle,
- * D-Pad vs WASD toggle, and persisted JSON layout per VM/container.
+ * Editable On-Screen Touch Gamepad Overlay supporting Play mode vs Edit Layout dragging,
+ * adjustable opacity/scale, D-Pad vs WASD toggle, and persisted JSON layout per VM.
  */
 @Composable
 fun EditableTouchGamepadOverlay(
@@ -1077,12 +918,10 @@ fun EditableTouchGamepadOverlay(
     onSendKeyRaw: (keysym: Int, down: Boolean) -> Unit,
     onSendCombo: (keysym: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, superWin: Boolean) -> Unit,
     onSaveConfig: (GamepadOverlayConfig) -> Unit,
-    modifier: Modifier = Modifier,
-    onSendMouseButton: ((buttonBit: Int, pressed: Boolean) -> Unit)? = null
+    modifier: Modifier = Modifier
 ) {
     var config by remember(initialConfig) { mutableStateOf(initialConfig) }
     var editMode by remember { mutableStateOf(false) }
-    var showFunctionKeys by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -1093,183 +932,49 @@ fun EditableTouchGamepadOverlay(
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(100f)
         val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(100f)
 
-        // Top Controls & Hotkey Toolbar
-        Column(
+        // Play / Edit Toolbar at top center
+        Surface(
+            shape = RoundedCornerShape(99.dp),
+            color = Color(0xCC0F172A),
+            border = BorderStroke(1.dp, if (editMode) Color(0xFFF59E0B) else Color(0x6600B4D8)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 8.dp, start = 8.dp, end = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(top = 8.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(99.dp),
-                color = Color(0xCC0F172A),
-                border = BorderStroke(1.dp, if (editMode) Color(0xFFF59E0B) else Color(0x6600B4D8))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilterChip(
-                        selected = editMode,
-                        onClick = {
-                            if (editMode) {
-                                onSaveConfig(config)
-                            }
-                            editMode = !editMode
-                        },
-                        label = { Text(if (editMode) "Save Layout" else "Edit Layout", style = MaterialTheme.typography.labelSmall) },
-                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                        modifier = Modifier.testTag("gamepad_toggle_edit_mode")
-                    )
-                    FilterChip(
-                        selected = config.xinputLayout,
-                        onClick = {
-                            val updated = config.copy(xinputLayout = !config.xinputLayout)
-                            config = updated
-                            if (!editMode) onSaveConfig(updated)
-                        },
-                        label = { Text(if (config.xinputLayout) "XInput" else "Keys", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("gamepad_toggle_xinput_layout")
-                    )
-                    if (!editMode) {
-                        QuickComboChip("Esc") { onSendCombo(0xFF1B, false, false, false, false) }
-                        QuickComboChip("Tab") { onSendCombo(0xFF09, false, false, false, false) }
-                        QuickComboChip("Win") { onSendCombo(0xFFEB, false, false, false, true) }
-                        QuickComboChip("Ctrl+Alt+Del") {
-                            onSendCombo(0xFFFF, true, true, false, false)
-                        }
-                        FilterChip(
-                            selected = showFunctionKeys,
-                            onClick = { showFunctionKeys = !showFunctionKeys },
-                            label = { Text("F1-F12", style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("gamepad_toggle_fkeys")
-                        )
-                    } else {
-                        FilterChip(
-                            selected = config.dpadAsWasd,
-                            onClick = { config = config.copy(dpadAsWasd = !config.dpadAsWasd) },
-                            label = { Text(if (config.dpadAsWasd) "WASD" else "D-Pad", style = MaterialTheme.typography.labelSmall) }
-                        )
-                        FilterChip(
-                            selected = config.autoHideOnPhysicalGamepad,
-                            onClick = { config = config.copy(autoHideOnPhysicalGamepad = !config.autoHideOnPhysicalGamepad) },
-                            label = { Text("Auto-Hide HW", style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("gamepad_toggle_autohide_hw")
-                        )
-                    }
-                }
-            }
-
-            // Edit-mode Opacity Slider Panel
-            if (editMode) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xD90F172A),
-                    border = BorderStroke(1.dp, Color(0x88F59E0B))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = 360.dp)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Opacity ${(config.opacity * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
-                        Slider(
-                            value = config.opacity.coerceIn(0.25f, 1.0f),
-                            onValueChange = { nextOp -> config = config.copy(opacity = nextOp) },
-                            valueRange = 0.25f..1.0f,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("gamepad_opacity_slider")
-                        )
-                    }
-                }
-            } else if (showFunctionKeys) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xCC0F172A),
-                    border = BorderStroke(1.dp, Color(0x6600B4D8))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        for (fNum in 1..12) {
-                            val fKeySym = 0xFFBD + fNum
-                            QuickComboChip("F$fNum") { onSendCombo(fKeySym, false, false, false, false) }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Shoulder & Menu Trigger Strip when XInput layout is enabled
-        if (config.xinputLayout) {
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = if (editMode || showFunctionKeys) 96.dp else 54.dp, start = 12.dp, end = 12.dp)
-                    .fillMaxWidth()
-                    .alpha(config.opacity),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GamepadShoulderButton(
-                        label = "LT",
-                        enabled = !editMode,
-                        onHoldChanged = { down ->
-                            if (onSendMouseButton != null) {
-                                onSendMouseButton(4, down)
-                            } else {
-                                onSendKeyRaw('q'.code, down)
-                            }
+                FilterChip(
+                    selected = editMode,
+                    onClick = {
+                        if (editMode) {
+                            onSaveConfig(config)
                         }
+                        editMode = !editMode
+                    },
+                    label = { Text(if (editMode) "Save Layout" else "Edit Layout", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                    modifier = Modifier.testTag("gamepad_toggle_edit_mode")
+                )
+                if (editMode) {
+                    FilterChip(
+                        selected = config.dpadAsWasd,
+                        onClick = { config = config.copy(dpadAsWasd = !config.dpadAsWasd) },
+                        label = { Text(if (config.dpadAsWasd) "WASD" else "Arrows", style = MaterialTheme.typography.labelSmall) }
                     )
-                    GamepadShoulderButton(
-                        label = "LB",
-                        enabled = !editMode,
-                        onHoldChanged = { down -> onSendKeyRaw(0xFFE1, down) }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GamepadShoulderButton(
-                        label = "BACK",
-                        enabled = !editMode,
-                        onHoldChanged = { down -> onSendKeyRaw(0xFF09, down) }
-                    )
-                    GamepadShoulderButton(
-                        label = "START",
-                        enabled = !editMode,
-                        onHoldChanged = { down -> onSendKeyRaw(0xFF1B, down) }
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GamepadShoulderButton(
-                        label = "RB",
-                        enabled = !editMode,
-                        onHoldChanged = { down -> onSendKeyRaw('r'.code, down) }
-                    )
-                    GamepadShoulderButton(
-                        label = "RT",
-                        enabled = !editMode,
-                        onHoldChanged = { down ->
-                            if (onSendMouseButton != null) {
-                                onSendMouseButton(1, down)
-                            } else {
-                                onSendKeyRaw(0x0020, down)
+                    Text(
+                        text = "Opacity ${(config.opacity * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.clickable {
+                            val nextOp = when {
+                                config.opacity > 0.85f -> 0.45f
+                                config.opacity > 0.65f -> 0.90f
+                                else -> 0.72f
                             }
+                            config = config.copy(opacity = nextOp)
                         }
                     )
                 }
@@ -1310,30 +1015,30 @@ fun EditableTouchGamepadOverlay(
                 label = if (config.dpadAsWasd) "W" else "▲",
                 enabled = !editMode,
                 onHoldChanged = { down -> onSendKeyRaw(upSym, down) },
-                modifier = Modifier.align(Alignment.TopCenter).size(48.dp)
+                modifier = Modifier.align(Alignment.TopCenter).size(42.dp)
             )
             GamepadHoldButton(
                 label = if (config.dpadAsWasd) "S" else "▼",
                 enabled = !editMode,
                 onHoldChanged = { down -> onSendKeyRaw(downSym, down) },
-                modifier = Modifier.align(Alignment.BottomCenter).size(48.dp)
+                modifier = Modifier.align(Alignment.BottomCenter).size(42.dp)
             )
             GamepadHoldButton(
                 label = if (config.dpadAsWasd) "A" else "◀",
                 enabled = !editMode,
                 onHoldChanged = { down -> onSendKeyRaw(leftSym, down) },
-                modifier = Modifier.align(Alignment.CenterStart).size(48.dp)
+                modifier = Modifier.align(Alignment.CenterStart).size(42.dp)
             )
             GamepadHoldButton(
                 label = if (config.dpadAsWasd) "D" else "▶",
                 enabled = !editMode,
                 onHoldChanged = { down -> onSendKeyRaw(rightSym, down) },
-                modifier = Modifier.align(Alignment.CenterEnd).size(48.dp)
+                modifier = Modifier.align(Alignment.CenterEnd).size(42.dp)
             )
         }
 
-        // Right Action Diamond (Xbox/XInput A/B/X/Y OR Keyboard Esc/Space/Tab/Enter)
-        val faceSizeDp = 136.dp * config.facePadScale
+        // Right Action Diamond (Space / Enter / Esc / Tab)
+        val faceSizeDp = 128.dp * config.facePadScale
         val faceOffsetX = (config.facePadXFraction * widthPx - with(density) { faceSizeDp.toPx() } / 2f).roundToInt()
         val faceOffsetY = (config.facePadYFraction * heightPx - with(density) { faceSizeDp.toPx() } / 2f).roundToInt()
 
@@ -1358,61 +1063,30 @@ fun EditableTouchGamepadOverlay(
                     } else Modifier
                 )
         ) {
-            if (config.xinputLayout) {
-                GamepadHoldButton(
-                    label = "Y",
-                    enabled = !editMode,
-                    accentBorder = Color(0xFFFBBF24),
-                    onHoldChanged = { down -> onSendKeyRaw('f'.code, down) },
-                    modifier = Modifier.align(Alignment.TopCenter).size(48.dp).testTag("xinput_btn_y")
-                )
-                GamepadHoldButton(
-                    label = "A",
-                    enabled = !editMode,
-                    accentBorder = Color(0xFF10B981),
-                    onHoldChanged = { down -> onSendKeyRaw(0x0020, down) },
-                    modifier = Modifier.align(Alignment.BottomCenter).size(48.dp).testTag("xinput_btn_a")
-                )
-                GamepadHoldButton(
-                    label = "X",
-                    enabled = !editMode,
-                    accentBorder = Color(0xFF38BDF8),
-                    onHoldChanged = { down -> onSendKeyRaw('e'.code, down) },
-                    modifier = Modifier.align(Alignment.CenterStart).size(48.dp).testTag("xinput_btn_x")
-                )
-                GamepadHoldButton(
-                    label = "B",
-                    enabled = !editMode,
-                    accentBorder = Color(0xFFF87171),
-                    onHoldChanged = { down -> onSendKeyRaw(0xFF1B, down) },
-                    modifier = Modifier.align(Alignment.CenterEnd).size(48.dp).testTag("xinput_btn_b")
-                )
-            } else {
-                GamepadHoldButton(
-                    label = "ESC",
-                    enabled = !editMode,
-                    onHoldChanged = { down -> onSendKeyRaw(0xFF1B, down) },
-                    modifier = Modifier.align(Alignment.TopCenter).size(48.dp)
-                )
-                GamepadHoldButton(
-                    label = "SPC",
-                    enabled = !editMode,
-                    onHoldChanged = { down -> onSendKeyRaw(0x0020, down) },
-                    modifier = Modifier.align(Alignment.BottomCenter).size(48.dp)
-                )
-                GamepadHoldButton(
-                    label = "TAB",
-                    enabled = !editMode,
-                    onHoldChanged = { down -> onSendKeyRaw(0xFF09, down) },
-                    modifier = Modifier.align(Alignment.CenterStart).size(48.dp)
-                )
-                GamepadHoldButton(
-                    label = "ENT",
-                    enabled = !editMode,
-                    onHoldChanged = { down -> onSendKeyRaw(0xFF0D, down) },
-                    modifier = Modifier.align(Alignment.CenterEnd).size(48.dp)
-                )
-            }
+            GamepadHoldButton(
+                label = "ESC",
+                enabled = !editMode,
+                onHoldChanged = { down -> onSendKeyRaw(0xFF1B, down) },
+                modifier = Modifier.align(Alignment.TopCenter).size(42.dp)
+            )
+            GamepadHoldButton(
+                label = "SPC",
+                enabled = !editMode,
+                onHoldChanged = { down -> onSendKeyRaw(0x0020, down) },
+                modifier = Modifier.align(Alignment.BottomCenter).size(42.dp)
+            )
+            GamepadHoldButton(
+                label = "TAB",
+                enabled = !editMode,
+                onHoldChanged = { down -> onSendKeyRaw(0xFF09, down) },
+                modifier = Modifier.align(Alignment.CenterStart).size(42.dp)
+            )
+            GamepadHoldButton(
+                label = "ENT",
+                enabled = !editMode,
+                onHoldChanged = { down -> onSendKeyRaw(0xFF0D, down) },
+                modifier = Modifier.align(Alignment.CenterEnd).size(42.dp)
+            )
         }
 
         // Custom Macro Buttons
@@ -1463,56 +1137,16 @@ fun EditableTouchGamepadOverlay(
 }
 
 @Composable
-private fun GamepadShoulderButton(
+private fun GamepadHoldButton(
     label: String,
     enabled: Boolean,
     onHoldChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = Color(0xCC0F172A),
-        border = BorderStroke(1.5.dp, Color(0xAA38BDF8)),
-        modifier = modifier
-            .heightIn(min = 38.dp)
-            .widthIn(min = 48.dp)
-            .then(
-                if (enabled) {
-                    Modifier.pointerInput(label) {
-                        detectTapGestures(
-                            onPress = {
-                                onHoldChanged(true)
-                                tryAwaitRelease()
-                                onHoldChanged(false)
-                            }
-                        )
-                    }
-                } else Modifier
-            )
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-@Composable
-private fun GamepadHoldButton(
-    label: String,
-    enabled: Boolean,
-    onHoldChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    accentBorder: Color = Color(0xAA38BDF8)
-) {
-    Surface(
         shape = CircleShape,
         color = Color(0xCC0F172A),
-        border = BorderStroke(1.5.dp, accentBorder),
+        border = BorderStroke(1.5.dp, Color(0xAA38BDF8)),
         modifier = modifier.then(
             if (enabled) {
                 Modifier.pointerInput(label) {

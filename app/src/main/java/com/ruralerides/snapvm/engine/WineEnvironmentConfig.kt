@@ -146,14 +146,17 @@ enum class WineTranslatorOption(
     val label: String,
     val subtitle: String
 ) {
-    AUTO("AUTO", "Auto (FEX-Emu → Box64 → QEMU-User)", "Automatically picks the fastest installed ARM64 translator"),
+    AUTO("AUTO", "Auto (FEX-Emu → Box64)", "Automatically picks the fastest installed ARM64 translator (non-QEMU)"),
     BOX64("BOX64", "Box64 Dynarec (Winlator / Mobox)", "ptitSeb Box64 x86_64 dynamic recompiler with granular Dynarec presets"),
-    FEX_EMU("FEX_EMU", "FEX-Emu / FEXCore (ARM64EC)", "FEXCore x86_64 JIT with TSO & multiblock optimization"),
-    QEMU_USER("QEMU_USER", "QEMU User-Mode x86_64", "Bundled libqemu-x86_64.so user-space translator (high compatibility)");
+    FEX_EMU("FEX_EMU", "FEX-Emu / FEXCore (ARM64EC)", "FEXCore x86_64 JIT with TSO & multiblock optimization");
 
     companion object {
-        fun fromId(raw: String?): WineTranslatorOption =
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: AUTO
+        fun fromId(raw: String?): WineTranslatorOption = when (raw?.uppercase()) {
+            "BOX64" -> BOX64
+            "FEX_EMU" -> FEX_EMU
+            "QEMU_USER", "AUTO", null -> AUTO
+            else -> entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: AUTO
+        }
     }
 }
 
@@ -466,43 +469,6 @@ enum class WineGameControllerProfile(
     }
 }
 
-enum class WineBackgroundStyleOption(
-    val id: String,
-    val label: String,
-    val subtitle: String
-) {
-    TWO_TONE_CIRCUIT(
-        id = "TWO_TONE_CIRCUIT",
-        label = "Blue & Green Two-Tone Circuit",
-        subtitle = "Custom blue-and-green dual-tone geometric canvas with your name centered"
-    ),
-    USER_CUSTOM_WALLPAPER(
-        id = "USER_CUSTOM_WALLPAPER",
-        label = "Uploaded Studio Wallpaper + Name",
-        subtitle = "Uses your uploaded SnapVM studio artwork blended with your owner plaque"
-    ),
-    USER_CUSTOM_EMBLEM(
-        id = "USER_CUSTOM_EMBLEM",
-        label = "Uploaded App Emblem + Name",
-        subtitle = "Features your uploaded SnapVM emblem centerpiece & name signature"
-    ),
-    HOLOGRAPHIC_WATERMARK(
-        id = "HOLOGRAPHIC_WATERMARK",
-        label = "SnapVM Holographic + Signature",
-        subtitle = "Holographic SnapVM app artwork with high-contrast signature badge"
-    ),
-    OBSIDIAN_MONOGRAM(
-        id = "OBSIDIAN_MONOGRAM",
-        label = "Obsidian Monogram Studio",
-        subtitle = "Sleek obsidian dark studio backdrop with glowing emblem & custom name"
-    );
-
-    companion object {
-        fun fromId(raw: String?): WineBackgroundStyleOption =
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: TWO_TONE_CIRCUIT
-    }
-}
-
 enum class WineWindowManagerMode(
     val id: String,
     val label: String,
@@ -552,11 +518,9 @@ data class WineContainerConfig(
     val windowsVersion: String = "win10",
     val dpiScale: Int = 96,
     val wineDesktopTheme: String = WineDesktopThemeOption.SNAPVM_CYBER.id,
-    val brandedAppIconWallpaperEnabled: Boolean = true,
     val wallpaperOwnerName: String = "Lord Bradley Callison",
-    val customBackgroundStyle: String = WineBackgroundStyleOption.TWO_TONE_CIRCUIT.id,
-    val wineLocale: String = "en_US.UTF-8",
-    val mouseWarpOverride: String = "enable",
+    val customBackgroundStyle: String = "SNAPVM_CYBER",
+    val brandedAppIconWallpaperEnabled: Boolean = true,
     val productivityCompatFixesEnabled: Boolean = true,
     val steamGamingFixesEnabled: Boolean = false,
     val showFpsOverlay: Boolean = false,
@@ -607,21 +571,6 @@ data class WineContainerConfig(
 ) {
     companion object {
         val FPS_LIMIT_OPTIONS = listOf(0, 30, 45, 60, 90, 120)
-        val LOCALE_OPTIONS = listOf(
-            "en_US.UTF-8" to "English (US)",
-            "en_GB.UTF-8" to "English (UK)",
-            "ja_JP.UTF-8" to "Japanese (JP)",
-            "zh_CN.UTF-8" to "Chinese (CN)",
-            "ko_KR.UTF-8" to "Korean (KR)",
-            "de_DE.UTF-8" to "German (DE)",
-            "fr_FR.UTF-8" to "French (FR)",
-            "es_ES.UTF-8" to "Spanish (ES)"
-        )
-        val MOUSE_WARP_OPTIONS = listOf(
-            "enable" to "Enable (Default)",
-            "force" to "Force (3D / FPS Capture)",
-            "disable" to "Disable (Absolute Cursor)"
-        )
         val SCREEN_SIZE_OPTIONS = listOf(
             "800x600",
             "1024x768",
@@ -1237,19 +1186,15 @@ data class WineContainerConfig(
             WineAudioDriverOption.DISABLED -> env["WINE_AUDIO_DRIVER"] = "disabled"
         }
 
-        // 7. CPU Affinity, Locale & Branded Theme Metadata
+        // 7. CPU Affinity & Branded Theme Metadata
         env["SNAPVM_WINE_CPU_AFFINITY_MASK"] = "0x${cpuAffinityMask.toString(16)}"
         env["SNAPVM_WINE_WOW64_AFFINITY_MASK"] = "0x${wow64CpuAffinityMask.toString(16)}"
         env["SNAPVM_WINE_WINVER"] = windowsVersion
         env["SNAPVM_WINE_DPI"] = dpiScale.toString()
         env["SNAPVM_WINE_THEME"] = wineDesktopTheme
-        val safeOwner = wallpaperOwnerName.trim().ifBlank { "Lord Bradley Callison" }
-        env["SNAPVM_WINE_OWNER"] = safeOwner
+        env["SNAPVM_WINE_OWNER"] = wallpaperOwnerName.trim().ifBlank { "Lord Bradley Callison" }
         env["SNAPVM_WINE_BG_STYLE"] = customBackgroundStyle
-        env["SNAPVM_WINE_BRAND"] = "SnapVM Studio • By $safeOwner"
-        val safeLocale = wineLocale.trim().ifBlank { "en_US.UTF-8" }
-        env["LC_ALL"] = safeLocale
-        env["LANG"] = safeLocale
+        env["SNAPVM_WINE_BRAND"] = "SnapVM Studio • By ${wallpaperOwnerName.trim().ifBlank { "Lord Bradley Callison" }}"
 
         // 8. Custom User Env Vars (highest precedence — overrides defaults just like Winlator)
         customEnvVars.forEach { (k, v) ->
@@ -1267,11 +1212,9 @@ data class WineContainerConfig(
         put("windowsVersion", windowsVersion)
         put("dpiScale", dpiScale)
         put("wineDesktopTheme", wineDesktopTheme)
-        put("brandedAppIconWallpaperEnabled", brandedAppIconWallpaperEnabled)
         put("wallpaperOwnerName", wallpaperOwnerName)
         put("customBackgroundStyle", customBackgroundStyle)
-        put("wineLocale", wineLocale)
-        put("mouseWarpOverride", mouseWarpOverride)
+        put("brandedAppIconWallpaperEnabled", brandedAppIconWallpaperEnabled)
         put("productivityCompatFixesEnabled", productivityCompatFixesEnabled)
         put("steamGamingFixesEnabled", steamGamingFixesEnabled)
         put("showFpsOverlay", showFpsOverlay)
@@ -1436,19 +1379,11 @@ object WineContainerConfigStore {
             }
         }
 
-        // 1b. Write Branded SnapVM App-Icon / Custom Signature Wallpaper BMP + Branded Theme REG
+        // 1b. Write Branded SnapVM App-Icon Wallpaper BMP + Branded Theme REG
         val wallpaperFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
         runCatching {
             val bmpBytes = if (config.brandedAppIconWallpaperEnabled) {
-                MicrodroidEl2RootfsBridge.generateBrandedWineWallpaperBmp(
-                    context = context,
-                    width = 1280,
-                    height = 720,
-                    ownerName = config.wallpaperOwnerName,
-                    containerName = config.name,
-                    themeId = config.wineDesktopTheme,
-                    backgroundStyle = config.customBackgroundStyle
-                )
+                MicrodroidEl2RootfsBridge.generateBrandedWineWallpaperBmp(context = context, width = 1280, height = 720)
             } else {
                 MicrodroidEl2RootfsBridge.generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
             }
@@ -1527,8 +1462,7 @@ object WineContainerConfigStore {
             appendLine()
             appendLine("; Game Controller Hardware Profile (${ctrl.label} • ${ctrl.vendorIdHex}:${ctrl.productIdHex})")
             appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\DirectInput]")
-            val effectiveWarp = if (config.mouseWarpOverride.isNotBlank()) config.mouseWarpOverride else if (config.steamGamingFixesEnabled) "force" else "enable"
-            appendLine("\"MouseWarpOverride\"=\"$effectiveWarp\"")
+            appendLine("\"MouseWarpOverride\"=\"${if (config.steamGamingFixesEnabled) "force" else "enable"}\"")
             appendLine("\"SnapVMControllerProfile\"=\"${ctrl.id}\"")
             appendLine("\"SnapVMControllerVidPid\"=\"${ctrl.vendorIdHex}:${ctrl.productIdHex}\"")
             appendLine("\"DeadzonePercent\"=dword:${config.controllerDeadzonePercent.coerceIn(0, 25).toString(16).padStart(8, '0')}")
@@ -1673,9 +1607,7 @@ object WineContainerConfigStore {
             "Software\\\\Wine" to linkedMapOf(
                 "Version" to "\"${config.windowsVersion}\"",
                 "SnapVmTheme" to "\"$normalizedTheme\"",
-                "SnapVmOwner" to "\"${config.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" }}\"",
-                "SnapVmBgStyle" to "\"${config.customBackgroundStyle}\"",
-                "SnapVmBrand" to "\"SnapVM Studio • By ${config.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" }}\""
+                "SnapVmBrand" to "\"SnapVM Studio • By Lord Bradley Callison\""
             ),
             "Software\\\\Wine\\\\Direct3D" to linkedMapOf(
                 "VideoMemorySize" to "\"${config.videoMemorySizeMb}\"",
@@ -1686,7 +1618,7 @@ object WineContainerConfigStore {
                 "csmt" to "dword:${if (config.csmtEnabled) "00000001" else "00000000"}"
             ),
             "Software\\\\Wine\\\\DirectInput" to linkedMapOf(
-                "MouseWarpOverride" to "\"${config.mouseWarpOverride.ifBlank { if (config.steamGamingFixesEnabled) "force" else "enable" }}\"",
+                "MouseWarpOverride" to "\"${if (config.steamGamingFixesEnabled) "force" else "enable"}\"",
                 "SnapVMControllerProfile" to "\"${ctrl.id}\"",
                 "SnapVMControllerVidPid" to "\"${ctrl.vendorIdHex}:${ctrl.productIdHex}\"",
                 "DeadzonePercent" to "dword:${config.controllerDeadzonePercent.coerceIn(0, 25).toString(16).padStart(8, '0')}",
@@ -1894,11 +1826,9 @@ object WineContainerConfigStore {
             windowsVersion = obj.optString("windowsVersion", "win10"),
             dpiScale = obj.optInt("dpiScale", 96),
             wineDesktopTheme = obj.optString("wineDesktopTheme", WineDesktopThemeOption.SNAPVM_CYBER.id),
+            wallpaperOwnerName = obj.optString("wallpaperOwnerName", "Lord Bradley Callison"),
+            customBackgroundStyle = obj.optString("customBackgroundStyle", obj.optString("wineDesktopTheme", "SNAPVM_CYBER")),
             brandedAppIconWallpaperEnabled = obj.optBoolean("brandedAppIconWallpaperEnabled", true),
-            wallpaperOwnerName = obj.optString("wallpaperOwnerName", "Lord Bradley Callison").ifBlank { "Lord Bradley Callison" },
-            customBackgroundStyle = obj.optString("customBackgroundStyle", WineBackgroundStyleOption.TWO_TONE_CIRCUIT.id),
-            wineLocale = obj.optString("wineLocale", "en_US.UTF-8").ifBlank { "en_US.UTF-8" },
-            mouseWarpOverride = obj.optString("mouseWarpOverride", "enable").ifBlank { "enable" },
             productivityCompatFixesEnabled = obj.optBoolean("productivityCompatFixesEnabled", true),
             steamGamingFixesEnabled = obj.optBoolean("steamGamingFixesEnabled", envType == WineEnvironmentType.GAMING),
             showFpsOverlay = obj.optBoolean("showFpsOverlay", false),
@@ -1971,136 +1901,6 @@ object WineContainerConfigStore {
             primaryImageFormat = "ROOTFS",
             vmFolderTag = "Wine Containers"
         )
-
-    fun prefixDir(filesDir: File, containerId: Int): File =
-        File(filesDir, "wine_prefix_vm_$containerId").apply { mkdirs() }
-
-    fun checkpointsDir(filesDir: File, containerId: Int): File =
-        File(containerDir(filesDir, containerId), "checkpoints").apply { mkdirs() }
-
-    /**
-     * Clones a Winlator Wine Environment Container (`container_<id>/container.json` and
-     * `wine_prefix_vm_<id>` prefix tree) cleanly without touching any QEMU/QCOW2 disk images.
-     */
-    fun cloneWineContainerEnvironment(
-        filesDir: File,
-        sourceVm: VirtualMachineEntity,
-        targetVmId: Int,
-        clonedName: String,
-        context: Context? = null
-    ): File {
-        val srcPrefix = prefixDir(filesDir, sourceVm.id)
-        val dstPrefix = prefixDir(filesDir, targetVmId)
-        if (srcPrefix.exists() && srcPrefix.isDirectory) {
-            copyDirectorySkippingSymlinks(srcPrefix, dstPrefix)
-        }
-        val baseConfig = if (context != null) {
-            loadOrCreate(context, sourceVm)
-        } else {
-            val file = configFile(filesDir, sourceVm.id)
-            val fallbackEnvType = SnapVmUserspaceContainerTuner.WineEnvironmentType.fromId(sourceVm.wineEnvironmentType)
-            if (file.exists() && file.length() > 2L) {
-                runCatching { fromJson(JSONObject(file.readText()), sourceVm.id) }
-                    .getOrElse { WineContainerConfig.presetFor(sourceVm.id, sourceVm.name, fallbackEnvType) }
-            } else {
-                WineContainerConfig.presetFor(sourceVm.id, sourceVm.name, fallbackEnvType)
-            }
-        }
-        val clonedConfig = baseConfig.copy(containerId = targetVmId, name = clonedName)
-        applyConfigToPrefix(filesDir, dstPrefix, clonedConfig, context)
-        return dstPrefix
-    }
-
-    fun createWineContainerCheckpoint(
-        filesDir: File,
-        vm: VirtualMachineEntity,
-        tag: String
-    ): Pair<Boolean, String> {
-        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
-        val prefix = prefixDir(filesDir, vm.id)
-        val ckptDir = File(checkpointsDir(filesDir, vm.id), cleanTag)
-        return try {
-            if (ckptDir.exists()) ckptDir.deleteRecursively()
-            ckptDir.mkdirs()
-            val ckptPrefixDir = File(ckptDir, "prefix").apply { mkdirs() }
-            if (prefix.exists()) {
-                copyDirectorySkippingSymlinks(prefix, ckptPrefixDir)
-            }
-            val cfgFile = configFile(filesDir, vm.id)
-            if (cfgFile.exists()) {
-                cfgFile.copyTo(File(ckptDir, "container.json"), overwrite = true)
-            }
-            true to "Saved Wine container checkpoint '$cleanTag'"
-        } catch (e: Exception) {
-            false to "Checkpoint failed: ${e.message ?: e.javaClass.simpleName}"
-        }
-    }
-
-    fun restoreWineContainerCheckpoint(
-        filesDir: File,
-        vm: VirtualMachineEntity,
-        tag: String,
-        context: Context? = null
-    ): Pair<Boolean, String> {
-        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
-        val ckptDir = File(checkpointsDir(filesDir, vm.id), cleanTag)
-        val ckptPrefixDir = File(ckptDir, "prefix")
-        if (!ckptDir.exists() || !ckptPrefixDir.exists()) {
-            return false to "Wine checkpoint '$cleanTag' not found on disk"
-        }
-        return try {
-            val prefix = prefixDir(filesDir, vm.id)
-            prefix.listFiles()?.forEach { child ->
-                if (child.name != "tmp" && child.name != "dosdevices") {
-                    child.deleteRecursively()
-                }
-            }
-            copyDirectorySkippingSymlinks(ckptPrefixDir, prefix)
-            val savedCfg = File(ckptDir, "container.json")
-            val fallbackEnvType = SnapVmUserspaceContainerTuner.WineEnvironmentType.fromId(vm.wineEnvironmentType)
-            val cfg = if (savedCfg.exists()) {
-                runCatching { fromJson(JSONObject(savedCfg.readText()), vm.id) }
-                    .getOrElse { if (context != null) loadOrCreate(context, vm) else WineContainerConfig.presetFor(vm.id, vm.name, fallbackEnvType) }
-            } else {
-                if (context != null) loadOrCreate(context, vm) else WineContainerConfig.presetFor(vm.id, vm.name, fallbackEnvType)
-            }
-            applyConfigToPrefix(filesDir, prefix, cfg, context)
-            true to "Restored Wine container '${vm.name}' to checkpoint '$cleanTag'"
-        } catch (e: Exception) {
-            false to "Restore failed: ${e.message ?: e.javaClass.simpleName}"
-        }
-    }
-
-    fun deleteWineContainerCheckpoint(filesDir: File, vmId: Int, tag: String): Boolean {
-        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
-        val ckptDir = File(checkpointsDir(filesDir, vmId), cleanTag)
-        return if (ckptDir.exists()) ckptDir.deleteRecursively() else false
-    }
-
-    private fun copyDirectorySkippingSymlinks(srcDir: File, dstDir: File) {
-        if (!srcDir.exists() || !srcDir.isDirectory) return
-        if (!dstDir.exists()) dstDir.mkdirs()
-        val children = srcDir.listFiles() ?: return
-        for (child in children) {
-            val name = child.name
-            if (name == "dosdevices" || name == "tmp" ||
-                name.endsWith(".lock") || name.endsWith(".sock") || name.startsWith(".wineserver")
-            ) {
-                continue
-            }
-            val isSymbolic = runCatching {
-                java.nio.file.Files.isSymbolicLink(child.toPath())
-            }.getOrDefault(false)
-            if (isSymbolic) continue
-
-            val dstChild = File(dstDir, name)
-            if (child.isDirectory) {
-                copyDirectorySkippingSymlinks(child, dstChild)
-            } else if (child.isFile) {
-                child.copyTo(dstChild, overwrite = true)
-            }
-        }
-    }
 }
 
 /**

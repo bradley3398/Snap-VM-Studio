@@ -1267,6 +1267,12 @@ object ExternalEngineBinaryLocator {
         filesDir: File?,
         engineType: String
     ): Boolean {
+        val upper = engineType.uppercase()
+        if (upper == VirtualizationEngineType.FEX_WINE_DXVK || upper == VirtualizationEngineType.BOX64_FEX) {
+            return listOf("libFEXInterpreter.so", "libfex_emu.so", "libbox64.so", "libwowbox64.so").any {
+                resolveBinaryFile(nativeLibraryDir, filesDir, it) != null
+            }
+        }
         val binName = binaryFileNameForEngine(engineType) ?: return true
         return resolveBinaryFile(nativeLibraryDir, filesDir, binName) != null
     }
@@ -1279,16 +1285,19 @@ object ExternalEngineBinaryLocator {
     /**
      * Returns true when either the standalone engine ELF binary is present OR the bundled
      * 16 KB-aligned QEMU 11.1.4 execution runtime is present in `nativeLibraryDir` to execute
-     * the engine's hardware profile seamlessly. For strict cycle-accurate emulators (86Box, PCem),
-     * only returns true if their native binary is actually installed.
+     * the engine's hardware profile seamlessly. Wine engines strictly require Box64/FEX (zero QEMU).
      */
     fun isLaunchReady(
         nativeLibraryDir: String,
         filesDir: File?,
         engineType: String
     ): Boolean {
-        if (isEngineBinaryInstalled(nativeLibraryDir, filesDir, engineType)) return true
-        if (engineType.uppercase() in STANDALONE_STRICT_ENGINES) return false
+        val upper = engineType.uppercase()
+        if (isEngineBinaryInstalled(nativeLibraryDir, filesDir, upper)) return true
+        if (upper == VirtualizationEngineType.FEX_WINE_DXVK || upper == VirtualizationEngineType.BOX64_FEX) {
+            return false
+        }
+        if (upper in STANDALONE_STRICT_ENGINES) return false
         return hasBundledQemuBridge(nativeLibraryDir)
     }
 
@@ -1297,10 +1306,18 @@ object ExternalEngineBinaryLocator {
         filesDir: File?,
         engineType: String
     ): String? {
+        val upper = engineType.uppercase()
+        if (upper == VirtualizationEngineType.FEX_WINE_DXVK || upper == VirtualizationEngineType.BOX64_FEX) {
+            return if (isEngineBinaryInstalled(nativeLibraryDir, filesDir, upper)) {
+                "Box64 / FEX Ready"
+            } else {
+                "Translator Required (Non-QEMU)"
+            }
+        }
         val binName = binaryFileNameForEngine(engineType) ?: return null
         val installed = resolveBinaryFile(nativeLibraryDir, filesDir, binName) != null
         if (installed) return "Binary Ready"
-        if (engineType.uppercase() in STANDALONE_STRICT_ENGINES) return "Binary Not Bundled"
+        if (upper in STANDALONE_STRICT_ENGINES) return "Binary Not Bundled"
         return when {
             hasBundledQemuBridge(nativeLibraryDir) -> "Bundled (QEMU Bridge)"
             else -> "Binary Not Bundled"

@@ -336,13 +336,13 @@ fun SnapVmWindowHeaderStrip(
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(tokens.headerGradientColors))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1.25f)
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
@@ -361,8 +361,7 @@ fun SnapVmWindowHeaderStrip(
                 }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(0.75f, fill = false)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!subtitle.isNullOrBlank()) {
                         Text(
@@ -370,9 +369,7 @@ fun SnapVmWindowHeaderStrip(
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.primaryAccent,
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            softWrap = false
                         )
                     }
                     // Iconic Aero crimson glass close pill
@@ -402,13 +399,13 @@ fun SnapVmWindowHeaderStrip(
                     .fillMaxWidth()
                     .background(Color(0xFF27272A))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1.25f)
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
@@ -432,10 +429,7 @@ fun SnapVmWindowHeaderStrip(
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.primaryAccent,
                         maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                        modifier = Modifier.weight(0.75f, fill = false)
+                        softWrap = false
                     )
                 }
             }

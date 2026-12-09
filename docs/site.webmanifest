@@ -1,12 +1,12 @@
 {
-  "name": "SnapVM Studio — Native QEMU 11.1.4 Virtualization for Android",
+  "name": "SnapVM Studio v59.0 — QEMU 11.1.4 & Wine X11 Virtualization for Android",
   "short_name": "SnapVM Studio",
-  "description": "Open-Source (GPLv2) Android Virtual Machine Studio by Lord Bradley Callison bundling native ARM64 QEMU 11.1.4, VirGL 3D, True OS Themes, LUKS encryption, and 16 KB aligned libraries.",
-  "start_url": "/SnapVM/",
+  "description": "SnapVM Studio v59.0 by Lord Bradley Callison (GPL-2.0-only): ARM64/x86_64 QEMU 11.1.4 + SnapCore/SnapAccel + SnapUEFI + SnapDrivers Studio + Non-QEMU Box64/FEX Wine X11 + AVF Microdroid EL2 with 136 16 KB aligned libraries.",
+  "start_url": "/SnapVM/mobile.html",
   "scope": "/SnapVM/",
   "display": "standalone",
-  "background_color": "#050912",
-  "theme_color": "#0EA5E9",
+  "background_color": "#0A0F14",
+  "theme_color": "#00B4D8",
   "icons": [
     {
       "src": "assets/favicon.png",

@@ -21,10 +21,11 @@ jobs:
       - name: Checkout Public Repository
         uses: actions/checkout@v4
 
-      - name: Verify Website, SEO Files, Logo & All 12 Screenshots in /docs
+      - name: Verify Website, Mobile Edition, SEO Files, Logo & All 12 Screenshots in /docs
         run: |
           test -f docs/index.html
-          test -f docs/404.html
+          test -f docs/mobile.html
+          test -s docs/404.html
           test -f docs/.nojekyll
           test -f docs/assets/logo.png
           test -f docs/assets/favicon.png
@@ -32,6 +33,11 @@ jobs:
           test -f docs/robots.txt
           test -f docs/site.webmanifest
           test -f docs/googlea0b6a31ccf3ea7a3.html
+          APP_VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Detected app versionName: ${APP_VER}"
+          grep -q "v${APP_VER}" docs/index.html
+          grep -q "v${APP_VER}" docs/mobile.html
+          grep -q "v${APP_VER}" docs/404.html
           SCREENSHOT_COUNT=$(ls -1 docs/screenshots/*.jpg | wc -l)
           echo "Verified ${SCREENSHOT_COUNT} device screenshots in docs/screenshots/"
           test "${SCREENSHOT_COUNT}" -ge 12
@@ -63,7 +69,8 @@ jobs:
       - name: Print Live Pages & SEO Indexing URLs
         run: |
           PAGE_URL="${{ steps.deployment.outputs.page_url }}"
-          echo "Deployed GitHub Pages URL: ${PAGE_URL}"
+          echo "Deployed Desktop Pages URL: ${PAGE_URL}"
+          echo "Deployed Mobile Pages URL: ${PAGE_URL}mobile.html"
           echo "Google Verification URL: ${PAGE_URL}googlea0b6a31ccf3ea7a3.html"
           echo "Sitemap URL: ${PAGE_URL}sitemap.xml"
           echo "Robots URL: ${PAGE_URL}robots.txt"

@@ -3,18 +3,18 @@
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://bradley3398.github.io/SnapVM/</loc>
-    <lastmod>2026-12-04</lastmod>
+    <lastmod>2026-12-09</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/assets/logo.png</image:loc>
-      <image:title>SnapVM Studio Logo — Native ARM64 &amp; x86_64 QEMU 11.1.4 Virtualization for Android</image:title>
+      <image:title>SnapVM Studio v59.0 Logo — Native ARM64 &amp; x86_64 QEMU 11.1.4 &amp; Wine X11 Virtualization for Android</image:title>
       <image:caption>Official adaptive icon and brand emblem of SnapVM Studio by Lord Bradley Callison.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/02_vm_manager_dashboard.jpg</image:loc>
       <image:title>SnapVM Studio Virtual Machines Dashboard on Samsung Galaxy S25+</image:title>
-      <image:caption>Windows 7, Windows 10, Windows 11 ARM64, and Linux VM management with live PID status and 1-tap Mount ISO, Disk, and Aero 3D controls.</image:caption>
+      <image:caption>Windows 7, Windows 10, Windows 11 ARM64, Wine X11 (Zero-QEMU), and Linux VM management with live PID status.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/03_live_display_console.jpg</image:loc>
@@ -24,7 +24,7 @@
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/01_edit_vm_windows7_x64.jpg</image:loc>
       <image:title>Edit VM Hardware &amp; Windows Aero 3D WDDM Accelerator</image:title>
-      <image:caption>Per-VM CPU, RAM, GPU, Audio, UEFI, and Aero 3D WDDM configuration sheet.</image:caption>
+      <image:caption>Per-VM CPU, RAM, GPU, Audio, SnapUEFI, and Aero 3D WDDM configuration sheet.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/04_virtual_disks_snapshots.jpg</image:loc>
@@ -49,27 +49,33 @@
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/08_tools_and_prober.jpg</image:loc>
       <image:title>SnapVM Studio Tools, QEMU Prober &amp; Diagnostics</image:title>
-      <image:caption>Automatic QEMU capability probing, BIOS verification, and storage breakdown diagnostics.</image:caption>
+      <image:caption>Automatic capability probing, BIOS verification, SnapUEFI diagnostics, and storage breakdown.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/09_vm_download_catalog.jpg</image:loc>
-      <image:title>Curated OS &amp; Pre-Built VM Catalog</image:title>
-      <image:caption>Direct links to Linux, BSD, Windows VirtIO drivers, and open-source ISO images.</image:caption>
+      <image:title>Curated OS, Wine RootFS &amp; Pre-Built VM Catalog</image:title>
+      <image:caption>Direct links to Linux, BSD, Windows VirtIO drivers, Winlator glibc sysroots, and open-source ISO images.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/10_boot_firmware_uefi.jpg</image:loc>
-      <image:title>14+ Open-Source UEFI &amp; BIOS Bootloaders</image:title>
-      <image:caption>EDK2 UEFI, Secure Boot, per-VM NVRAM manager, SeaBIOS, iPXE, U-Boot, and Direct Linux Kernel boot.</image:caption>
+      <image:title>SnapUEFI &amp; 14+ Open-Source UEFI &amp; BIOS Bootloaders</image:title>
+      <image:caption>EDK2 UEFI, Secure Boot, Virtual TPM 2.0, persistent NVRAM, 0x7C00 BIOS/MBR, SeaBIOS, iPXE, and Direct Linux Kernel boot.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/11_gpu_virgl_3d_config.jpg</image:loc>
       <image:title>VirGL OpenGL ES, Vulkan Venus &amp; Turnip Zink 3D GPU Config</image:title>
-      <image:caption>Hardware-accelerated 3D GPU pipeline with VirGL, Turnip Adreno Vulkan, Native Context, and Multi-Monitor support.</image:caption>
+      <image:caption>Hardware-accelerated 3D GPU pipeline with VirGL, Turnip Adreno Vulkan, Native Context, DXVK, and Multi-Monitor support.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/12_snapdragon_profiles.jpg</image:loc>
       <image:title>One-Tap Snapdragon 8 Elite &amp; ARM64 Performance Profiles</image:title>
       <image:caption>Eco, Balanced, and Max Turbo CPU/RAM/FPS presets tuned for modern ARM64 Android flagships.</image:caption>
     </image:image>
+  </url>
+  <url>
+    <loc>https://bradley3398.github.io/SnapVM/mobile.html</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
   </url>
 </urlset>

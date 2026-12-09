@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderShared
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
@@ -77,7 +76,6 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -100,8 +98,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.LinearProgressIndicator
 import com.ruralerides.snapvm.data.VirtualMachineEntity
-import com.ruralerides.snapvm.engine.AssetDownloadPhase
 import com.ruralerides.snapvm.engine.CvbiImportProgress
 import com.ruralerides.snapvm.engine.DiskImageInfo
 import com.ruralerides.snapvm.engine.DiskImageParser
@@ -742,7 +740,6 @@ fun MachinesScreen(
                 val vmState = if (isThisActive) processState else QemuProcessState.STOPPED
 
                 val vmErrCount = vmRuntimeErrors[vm.id]?.size ?: 0
-                val vmSnapCount = snapshots.count { it.vmId == vm.id }
                 VmConfigCard(
                     vm = vm,
                     hostSpecs = hostSpecs,
@@ -750,7 +747,6 @@ fun MachinesScreen(
                     vmState = vmState,
                     activePid = if (isThisActive) activePid else null,
                     errorCount = vmErrCount,
-                    snapshotCount = vmSnapCount,
                     cliPreview = onBuildCliPreview(vm),
                     onLaunch = { launchWithGuards(vm, false, false) },
                     onQuickResume = {
@@ -791,11 +787,7 @@ fun MachinesScreen(
                     onMountVirtioDrivers = { onMountVirtioDriversForVm(vm) },
                     onEjectIso = { onEjectIsoForVm(vm) },
                     onMountDisk = { onMountDiskForVm(vm) },
-                    onDelete = { onDeleteVmEntity(vm) },
-                    wineRuntimeAssetState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
-                    winlatorSysrootAssetState = managedAssets[VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64],
-                    onCancelAssetDownload = onCancelAssetDownload,
-                    onVerifyWineRuntime = { onDownloadAsset(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) }
+                    onDelete = { onDeleteVmEntity(vm) }
                 )
             }
         }
@@ -934,7 +926,6 @@ fun MachinesScreen(
     if (errorTargetVm != null) {
         val isErrVmRunning = activeVmId == errorTargetVm.id &&
             (processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING)
-        val isErrWineContainer = WineContainerConfigStore.isWineEnvironment(errorTargetVm)
         com.ruralerides.snapvm.ui.components.VmErrorsModalDialog(
             vmName = errorTargetVm.name,
             isRunning = isErrVmRunning,
@@ -943,17 +934,12 @@ fun MachinesScreen(
             onCopyReport = onCopyCrashReport,
             onOpenLiveDisplay = onOpenDisplayTab,
             onDismiss = { viewingErrorsVmId = null },
-            relaunchLabel = if (isErrWineContainer) "Relaunch Winlator Wine" else "Relaunch with QEMU 11.1.4",
             onRelaunchWithQemu = {
+                val qemuVm = errorTargetVm.copy(engineType = com.ruralerides.snapvm.engine.VirtualizationEngineType.QEMU)
+                onUpdateVm(qemuVm)
                 onClearVmRuntimeErrors(errorTargetVm.id)
                 viewingErrorsVmId = null
-                if (isErrWineContainer) {
-                    onLaunchVm(errorTargetVm)
-                } else {
-                    val qemuVm = errorTargetVm.copy(engineType = com.ruralerides.snapvm.engine.VirtualizationEngineType.QEMU)
-                    onUpdateVm(qemuVm)
-                    onLaunchVm(qemuVm)
-                }
+                onLaunchVm(qemuVm)
             },
             onOpenAdbBridge = {
                 viewingErrorsVmId = null
@@ -1041,61 +1027,38 @@ fun MachinesScreen(
     }
 
     cloneDialogVm?.let { target ->
-        val isWineClone = WineContainerConfigStore.isWineEnvironment(target)
         AlertDialog(
             onDismissRequest = { cloneDialogVm = null },
-            title = {
-                Text(
-                    text = if (isWineClone) "Clone Wine Container '${target.name}'" else "Clone '${target.name}'",
-                    fontWeight = FontWeight.Bold
-                )
-            },
+            title = { Text("Clone '${target.name}'", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (isWineClone) {
-                        Text(
-                            text = "Duplicates the Winlator environment directory (container.json, prefix, user.reg, dxvk.conf, and installed software) with zero disk images.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = {
-                                onCloneVmMode(target, false)
-                                cloneDialogVm = null
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("clone_wine_container_button")
-                        ) {
-                            Text("Duplicate Wine Environment Container", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Choose how the cloned VM's virtual disk should be created:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            onCloneVmMode(target, true)
+                            cloneDialogVm = null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("clone_linked_cow_button")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("Linked Clone (Fast CoW)", fontWeight = FontWeight.Bold)
+                            Text("Instant ~200 KB QCOW2 overlay backed by base disk", style = MaterialTheme.typography.labelSmall)
                         }
-                    } else {
-                        Text(
-                            text = "Choose how the cloned VM's virtual disk should be created:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = {
-                                onCloneVmMode(target, true)
-                                cloneDialogVm = null
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("clone_linked_cow_button")
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text("Linked Clone (Fast CoW)", fontWeight = FontWeight.Bold)
-                                Text("Instant ~200 KB QCOW2 overlay backed by base disk", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onCloneVmMode(target, false)
-                                cloneDialogVm = null
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("clone_full_standalone_button")
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text("Full Clone (Standalone Copy)", fontWeight = FontWeight.Bold)
-                                Text("Independent disk copy safely isolated from source", style = MaterialTheme.typography.labelSmall)
-                            }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onCloneVmMode(target, false)
+                            cloneDialogVm = null
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("clone_full_standalone_button")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("Full Clone (Standalone Copy)", fontWeight = FontWeight.Bold)
+                            Text("Independent disk copy safely isolated from source", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -1110,17 +1073,8 @@ fun MachinesScreen(
     if (diskMgrVm != null) {
         val ctx = LocalContext.current
         val isLocalPath = diskMgrVm.primaryImageUri.isNotBlank() && !diskMgrVm.primaryImageUri.startsWith("content://")
-        var inspectedSizes by remember(diskMgrVm.primaryImageUri, diskMgrVm.primaryImageSizeBytes) {
-            mutableStateOf<com.ruralerides.snapvm.engine.Qcow2DiskSizes?>(null)
-        }
-        LaunchedEffect(diskMgrVm.primaryImageUri, diskMgrVm.primaryImageSizeBytes, isLocalPath) {
-            inspectedSizes = if (isLocalPath) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching {
-                        SystemToolsRunner.inspectDiskSizesWithQemuImgJson(ctx, diskMgrVm.primaryImageUri)
-                    }.getOrNull()
-                }
-            } else null
+        val inspectedSizes = remember(diskMgrVm.primaryImageUri, diskMgrVm.primaryImageSizeBytes) {
+            if (isLocalPath) SystemToolsRunner.inspectDiskSizesWithQemuImgJson(ctx, diskMgrVm.primaryImageUri) else null
         }
         AlertDialog(
             onDismissRequest = { diskManagerVmId = null },
@@ -1137,10 +1091,9 @@ fun MachinesScreen(
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    val sizes = inspectedSizes
                     Text(
-                        text = if (sizes != null) {
-                            "Format: ${diskMgrVm.primaryImageFormat} • Actual: ${DiskImageParser.formatSize(sizes.actualSizeBytes)} • Virtual: ${DiskImageParser.formatSize(sizes.virtualSizeBytes)}"
+                        text = if (inspectedSizes != null) {
+                            "Format: ${diskMgrVm.primaryImageFormat} • Actual: ${DiskImageParser.formatSize(inspectedSizes.actualSizeBytes)} • Virtual: ${DiskImageParser.formatSize(inspectedSizes.virtualSizeBytes)}"
                         } else {
                             "Format: ${diskMgrVm.primaryImageFormat} • Size: ${DiskImageParser.formatSize(diskMgrVm.primaryImageSizeBytes)}"
                         },
@@ -1257,7 +1210,7 @@ private fun PreFlightBanner(
         if (tokens.hasHeaderBar) {
             SnapVmWindowHeaderStrip(
                 title = "SnapVM Studio",
-                subtitle = if (preFlight.kvmAccessible) "KVM EL2" else "TCG Multi-Core",
+                subtitle = preFlight.recommendedAccel,
                 tokens = tokens
             )
         }
@@ -1504,7 +1457,7 @@ private fun PreFlightBanner(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "ADB Bridge • AVF Enabler",
+                            text = "ADB Bridge (One-Tap AVF Enabler)",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -1664,7 +1617,6 @@ private fun VmConfigCard(
     vmState: QemuProcessState,
     activePid: Int?,
     errorCount: Int = 0,
-    snapshotCount: Int = 0,
     cliPreview: String,
     onLaunch: () -> Unit,
     onQuickResume: () -> Unit = onLaunch,
@@ -1693,11 +1645,7 @@ private fun VmConfigCard(
     onMountVirtioDrivers: () -> Unit = {},
     onEjectIso: () -> Unit,
     onMountDisk: () -> Unit,
-    onDelete: () -> Unit,
-    wineRuntimeAssetState: ManagedVmAssetState? = null,
-    winlatorSysrootAssetState: ManagedVmAssetState? = null,
-    onCancelAssetDownload: (VmAssetId) -> Unit = {},
-    onVerifyWineRuntime: () -> Unit = {}
+    onDelete: () -> Unit
 ) {
     var showCli by remember { mutableStateOf(false) }
     var showQuickTools by remember { mutableStateOf(false) }
@@ -1836,7 +1784,7 @@ private fun VmConfigCard(
 
                     Text(
                         text = if (isWineEnv) {
-                            "Winlator X11 • ${vm.displayResolution} • ${vm.box64DynarecPreset.ifBlank { "COMPAT" }}"
+                            "Userspace Wine Container • ${vm.displayResolution} • ${vm.box64DynarecPreset.ifBlank { "COMPATIBILITY" }}"
                         } else {
                             "${vm.cpuCores} vCPU • ${vm.ramLimitMb} MB • ${vm.vgaCard}${if (vm.enable3dAcceleration) " 3D" else ""} • ${vm.displayResolution}"
                         },
@@ -1891,38 +1839,36 @@ private fun VmConfigCard(
                                 },
                                 modifier = Modifier.testTag("snapshots_timeline_vm_${vm.id}")
                             )
-                            if (!isWineEnv) {
-                                DropdownMenuItem(
-                                    text = { Text("Disk Manager") },
-                                    leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onOpenDiskManager()
-                                    },
-                                    modifier = Modifier.testTag("disk_manager_vm_${vm.id}")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Sandbox Boot (-snapshot)") },
-                                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onSandboxLaunch()
-                                    },
-                                    modifier = Modifier.testTag("sandbox_boot_vm_${vm.id}")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Launch in Dual-VM Slot 2") },
-                                    leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onLaunchSlot2()
-                                    },
-                                    modifier = Modifier.testTag("launch_slot2_vm_${vm.id}")
-                                )
-                            }
+                            DropdownMenuItem(
+                                text = { Text("Disk Manager") },
+                                leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenDiskManager()
+                                },
+                                modifier = Modifier.testTag("disk_manager_vm_${vm.id}")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Sandbox Boot (-snapshot)") },
+                                leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onSandboxLaunch()
+                                },
+                                modifier = Modifier.testTag("sandbox_boot_vm_${vm.id}")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Launch in Dual-VM Slot 2") },
+                                leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onLaunchSlot2()
+                                },
+                                modifier = Modifier.testTag("launch_slot2_vm_${vm.id}")
+                            )
                             HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text(if (isWineEnv) "Clone Wine Container" else "Clone VM") },
+                                text = { Text("Clone VM") },
                                 leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
@@ -1940,15 +1886,7 @@ private fun VmConfigCard(
                                 modifier = Modifier.testTag("export_snapvm_${vm.id}")
                             )
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (isWineEnv) {
-                                            if (showCli) "Hide Winlator Command" else "Show Winlator Command"
-                                        } else {
-                                            if (showCli) "Hide QEMU Command" else "Show QEMU Command"
-                                        }
-                                    )
-                                },
+                                text = { Text(if (showCli) "Hide QEMU Command" else "Show QEMU Command") },
                                 leadingIcon = { Icon(Icons.Default.Code, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
@@ -2009,84 +1947,30 @@ private fun VmConfigCard(
                 }
             }
 
-            // 2. Compact Media Summary (Disk + Mounted ISO with 1-tap Eject — I/O offloaded to Dispatchers.IO)
-            val activeWineDownload = remember(isWineEnv, wineRuntimeAssetState, winlatorSysrootAssetState) {
-                if (!isWineEnv) {
-                    null
-                } else {
-                    val wineBusy = wineRuntimeAssetState?.phase == AssetDownloadPhase.DOWNLOADING ||
-                        wineRuntimeAssetState?.phase == AssetDownloadPhase.VERIFYING_SHA256
-                    val sysrootBusy = winlatorSysrootAssetState?.phase == AssetDownloadPhase.DOWNLOADING ||
-                        winlatorSysrootAssetState?.phase == AssetDownloadPhase.VERIFYING_SHA256
-                    val wineFailed = wineRuntimeAssetState?.phase == AssetDownloadPhase.ERROR ||
-                        wineRuntimeAssetState?.phase == AssetDownloadPhase.HASH_MISMATCH
-                    val sysrootFailed = winlatorSysrootAssetState?.phase == AssetDownloadPhase.ERROR ||
-                        winlatorSysrootAssetState?.phase == AssetDownloadPhase.HASH_MISMATCH
-                    when {
-                        wineBusy -> Pair(1, wineRuntimeAssetState!!)
-                        sysrootBusy -> Pair(2, winlatorSysrootAssetState!!)
-                        wineFailed -> Pair(1, wineRuntimeAssetState!!)
-                        sysrootFailed -> Pair(2, winlatorSysrootAssetState!!)
-                        else -> null
-                    }
-                }
-            }
-
+            // 2. Compact Media Summary (Disk + Mounted ISO with 1-tap Eject)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val context = LocalContext.current
-                val initialSummary = remember(vm.primaryImageName, vm.primaryImageSizeBytes, isWineEnv) {
-                    if (isWineEnv) {
-                        "Winlator Wine 9.0 Prefix (C:) • Checking runtime..."
+                val diskSizeLabel = remember(vm.primaryImageUri, vm.primaryImageSizeBytes) {
+                    if (vm.primaryImageFormat.equals("QCOW2", ignoreCase = true)) {
+                        val parsed = runCatching {
+                            SystemToolsRunner.inspectDiskSizesWithQemuImgJson(context, vm.primaryImageUri)
+                        }.getOrNull()
+                        if (parsed != null) {
+                            "${vm.primaryImageName} (${DiskImageParser.formatSize(parsed.actualSizeBytes)} / ${DiskImageParser.formatSize(parsed.virtualSizeBytes)})"
+                        } else {
+                            "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
+                        }
                     } else {
                         "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
                     }
                 }
-                var diskSizeLabel by remember(
-                    vm.primaryImageUri,
-                    vm.primaryImageSizeBytes,
-                    isWineEnv,
-                    wineRuntimeAssetState?.phase,
-                    winlatorSysrootAssetState?.phase
-                ) { mutableStateOf(initialSummary) }
-
-                LaunchedEffect(
-                    vm.primaryImageUri,
-                    vm.primaryImageSizeBytes,
-                    isWineEnv,
-                    wineRuntimeAssetState?.phase,
-                    winlatorSysrootAssetState?.phase
-                ) {
-                    diskSizeLabel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        if (isWineEnv) {
-                            val wineInstalled = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfs(context) != null
-                            val sysrootInstalled = com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(context.filesDir) != null
-                            when {
-                                wineInstalled && sysrootInstalled -> "Winlator X11 • Wine 9.0 + glibc Ready"
-                                wineInstalled -> "Wine 9.0 Ready • Sysroot Auto-Downloads (~29 MB)"
-                                else -> "Winlator Runtime • Auto-Downloads (~81 MB)"
-                            }
-                        } else if (vm.primaryImageFormat.equals("QCOW2", ignoreCase = true)) {
-                            val parsed = runCatching {
-                                SystemToolsRunner.inspectDiskSizesWithQemuImgJson(context, vm.primaryImageUri)
-                            }.getOrNull()
-                            if (parsed != null) {
-                                "${vm.primaryImageName} (${DiskImageParser.formatSize(parsed.actualSizeBytes)} / ${DiskImageParser.formatSize(parsed.virtualSizeBytes)})"
-                            } else {
-                                "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
-                            }
-                        } else {
-                            "${vm.primaryImageName} (${DiskImageParser.formatSize(vm.primaryImageSizeBytes)})"
-                        }
-                    }
-                }
-
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -2098,113 +1982,6 @@ private fun VmConfigCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                // Live Winlator Download / Extraction Progress Banner right on the Wine Card
-                if (activeWineDownload != null) {
-                    val (stepNum, dlState) = activeWineDownload
-                    val isFailed = dlState.phase == AssetDownloadPhase.ERROR ||
-                        dlState.phase == AssetDownloadPhase.HASH_MISMATCH
-                    val isVerifying = dlState.phase == AssetDownloadPhase.VERIFYING_SHA256
-                    val stepTitle = if (stepNum == 1) {
-                        if (isVerifying) "Step 1/2: Extracting Kron4ek Wine 9.0..." else "Step 1/2: Downloading Kron4ek Wine 9.0"
-                    } else {
-                        if (isVerifying) "Step 2/2: Extracting Winlator glibc Sysroot..." else "Step 2/2: Downloading Winlator glibc Sysroot"
-                    }
-                    val fallbackMb = if (stepNum == 1) 52L else 29L
-                    val totalBytes = dlState.totalBytes.takeIf { it > 0L } ?: (fallbackMb * 1024L * 1024L)
-                    val progressFraction = if (totalBytes > 0L) {
-                        (dlState.downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
-                    val dlMb = dlState.downloadedBytes / (1024.0 * 1024.0)
-                    val totMb = totalBytes / (1024.0 * 1024.0)
-                    val pct = (progressFraction * 100f).toInt()
-                    val accentColor = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(accentColor.copy(alpha = 0.10f))
-                            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (isFailed) {
-                                    "Setup Failed (Step $stepNum/2): ${dlState.errorMessage ?: "Network error"}"
-                                } else {
-                                    stepTitle
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = accentColor,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (!isFailed) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (isVerifying) "Unpacking" else "$pct%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = accentColor,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        if (!isFailed) {
-                            if (isVerifying || (dlState.totalBytes <= 0L && dlState.downloadedBytes <= 0L)) {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                    color = accentColor,
-                                    trackColor = accentColor.copy(alpha = 0.2f)
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    progress = { progressFraction },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                    color = accentColor,
-                                    trackColor = accentColor.copy(alpha = 0.2f)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (isVerifying) {
-                                        "Extracting ELF binaries & symlinks..."
-                                    } else {
-                                        String.format(java.util.Locale.US, "%.1f / %.1f MB", dlMb, totMb)
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                OutlinedButton(
-                                    onClick = { onCancelAssetDownload(dlState.assetId) },
-                                    shape = RoundedCornerShape(6.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(26.dp)
-                                ) {
-                                    Text("Cancel", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (!vm.driverIsoName.isNullOrBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Album, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(14.dp))
@@ -2225,7 +2002,7 @@ private fun VmConfigCard(
                         }
                     }
                 }
-                if (!vm.uefiBiosName.isNullOrBlank() && !isWineEnv) {
+                if (!vm.uefiBiosName.isNullOrBlank()) {
                     Text(
                         text = "BIOS: ${vm.uefiBiosName}",
                         style = MaterialTheme.typography.labelSmall,
@@ -2311,7 +2088,7 @@ private fun VmConfigCard(
                     onClick = if (isWineEnv) onEdit else onMountDriversIso,
                     colors = snapVmTonalButtonColors(tokens),
                     shape = tokens.buttonShape(),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag(if (isWineEnv) "wine_config_button_${vm.id}" else "mount_drivers_iso_vm_${vm.id}")
@@ -2321,14 +2098,13 @@ private fun VmConfigCard(
                         contentDescription = null,
                         modifier = Modifier.size(15.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = if (isWineEnv) "Config" else "Drivers",
+                        text = if (isWineEnv) "Wine Config" else "Drivers",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
                 OutlinedButton(
@@ -2344,61 +2120,6 @@ private fun VmConfigCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Tools", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                }
-            }
-
-            // 4b. 1-Tap Snapshots & Clone Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onOpenSnapshots,
-                    shape = tokens.buttonShape(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("quick_snapshots_vm_${vm.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.History,
-                        contentDescription = "Open snapshots for ${vm.name}",
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (isWineEnv) "Checkpoints ($snapshotCount)" else "Snapshots ($snapshotCount)",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                OutlinedButton(
-                    onClick = onClone,
-                    shape = tokens.buttonShape(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("quick_clone_vm_${vm.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Clone ${vm.name}",
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (isWineEnv) "Clone Container" else "Clone VM",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
 
@@ -2437,109 +2158,55 @@ private fun VmConfigCard(
                         }
                     }
 
-                    if (isWineEnv) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onMountIso,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("mount_iso_vm_${vm.id}")
                         ) {
-                            OutlinedButton(
-                                onClick = onEdit,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("wine_tools_config_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Winlator Config", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenSoftwareCatalog,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("wine_tools_software_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Software Packs", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
+                            Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (vm.driverIsoName.isNullOrBlank()) "Mount ISO" else "Swap ISO", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
+                        OutlinedButton(
+                            onClick = onMountDisk,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("mount_disk_vm_${vm.id}")
+                        ) {
+                            Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Mount Disk", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                    }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onMountVirtioDrivers,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("mount_virtio_drivers_vm_${vm.id}")
                         ) {
-                            OutlinedButton(
-                                onClick = onVerifyWineRuntime,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("wine_tools_verify_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Verify Runtime", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = onAutoOptimize,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("wine_tools_optimize_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Auto-Optimize", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("VirtIO ISO", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        OutlinedButton(
+                            onClick = onEnableAero3d,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("enable_aero_3d_vm_${vm.id}")
                         ) {
-                            OutlinedButton(
-                                onClick = onMountIso,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("mount_iso_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (vm.driverIsoName.isNullOrBlank()) "Mount ISO" else "Swap ISO", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = onMountDisk,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("mount_disk_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Mount Disk", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onMountVirtioDrivers,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("mount_virtio_drivers_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("VirtIO ISO", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = onEnableAero3d,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("enable_aero_3d_vm_${vm.id}")
-                            ) {
-                                Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Aero 3D", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                            }
+                            Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Aero 3D", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -2603,20 +2270,11 @@ private fun VmConfigCard(
                     ) {
                         Icon(Icons.Default.Stop, contentDescription = "Stop QEMU", modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            if (isWineEnv) "Stop Wine" else "Stop Machine",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Text("Stop Machine", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val isWineDownloading = activeWineDownload != null &&
-                        (activeWineDownload.second.phase == AssetDownloadPhase.DOWNLOADING ||
-                            activeWineDownload.second.phase == AssetDownloadPhase.VERIFYING_SHA256)
                     Button(
                         onClick = onLaunch,
                         colors = snapVmPrimaryButtonColors(tokens),
@@ -2628,37 +2286,17 @@ private fun VmConfigCard(
                             .testTag("launch_vm_button_${vm.id}")
                     ) {
                         Icon(
-                            when {
-                                isWineDownloading -> Icons.Default.CloudDownload
-                                hasWarmState -> Icons.Default.Bolt
-                                else -> Icons.Default.PlayArrow
-                            },
-                            contentDescription = if (isWineEnv) "Launch Wine" else "Launch VM",
+                            if (hasWarmState) Icons.Default.Bolt else Icons.Default.PlayArrow,
+                            contentDescription = "Launch VM",
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            when {
-                                isWineDownloading -> {
-                                    val st = activeWineDownload!!.second
-                                    if (st.phase == AssetDownloadPhase.VERIFYING_SHA256) {
-                                        "Extracting Runtime (${activeWineDownload.first}/2)..."
-                                    } else {
-                                        val fallbackMb = if (activeWineDownload.first == 1) 52L else 29L
-                                        val tot = st.totalBytes.takeIf { it > 0L } ?: (fallbackMb * 1024L * 1024L)
-                                        val pct = if (tot > 0L) ((st.downloadedBytes * 100L) / tot).toInt().coerceIn(0, 100) else 0
-                                        "Downloading Setup (${activeWineDownload.first}/2 • $pct%)..."
-                                    }
-                                }
-                                isWineEnv -> "Launch Wine"
-                                hasWarmState -> "Warm Resume (~3s)"
-                                else -> "Launch Machine"
-                            },
+                            if (hasWarmState) "Warm Resume (~3s)" else "Launch Machine",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                     if (vm.lastQuickSnapshotTag.isNotBlank() && vm.primaryImageFormat.equals("QCOW2", true)) {

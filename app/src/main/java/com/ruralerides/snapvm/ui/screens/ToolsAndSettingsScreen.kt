@@ -132,7 +132,6 @@ import com.ruralerides.snapvm.engine.SharedFolderFileItem
 import com.ruralerides.snapvm.engine.UsbOtgDeviceInfo
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmBootHealthAdvisor
-import com.ruralerides.snapvm.ui.components.RequiredLibrariesHub
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Brush
@@ -155,7 +154,6 @@ import com.ruralerides.snapvm.engine.UtmUpstreamStatus
 import com.ruralerides.snapvm.viewmodel.CursorInputMode
 import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import com.ruralerides.snapvm.ui.components.AppUpdatesSettingsSection
-import com.ruralerides.snapvm.ui.components.AppsAndSourcesSettingsCard
 import com.ruralerides.snapvm.ui.components.ExperimentalHypervisorsSettingsSection
 import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
@@ -498,10 +496,7 @@ fun ToolsAndSettingsScreen(
                 onBuildFolderToIsoClick = onBuildFolderToIsoClick,
                 utmUpstreamStatus = utmUpstreamStatus,
                 onCheckUtmUpstream = onCheckUtmUpstream,
-                onQuickCreateUtmVm = onQuickCreateUtmVm,
-                managedAssets = managedAssets,
-                onDownloadAsset = onDownloadAsset,
-                onRequestOnDemandModule = onRequestOnDemandModule
+                onQuickCreateUtmVm = onQuickCreateUtmVm
             )
 
             1 -> SettingsSectionContent(
@@ -611,12 +606,6 @@ fun ToolsAndSettingsScreen(
                 onSetAudioVolume = onSetAudioVolume,
                 audioLatencyMode = audioLatencyMode,
                 onSetAudioLatencyMode = onSetAudioLatencyMode,
-                managedAssets = managedAssets,
-                onDownloadAsset = onDownloadAsset,
-                onCancelAssetDownload = onCancelAssetDownload,
-                onDeleteAsset = onDeleteAsset,
-                onUpdateAssetUrlOrHash = onUpdateAssetUrlOrHash,
-                onOpenFullSourcesCatalog = { onSelectSection(3) },
                 onResetAllSettingsToDefaults = onResetAllSettingsToDefaults
             )
 
@@ -723,10 +712,7 @@ private fun ToolsSectionContent(
     onBuildFolderToIsoClick: () -> Unit = {},
     utmUpstreamStatus: UtmUpstreamStatus = UtmUpstreamStatus(),
     onCheckUtmUpstream: () -> Unit = {},
-    onQuickCreateUtmVm: (windowsArm64: Boolean) -> Unit = {},
-    managedAssets: Map<VmAssetId, ManagedVmAssetState> = emptyMap(),
-    onDownloadAsset: (VmAssetId) -> Unit = {},
-    onRequestOnDemandModule: (String) -> Unit = {}
+    onQuickCreateUtmVm: (windowsArm64: Boolean) -> Unit = {}
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     var showCheatSheetDialog by remember { mutableStateOf(false) }
@@ -747,7 +733,7 @@ private fun ToolsSectionContent(
     var box64ElfPath by rememberSaveable { mutableStateOf("") }
     var box64ElfArgs by rememberSaveable { mutableStateOf("--version") }
     val toolCategories = remember {
-        listOf("All Tools", "Libraries", "Bench & Speed", "VM Health & Fleet", "Disk & Binary", "Net & Storage")
+        listOf("All Tools", "Bench & Speed", "VM Health & Fleet", "Disk & Binary", "Net & Storage")
     }
     var selectedCategory by rememberSaveable { mutableStateOf("All Tools") }
     fun showCat(cat: String) = selectedCategory == "All Tools" || selectedCategory == cat
@@ -783,19 +769,6 @@ private fun ToolsSectionContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 0. Required Libraries Hub (QEMU VM • Wine Sysroot • AVF / Microdroid)
-            if (showCat("Libraries")) {
-                item(key = "required_libraries_hub") {
-                    RequiredLibrariesHub(
-                        preFlightStatus = preFlightStatus,
-                        managedAssets = managedAssets,
-                        onDownloadAsset = onDownloadAsset,
-                        onRequestOnDemandModule = onRequestOnDemandModule,
-                        onRefreshParent = onRefreshCheck
-                    )
-                }
-            }
-
             // 1. Host CPU & Memory Speed Benchmark (Bench & Speed)
             if (showCat("Bench & Speed")) {
                 item {
@@ -2103,12 +2076,6 @@ private fun SettingsSectionContent(
     onSetAudioVolume: (Float) -> Unit,
     audioLatencyMode: AudioLatencyMode,
     onSetAudioLatencyMode: (AudioLatencyMode) -> Unit,
-    managedAssets: Map<VmAssetId, ManagedVmAssetState>,
-    onDownloadAsset: (VmAssetId) -> Unit,
-    onCancelAssetDownload: (VmAssetId) -> Unit,
-    onDeleteAsset: (VmAssetId) -> Unit,
-    onUpdateAssetUrlOrHash: (VmAssetId, String, String) -> Unit,
-    onOpenFullSourcesCatalog: () -> Unit,
     onResetAllSettingsToDefaults: () -> Unit
 ) {
     val requiresNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -2132,7 +2099,6 @@ private fun SettingsSectionContent(
     val settingsCategories = remember {
         listOf(
             "All",
-            "Apps & Sources",
             "Appearance",
             "Display & Shaders",
             "Input & Controls",
@@ -2152,7 +2118,6 @@ private fun SettingsSectionContent(
     var kioskPinDraft by remember(kioskPin) { mutableStateOf(kioskPin) }
 
     // Cleanly collapsible sections so Settings stays scannable in "All" view
-    var expandAppsSources by rememberSaveable { mutableStateOf(true) }
     var expandAppearance by rememberSaveable { mutableStateOf(true) }
     var expandDisplay by rememberSaveable { mutableStateOf(true) }
     var expandInput by rememberSaveable { mutableStateOf(false) }
@@ -2173,11 +2138,10 @@ private fun SettingsSectionContent(
         return selectedCategory == cat || query.isNotBlank() || localState
     }
 
-    val allSectionsExpanded = expandAppsSources && expandAppearance && expandDisplay && expandInput &&
+    val allSectionsExpanded = expandAppearance && expandDisplay && expandInput &&
         expandEngineSpeed && expandBoot && expandAudioPower &&
         expandThermal && expandStorage && expandPermissions
 
-    val showAppsSources = matchesSection("Apps & Sources", "apps sources wine winlator sysroot kron4ek download url mirror sha256 virtio uefi")
     val showUpdates = matchesSection("Updates", "github release apk update notify version changelog")
     val showHypervisors = (selectedCategory == "All" || selectedCategory == "Boot & Hypervisors" || selectedCategory == "Engine & Speed") &&
         (query.isBlank() || "avf crosvm kvm gunyah phantom processes root adb hypervisor".contains(query, ignoreCase = true) || "boot & hypervisors".contains(query, ignoreCase = true))
@@ -2227,7 +2191,6 @@ private fun SettingsSectionContent(
                     FilledTonalButton(
                         onClick = {
                             val target = !allSectionsExpanded
-                            expandAppsSources = target
                             expandAppearance = target
                             expandDisplay = target
                             expandInput = target
@@ -2285,7 +2248,7 @@ private fun SettingsSectionContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!showAppsSources && !showUpdates && !showHypervisors && !showBootCard && !showAppearance &&
+            if (!showUpdates && !showHypervisors && !showBootCard && !showAppearance &&
                 !showGpu && !showEngineSpeed && !showDisplay && !showInput &&
                 !showAudioPower && !showThermal && !showStorage
             ) {
@@ -2308,22 +2271,6 @@ private fun SettingsSectionContent(
                             Text("Clear Search & Filters")
                         }
                     }
-                }
-            }
-
-            // 0. Apps, Wine Runtimes & Live Download Sources
-            if (showAppsSources) {
-                item {
-                    AppsAndSourcesSettingsCard(
-                        managedAssets = managedAssets,
-                        onDownloadAsset = onDownloadAsset,
-                        onCancelAssetDownload = onCancelAssetDownload,
-                        onDeleteAsset = onDeleteAsset,
-                        onUpdateAssetUrlOrHash = onUpdateAssetUrlOrHash,
-                        onOpenFullCatalog = onOpenFullSourcesCatalog,
-                        expanded = isExpandedFor("Apps & Sources", expandAppsSources),
-                        onToggleExpand = { expandAppsSources = !expandAppsSources }
-                    )
                 }
             }
 

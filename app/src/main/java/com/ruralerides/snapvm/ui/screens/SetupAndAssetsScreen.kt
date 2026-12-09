@@ -77,7 +77,6 @@ import com.ruralerides.snapvm.engine.OnDemandEngineModuleStatus
 import com.ruralerides.snapvm.engine.OnDemandModuleInstallState
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.VmAssetId
-import com.ruralerides.snapvm.ui.components.RequiredLibrariesHub
 
 data class UpstreamOpenSourceProject(
     val name: String,
@@ -277,7 +276,7 @@ fun SetupAndAssetsScreen(
                         FilterChip(
                             selected = activeSection == 1,
                             onClick = { activeSection = 1 },
-                            label = { Text("2. Libraries & Drivers") },
+                            label = { Text("2. Firmware & Drivers") },
                             leadingIcon = {
                                 Icon(
                                     Icons.Default.DeveloperBoard,
@@ -357,16 +356,6 @@ fun SetupAndAssetsScreen(
                 )
             }
         } else if (activeSection == 1) {
-            item(key = "setup_required_libraries_hub") {
-                RequiredLibrariesHub(
-                    preFlightStatus = preFlightStatus,
-                    managedAssets = managedAssets,
-                    onDownloadAsset = onDownloadAsset,
-                    onRequestOnDemandModule = onRequestOnDemandModule,
-                    onRefreshParent = onRefreshCheck
-                )
-            }
-
             item {
                 Card(
                     colors = CardDefaults.cardColors(

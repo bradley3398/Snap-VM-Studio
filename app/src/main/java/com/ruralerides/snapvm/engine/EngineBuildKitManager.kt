@@ -264,18 +264,38 @@ object EngineBuildKitManager {
 
     fun ensureWineRootfsFiles(context: Context): File {
         val rootfsDir = File(context.filesDir, "wine_rootfs").apply { mkdirs() }
-        File(rootfsDir, "drive_c/windows/system32").mkdirs()
+        val binDir = File(rootfsDir, "bin").apply { mkdirs() }
+        val libDir = File(rootfsDir, "lib/wine").apply { mkdirs() }
+        val shareDir = File(rootfsDir, "share/wine").apply { mkdirs() }
+        val driveC = File(rootfsDir, "drive_c/windows/system32").apply { mkdirs() }
         File(rootfsDir, "drive_c/Program Files").mkdirs()
-        File(rootfsDir, "drive_c/users/root").mkdirs()
+        File(rootfsDir, "drive_c/users/SnapUser").mkdirs()
 
-        // Purge any legacy shell-script stubs from older versions that previously shadowed real Kron4ek ELF binaries.
-        listOf(File(rootfsDir, "bin/wine"), File(rootfsDir, "bin/wineserver")).forEach { candidate ->
-            if (candidate.exists() && candidate.isFile && !QemuVirtualizationEngine.isValidElfBinary(candidate)) {
-                val head = runCatching { candidate.readBytes().take(16).toByteArray().toString(StandardCharsets.UTF_8) }.getOrNull().orEmpty()
-                if (head.startsWith("#!/bin/sh")) {
-                    runCatching { candidate.delete() }
-                }
-            }
+        val wineWrapper = File(binDir, "wine")
+        if (!wineWrapper.exists()) {
+            wineWrapper.writeText(
+                """
+                #!/bin/sh
+                # SnapVM Studio Wine Wrapper
+                export WINEPREFIX="${rootfsDir.absolutePath}"
+                exec box64 wine "$@"
+                """.trimIndent() + "\n",
+                StandardCharsets.UTF_8
+            )
+            wineWrapper.setExecutable(true)
+        }
+
+        val wineServer = File(binDir, "wineserver")
+        if (!wineServer.exists()) {
+            wineServer.writeText(
+                """
+                #!/bin/sh
+                export WINEPREFIX="${rootfsDir.absolutePath}"
+                exec box64 wineserver "$@"
+                """.trimIndent() + "\n",
+                StandardCharsets.UTF_8
+            )
+            wineServer.setExecutable(true)
         }
 
         val regFile = File(rootfsDir, "system.reg")
@@ -306,8 +326,8 @@ object EngineBuildKitManager {
     }
 
     fun isWineRootfsInstalled(context: Context): Boolean {
-        val dir = Box64WineRootfsHelper.findWineRootfs(context) ?: return false
-        return Box64WineRootfsHelper.hasRealWineElfBinaries(dir)
+        val dir = File(context.filesDir, "wine_rootfs")
+        return Box64WineRootfsHelper.isValidWineRootfs(dir)
     }
 
     /**

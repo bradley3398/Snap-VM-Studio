@@ -105,11 +105,7 @@ import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironme
 import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwareManager
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import com.ruralerides.snapvm.engine.WineAudioDriverOption
-import com.ruralerides.snapvm.engine.WineBackgroundStyleOption
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineDesktopThemeOption
@@ -210,17 +206,12 @@ fun WineEnvironmentConfigSheet(
         onRefreshSoftwareForVm(vm.id)
     }
 
-    // Automatically apply Branded Theme & Owner Signature Wallpaper directly into Wine prefix user.reg
+    // Automatically apply Branded Theme & Bradley Callison Wallpaper directly into Wine prefix user.reg
     LaunchedEffect(
         vm.id,
         isCreatingNew,
-        config.name,
         config.wineDesktopTheme,
         config.brandedAppIconWallpaperEnabled,
-        config.wallpaperOwnerName,
-        config.customBackgroundStyle,
-        config.wineLocale,
-        config.mouseWarpOverride,
         config.gameControllerProfile,
         config.clipboardSyncEnabled,
         config.virtualPdfPrinterEnabled,
@@ -569,6 +560,70 @@ fun WineEnvironmentConfigSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+internal fun WineCustomBackgroundPreviewCard(
+    config: WineContainerConfig,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+        modifier = modifier.testTag("wine_custom_background_preview_card")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp))
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_wine_wallpaper),
+                contentDescription = "SnapVM Studio by ${config.wallpaperOwnerName} Wine Wallpaper Preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x55061523))
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xCC0A1929),
+                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "SNAPVM STUDIO • WINLATOR CONTAINER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF38BDF8),
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = config.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "${config.name.ifBlank { "Wine Environment" }} • ${config.screenSize}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF34D399)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun WineGeneralTab(
     vm: VirtualMachineEntity,
     config: WineContainerConfig,
@@ -872,60 +927,6 @@ internal fun WineGeneralTab(
         }
 
         Text(
-            text = "Custom Resolution (WxH) & Locale",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        var customResInput by remember(config.screenSize) { mutableStateOf(config.screenSize) }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = customResInput,
-                onValueChange = { customResInput = it },
-                label = { Text("Custom Resolution (e.g. 1600x900)") },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("wine_custom_resolution_input")
-            )
-            FilledTonalButton(
-                onClick = {
-                    val cleaned = customResInput.trim().lowercase()
-                    if (cleaned.matches(Regex("^\\d{3,4}x\\d{3,4}$"))) {
-                        onChange(config.copy(screenSize = cleaned))
-                    }
-                },
-                colors = snapVmTonalButtonColors(tokens),
-                shape = tokens.buttonShape(),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("wine_apply_custom_resolution_button")
-            ) {
-                Text("Apply", fontWeight = FontWeight.Bold)
-            }
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            WineContainerConfig.LOCALE_OPTIONS.forEach { (locCode, locLabel) ->
-                val selected = config.wineLocale == locCode
-                FilterChip(
-                    selected = selected,
-                    onClick = { onChange(config.copy(wineLocale = locCode)) },
-                    label = { Text(locLabel, style = MaterialTheme.typography.labelSmall) },
-                    colors = snapVmFilterChipColors(tokens),
-                    border = snapVmFilterChipBorder(tokens, selected),
-                    shape = tokens.buttonShape(),
-                    modifier = Modifier.testTag("wine_locale_${locCode.lowercase()}")
-                )
-            }
-        }
-
-        Text(
             text = "Reported Windows Version (HKCU\\Software\\Wine)",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold
@@ -1026,50 +1027,80 @@ internal fun WineGeneralTab(
         )
     }
 
-    // 4. Custom Background with Owner Signature & Wine Themes (Auto-Set)
-    WineSectionCard(title = "Custom Desktop Background & Signature (Auto-Set)") {
-        WineCustomBackgroundPreviewCard(
-            config = config,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        OutlinedTextField(
-            value = config.wallpaperOwnerName,
-            onValueChange = { onChange(config.copy(wallpaperOwnerName = it)) },
-            label = { Text("Name Rendered on Desktop Background") },
-            placeholder = { Text("Lord Bradley Callison") },
-            singleLine = true,
-            trailingIcon = {
-                if (config.wallpaperOwnerName != "Lord Bradley Callison") {
-                    IconButton(onClick = { onChange(config.copy(wallpaperOwnerName = "Lord Bradley Callison")) }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reset name to Lord Bradley Callison")
-                    }
-                }
-            },
+    // 4. Auto-Set Branded Wine Container Wallpaper & Themes (SnapVM Studio • By Lord Bradley Callison)
+    WineSectionCard(title = "Branded Container Wallpaper & Theme (Auto-Set)") {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("wine_wallpaper_owner_input")
-        )
-
-        Text(
-            text = "Background Artwork Style",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        WineBackgroundStyleOption.entries.forEach { bgStyle ->
-            val selected = config.customBackgroundStyle == bgStyle.id
-            WineSelectableOptionRow(
-                title = bgStyle.label,
-                subtitle = bgStyle.subtitle,
-                selected = selected,
-                testTag = "wine_bg_style_${bgStyle.id.lowercase()}",
-                onClick = { onChange(config.copy(customBackgroundStyle = bgStyle.id)) }
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_wine_wallpaper),
+                contentDescription = "SnapVM Studio by Lord Bradley Callison Wine Desktop Wallpaper Preview",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("wine_branded_wallpaper_preview")
             )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.88f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Auto-Set Active (user.reg)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondary
+                    )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color.Black.copy(alpha = 0.65f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Palette,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = WineDesktopThemeOption.fromId(config.wineDesktopTheme).label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            }
         }
 
         WineSwitchRow(
-            title = "Auto-Set Custom Signature Desktop Wallpaper",
-            subtitle = "Generates 1280×720 '${config.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" }}' BMP & updates user.reg + Winlator desktop on boot",
+            title = "Auto-Set Branded App-Icon Desktop Wallpaper",
+            subtitle = "Automatically writes the 1280×720 'SnapVM Studio • By Lord Bradley Callison' BMP & updates user.reg on every boot",
             checked = config.brandedAppIconWallpaperEnabled,
             testTag = "wine_toggle_branded_wallpaper",
             onCheckedChange = { onChange(config.copy(brandedAppIconWallpaperEnabled = it)) }
@@ -1159,29 +1190,6 @@ internal fun WineGeneralTab(
                     border = snapVmFilterChipBorder(tokens, selected),
                     shape = tokens.buttonShape(),
                     modifier = Modifier.testTag("wine_fps_limit_$fps")
-                )
-            }
-        }
-
-        Text(
-            text = "DirectInput MouseWarpOverride (3D FPS Cursor Capture)",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            WineContainerConfig.MOUSE_WARP_OPTIONS.forEach { (warpId, warpLabel) ->
-                val selected = config.mouseWarpOverride.equals(warpId, ignoreCase = true)
-                FilterChip(
-                    selected = selected,
-                    onClick = { onChange(config.copy(mouseWarpOverride = warpId)) },
-                    label = { Text(warpLabel, style = MaterialTheme.typography.labelSmall) },
-                    colors = snapVmFilterChipColors(tokens),
-                    border = snapVmFilterChipBorder(tokens, selected),
-                    shape = tokens.buttonShape(),
-                    modifier = Modifier.testTag("wine_mouse_warp_${warpId.lowercase()}")
                 )
             }
         }
@@ -2267,192 +2275,3 @@ private fun WineDriveReadOnlyRow(letter: String, description: String) {
         )
     }
 }
-
-@Composable
-internal fun WineCustomBackgroundPreviewCard(
-    config: WineContainerConfig,
-    modifier: Modifier = Modifier
-) {
-    val safeOwner = config.wallpaperOwnerName.trim().ifBlank { "Lord Bradley Callison" }
-    val safeContainer = config.name.trim().ifBlank { "Wine Container" }
-    val bgStyle = WineBackgroundStyleOption.fromId(config.customBackgroundStyle)
-
-    Box(
-        modifier = modifier
-            .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-            .testTag("wine_branded_wallpaper_preview")
-    ) {
-        when (bgStyle) {
-            WineBackgroundStyleOption.HOLOGRAPHIC_WATERMARK,
-            WineBackgroundStyleOption.USER_CUSTOM_WALLPAPER,
-            WineBackgroundStyleOption.USER_CUSTOM_EMBLEM -> {
-                val resId = when (bgStyle) {
-                    WineBackgroundStyleOption.USER_CUSTOM_WALLPAPER -> R.drawable.img_snapvm_wallpaper_1796769712096
-                    WineBackgroundStyleOption.USER_CUSTOM_EMBLEM -> R.drawable.img_app_icon_fg_1796167635038
-                    else -> R.drawable.img_wine_wallpaper
-                }
-                Image(
-                    painter = painterResource(id = resId),
-                    contentDescription = "Custom Wine Desktop Background Preview with $safeOwner",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF050B14).copy(alpha = 0.42f))
-                )
-                if (bgStyle == WineBackgroundStyleOption.USER_CUSTOM_EMBLEM) {
-                    Image(
-                        painter = painterResource(id = R.drawable.snapvm_icon_fg_1796769709107),
-                        contentDescription = "Uploaded SnapVM Studio Emblem",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(10.dp)
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, Color(0xFF22C55E), RoundedCornerShape(10.dp))
-                    )
-                }
-            }
-            else -> {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val gradientColors = if (bgStyle == WineBackgroundStyleOption.OBSIDIAN_MONOGRAM) {
-                        listOf(Color(0xFF05080F), Color(0xFF0B1C2C), Color(0xFF0B2C26))
-                    } else {
-                        listOf(Color(0xFF050B14), Color(0xFF09223B), Color(0xFF0C563E), Color(0xFF061018))
-                    }
-                    drawRect(brush = Brush.linearGradient(colors = gradientColors))
-                    val step = (size.width / 14f).coerceAtLeast(18f)
-                    var x = 0f
-                    while (x <= size.width) {
-                        drawLine(
-                            color = Color(0xFF38BDF8).copy(alpha = 0.18f),
-                            start = Offset(x, 0f),
-                            end = Offset(x, size.height),
-                            strokeWidth = 1f
-                        )
-                        x += step
-                    }
-                    var y = 0f
-                    while (y <= size.height) {
-                        drawLine(
-                            color = Color(0xFF22C55E).copy(alpha = 0.16f),
-                            start = Offset(0f, y),
-                            end = Offset(size.width, y),
-                            strokeWidth = 1f
-                        )
-                        y += step
-                    }
-                    drawCircle(
-                        color = Color(0xFF38BDF8).copy(alpha = 0.35f),
-                        radius = size.height * 0.36f,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f)
-                    )
-                    drawCircle(
-                        color = Color(0xFF22C55E).copy(alpha = 0.28f),
-                        radius = size.height * 0.44f,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f)
-                    )
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = Color(0xC208101C),
-            border = BorderStroke(
-                1.5.dp,
-                Brush.horizontalGradient(listOf(Color(0xFF38BDF8), Color(0xFF22C55E)))
-            ),
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 18.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = "SNAPVM STUDIO • WINLATOR CONTAINER",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF34D399)
-                )
-                Text(
-                    text = safeOwner,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "$safeContainer • ${config.screenSize}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF7DD3FC),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.88f),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "Auto-Set BMP + X11",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSecondary
-                )
-            }
-        }
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = Color.Black.copy(alpha = 0.65f),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Palette,
-                    contentDescription = null,
-                    tint = Color(0xFF38BDF8),
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = WineDesktopThemeOption.fromId(config.wineDesktopTheme).label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White
-                )
-            }
-        }
-    }
-}
-

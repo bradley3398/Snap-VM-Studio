@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -332,10 +333,10 @@ cp temu libtemu.so
         """.trimIndent()
     ),
     BinarySourceModuleItem(
-        binaryName = "libbox64.so, libfex_emu.so & libqemu-x86_64.so (x86_64 -> ARM64 JIT)",
-        versionAndLicense = "Box64 / FEX-Emu / QEMU-User • MIT & GPL-2.0",
+        binaryName = "libbox64.so, libwowbox64.so & libFEXInterpreter.so (x86_64 -> ARM64 JIT)",
+        versionAndLicense = "Box64 / FEX-Emu • MIT License (Zero QEMU)",
         upstreamGitUrl = "https://github.com/ptitSeb/box64",
-        description = "User-space x86_64 and i386 to ARM64 dynamic binary translators with `BOX64_DYNAREC=1` paired with Qualcomm Adreno Turnip Vulkan (`libvulkan_freedreno.so`) and Mesa Zink OpenGL-over-Vulkan.",
+        description = "Native ARM64 user-space x86_64/i386 translators with `BOX64_DYNAREC=1` + Winlator X11 (`127.0.0.1:0`) paired with Qualcomm Adreno Turnip Vulkan (`libvulkan_freedreno.so`) and Mesa Zink OpenGL-over-Vulkan.",
         ndkBuildAndSourceSnippet = """
 // Box64 Android ARM64 Dynarec CMake Build Recipe:
 git clone https://github.com/ptitSeb/box64.git
@@ -465,7 +466,7 @@ private fun NativeWebsiteShowcaseTab(
                     )
 
                     Text(
-                        text = "Full Windows 7 Ultimate x64 clean install in under 20 minutes on Qualcomm Snapdragon 8 Elite (SM8750) with 128 MB Aero Glass 3D WDDM Acceleration, 79 bundled ARM64 ELF binaries, 87 BIOS/UEFI ROMs, and 6 virtual drive formats (.qcow2, .raw, .vmdk, .vhdx, .vhd, .vdi).",
+                        text = "SnapVM Studio v59.0 (Build 59): Full-system QEMU 11.1.4 + SnapCore/SnapAccel + SnapUEFI + SnapDrivers Studio, AVF Microdroid EL2, and non-QEMU Box64/FEX Wine X11 containers with 136 16 KB-aligned ARM64 libraries, 87 BIOS/UEFI ROMs, and 6 virtual drive formats.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -499,10 +500,11 @@ private fun NativeWebsiteShowcaseTab(
                         OutlinedButton(
                             onClick = {
                                 val shareText = buildString {
-                                    appendLine("SnapVM Studio v27.0 — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android")
+                                    appendLine("SnapVM Studio v59.0 — Native ARM64 & x86_64 QEMU 11.1.4 + Box64/FEX Wine X11 Virtualization Suite")
                                     appendLine("Created by Lord Bradley Callison (GPL-2.0-only)")
                                     appendLine("Public GitHub Repository: $publicGitHubRepoUrl")
                                     appendLine("Official GitHub Pages Website: $publicWebsiteUrl")
+                                    appendLine("Mobile Site: ${publicWebsiteUrl}mobile.html")
                                 }
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
@@ -532,6 +534,12 @@ private fun BundledWebsiteWebViewTab(
     publicGitHubRepoUrl: String,
     publicWebsiteUrl: String
 ) {
+    var showMobileEdition by rememberSaveable { mutableStateOf(false) }
+    val activeAssetUrl = if (showMobileEdition) {
+        "file:///android_asset/website/mobile.html"
+    } else {
+        "file:///android_asset/website/index.html"
+    }
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -543,13 +551,13 @@ private fun BundledWebsiteWebViewTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "docs/index.html (GitHub Pages Website)",
+                    text = if (showMobileEdition) "docs/mobile.html (Mobile App UI)" else "docs/index.html (Desktop Website)",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = publicWebsiteUrl,
+                    text = if (showMobileEdition) "${publicWebsiteUrl}mobile.html" else publicWebsiteUrl,
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -559,10 +567,23 @@ private fun BundledWebsiteWebViewTab(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
+                    onClick = { showMobileEdition = !showMobileEdition },
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (showMobileEdition) "Desktop" else "Mobile",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                OutlinedButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val htmlFile = if (showMobileEdition) "website/mobile.html" else "website/index.html"
                         val htmlText = try {
-                            context.assets.open("website/index.html").bufferedReader().use { it.readText() }
+                            context.assets.open(htmlFile).bufferedReader().use { it.readText() }
                         } catch (_: Exception) {
                             publicWebsiteUrl
                         }
@@ -605,7 +626,12 @@ private fun BundledWebsiteWebViewTab(
                     settings.loadWithOverviewMode = true
                     settings.useWideViewPort = true
                     webViewClient = WebViewClient()
-                    loadUrl("file:///android_asset/website/index.html")
+                    loadUrl(activeAssetUrl)
+                }
+            },
+            update = { webView ->
+                if (webView.url != activeAssetUrl) {
+                    webView.loadUrl(activeAssetUrl)
                 }
             }
         )
@@ -624,7 +650,7 @@ private fun BinarySourceAndPublicGitHubTab(
 # 1. Push Full Source Code, Native Binaries & Screenshots to Public GitHub
 git init
 git add .
-git commit -m "Release SnapVM Studio v27.0 by Lord Bradley Callison (QEMU 11.1.4 + Aero 3D + SEO)"
+git commit -m "Release SnapVM Studio v59.0 by Lord Bradley Callison (QEMU 11.1.4 + Wine X11 + SnapCore)"
 git branch -M main
 git remote add origin https://github.com/bradley3398/SnapVM.git
 git push -u origin main
@@ -632,11 +658,11 @@ git push -u origin main
 # 2. Make GitHub Repository PUBLIC, Set Official Homepage & Add Search Topics so Google Indexes It
 gh repo edit bradley3398/SnapVM --visibility public \
   --homepage "https://bradley3398.github.io/SnapVM/" \
-  --description "SnapVM Studio v27.0 by Lord Bradley Callison — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero Glass 3D, Windows 11 ARM & Linux" \
-  --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin,jetpack-compose,android-16
+  --description "SnapVM Studio v59.0 by Lord Bradley Callison — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization + Box64/FEX Wine X11 Suite for Android" \
+  --add-topic android,qemu,virtualization,wine,box64,fex-emu,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin,jetpack-compose,android-16
 
 # 3. GitHub Pages Website Auto-Deploys from /docs via .github/workflows/pages.yml
-# Includes 4x Schema.org JSON-LD schemas, docs/sitemap.xml (with Google Image Sitemap) & docs/robots.txt
+# Includes Desktop (docs/index.html) & Mobile App UI (docs/mobile.html), 404.html, Schema.org JSON-LD, sitemap.xml & robots.txt
         """.trimIndent()
     }
 

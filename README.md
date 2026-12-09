@@ -2,44 +2,46 @@
 
 <img src="docs/assets/logo.png" alt="SnapVM Studio Logo" width="116" height="116" />
 
-# SnapVM Studio v27.0
+# SnapVM Studio v59.0 (Build 59)
 
-### Native ARM64, x86_64 & i386 QEMU 11.1.4 Virtualization Engine for Android
+### Native ARM64, x86_64 & i386 QEMU 11.1.4, SnapCore/SnapUEFI & Non-QEMU Wine X11 Suite for Android
 
 **Created & Architected by Lord Bradley Callison**
 
-[![Official Website](https://img.shields.io/badge/Official%20Website-bradley3398.github.io%2FSnapVM-0ea5e9?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bradley3398.github.io/SnapVM/)
+[![Official Desktop Website](https://img.shields.io/badge/Desktop%20Website-bradley3398.github.io%2FSnapVM-00b4d8?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bradley3398.github.io/SnapVM/)
+[![Mobile App Website](https://img.shields.io/badge/Mobile%20App%20Site-mobile.html-10b981?style=for-the-badge&logo=android&logoColor=white)](https://bradley3398.github.io/SnapVM/mobile.html)
 [![Latest Release](https://img.shields.io/github/v/release/bradley3398/SnapVM?style=for-the-badge&color=10b981&label=Latest%20APK)](https://github.com/bradley3398/SnapVM/releases/latest)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL--2.0--only-34d399?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
-[![Android 15 & 16 16KB](https://img.shields.io/badge/Android%2015%20%26%2016-16%20KB%20Page%20Aligned-38bdf8?style=for-the-badge&logo=android&logoColor=white)](#16-kb-page-size-compliance-verification)
-[![QEMU 11.1.4](https://img.shields.io/badge/Engine-QEMU%2011.1.4%20ARM64-a78bfa?style=for-the-badge&logo=qemu&logoColor=white)](#native-binary-source-code--gplv2-compliance)
+[![Android 15–17 16KB](https://img.shields.io/badge/Android%2015--17-16%20KB%20Page%20Aligned-38bdf8?style=for-the-badge&logo=android&logoColor=white)](#16-kb-page-size-compliance-verification)
 
-[Live Official Website](https://bradley3398.github.io/SnapVM/) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v27.0 Features](#key-capabilities-in-v270) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source) • [Google Search & Pages SEO](#public-github--google-search-indexing)
+[Official Desktop Website](https://bradley3398.github.io/SnapVM/) • [Mobile App Site](https://bradley3398.github.io/SnapVM/mobile.html) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v59.0 Features](#key-capabilities-in-v590) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source)
 
 </div>
 
 ---
 
-**SnapVM Studio** runs desktop-class **Windows 7 (Aero Glass 3D)**, **Windows 10/11 ARM64**, and **Linux** natively on Android with **zero root**, **zero Termux**, and **zero `proot`**. It ships **136 bundled 16 KB page-aligned ARM64 native ELF shared libraries** and **87 authentic BIOS, EDK2 UEFI (AAVMF/OVMF), iPXE, and VGA VBIOS firmware ROMs** compiled from open-source upstream trees.
+**SnapVM Studio v59.0** runs desktop-class **Windows 7 (Aero Glass 3D)**, **Windows 10/11 ARM64 (with Virtual TPM 2.0 & Secure Boot)**, **Linux**, and **non-QEMU Box64/FEX-Emu Wine X11 containers** natively on Android 15–17 with **zero root** and **zero `proot`**. It bundles **136 16 KB page-aligned ARM64 native ELF shared libraries** and **87 authentic BIOS, EDK2/SnapUEFI (AAVMF/OVMF), iPXE, and VGA VBIOS firmware ROMs**.
 
 ## Architecture At A Glance
 
 | Metric | Specification |
 | :--- | :--- |
-| **Virtualization Engine** | **QEMU 11.1.4** (`aarch64`, `x86_64`, `i386`, `qemu-img`) with modern `-object monitor-qmp` control |
-| **Bundled Native Binaries** | **136 ARM64 `.so` ELF libraries** — 100% verified **16 KB (`0x4000`)** aligned for Android 15 & 16 |
+| **Release Version** | **v59.0** (`versionCode = 59`, Android `compileSdk 36`, `targetSdk 36`, `minSdk 24`) |
+| **Virtualization Core** | **QEMU 11.1.4** (`aarch64`, `x86_64`, `i386`, `qemu-img`) + **SnapCore / SnapAccel** (1–16 vCPU SMP, Virtual TPM 2.0, Secure Boot) + **AVF Microdroid EL2** |
+| **Wine Containers (Zero QEMU)** | **Winlator X11 Server (`127.0.0.1:0`)** + **Box64 / WoWBox64 / FEX-Emu** + **Adreno Turnip / Mesa Zink / DXVK** (never routes through QEMU) |
+| **Custom Firmware & Drivers** | **SnapUEFI Studio** (persistent NVRAM, legacy `0x7C00` BIOS/MBR, debugger, COM1 serial) + **SnapDrivers Studio** (ARM64 & x64) |
+| **Bundled Native Binaries** | **136 ARM64 `.so` ELF libraries** — 100% verified **16 KB (`0x4000`)** aligned for Android 15–17 |
 | **Bundled Firmware Pack** | **87 authentic ROMs** — TianoCore EDK2 UEFI (AAVMF/OVMF), SeaBIOS, iPXE & Video VBIOS |
 | **Virtual Disk Formats** | **6 native formats** — `.qcow2`, `.raw`, `.vmdk`, `.vhdx`, `.vhd`, `.vdi` + **LUKS AES-256** encryption |
 | **3D Graphics & Display** | **VirtIO-GPU 3D / VirGL / Native Context**, Mesa Turnip/Zink, QXL, VMware SVGA, Multi-Monitor (`max_outputs=2`), AGSL Retro Shaders |
-| **Live Guest Audio** | **44.1 kHz Stereo Intel HDA** (`intel-hda` + `hda-duplex`) bridged directly to Android `AudioTrack` with auto-recovery |
-| **True OS UI Themes** | **6 themes** — SnapVM Studio Dark, Windows 95 Classic, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, macOS Dark |
+| **True OS UI Themes** | **6 themes** — SnapVM Studio (`#00B4D8` & `#10B981`), Windows 95 Classic, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, macOS Dark |
 | **License** | **GNU General Public License v2.0 (`GPL-2.0-only`)** — 100% Public & Auditable |
 
 ---
 
 ## Real Device Screenshots (Samsung Galaxy S25+)
 
-All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 Elite)** running SnapVM Studio. View the interactive full-screen zoom gallery at **[bradley3398.github.io/SnapVM](https://bradley3398.github.io/SnapVM/#screenshots)**.
+All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 Elite)** running SnapVM Studio. Explore the full gallery on **[Desktop](https://bradley3398.github.io/SnapVM/#screenshots)** or the **[Mobile App UI Site](https://bradley3398.github.io/SnapVM/mobile.html#display)**.
 
 <table>
   <tr>
@@ -100,51 +102,51 @@ All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 E
 
 ---
 
-## Key Capabilities in v27.0
+## Key Capabilities in v59.0
 
-### QEMU 11.1.4 Core & Silicon Acceleration
-- **Zero-Deprecation QMP Control Bus**: Uses QEMU 11's `-object monitor-qmp,id=qmp0,chardev=qmpchar0` with automatic Cold Boot recovery whenever a warm snapshot is absent.
-- **UFS 4.1 Direct I/O Write Booster**: Enables `cache=none`, `aio=io_uring`, and `discard=unmap` for rapid disk writes and automatic TRIM reclamation.
-- **ARM64 SVE/SME & 32-Bit ARM Mode**: Toggle Scalable Vector/Matrix extensions on ARMv9 SoCs or `aarch64=off` for legacy 32-bit ARM guests.
-- **VirtIO-GPU 3D Native Context, VirGL & Multi-Monitor**: Hardware-accelerated 3D rendering (`virtio-gpu-gl-pci,max_outputs=2`) plus QXL and VMware SVGA for Windows 7 Aero Glass.
+### Non-QEMU Wine X11 Engine (Box64 / WoWBox64 / FEX-Emu)
+- **True Zero-QEMU Execution**: Wine containers execute directly through Box64/FEX-Emu + Glibc Sysroot and stream into the built-in loopback **`WinlatorXServer`** (`DISPLAY=127.0.0.1:0`) with relative `$SYSROOT/tmp` `wineserver` sockets — zero `proot`, zero QEMU dependency.
+- **Turnip, Zink & DXVK**: Hardware Adreno Vulkan (`libvulkan_freedreno.so`) paired with Mesa Zink and DXVK/VKD3D shaders inside `CreateWineContainerWindow`.
+- **3 Selectable Dark-Mode Wine Themes & Branded 16:9 Wallpaper**: Generates `snapvm_cyber_wallpaper.bmp` inside `drive_c/windows/web/wallpaper/` signed `"SnapVM Studio • By Lord Bradley Callison"`.
 
-### Display, Audio & Android 16 UX
-- **Right-Edge Draggable Fullscreen Slider HUD**: Slim edge pull-tab keeps 100% of the guest desktop clear until needed.
-- **Full-Container Live Performance Monitor**: Covers the entire VM viewport on demand with live FPS, host `/proc` CPU/RAM metrics, thermals, and audio stream health.
-- **Live 44.1 kHz Guest Audio**: Real-time PCM audio streaming from QEMU `intel-hda` to Android `AudioTrack` with automatic recovery.
-- **Race-Free VNC Client**: Generation-guarded coroutine teardown prevents transient reconnect races.
-- **AGSL Retro Shaders, Android 16 ARR Sync, External Display + Touchpad Mode & Picture-in-Picture**.
-- **6 True OS Themes**: Instant DataStore-backed switching across SnapVM Dark, Windows 95, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, and macOS Dark.
+### SnapCore, SnapAccel, SnapUEFI & QEMU 11.1.4
+- **SnapCore & SnapAccel**: 1–16 vCPU SMP scaling, **Virtual TPM 2.0**, **Secure Boot**, UFS 4.1 Direct I/O (`cache=none`, `aio=io_uring`, `discard=unmap`), and modern `-object monitor-qmp` control.
+- **SnapUEFI Custom Firmware**: Persistent NVRAM, legacy **`0x7C00`** BIOS/MBR boot support, interactive debugger, **COM1** serial console, and firmware snapshots.
+- **SnapDrivers Studio (ARM64 & x64)**: Packaged guest driver ISO workflows and open-source VirtIO/SVGA tooling.
+- **AVF Microdroid EL2 & Specialized Engines**: Reflection-probed Android 15–17 Virtualization Framework plus Firecracker, Cloud Hypervisor, 86Box, PCem, Bochs, DOSBox-X, and TinyEMU.
 
-### Storage, Security, Remote & Diagnostics
-- **6 Virtual Disk Formats** (`.qcow2`, `.raw`, `.vmdk`, `.vhdx`, `.vhd`, `.vdi`), **Copy-on-Write Linked Clones**, **Snapshot Tree + Auto-Checkpoint**, and **LUKS AES-256 Encryption**.
-- **Linux Cloud-Init ISO Generator**: Build NoCloud `cidata.iso` images directly on Android.
-- **HTTP/HTTPS Remote ISO Streaming**: Boot cloud ISOs over HTTPS via QEMU `curl` blockdev without local pre-downloads.
-- **LAN QR-Code Remote Desktop**, **Live Hardware H.264 MP4 Video Recorder**, **Smart Crash Analyzer with 1-Tap Auto-Fix**, and **`.snapvm` Portable Package Manager**.
+### Display, Audio & Android 15–17 UX
+- **Blue-Cyan & Emerald Material 3 Shell** (`#0A0F14` canvas, `#101720` cards, `#00B4D8` cyan, `#10B981` emerald) plus **6 True OS Themes**.
+- **Display Superpowers**: Direct Compose framebuffer streaming for both VNC and Wine X11, right-edge draggable HUD slider, Live Performance Monitor, AGSL shaders, Android 16 ARR Sync, External Display + Touchpad mode, PiP, and 44.1 kHz Intel HDA stereo audio.
+- **Storage, Remote & Diagnostics**: 6 disk formats, Linked Clones, AES-256 LUKS encryption, Cloud-Init ISO builder, HTTP/HTTPS remote ISO streaming, LAN QR-Code Remote, and Live H.264 MP4 Recorder.
 
 ---
 
 ## Hardware, GPU, Audio & Bootloader Matrix
 
-| Guest Arch | Machine & CPU | GPU / 3D Drivers | Boot Firmware (87 ROMs) | Audio & Network |
+| Engine / Arch | Machine & CPU | GPU / 3D Drivers | Firmware / Runtime | Audio & Network |
 | :--- | :--- | :--- | :--- | :--- |
-| **`aarch64`** | `virt` (`max,sve=on` / `aarch64=off`) | `virtio-gpu-gl-pci` (VirGL / Native Context), `ramfb`, `max_outputs=2` | EDK2 `QEMU_EFI.fd` (AAVMF), Direct Kernel + Initrd, iPXE | `intel-hda` + `hda-duplex` (44.1 kHz), `virtio-net-pci` |
-| **`x86_64`** | `q35` / `pc` (Multi-thread TCG) | `qxl-vga`, `vmware-svga`, `virtio-gpu-gl-pci`, `std`, `cirrus` | EDK2 OVMF UEFI, SeaBIOS `bios-256k.bin`, VGA VBIOS | `intel-hda` + `hda-duplex`, `e1000e`, `virtio-net-pci` |
-| **`i386`** | `pc` (`pentium3` / `qemu32` / `max`) | `vmware-svga`, `cirrus`, `std`, `qxl-vga` | SeaBIOS Legacy BIOS, Cirrus/Bochs VBIOS, PXE ROMs | `ac97` / `sb16` / `intel-hda`, `rtl8139` / `ne2k_pci` |
+| **`aarch64` (QEMU)** | `virt` (`max,sve=on` / `aarch64=off`) | `virtio-gpu-gl-pci` (VirGL / Native Context), `ramfb`, `max_outputs=2` | SnapUEFI / EDK2 `QEMU_EFI.fd`, Direct Kernel, iPXE | `intel-hda` + `hda-duplex`, `virtio-net-pci` |
+| **`x86_64` (QEMU)** | `q35` / `pc` (MTTCG 1–16 vCPU) | `qxl-vga`, `vmware-svga`, `virtio-gpu-gl-pci`, `std`, `cirrus` | SnapUEFI OVMF, `0x7C00` SeaBIOS, VGA VBIOS | `intel-hda` + `hda-duplex`, `e1000e`, `virtio-net-pci` |
+| **`i386` (QEMU)** | `pc` (`pentium3` / `qemu32` / `max`) | `vmware-svga`, `cirrus`, `std`, `qxl-vga` | SeaBIOS Legacy BIOS, Cirrus/Bochs VBIOS, PXE ROMs | `ac97` / `sb16` / `intel-hda`, `rtl8139` / `ne2k_pci` |
+| **Wine X11 (Zero QEMU)** | `Box64` / `WoWBox64` / `FEX-Emu` | `Turnip Adreno Vulkan` + `Mesa Zink` + `DXVK` | Winlator Glibc Sysroot + `WinlatorXServer` (`127.0.0.1:0`) | PulseAudio/ALSA Bridge + Loopback Local Socket |
 
 ---
 
 ## Build From Source
 
 ### Prerequisites
-- JDK 17+
-- Android SDK (`compileSdk 36`, `minSdk 30`)
-- Gradle 8.x / Kotlin & Jetpack Compose
+- JDK 21 (Temurin / OpenJDK 21)
+- Android SDK (`compileSdk 36`, `targetSdk 36`, `minSdk 24`)
+- Gradle 9.3.1 / Kotlin & Jetpack Compose
 
 ### Compile & Test Locally
 ```bash
 git clone https://github.com/bradley3398/SnapVM.git
 cd SnapVM
+
+# Verify 16 KB ELF alignment across all 136 native libraries
+bash scripts/check_16kb_alignment.sh
 
 # Run JVM & Robolectric unit tests
 ./gradlew :app:testDebugUnitTest
@@ -153,21 +155,14 @@ cd SnapVM
 ./gradlew :app:assembleRelease :app:bundleRelease
 ```
 
-### 16 KB Page-Size Compliance Verification
-Verify that all 136 bundled ARM64 `.so` libraries meet Android 15 / Android 16 `0x4000` (16 KB) ELF LOAD alignment:
-```bash
-for f in app/src/main/jniLibs/arm64-v8a/*.so; do
-  readelf -l "$f" | grep -q "0x4000" || echo "CHECK ALIGNMENT: $f"
-done
-```
-
 ---
 
 ## Native Binary Source Code & GPLv2 Compliance
 
-SnapVM Studio is released under **`GPL-2.0-only`**. Every bundled native binary and firmware ROM originates from public open-source upstream projects:
+SnapVM Studio is released under **`GPL-2.0-only`**. Bundled native binaries and firmware ROMs originate from public open-source upstream projects:
 
 - **QEMU 11.1.4** (`GPL-2.0-only`): https://gitlab.com/qemu-project/qemu
+- **Box64 / FEX-Emu** (`MIT`): https://github.com/ptitSeb/box64 • https://github.com/FEX-Emu/FEX
 - **VirGLRenderer** (`MIT`): https://gitlab.freedesktop.org/virgl/virglrenderer
 - **Mesa 3D Turnip / Zink** (`MIT`): https://gitlab.freedesktop.org/mesa/mesa
 - **TianoCore EDK2 UEFI** (`BSD-2-Clause-Patent`): https://github.com/tianocore/edk2
@@ -178,23 +173,13 @@ SnapVM Studio is released under **`GPL-2.0-only`**. Every bundled native binary 
 
 ## Public GitHub & Google Search Indexing
 
-This repository ships complete GitHub Actions CI/CD and Google Search SEO configuration out of the box:
-
-- **Live Website**: [https://bradley3398.github.io/SnapVM/](https://bradley3398.github.io/SnapVM/)
+- **Desktop Website**: [https://bradley3398.github.io/SnapVM/](https://bradley3398.github.io/SnapVM/)
+- **Mobile App Website**: [https://bradley3398.github.io/SnapVM/mobile.html](https://bradley3398.github.io/SnapVM/mobile.html)
 - **Google Sitemap + Image Index**: [docs/sitemap.xml](https://bradley3398.github.io/SnapVM/sitemap.xml)
 - **Crawler Rules**: [docs/robots.txt](https://bradley3398.github.io/SnapVM/robots.txt)
 - **Web App Manifest**: [docs/site.webmanifest](https://bradley3398.github.io/SnapVM/site.webmanifest)
-- **Auto-Deploy Workflow**: `.github/workflows/pages.yml` (publishes `/docs`, verifies SEO/image files, and syncs repository homepage & topics)
-- **Android CI & Release Workflow**: `.github/workflows/build.yml` (verifies 16 KB alignment, runs unit tests, builds signed APK/AAB, and publishes GitHub Releases)
-
-To enforce public visibility and search topics from the GitHub CLI:
-```bash
-gh repo edit bradley3398/SnapVM \
-  --visibility public \
-  --homepage "https://bradley3398.github.io/SnapVM/" \
-  --description "SnapVM Studio v27.0 by Lord Bradley Callison — Native ARM64 & x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero 3D, Windows 11 ARM & Linux" \
-  --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin,jetpack-compose,android-16
-```
+- **Auto-Deploy Workflow**: `.github/workflows/pages.yml`
+- **Android CI & Release Workflow**: `.github/workflows/build.yml` & `.github/workflows/ci-release-gate.yml`
 
 ---
 

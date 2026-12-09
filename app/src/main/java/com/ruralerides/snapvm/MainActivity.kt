@@ -1504,7 +1504,6 @@ private fun SnapVmDisplayTabHost(
         onQmpResume = { vmViewModel.resumeActiveVmViaQmp() },
         onQmpReset = { vmViewModel.resetActiveVmViaQmp() },
         onQmpAcpiPowerdown = { vmViewModel.acpiPowerdownViaQmp() },
-        onExitWineOrVm = { vmViewModel.stopActiveVm(force = true) },
         onRunCustomHmpCommand = { cmd -> vmViewModel.runCustomHmpCommand(cmd) },
         onHotSwapIsoClick = onHotSwapIsoClick,
         onMountDriversIsoClick = onMountDriversIsoClick,
@@ -2163,7 +2162,7 @@ private fun SnapVmBottomNavigation(
         else -> tokens.surfaceColor
     }
     val itemColors = NavigationBarItemDefaults.colors(
-        selectedIconColor = tokens.chipSelectedLabelColor,
+        selectedIconColor = if (tokens.hasWin95Bevel) tokens.chipSelectedLabelColor else tokens.primaryAccent,
         selectedTextColor = tokens.primaryAccent,
         indicatorColor = tokens.chipSelectedContainerColor,
         unselectedIconColor = tokens.textSecondary,
@@ -2273,7 +2272,7 @@ private fun SnapVmNavigationRail(
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     val railColors = androidx.compose.material3.NavigationRailItemDefaults.colors(
-        selectedIconColor = tokens.chipSelectedLabelColor,
+        selectedIconColor = if (tokens.hasWin95Bevel) tokens.chipSelectedLabelColor else tokens.primaryAccent,
         selectedTextColor = tokens.primaryAccent,
         indicatorColor = tokens.chipSelectedContainerColor,
         unselectedIconColor = tokens.textSecondary,

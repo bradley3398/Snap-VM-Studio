@@ -2,49 +2,130 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SnapVM Studio — Redirecting to Home</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>404 — SnapVM Studio v59.0 | By Lord Bradley Callison</title>
   <meta name="robots" content="noindex, follow" />
-  <link rel="canonical" href="https://bradley3398.github.io/SnapVM/" />
-  <meta http-equiv="refresh" content="2;url=https://bradley3398.github.io/SnapVM/" />
+  <meta name="theme-color" content="#0A0F14" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
   <style>
+    :root {
+      --bg: #0A0F14;
+      --surface: #101720;
+      --surface-variant: #16202C;
+      --border: #213447;
+      --cyan: #00B4D8;
+      --emerald: #10B981;
+      --sky: #38BDF8;
+      --text: #F0F4F8;
+      --muted: #94A3B8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      margin: 0;
       min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: #050912;
-      color: #f0f6fc;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      text-align: center;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       padding: 24px;
+      background:
+        radial-gradient(ellipse 80% 50% at 50% 0%, rgba(0, 180, 216, 0.16), transparent 65%),
+        radial-gradient(ellipse 65% 45% at 85% 95%, rgba(16, 185, 129, 0.14), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.55;
     }
     .card {
-      max-width: 460px;
-      padding: 32px;
+      width: 100%;
+      max-width: 540px;
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 18px;
-      background: rgba(15, 23, 42, 0.88);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      padding: 32px 26px;
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
     }
-    h1 { margin: 0 0 10px; font-size: 1.5rem; }
-    p { margin: 0 0 20px; color: #94a3b8; line-height: 1.5; }
-    .btn {
+    .logo {
+      width: 68px;
+      height: 68px;
+      border-radius: 16px;
+      border: 1px solid rgba(0, 180, 216, 0.45);
+      margin-bottom: 16px;
+    }
+    .pill {
       display: inline-block;
-      padding: 12px 22px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #0ea5e9, #10b981);
-      color: #03111c;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(0, 180, 216, 0.14);
+      border: 1px solid rgba(0, 180, 216, 0.4);
+      color: var(--cyan);
+      font-size: 0.78rem;
       font-weight: 700;
+      letter-spacing: 0.04em;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-size: 2rem;
+      font-weight: 800;
+      margin-bottom: 8px;
+    }
+    p {
+      color: var(--muted);
+      font-size: 0.96rem;
+      margin-bottom: 24px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: center;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      padding: 0 18px;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 0.92rem;
       text-decoration: none;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      color: #03151B;
+    }
+    .btn-secondary {
+      background: var(--surface-variant);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .meta {
+      margin-top: 22px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--muted);
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>SnapVM Studio</h1>
-    <p>Redirecting you to the official SnapVM Studio homepage with 12 live Galaxy S25+ screenshots, QEMU 11.1.4 specs, and open-source GPLv2 code.</p>
-    <a class="btn" href="https://bradley3398.github.io/SnapVM/">Open SnapVM Studio Home</a>
-  </div>
+  <main class="card">
+    <img class="logo" src="assets/logo.png" alt="SnapVM Studio Logo" />
+    <div class="pill">404 • PAGE NOT FOUND • SNAPVM STUDIO v59.0</div>
+    <h1>Route Outside Hypervisor Memory</h1>
+    <p>
+      The requested SnapVM Studio page could not be located on GitHub Pages.
+      Jump back to the Desktop Portal, Mobile App UI Edition, or latest v59.0 ARM64 APK release.
+    </p>
+    <div class="actions">
+      <a class="btn btn-primary" href="./">Desktop Portal</a>
+      <a class="btn btn-secondary" href="mobile.html">Mobile App UI</a>
+      <a class="btn btn-secondary" href="https://github.com/bradley3398/SnapVM/releases/latest">Latest APK</a>
+    </div>
+    <div class="meta">SnapVM Studio v59.0 • Created by Lord Bradley Callison • GNU GPL-2.0-only</div>
+  </main>
 </body>
 </html>

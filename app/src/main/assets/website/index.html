@@ -1,19 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-os-theme="snapvm">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>SnapVM Studio v27.0 — Native ARM64 &amp; x86_64 QEMU 11.1.4 Virtualization Engine for Android | Lord Bradley Callison</title>
-  <meta name="description" content="SnapVM Studio v27.0 by Lord Bradley Callison — Run desktop-class Windows 7 Aero Glass 3D, Windows 10/11 ARM, and Linux natively on Android with 136 16 KB page-aligned ARM64 QEMU 11.1.4 binaries, 87 BIOS/UEFI firmware ROMs, VirtIO-GPU 3D, live guest audio, 6 OS themes, and full open-source GPLv2 code." />
-  <meta name="keywords" content="SnapVM Studio, Lord Bradley Callison, QEMU 11.1.4 Android, Windows 7 Android, Windows 11 ARM Android, VirGL 3D Android, VirtIO-GPU Android, ARM64 hypervisor, x86_64 emulator Android, 16KB page size Android 16, Snapdragon 8 Elite virtualization, Linux VM Android, QCOW2 Android, LUKS virtual disk, open source GPLv2" />
+  <title>SnapVM Studio v59.0 — QEMU 11.1.4, SnapCore/SnapUEFI &amp; Wine X11 Virtualization for Android | Lord Bradley Callison</title>
+  <meta name="description" content="SnapVM Studio v59.0 by Lord Bradley Callison — Native ARM64 &amp; x86_64 QEMU 11.1.4, SnapCore/SnapAccel (Virtual TPM 2.0 + Secure Boot), SnapUEFI, AVF Microdroid EL2, and non-QEMU Box64/FEX-Emu Wine X11 containers on Android 15–17 with 136 16 KB page-aligned libraries and 87 firmware ROMs." />
+  <meta name="keywords" content="SnapVM Studio, v59.0, Lord Bradley Callison, QEMU 11.1.4 Android, Wine Box64 Android, Winlator XServer Android, SnapUEFI, Virtual TPM 2.0 Android, Windows 7 Aero Android, Windows 11 ARM64 Android, VirGL 3D, Adreno 830 Turnip, 16KB page size Android 16, Snapdragon 8 Elite, open source GPLv2" />
   <meta name="author" content="Lord Bradley Callison" />
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
   <meta name="googlebot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
-  <meta name="theme-color" content="#050912" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0A0F14" />
+  <meta name="color-scheme" content="dark light" />
   <meta name="application-name" content="SnapVM Studio" />
 
   <link rel="canonical" href="https://bradley3398.github.io/SnapVM/" />
+  <link rel="alternate" media="only screen and (max-width: 640px)" href="https://bradley3398.github.io/SnapVM/mobile.html" />
   <link rel="manifest" href="site.webmanifest" />
   <link rel="icon" type="image/png" href="assets/favicon.png" />
   <link rel="apple-touch-icon" href="assets/logo.png" />
@@ -23,15 +24,15 @@
   <meta property="og:site_name" content="SnapVM Studio" />
   <meta property="og:locale" content="en_US" />
   <meta property="og:url" content="https://bradley3398.github.io/SnapVM/" />
-  <meta property="og:title" content="SnapVM Studio v27.0 — Native ARM64 &amp; x86_64 QEMU 11.1.4 Virtualization Engine for Android" />
-  <meta property="og:description" content="Run Windows 7 Aero Glass 3D, Windows 10/11 ARM, and Linux directly on Android without root or proot. 136 16 KB aligned ARM64 ELF binaries, 87 firmware ROMs, 6 OS themes, and open-source GPLv2 code." />
+  <meta property="og:title" content="SnapVM Studio v59.0 — QEMU 11.1.4, SnapUEFI &amp; Non-QEMU Wine X11 for Android" />
+  <meta property="og:description" content="Run Windows 7 Aero 3D, Windows 11 ARM64, Linux, and Zero-QEMU Box64/FEX Wine X11 containers natively on Android 15–17. 136 16 KB aligned libs, 87 ROMs &amp; 6 True OS Themes." />
   <meta property="og:image" content="https://bradley3398.github.io/SnapVM/screenshots/01_edit_vm_windows7_x64.jpg" />
-  <meta property="og:image:alt" content="SnapVM Studio running Windows 7 x64 configuration on Samsung Galaxy S25+ Snapdragon 8 Elite" />
+  <meta property="og:image:alt" content="SnapVM Studio v59.0 running Windows 7 x64 configuration on Samsung Galaxy S25+ Snapdragon 8 Elite" />
 
   <!-- Twitter / X Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="SnapVM Studio v27.0 — QEMU 11.1.4 Native Virtualization for Android" />
-  <meta name="twitter:description" content="Desktop-class Windows 7 Aero 3D, Windows 10/11 &amp; Linux on Android. 136 16 KB aligned ARM64 binaries, 87 BIOS/UEFI ROMs, VirGL 3D &amp; live guest audio. By Lord Bradley Callison." />
+  <meta name="twitter:title" content="SnapVM Studio v59.0 — Native Virtualization &amp; Wine X11 Suite for Android" />
+  <meta name="twitter:description" content="QEMU 11.1.4 + SnapCore/SnapUEFI + Zero-QEMU Box64/FEX Wine X11 + AVF Microdroid EL2 on Android. 136 16 KB aligned ARM64 libs &amp; 87 ROMs. By Lord Bradley Callison." />
   <meta name="twitter:image" content="https://bradley3398.github.io/SnapVM/screenshots/01_edit_vm_windows7_x64.jpg" />
 
   <!-- Structured Data: SoftwareApplication -->
@@ -40,12 +41,12 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "SnapVM Studio",
-    "alternateName": "SnapVM Studio QEMU 11.1.4 Android Virtualization Engine",
+    "alternateName": "SnapVM Studio QEMU 11.1.4 & Wine X11 Android Suite",
     "applicationCategory": "DeveloperApplication",
-    "applicationSubCategory": "Virtualization & Emulation",
-    "operatingSystem": "Android 11+, Android 15, Android 16 (ARM64-v8a, 16 KB Page Size)",
-    "softwareVersion": "27.0",
-    "dateModified": "2026-12-04",
+    "applicationSubCategory": "Virtualization, Custom Firmware & Container Engine",
+    "operatingSystem": "Android 7.0–17 (ARM64-v8a, 16 KB Page Size Compliant)",
+    "softwareVersion": "59.0",
+    "dateModified": "2026-12-09",
     "license": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
     "isAccessibleForFree": true,
     "author": {
@@ -76,15 +77,13 @@
       "https://bradley3398.github.io/SnapVM/screenshots/12_snapdragon_profiles.jpg"
     ],
     "featureList": [
-      "136 bundled 16 KB page-aligned ARM64 QEMU 11.1.4 native ELF shared libraries",
+      "136 bundled 16 KB (0x4000) page-aligned ARM64 native ELF shared libraries",
+      "QEMU 11.1.4 (aarch64, x86_64, i386, qemu-img) + SnapCore SMP scaling (1-16 vCPUs), Virtual TPM 2.0 & Secure Boot",
+      "Non-QEMU Winlator Wine X11 containers using Box64/WoWBox64/FEX-Emu, loopback X11 framebuffer, Adreno Turnip & Mesa Zink",
+      "SnapUEFI Custom Firmware with persistent NVRAM, 0x7C00 MBR legacy boot, built-in debugger, and COM1 serial console",
       "87 authentic BIOS, EDK2 UEFI AAVMF/OVMF, iPXE, and VGA VBIOS firmware ROMs",
-      "VirtIO-GPU 3D VirGL, Native Context, QXL, and VMware SVGA Aero Glass acceleration",
-      "UFS 4.1 Direct I/O Write Booster with io_uring and cache=none",
-      "Live 44.1 kHz Intel HDA guest audio with automatic stream recovery",
-      "Right-edge draggable fullscreen HUD slider and full-container live Performance Monitor",
-      "6 virtual disk formats: QCOW2, RAW, VMDK, VHDX, VHD, and VDI with LUKS AES-256 encryption",
-      "6 authentic OS UI themes: SnapVM Dark, Windows 95, Windows XP Luna, Windows 7 Aero, Windows 11 Mica, and macOS Dark",
-      "Copy-on-Write Linked Clones, Snapshot Tree, Cloud-Init ISO builder, LAN QR Remote, and Live MP4 Recorder"
+      "6 virtual disk formats (QCOW2, RAW, VMDK, VHDX, VHD, VDI) with Linked Clones, Snapshot Tree, and LUKS AES-256 encryption",
+      "6 authentic OS UI themes matching Android Material 3 and retro desktop shells"
     ],
     "offers": {
       "@type": "Offer",
@@ -101,7 +100,7 @@
     "@type": "WebSite",
     "name": "SnapVM Studio",
     "url": "https://bradley3398.github.io/SnapVM/",
-    "description": "Official public portal, live screenshots, hardware matrix, and GPLv2 binary source index for SnapVM Studio on Android.",
+    "description": "Official desktop and mobile portals, live Galaxy S25+ screenshots, hardware matrix, and GPLv2 source index for SnapVM Studio v59.0.",
     "publisher": {
       "@type": "Person",
       "name": "Lord Bradley Callison"
@@ -115,18 +114,9 @@
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
     "itemListElement": [
-      {
-        "@type": "ListItem",
-        "position": 1,
-        "name": "GitHub",
-        "item": "https://github.com/bradley3398/SnapVM"
-      },
-      {
-        "@type": "ListItem",
-        "position": 2,
-        "name": "SnapVM Studio Official Website",
-        "item": "https://bradley3398.github.io/SnapVM/"
-      }
+      { "@type": "ListItem", "position": 1, "name": "GitHub", "item": "https://github.com/bradley3398/SnapVM" },
+      { "@type": "ListItem", "position": 2, "name": "SnapVM Studio Desktop Portal", "item": "https://bradley3398.github.io/SnapVM/" },
+      { "@type": "ListItem", "position": 3, "name": "SnapVM Studio Mobile App UI", "item": "https://bradley3398.github.io/SnapVM/mobile.html" }
     ]
   }
   </script>
@@ -139,34 +129,26 @@
     "mainEntity": [
       {
         "@type": "Question",
+        "name": "Does Wine inside SnapVM Studio use QEMU?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Wine containers inside SnapVM Studio v59.0 never use QEMU. They run directly through native Box64/WoWBox64 or FEX-Emu x86_64-to-ARM64 translators, a self-contained Glibc Sysroot, Adreno Turnip + Mesa Zink DXVK acceleration, and the built-in loopback WinlatorXServer (127.0.0.1:0)."
+        }
+      },
+      {
+        "@type": "Question",
         "name": "Does SnapVM Studio require root access or Termux/proot?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. SnapVM Studio executes 136 bundled, 16 KB page-aligned ARM64 QEMU 11.1.4 native ELF libraries directly inside Android's native library directory with zero root, zero Termux, and zero proot overhead."
+          "text": "No. SnapVM Studio executes 136 bundled, 16 KB page-aligned ARM64 native ELF libraries directly inside Android's native library directory with zero root, zero Termux, and zero proot overhead."
         }
       },
       {
         "@type": "Question",
-        "name": "Which operating systems can run in SnapVM Studio?",
+        "name": "Is SnapVM Studio compliant with Android 15, 16, and 17 16 KB memory page sizes?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "SnapVM Studio supports ARM64 (aarch64), x86_64, and i386 virtual machines including Windows 7 (with Aero Glass 3D via VirGL/QXL/VMware SVGA), Windows 10/11 ARM64, Ubuntu, Debian, Alpine Linux, Fedora, Arch Linux, and legacy DOS/Windows 95/XP systems."
-        }
-      },
-      {
-        "@type": "Question",
-        "name": "Is SnapVM Studio compliant with Android 15 and Android 16 16 KB memory page sizes?",
-        "acceptedAnswer": {
-          "@type": "Answer",
-          "text": "Yes. Every bundled ARM64 native .so binary is verified for 16 KB (2**14 / 0x4000) ELF LOAD segment alignment, ensuring full compatibility on Android 15, Android 16, and flagship Snapdragon 8 Elite devices like the Samsung Galaxy S25+."
-        }
-      },
-      {
-        "@type": "Question",
-        "name": "Is SnapVM Studio open source and publicly auditable?",
-        "acceptedAnswer": {
-          "@type": "Answer",
-          "text": "Yes. SnapVM Studio is published publicly on GitHub under the GNU General Public License v2.0 (GPL-2.0-only) with complete Kotlin/Jetpack Compose source code, Gradle build scripts, GitHub Actions CI/CD workflows, and exact upstream links for all bundled native libraries."
+          "text": "Yes. All 136 bundled ARM64 native .so binaries pass automated ELF LOAD segment alignment verification (>= 0x4000) in CI and release builds."
         }
       }
     ]
@@ -174,37 +156,152 @@
   </script>
 
   <style>
+    /* Default Theme Matches SnapVmDarkColorScheme in Color.kt / Theme.kt */
     :root {
-      --bg-0: #050912;
-      --bg-1: #091122;
-      --bg-card: rgba(11, 18, 34, 0.9);
-      --bg-card-solid: #0b1222;
-      --bg-elevated: #0f1930;
-      --border: #1d2c4a;
-      --border-bright: #2a406b;
-      --text-primary: #f1f5f9;
-      --text-secondary: #94a3b8;
-      --text-muted: #64748b;
-      --cyan: #38bdf8;
-      --cyan-deep: #0ea5e9;
-      --emerald: #10b981;
-      --emerald-bright: #34d399;
-      --violet: #a78bfa;
-      --amber: #f59e0b;
-      --rose: #fb7185;
-      --radius-lg: 18px;
-      --radius-md: 14px;
-      --radius-sm: 10px;
-      --shadow-glow: 0 12px 36px rgba(14, 165, 233, 0.22), 0 4px 16px rgba(16, 185, 129, 0.16);
-      --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.45);
+      --bg-0: #0A0F14;
+      --bg-1: #0D141C;
+      --surface: #101720;
+      --surface-var: #16202C;
+      --surface-elev: #1D2938;
+      --border: #213447;
+      --border-bright: rgba(0, 180, 216, 0.45);
+      --text-primary: #F0F4F8;
+      --text-secondary: #94A3B8;
+      --cyan: #00B4D8;
+      --cyan-container: #003847;
+      --emerald: #10B981;
+      --emerald-container: #063B29;
+      --sky: #38BDF8;
+      --amber: #FFAB00;
+      --radius-card: 14px;
+      --radius-btn: 10px;
+      --header-bg: rgba(16, 23, 32, 0.90);
+      --hero-glow-a: rgba(0, 180, 216, 0.17);
+      --hero-glow-b: rgba(16, 185, 129, 0.14);
+      --btn-grad-text: #02161D;
     }
 
-    *, *::before, *::after {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
+    /* 2. Windows 95 Classic */
+    html[data-os-theme="win95"] {
+      --bg-0: #B4B4B4;
+      --bg-1: #C0C0C0;
+      --surface: #C0C0C0;
+      --surface-var: #D4D0C8;
+      --surface-elev: #DFDDD6;
+      --border: #808080;
+      --border-bright: #000080;
+      --text-primary: #000000;
+      --text-secondary: #2E2E2E;
+      --cyan: #000080;
+      --cyan-container: #D2DCEB;
+      --emerald: #008080;
+      --emerald-container: #C6DFDF;
+      --sky: #000080;
+      --radius-card: 0px;
+      --radius-btn: 0px;
+      --header-bg: #C0C0C0;
+      --hero-glow-a: transparent;
+      --hero-glow-b: transparent;
+      --btn-grad-text: #FFFFFF;
     }
 
+    /* 3. Windows XP Luna */
+    html[data-os-theme="winxp"] {
+      --bg-0: #DCE4F5;
+      --bg-1: #E5ECF8;
+      --surface: #ECE9D8;
+      --surface-var: #E0DCC8;
+      --surface-elev: #F4F1E5;
+      --border: #7F9DB9;
+      --border-bright: #245EDC;
+      --text-primary: #111111;
+      --text-secondary: #4A4A42;
+      --cyan: #245EDC;
+      --cyan-container: #D5E3FF;
+      --emerald: #3C9E3C;
+      --emerald-container: #D7EED7;
+      --sky: #0054E3;
+      --radius-card: 6px;
+      --radius-btn: 4px;
+      --header-bg: #ECE9D8;
+      --hero-glow-a: rgba(36, 94, 220, 0.08);
+      --hero-glow-b: rgba(60, 158, 60, 0.08);
+      --btn-grad-text: #FFFFFF;
+    }
+
+    /* 4. Windows 7 Aero Glass */
+    html[data-os-theme="win7"] {
+      --bg-0: #0B1628;
+      --bg-1: #102038;
+      --surface: rgba(24, 40, 64, 0.80);
+      --surface-var: rgba(33, 54, 84, 0.85);
+      --surface-elev: #233C5E;
+      --border: rgba(56, 189, 248, 0.55);
+      --border-bright: #7DD3FC;
+      --text-primary: #F1F5F9;
+      --text-secondary: #CBD5E1;
+      --cyan: #38BDF8;
+      --cyan-container: #0E3958;
+      --emerald: #22D3EE;
+      --emerald-container: #0B3A42;
+      --sky: #7DD3FC;
+      --radius-card: 8px;
+      --radius-btn: 6px;
+      --header-bg: rgba(17, 32, 53, 0.84);
+      --hero-glow-a: rgba(56, 189, 248, 0.22);
+      --hero-glow-b: rgba(34, 211, 238, 0.16);
+      --btn-grad-text: #001C2B;
+    }
+
+    /* 5. Windows 11 Fluent Mica */
+    html[data-os-theme="win11"] {
+      --bg-0: #202020;
+      --bg-1: #242424;
+      --surface: #2C2C2C;
+      --surface-var: #363636;
+      --surface-elev: #3E3E42;
+      --border: #3F3F44;
+      --border-bright: #60CDFF;
+      --text-primary: #F0F4F8;
+      --text-secondary: #A6A6A6;
+      --cyan: #60CDFF;
+      --cyan-container: #00456B;
+      --emerald: #60CDFF;
+      --emerald-container: #1A3A4F;
+      --sky: #60CDFF;
+      --radius-card: 8px;
+      --radius-btn: 6px;
+      --header-bg: rgba(32, 32, 32, 0.92);
+      --hero-glow-a: rgba(96, 205, 255, 0.12);
+      --hero-glow-b: rgba(96, 205, 255, 0.08);
+      --btn-grad-text: #001E33;
+    }
+
+    /* 6. macOS Dark Graphite */
+    html[data-os-theme="macos"] {
+      --bg-0: #141414;
+      --bg-1: #181818;
+      --surface: #1E1E1E;
+      --surface-var: #2A2A2D;
+      --surface-elev: #323236;
+      --border: #3C3C40;
+      --border-bright: #0A84FF;
+      --text-primary: #F0F4F8;
+      --text-secondary: #98989D;
+      --cyan: #0A84FF;
+      --cyan-container: #003875;
+      --emerald: #30D158;
+      --emerald-container: #0C471B;
+      --sky: #8ECAFF;
+      --radius-card: 10px;
+      --radius-btn: 8px;
+      --header-bg: rgba(30, 30, 30, 0.92);
+      --hero-glow-a: rgba(10, 132, 255, 0.14);
+      --hero-glow-b: rgba(48, 209, 88, 0.10);
+      --btn-grad-text: #FFFFFF;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     html {
       scroll-behavior: smooth;
       background-color: var(--bg-0);
@@ -213,138 +310,80 @@
       -webkit-font-smoothing: antialiased;
       line-height: 1.6;
     }
-
     body {
       min-height: 100vh;
       background:
-        radial-gradient(ellipse 90% 50% at 50% -10%, rgba(14, 165, 233, 0.20), transparent 65%),
-        radial-gradient(ellipse 65% 45% at 88% 12%, rgba(16, 185, 129, 0.14), transparent 60%),
-        radial-gradient(ellipse 55% 40% at 10% 35%, rgba(139, 92, 246, 0.10), transparent 60%),
-        linear-gradient(180deg, #050912 0%, #070d1b 50%, #050912 100%);
+        radial-gradient(ellipse 90% 50% at 50% -10%, var(--hero-glow-a), transparent 65%),
+        radial-gradient(ellipse 70% 45% at 88% 8%, var(--hero-glow-b), transparent 60%),
+        var(--bg-0);
       color: var(--text-primary);
-      overflow-x: hidden;
+      transition: background 0.25s ease, color 0.2s ease;
     }
-
-    body::before {
-      content: "";
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      background-image:
-        linear-gradient(rgba(56, 189, 248, 0.03) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(56, 189, 248, 0.03) 1px, transparent 1px);
-      background-size: 44px 44px;
-      z-index: 0;
-    }
-
-    a {
-      color: var(--cyan);
-      text-decoration: none;
-      transition: color 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
-    }
-
-    a:hover {
-      color: var(--emerald-bright);
-    }
-
-    img {
-      max-width: 100%;
-      display: block;
-    }
-
+    a { color: var(--sky); text-decoration: none; }
+    a:hover { text-decoration: underline; }
     code, pre {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
 
     .container {
-      position: relative;
-      z-index: 1;
       width: 100%;
-      max-width: 1200px;
+      max-width: 1220px;
       margin: 0 auto;
       padding: 0 20px;
     }
 
-    /* ==================== TOP NAVIGATION ==================== */
-    .topbar {
+    /* Sticky Top Navigation matching SnapVmTopAppBar */
+    .navbar {
       position: sticky;
       top: 0;
-      z-index: 100;
-      background: rgba(5, 9, 18, 0.86);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      border-bottom: 1px solid rgba(56, 189, 248, 0.16);
+      z-index: 60;
+      background: var(--header-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
     }
-
-    .topbar-inner {
+    .nav-inner {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      padding: 12px 0;
+      min-height: 70px;
+      padding: 8px 0;
       flex-wrap: wrap;
     }
-
     .brand {
       display: flex;
       align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
+      gap: 12px;
+      text-decoration: none !important;
+      color: var(--text-primary);
     }
-
-    .brand-logo {
-      width: 34px;
-      height: 34px;
-      border-radius: 9px;
-      border: 1px solid rgba(56, 189, 248, 0.45);
-      box-shadow: 0 0 18px rgba(14, 165, 233, 0.35);
-      object-fit: cover;
-      background: #0b1222;
+    .brand img {
+      width: 42px;
+      height: 42px;
+      border-radius: 11px;
+      border: 1px solid var(--border-bright);
     }
-
-    .brand-name {
-      font-size: 1.15rem;
+    .brand-title {
+      font-size: 1.08rem;
       font-weight: 800;
-      letter-spacing: -0.02em;
-      color: #ffffff;
+      letter-spacing: -0.01em;
     }
-
-    .pill-row {
+    .brand-sub {
       display: flex;
       align-items: center;
       gap: 6px;
+      margin-top: 2px;
       flex-wrap: wrap;
     }
-
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 0.72rem;
+    .nav-badge {
+      font-size: 0.7rem;
       font-weight: 700;
-      padding: 3px 9px;
-      border-radius: 999px;
-      letter-spacing: 0.02em;
-      white-space: nowrap;
+      padding: 2px 7px;
+      border-radius: 6px;
     }
-
-    .pill-emerald {
-      background: rgba(16, 185, 129, 0.15);
-      color: var(--emerald-bright);
-      border: 1px solid rgba(16, 185, 129, 0.4);
-    }
-
-    .pill-cyan {
-      background: rgba(56, 189, 248, 0.14);
-      color: var(--cyan);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-    }
-
-    .pill-violet {
-      background: rgba(167, 139, 250, 0.14);
-      color: var(--violet);
-      border: 1px solid rgba(167, 139, 250, 0.38);
-    }
+    .nav-badge-cyan { background: var(--cyan-container); color: var(--cyan); }
+    .nav-badge-emerald { background: var(--emerald-container); color: var(--emerald); }
 
     .nav-links {
       display: flex;
@@ -352,1788 +391,914 @@
       gap: 6px;
       flex-wrap: wrap;
     }
-
     .nav-links a {
-      font-size: 0.84rem;
-      font-weight: 600;
-      color: #cbd5e1;
-      padding: 6px 11px;
-      border-radius: 9px;
-      border: 1px solid transparent;
-    }
-
-    .nav-links a:hover {
-      color: #ffffff;
-      background: rgba(56, 189, 248, 0.1);
-      border-color: rgba(56, 189, 248, 0.25);
-    }
-
-    .nav-links a.nav-cta {
-      background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(16, 185, 129, 0.22));
-      border: 1px solid rgba(52, 211, 153, 0.45);
-      color: #ffffff;
-    }
-
-    /* ==================== HERO ==================== */
-    .hero {
-      padding: 56px 0 36px;
-      text-align: center;
-    }
-
-    .creator-pill {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 7px 16px;
-      border-radius: 999px;
-      background: rgba(16, 185, 129, 0.12);
-      border: 1px solid rgba(52, 211, 153, 0.42);
-      color: var(--emerald-bright);
+      min-height: 44px;
+      padding: 0 11px;
+      border-radius: 9px;
       font-size: 0.84rem;
-      font-weight: 700;
-      margin-bottom: 22px;
-      box-shadow: 0 0 28px rgba(16, 185, 129, 0.16);
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-decoration: none;
     }
-
-    .live-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--emerald-bright);
-      box-shadow: 0 0 10px var(--emerald-bright);
-      display: inline-block;
+    .nav-links a:hover {
+      background: var(--surface-var);
+      color: var(--text-primary);
     }
-
-    .hero h1 {
-      font-size: clamp(2.15rem, 5.4vw, 3.85rem);
-      font-weight: 900;
-      line-height: 1.09;
-      letter-spacing: -0.03em;
-      max-width: 960px;
-      margin: 0 auto 18px;
-      background: linear-gradient(115deg, #38bdf8 0%, #2dd4bf 46%, #34d399 78%, #a78bfa 100%);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-    }
-
-    .hero-sub {
-      font-size: clamp(1rem, 2.2vw, 1.18rem);
-      color: #cbd5e1;
-      max-width: 780px;
-      margin: 0 auto 30px;
-      line-height: 1.65;
-    }
-
-    .hero-sub strong {
-      color: #ffffff;
-      font-weight: 700;
-    }
-
-    /* CTA Buttons matching exact screenshot style */
-    .cta-stack {
+    .nav-cta-group {
       display: flex;
+      align-items: center;
+      gap: 8px;
       flex-wrap: wrap;
-      justify-content: center;
-      gap: 14px;
-      max-width: 860px;
-      margin: 0 auto 32px;
     }
 
+    /* Buttons */
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 9px;
-      min-height: 52px;
-      padding: 13px 26px;
-      border-radius: 14px;
-      font-size: 0.98rem;
-      font-weight: 800;
-      letter-spacing: -0.01em;
-      cursor: pointer;
+      gap: 8px;
+      min-height: 48px;
+      padding: 0 18px;
+      border-radius: var(--radius-btn);
+      font-size: 0.9rem;
+      font-weight: 700;
       border: 1px solid transparent;
-      text-align: center;
-      transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+      cursor: pointer;
+      text-decoration: none !important;
+      transition: transform 0.14s ease, border-color 0.14s ease;
     }
-
+    .btn:hover { transform: translateY(-1px); }
     .btn-primary {
-      background: linear-gradient(135deg, #0ea5e9 0%, #10b981 100%);
-      color: #ffffff !important;
-      box-shadow: var(--shadow-glow);
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      color: var(--btn-grad-text);
+    }
+    .btn-tonal {
+      background: var(--cyan-container);
+      color: var(--cyan);
+      border-color: var(--border-bright);
+    }
+    .btn-outline {
+      background: var(--surface);
+      color: var(--text-primary);
+      border-color: var(--border);
     }
 
-    .btn-primary:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 16px 42px rgba(14, 165, 233, 0.36), 0 6px 20px rgba(16, 185, 129, 0.28);
+    /* Hero Section */
+    .hero {
+      padding: 46px 0 36px;
     }
-
-    .btn-secondary {
-      background: rgba(11, 20, 40, 0.92);
-      color: #ffffff !important;
-      border: 1px solid #2b416a;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.95fr;
+      gap: 24px;
+      align-items: stretch;
     }
-
-    .btn-secondary:hover {
-      transform: translateY(-2px);
-      border-color: var(--cyan);
-      background: rgba(16, 30, 58, 0.96);
+    @media (max-width: 920px) {
+      .hero-grid { grid-template-columns: 1fr; }
     }
-
-    /* Live GitHub Release Banner */
-    .release-bar {
-      max-width: 940px;
-      margin: 0 auto 34px;
-      padding: 16px 20px;
-      border-radius: var(--radius-lg);
-      background: linear-gradient(135deg, rgba(11, 18, 34, 0.95), rgba(13, 27, 48, 0.9));
-      border: 1px solid rgba(56, 189, 248, 0.32);
-      box-shadow: var(--shadow-card);
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      text-align: left;
-    }
-
-    .release-info {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .release-title {
-      font-size: 0.96rem;
-      font-weight: 800;
-      color: #ffffff;
-      display: flex;
+    .kicker {
+      display: inline-flex;
       align-items: center;
       gap: 8px;
-      flex-wrap: wrap;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--cyan-container);
+      border: 1px solid var(--border-bright);
+      color: var(--cyan);
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      margin-bottom: 16px;
     }
-
-    .release-meta {
-      font-size: 0.82rem;
+    .hero h1 {
+      font-size: clamp(2rem, 3.8vw, 3.15rem);
+      font-weight: 800;
+      line-height: 1.14;
+      letter-spacing: -0.025em;
+      margin-bottom: 14px;
+    }
+    .grad-text {
+      background: linear-gradient(125deg, var(--cyan), var(--emerald));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .hero-lead {
+      font-size: 1.04rem;
       color: var(--text-secondary);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin-bottom: 22px;
+      max-width: 640px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+    .metric-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 640px) {
+      .metric-strip { grid-template-columns: repeat(2, 1fr); }
+    }
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 12px 14px;
+    }
+    .metric-num {
+      font-size: 1.35rem;
+      font-weight: 800;
+      color: var(--cyan);
+    }
+    .metric-num.green { color: var(--emerald); }
+    .metric-lbl {
+      font-size: 0.74rem;
+      color: var(--text-secondary);
     }
 
-    .release-actions {
+    /* Live GitHub & App Preview Panel */
+    .release-panel {
+      background: var(--surface);
+      border: 1px solid var(--border-bright);
+      border-radius: var(--radius-card);
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.35);
+    }
+    .release-top {
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 10px;
       flex-wrap: wrap;
     }
-
-    .btn-sm {
-      min-height: 40px;
-      padding: 8px 16px;
-      border-radius: 10px;
-      font-size: 0.85rem;
-      font-weight: 700;
+    .vis-pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--emerald-container);
+      color: var(--emerald);
+      font-size: 0.73rem;
+      font-weight: 800;
     }
-
-    /* ==================== BIG EMERALD STAT CARDS ==================== */
-    .stats-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 16px;
-      margin: 10px 0 54px;
-    }
-
-    .stat-card {
-      background: var(--bg-card);
+    .release-box {
+      background: var(--surface-var);
       border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 22px 20px;
-      text-align: left;
-      box-shadow: var(--shadow-card);
-      transition: transform 0.2s ease, border-color 0.2s ease;
+      border-radius: 12px;
+      padding: 14px;
     }
-
-    .stat-card:hover {
-      transform: translateY(-3px);
-      border-color: rgba(52, 211, 153, 0.5);
+    .release-title {
+      font-size: 1.05rem;
+      font-weight: 800;
+      margin-bottom: 4px;
     }
-
-    .stat-value {
-      font-size: clamp(1.7rem, 3.2vw, 2.25rem);
-      font-weight: 900;
-      letter-spacing: -0.03em;
-      color: var(--emerald-bright);
-      line-height: 1.12;
-      margin-bottom: 8px;
-    }
-
-    .stat-desc {
-      font-size: 0.9rem;
+    .release-meta {
+      font-size: 0.8rem;
       color: var(--text-secondary);
-      line-height: 1.5;
+      margin-bottom: 10px;
     }
-
-    /* ==================== SECTIONS ==================== */
-    section {
-      padding: 46px 0;
-      scroll-margin-top: 76px;
+    .checklist-mini {
+      list-style: none;
+      display: grid;
+      gap: 7px;
+      font-size: 0.84rem;
+      color: var(--text-secondary);
     }
+    .checklist-mini li strong { color: var(--text-primary); }
 
-    .section-head {
-      margin-bottom: 28px;
-    }
-
+    /* Sections */
+    section { padding: 44px 0; border-top: 1px solid var(--border); }
+    .section-head { margin-bottom: 24px; }
     .section-kicker {
       display: inline-block;
       font-size: 0.76rem;
       font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.12em;
-      color: var(--cyan);
+      letter-spacing: 0.08em;
+      color: var(--emerald);
+      margin-bottom: 6px;
+    }
+    .section-title {
+      font-size: clamp(1.5rem, 2.5vw, 2.05rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
       margin-bottom: 8px;
     }
-
-    .section-title {
-      font-size: clamp(1.65rem, 3.8vw, 2.55rem);
-      font-weight: 900;
-      letter-spacing: -0.025em;
-      color: #ffffff;
-      line-height: 1.15;
-      margin-bottom: 10px;
-    }
-
-    .section-sub {
-      font-size: 1rem;
+    .section-desc {
       color: var(--text-secondary);
       max-width: 760px;
+      font-size: 0.96rem;
     }
 
-    /* ==================== PURE-CSS INTERACTIVE FEATURE TABS ==================== */
-    .css-tabs {
-      position: relative;
-    }
-
-    .tab-radio {
-      position: absolute;
-      opacity: 0;
-      pointer-events: none;
-    }
-
-    .tab-labels {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-bottom: 22px;
-    }
-
-    .tab-label {
-      cursor: pointer;
-      padding: 10px 18px;
-      border-radius: 12px;
-      font-size: 0.9rem;
-      font-weight: 700;
-      color: #cbd5e1;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      transition: all 0.18s ease;
-      user-select: none;
-    }
-
-    .tab-label:hover {
-      border-color: var(--cyan);
-      color: #ffffff;
-    }
-
-    #ftab-1:checked ~ .tab-labels label[for="ftab-1"],
-    #ftab-2:checked ~ .tab-labels label[for="ftab-2"],
-    #ftab-3:checked ~ .tab-labels label[for="ftab-3"],
-    #ftab-4:checked ~ .tab-labels label[for="ftab-4"] {
-      background: linear-gradient(135deg, rgba(14, 165, 233, 0.24), rgba(16, 185, 129, 0.24));
-      border-color: var(--emerald-bright);
-      color: #ffffff;
-      box-shadow: 0 4px 18px rgba(16, 185, 129, 0.2);
-    }
-
-    .tab-panel {
-      display: none;
-    }
-
-    #ftab-1:checked ~ .tab-panels #fpanel-1,
-    #ftab-2:checked ~ .tab-panels #fpanel-2,
-    #ftab-3:checked ~ .tab-panels #fpanel-3,
-    #ftab-4:checked ~ .tab-panels #fpanel-4 {
+    /* Feature Grid */
+    .cards-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 16px;
     }
-
-    .feature-card {
-      background: var(--bg-card);
+    @media (max-width: 960px) {
+      .cards-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .cards-grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 22px;
-      box-shadow: var(--shadow-card);
+      border-radius: var(--radius-card);
+      padding: 20px;
       display: flex;
       flex-direction: column;
       gap: 10px;
-      transition: transform 0.2s ease, border-color 0.2s ease;
     }
-
-    .feature-card:hover {
-      transform: translateY(-3px);
-      border-color: rgba(56, 189, 248, 0.5);
-    }
-
-    .feature-badge {
+    .card.highlight { border-color: var(--border-bright); }
+    .card-tag {
       align-self: flex-start;
-      font-size: 0.72rem;
-      font-weight: 800;
       padding: 3px 9px;
       border-radius: 7px;
-      background: rgba(56, 189, 248, 0.14);
+      background: var(--cyan-container);
       color: var(--cyan);
-      border: 1px solid rgba(56, 189, 248, 0.3);
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }
-
-    .feature-card h3 {
-      font-size: 1.08rem;
+      font-size: 0.72rem;
       font-weight: 800;
-      color: #ffffff;
-      line-height: 1.3;
     }
-
-    .feature-card p {
-      font-size: 0.9rem;
-      color: var(--text-secondary);
-      line-height: 1.55;
+    .card-tag.green {
+      background: var(--emerald-container);
+      color: var(--emerald);
     }
-
-    .code-chip {
-      display: inline-block;
-      margin-top: auto;
-      padding: 5px 9px;
-      border-radius: 8px;
-      background: rgba(5, 9, 18, 0.8);
-      border: 1px solid rgba(56, 189, 248, 0.2);
-      color: var(--emerald-bright);
-      font-size: 0.75rem;
-      word-break: break-word;
-    }
-
-    /* ==================== INTERACTIVE 6-OS THEME SWITCHER (PURE CSS) ==================== */
-    .theme-studio {
-      background: var(--bg-card);
+    .card h3 { font-size: 1.06rem; font-weight: 800; }
+    .card p { font-size: 0.88rem; color: var(--text-secondary); }
+    .chip-group { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
+    .chip {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 7px;
+      background: var(--surface-var);
       border: 1px solid var(--border);
-      border-radius: 22px;
-      padding: 24px;
-      box-shadow: var(--shadow-card);
+      color: var(--text-primary);
     }
 
-    .theme-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 22px;
+    /* Interactive 6 OS Themes Studio */
+    .theme-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
     }
-
-    .theme-pill {
+    @media (max-width: 820px) { .theme-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 520px) { .theme-grid { grid-template-columns: 1fr; } }
+    .theme-btn {
+      text-align: left;
+      min-height: 64px;
+      padding: 14px;
+      border-radius: var(--radius-card);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
       cursor: pointer;
-      padding: 9px 15px;
-      border-radius: 11px;
-      font-size: 0.85rem;
-      font-weight: 700;
-      color: #cbd5e1;
-      background: #091122;
-      border: 1px solid var(--border);
-      transition: all 0.18s ease;
-    }
-
-    .theme-pill:hover {
-      border-color: var(--cyan);
-      color: #ffffff;
-    }
-
-    #th-dark:checked ~ .theme-pills label[for="th-dark"],
-    #th-win95:checked ~ .theme-pills label[for="th-win95"],
-    #th-winxp:checked ~ .theme-pills label[for="th-winxp"],
-    #th-win7:checked ~ .theme-pills label[for="th-win7"],
-    #th-win11:checked ~ .theme-pills label[for="th-win11"],
-    #th-macos:checked ~ .theme-pills label[for="th-macos"] {
-      background: linear-gradient(135deg, #0ea5e9, #10b981);
-      color: #ffffff;
-      border-color: transparent;
-      box-shadow: 0 4px 16px rgba(14, 165, 233, 0.32);
-    }
-
-    .theme-stage {
-      border-radius: 16px;
-      padding: 24px;
-      transition: all 0.25s ease;
-      border: 1px solid var(--border-bright);
-      background: linear-gradient(145deg, #070d1c, #0e1930);
-    }
-
-    .mock-window {
-      max-width: 760px;
-      margin: 0 auto;
-      border-radius: 14px;
-      overflow: hidden;
-      transition: all 0.25s ease;
-      background: #0b1222;
-      border: 1px solid #26395c;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
-    }
-
-    .mock-titlebar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 10px 16px;
-      font-size: 0.85rem;
-      font-weight: 800;
-      background: #0f1b33;
-      color: #e2e8f0;
-      border-bottom: 1px solid #1e2d4a;
+      gap: 10px;
+      font-family: inherit;
+    }
+    .theme-btn.active {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 2px rgba(0, 180, 216, 0.25);
+    }
+    .theme-btn strong { display: block; font-size: 0.92rem; }
+    .theme-btn span { display: block; font-size: 0.76rem; color: var(--text-secondary); }
+    .swatch {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.25);
     }
 
-    .mock-dots {
-      display: flex;
-      gap: 7px;
-      align-items: center;
-    }
-
-    .mock-dot {
-      width: 11px;
-      height: 11px;
-      border-radius: 50%;
-      background: #334155;
-    }
-
-    .mock-body {
-      padding: 20px;
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 14px;
-    }
-
-    .mock-tile {
-      padding: 14px;
-      border-radius: 11px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.09);
-    }
-
-    .mock-tile-k {
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      opacity: 0.72;
-      margin-bottom: 4px;
-    }
-
-    .mock-tile-v {
-      font-size: 1rem;
-      font-weight: 800;
-    }
-
-    .theme-caption {
-      margin-top: 14px;
-      font-size: 0.88rem;
-      color: var(--text-secondary);
-      text-align: center;
-    }
-
-    /* Windows 95 Classic */
-    #th-win95:checked ~ .theme-stage {
-      background: #008080;
-      border-color: #dfdfdf;
-    }
-    #th-win95:checked ~ .theme-stage .mock-window {
-      background: #c0c0c0;
-      color: #000000;
-      border-radius: 0;
-      border: 3px outset #ffffff;
-      box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.4);
-    }
-    #th-win95:checked ~ .theme-stage .mock-titlebar {
-      background: linear-gradient(90deg, #000080, #1084d0);
-      color: #ffffff;
-      border-bottom: 2px solid #808080;
-      font-family: "MS Sans Serif", Tahoma, sans-serif;
-    }
-    #th-win95:checked ~ .theme-stage .mock-dot {
-      border-radius: 0;
-      background: #c0c0c0;
-      border: 1px outset #ffffff;
-    }
-    #th-win95:checked ~ .theme-stage .mock-tile {
-      background: #dfdfdf;
-      color: #000000;
-      border-radius: 0;
-      border: 2px inset #ffffff;
-    }
-
-    /* Windows XP Luna */
-    #th-winxp:checked ~ .theme-stage {
-      background: linear-gradient(180deg, #245edb 0%, #5ea2ff 55%, #4ea832 56%, #2f7d1c 100%);
-      border-color: #3d95ff;
-    }
-    #th-winxp:checked ~ .theme-stage .mock-window {
-      background: #ece9d8;
-      color: #111827;
-      border-radius: 10px 10px 4px 4px;
-      border: 3px solid #0054e3;
-    }
-    #th-winxp:checked ~ .theme-stage .mock-titlebar {
-      background: linear-gradient(180deg, #0a6aff 0%, #0054e3 60%, #003cb3 100%);
-      color: #ffffff;
-      border-bottom: 1px solid #003cb3;
-    }
-    #th-winxp:checked ~ .theme-stage .mock-dot:last-child {
-      background: #e14122;
-      border: 1px solid #ffffff;
-    }
-    #th-winxp:checked ~ .theme-stage .mock-tile {
-      background: #ffffff;
-      color: #111827;
-      border: 1px solid #7f9db9;
-      border-radius: 6px;
-    }
-
-    /* Windows 7 Aero Glass */
-    #th-win7:checked ~ .theme-stage {
-      background: radial-gradient(circle at 20% 20%, #38bdf8, #0369a1 50%, #0c4a6e 100%);
-      border-color: rgba(186, 230, 253, 0.7);
-    }
-    #th-win7:checked ~ .theme-stage .mock-window {
-      background: rgba(219, 240, 255, 0.22);
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      color: #ffffff;
-      border-radius: 12px;
-      border: 2px solid rgba(255, 255, 255, 0.55);
-      box-shadow: 0 18px 46px rgba(0, 35, 70, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.7);
-    }
-    #th-win7:checked ~ .theme-stage .mock-titlebar {
-      background: linear-gradient(180deg, rgba(255,255,255,0.42) 0%, rgba(125,211,252,0.22) 50%, rgba(14,165,233,0.28) 100%);
-      color: #ffffff;
-      text-shadow: 0 1px 8px rgba(0,0,0,0.65);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.35);
-    }
-    #th-win7:checked ~ .theme-stage .mock-tile {
-      background: rgba(15, 23, 42, 0.42);
-      border: 1px solid rgba(255, 255, 255, 0.3);
-    }
-
-    /* Windows 11 Fluent Mica */
-    #th-win11:checked ~ .theme-stage {
-      background: radial-gradient(circle at 75% 25%, #2563eb, #1e1b4b 60%, #090d1a 100%);
-      border-color: rgba(96, 165, 250, 0.45);
-    }
-    #th-win11:checked ~ .theme-stage .mock-window {
-      background: rgba(28, 32, 46, 0.88);
-      border-radius: 16px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-    }
-    #th-win11:checked ~ .theme-stage .mock-titlebar {
-      background: rgba(38, 43, 60, 0.92);
-      color: #f8fafc;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    }
-    #th-win11:checked ~ .theme-stage .mock-tile {
-      background: rgba(255, 255, 255, 0.055);
-      border: 1px solid rgba(96, 165, 250, 0.25);
-      border-radius: 10px;
-    }
-
-    /* macOS Dark */
-    #th-macos:checked ~ .theme-stage {
-      background: linear-gradient(135deg, #1f1035 0%, #0f172a 50%, #1c1917 100%);
-      border-color: rgba(244, 114, 182, 0.35);
-    }
-    #th-macos:checked ~ .theme-stage .mock-window {
-      background: #1c1c1e;
-      border-radius: 14px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-    }
-    #th-macos:checked ~ .theme-stage .mock-titlebar {
-      background: #2c2c2e;
-      color: #f5f5f7;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    }
-    #th-macos:checked ~ .theme-stage .mock-dot:nth-child(1) { background: #ff5f56; }
-    #th-macos:checked ~ .theme-stage .mock-dot:nth-child(2) { background: #ffbd2e; }
-    #th-macos:checked ~ .theme-stage .mock-dot:nth-child(3) { background: #27c93f; }
-    #th-macos:checked ~ .theme-stage .mock-tile {
-      background: #2c2c2e;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-    }
-
-    /* ==================== SCREENSHOTS GALLERY ==================== */
+    /* Screenshots Filter & Grid */
     .filter-bar {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      margin-bottom: 22px;
+      margin-bottom: 18px;
     }
-
     .filter-btn {
-      padding: 8px 15px;
-      border-radius: 999px;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
       font-size: 0.84rem;
       font-weight: 700;
-      background: var(--bg-card);
-      color: #cbd5e1;
-      border: 1px solid var(--border);
       cursor: pointer;
-      transition: all 0.18s ease;
     }
-
-    .filter-btn.active,
-    .filter-btn:hover {
-      background: rgba(56, 189, 248, 0.16);
-      border-color: var(--cyan);
-      color: #ffffff;
+    .filter-btn.active {
+      background: var(--cyan-container);
+      color: var(--cyan);
+      border-color: var(--border-bright);
     }
-
-    .gallery-grid {
+    .shot-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-      gap: 18px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
     }
-
+    @media (max-width: 1024px) { .shot-grid { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 720px) { .shot-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 460px) { .shot-grid { grid-template-columns: 1fr; } }
     .shot-card {
-      background: var(--bg-card);
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
+      border-radius: var(--radius-card);
       overflow: hidden;
-      box-shadow: var(--shadow-card);
       display: flex;
       flex-direction: column;
-      transition: transform 0.2s ease, border-color 0.2s ease;
     }
-
-    .shot-card:hover {
-      transform: translateY(-4px);
-      border-color: rgba(56, 189, 248, 0.55);
-    }
-
-    .shot-card.hidden {
-      display: none;
-    }
-
+    .shot-card.hidden { display: none; }
     .shot-img-wrap {
-      position: relative;
-      background: #03060d;
-      overflow: hidden;
       cursor: zoom-in;
+      background: #060A10;
+      aspect-ratio: 9 / 16;
+      max-height: 310px;
+      overflow: hidden;
       border-bottom: 1px solid var(--border);
     }
-
     .shot-img-wrap img {
       width: 100%;
-      aspect-ratio: 9 / 16;
+      height: 100%;
       object-fit: cover;
-      object-position: top center;
-      transition: transform 0.28s ease;
+      object-position: top;
+      display: block;
+      transition: transform 0.25s ease;
     }
+    .shot-card:hover .shot-img-wrap img { transform: scale(1.03); }
+    .shot-body { padding: 12px; }
+    .shot-body h3 { font-size: 0.9rem; font-weight: 800; margin-bottom: 4px; }
+    .shot-body p { font-size: 0.78rem; color: var(--text-secondary); }
 
-    .shot-card:hover .shot-img-wrap img {
-      transform: scale(1.03);
-    }
-
-    .shot-tag {
-      position: absolute;
-      top: 10px;
-      left: 10px;
-      padding: 4px 10px;
-      border-radius: 8px;
-      font-size: 0.72rem;
-      font-weight: 800;
-      background: rgba(5, 9, 18, 0.85);
-      color: var(--emerald-bright);
-      border: 1px solid rgba(52, 211, 153, 0.45);
-      backdrop-filter: blur(8px);
-    }
-
-    .shot-meta {
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .shot-meta h3 {
-      font-size: 1rem;
-      font-weight: 800;
-      color: #ffffff;
-    }
-
-    .shot-meta p {
-      font-size: 0.86rem;
-      color: var(--text-secondary);
-      line-height: 1.48;
-    }
-
-    /* ==================== HARDWARE MATRIX TABLE ==================== */
+    /* Tables */
     .table-wrap {
       overflow-x: auto;
-      border-radius: var(--radius-lg);
+      background: var(--surface);
       border: 1px solid var(--border);
-      background: var(--bg-card);
-      box-shadow: var(--shadow-card);
+      border-radius: var(--radius-card);
     }
-
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      min-width: 720px;
+    table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: 0.86rem; }
+    th, td {
+      padding: 13px 15px;
       text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
     }
-
-    thead th {
-      padding: 15px 16px;
+    th {
+      background: var(--surface-var);
+      color: var(--cyan);
       font-size: 0.78rem;
       font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--cyan);
-      background: rgba(14, 165, 233, 0.08);
-      border-bottom: 1px solid var(--border);
+      letter-spacing: 0.04em;
     }
+    tr:last-child td { border-bottom: none; }
 
-    tbody td {
-      padding: 14px 16px;
-      font-size: 0.88rem;
-      color: #cbd5e1;
-      border-bottom: 1px solid rgba(29, 44, 74, 0.65);
-      vertical-align: top;
-    }
-
-    tbody tr:last-child td {
-      border-bottom: none;
-    }
-
-    tbody tr:hover td {
-      background: rgba(56, 189, 248, 0.04);
-    }
-
-    td strong {
-      color: #ffffff;
-    }
-
-    /* ==================== BINARY SOURCE & CODE BLOCKS ==================== */
-    .source-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 14px;
-      margin-bottom: 24px;
-    }
-
-    .source-card {
-      background: var(--bg-card);
+    /* Code Box */
+    .code-wrap {
+      background: #05080D;
       border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      box-shadow: var(--shadow-card);
-    }
-
-    .source-card:hover {
-      border-color: var(--emerald);
-    }
-
-    .source-card-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .source-card h3 {
-      font-size: 0.98rem;
-      font-weight: 800;
-      color: #ffffff;
-    }
-
-    .source-card p {
-      font-size: 0.85rem;
-      color: var(--text-secondary);
-    }
-
-    .code-box {
-      position: relative;
-      background: #040710;
-      border: 1px solid var(--border-bright);
-      border-radius: var(--radius-md);
+      border-radius: var(--radius-card);
       overflow: hidden;
       margin-top: 14px;
     }
-
-    .code-box-head {
+    .code-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 10px 16px;
-      background: rgba(15, 25, 48, 0.9);
+      padding: 10px 14px;
+      background: var(--surface-var);
       border-bottom: 1px solid var(--border);
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       font-weight: 700;
       color: var(--cyan);
     }
-
     .copy-btn {
-      padding: 5px 12px;
-      border-radius: 8px;
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      background: rgba(56, 189, 248, 0.14);
-      color: #ffffff;
-      font-size: 0.76rem;
+      padding: 5px 11px;
+      border-radius: 7px;
+      background: var(--cyan-container);
+      color: var(--cyan);
+      border: 1px solid var(--border-bright);
+      font-size: 0.75rem;
       font-weight: 700;
       cursor: pointer;
     }
-
-    .copy-btn:hover {
-      background: rgba(16, 185, 129, 0.25);
-      border-color: var(--emerald-bright);
-    }
-
-    .code-box pre {
+    pre.code-pre {
       padding: 16px;
       overflow-x: auto;
-      font-size: 0.82rem;
-      line-height: 1.6;
-      color: #d1fae5;
+      font-size: 0.8rem;
+      color: #BAE6FD;
+      line-height: 1.55;
     }
 
-    /* ==================== PUBLIC GITHUB & GOOGLE SEO HUB ==================== */
-    .seo-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 16px;
-      margin-bottom: 22px;
-    }
-
-    .seo-card {
-      background: var(--bg-card);
+    /* FAQ */
+    .faq-list { display: grid; gap: 10px; }
+    .faq-item {
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      box-shadow: var(--shadow-card);
+      border-radius: var(--radius-card);
+      padding: 14px 18px;
     }
-
-    .seo-status {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.75rem;
+    .faq-item summary {
       font-weight: 800;
-      color: var(--emerald-bright);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-    }
-
-    .seo-card h3 {
-      font-size: 1.02rem;
-      font-weight: 800;
-      color: #ffffff;
-    }
-
-    .seo-card p {
-      font-size: 0.87rem;
-      color: var(--text-secondary);
-    }
-
-    /* ==================== FAQ ACCORDION (PURE HTML) ==================== */
-    .faq-list {
-      display: grid;
-      gap: 12px;
-    }
-
-    details.faq-item {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 16px 20px;
-      transition: border-color 0.18s ease;
-    }
-
-    details.faq-item[open] {
-      border-color: rgba(56, 189, 248, 0.45);
-    }
-
-    details.faq-item summary {
       cursor: pointer;
-      font-weight: 800;
-      font-size: 1rem;
-      color: #ffffff;
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    details.faq-item summary::-webkit-details-marker {
-      display: none;
-    }
-
-    details.faq-item summary::after {
-      content: "+";
-      font-size: 1.3rem;
-      color: var(--cyan);
-      font-weight: 700;
-      flex-shrink: 0;
-    }
-
-    details.faq-item[open] summary::after {
-      content: "−";
-      color: var(--emerald-bright);
-    }
-
-    details.faq-item p {
-      margin-top: 12px;
-      font-size: 0.92rem;
-      color: var(--text-secondary);
-      line-height: 1.6;
-    }
-
-    /* ==================== LIGHTBOX ==================== */
-    .lightbox {
-      position: fixed;
-      inset: 0;
-      z-index: 999;
-      background: rgba(3, 6, 13, 0.94);
-      backdrop-filter: blur(12px);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-
-    .lightbox.open {
-      display: flex;
-    }
-
-    .lightbox-inner {
-      position: relative;
-      max-width: 960px;
-      width: 100%;
-      max-height: 92vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .lightbox-inner img {
-      max-height: 78vh;
-      width: auto;
-      border-radius: 14px;
-      border: 1px solid rgba(56, 189, 248, 0.45);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
-    }
-
-    .lightbox-caption {
-      text-align: center;
-      color: #e2e8f0;
-      font-weight: 700;
+      color: var(--text-primary);
       font-size: 0.96rem;
     }
-
-    .lightbox-controls {
-      display: flex;
-      gap: 10px;
+    .faq-item p {
+      margin-top: 10px;
+      color: var(--text-secondary);
+      font-size: 0.88rem;
     }
 
-    .lb-btn {
-      padding: 9px 18px;
-      border-radius: 10px;
-      border: 1px solid var(--border-bright);
-      background: var(--bg-elevated);
-      color: #ffffff;
-      font-weight: 700;
-      cursor: pointer;
-    }
-
-    .lb-btn:hover {
-      border-color: var(--cyan);
-    }
-
-    /* ==================== FOOTER ==================== */
+    /* Footer */
     footer {
-      position: relative;
-      z-index: 1;
-      margin-top: 40px;
-      padding: 36px 0 48px;
       border-top: 1px solid var(--border);
-      background: rgba(5, 9, 18, 0.9);
+      background: var(--surface);
+      padding: 28px 0;
     }
-
     .footer-inner {
       display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
       align-items: center;
-      gap: 18px;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
     }
-
     .footer-links {
       display: flex;
       flex-wrap: wrap;
-      gap: 16px;
-      font-size: 0.86rem;
+      gap: 14px;
+      font-size: 0.85rem;
       font-weight: 600;
     }
 
-    .footer-note {
-      font-size: 0.84rem;
-      color: var(--text-muted);
+    /* Lightbox */
+    .lightbox {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(4, 8, 14, 0.94);
+      padding: 20px;
+      align-items: center;
+      justify-content: center;
     }
-
-    @media (max-width: 680px) {
-      .hero {
-        padding: 36px 0 24px;
-      }
-      .cta-stack {
-        flex-direction: column;
-      }
-      .btn {
-        width: 100%;
-      }
-      .release-bar {
-        flex-direction: column;
-        align-items: flex-start;
-      }
+    .lightbox.open { display: flex; }
+    .lightbox-inner {
+      max-width: 520px;
+      width: 100%;
+      text-align: center;
+    }
+    .lightbox-inner img {
+      max-height: 76vh;
+      max-width: 100%;
+      border-radius: 14px;
+      border: 1px solid var(--border-bright);
+    }
+    .lightbox-caption {
+      margin: 12px 0;
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: #F0F4F8;
+    }
+    .lightbox-controls {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+    }
+    .lb-btn {
+      min-height: 44px;
+      padding: 0 16px;
+      border-radius: 10px;
+      background: #16202C;
+      color: #F0F4F8;
+      border: 1px solid #213447;
+      font-weight: 700;
+      cursor: pointer;
     }
   </style>
 </head>
 <body>
 
-  <!-- ==================== STICKY HEADER ==================== -->
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <a href="#top" class="brand" aria-label="SnapVM Studio Home">
-        <img src="assets/logo.png" alt="SnapVM Studio Logo" class="brand-logo" width="34" height="34" />
-        <span class="brand-name">SnapVM Studio</span>
-        <span class="pill-row">
-          <span class="pill pill-emerald">v27.0 • GPLv2</span>
-          <span class="pill pill-cyan">QEMU 11.1.4 ARM64</span>
-        </span>
+  <!-- ==================== STICKY TOP BAR ==================== -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="./">
+        <img src="assets/logo.png" alt="SnapVM Studio Logo" onerror="this.style.display='none'" />
+        <div>
+          <div class="brand-title">SnapVM Studio</div>
+          <div class="brand-sub">
+            <span class="nav-badge nav-badge-cyan">v59.0 • Build 59</span>
+            <span class="nav-badge nav-badge-emerald">ARM64-V8A • 16 KB Aligned</span>
+          </div>
+        </div>
       </a>
+
       <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="#screenshots">Live Screenshots</a>
-        <a href="#features">v27.0 Engine</a>
-        <a href="#themes">6 OS Themes</a>
-        <a href="#hardware">Hardware Matrix</a>
-        <a href="#source-code">Binary Source Code</a>
-        <a href="#seo-guide">Public GitHub &amp; SEO</a>
-        <a href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer" class="nav-cta">GitHub ↗</a>
+        <a href="#engines">Engines</a>
+        <a href="#themes">6 Themes</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#matrix">Hardware Matrix</a>
+        <a href="#build">Source &amp; Build</a>
+        <a href="mobile.html">Mobile App UI</a>
       </nav>
+
+      <div class="nav-cta-group">
+        <a class="btn btn-tonal" href="mobile.html">Mobile Edition</a>
+        <a class="btn btn-primary" id="nav-apk-link" href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer">Download v59.0 APK</a>
+      </div>
     </div>
   </header>
 
-  <main id="top" class="container">
+  <main>
 
     <!-- ==================== HERO ==================== -->
-    <section class="hero">
-      <div class="creator-pill">
-        <span class="live-dot" aria-hidden="true"></span>
-        <span>Created &amp; Architected by Lord Bradley Callison • Public Open-Source GPLv2</span>
-      </div>
+    <section class="hero" style="border-top: none;">
+      <div class="container hero-grid">
+        <div>
+          <span class="kicker">BY LORD BRADLEY CALLISON • ANDROID 15–17 FLAGSHIP EDITION</span>
+          <h1>
+            Desktop Windows, Linux &amp; <span class="grad-text">Zero-QEMU Wine X11</span> Natively on Android.
+          </h1>
+          <p class="hero-lead">
+            <strong>SnapVM Studio v59.0</strong> unites <strong>QEMU 11.1.4</strong> (<code>aarch64</code> / <code>x86_64</code> / <code>i386</code>),
+            <strong>SnapCore &amp; SnapAccel</strong> (1–16 vCPUs, Virtual TPM 2.0, Secure Boot),
+            <strong>SnapUEFI Custom Firmware</strong>, and <strong>WinlatorXServer</strong> non-QEMU <strong>Box64 / FEX-Emu Wine X11</strong> containers — all zero-root and 100% 16 KB page-size compliant.
+          </p>
 
-      <h1>Desktop-Class Windows 7, Windows 10/11 &amp; Linux on Android</h1>
-
-      <p class="hero-sub">
-        Native ARM64, x86_64 &amp; i386 virtualization powered by <strong>136 bundled 16 KB page-aligned ARM64 QEMU 11.1.4 ELF binaries</strong>,
-        <strong>87 BIOS/UEFI firmware ROMs</strong>, VirtIO-GPU 3D Aero Glass acceleration, live 44.1 kHz guest audio, and full open-source GPLv2 code —
-        with <strong>zero root</strong> and <strong>zero proot</strong>.
-      </p>
-
-      <div class="cta-stack">
-        <a href="#screenshots" class="btn btn-primary">Explore 12 Real Device Screenshots</a>
-        <a href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" id="hero-download-btn">Download Latest APK (GitHub)</a>
-        <a href="#source-code" class="btn btn-secondary">Inspect Native Binary Source Code</a>
-        <a href="#seo-guide" class="btn btn-secondary">Public GitHub &amp; Google Search Guide</a>
-      </div>
-
-      <!-- Live GitHub API Release & Repo Status Bar (Hydrates live over HTTPS; direct links offline) -->
-      <div class="release-bar" aria-live="polite">
-        <div class="release-info">
-          <div class="release-title">
-            <span class="pill pill-emerald" id="gh-visibility-pill">PUBLIC REPO</span>
-            <span id="gh-release-label">SnapVM Studio v27.0 — Official GitHub Release</span>
+          <div class="hero-actions">
+            <a class="btn btn-primary" id="hero-download-btn" href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer">Download v59.0 APK (GitHub)</a>
+            <a class="btn btn-tonal" href="mobile.html">Open Mobile App UI ↗</a>
+            <a class="btn btn-outline" href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer">Inspect Source Code</a>
           </div>
-          <div class="release-meta" id="gh-release-meta">
-            github.com/bradley3398/SnapVM • ARM64-v8a • 16 KB Page Aligned • GPL-2.0-only
+
+          <div class="metric-strip">
+            <div class="metric-card">
+              <div class="metric-num">v59.0</div>
+              <div class="metric-lbl">Current App Build (59)</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-num green">136 / 136</div>
+              <div class="metric-lbl">16 KB (0x4000) .so Libs</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-num">87 ROMs</div>
+              <div class="metric-lbl">SnapUEFI &amp; SeaBIOS</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-num green">0 QEMU</div>
+              <div class="metric-lbl">Native Wine X11 Pipeline</div>
+            </div>
           </div>
         </div>
-        <div class="release-actions">
-          <a href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" id="gh-apk-link">Get Release APK ↗</a>
-          <a href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Source Repository ↗</a>
-        </div>
-      </div>
 
-      <!-- Big Emerald Stat Cards -->
-      <div class="stats-grid" aria-label="SnapVM Studio Architecture Metrics">
-        <div class="stat-card">
-          <div class="stat-value">136 Native .so</div>
-          <div class="stat-desc">Bundled 16 KB page-aligned ARM64 QEMU 11.1.4, VirGL, SDL2, SPICE &amp; Mesa Turnip ELF binaries.</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">87 Firmware ROMs</div>
-          <div class="stat-desc">Authentic EDK2 UEFI (AAVMF &amp; OVMF), SeaBIOS, iPXE &amp; Video VBIOS firmware files included.</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">6 Disk Types</div>
-          <div class="stat-desc">Create, Resize, Convert, Encrypt (LUKS AES-256) &amp; Mount .qcow2, .raw, .vmdk, .vhdx, .vhd &amp; .vdi Drives.</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">14+ Bootloaders</div>
-          <div class="stat-desc">Full UEFI Secure-Boot ready profiles, legacy BIOS, direct Linux kernel + initrd &amp; HTTP/HTTPS ISO boot.</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">6 OS Themes</div>
-          <div class="stat-desc">Instant system-wide UI skinning: SnapVM Dark, Windows 95, Windows XP Luna, Windows 7 Aero, Windows 11 &amp; macOS.</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-value">16 KB Aligned</div>
-          <div class="stat-desc">Android 15 &amp; Android 16 ready (2**14 / 0x4000 LOAD alignment) with UFS 4.1 Direct I/O Write Booster.</div>
-        </div>
+        <aside class="release-panel" aria-label="Live GitHub Release Status">
+          <div>
+            <div class="release-top">
+              <strong>Live Repository &amp; APK Release</strong>
+              <span class="vis-pill" id="gh-visibility-pill">PUBLIC • GPL-2.0-ONLY</span>
+            </div>
+            <div class="release-box" style="margin-top: 12px;">
+              <div class="release-title" id="gh-release-label">SnapVM Studio v59.0 (ARM64 Android APK)</div>
+              <div class="release-meta" id="gh-release-meta">Target SDK 36 (Android 16) • Min SDK 24 • SHA-256 CI Verified</div>
+              <a class="btn btn-primary" id="gh-apk-link" href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer" style="width: 100%;">Download v59.0 Release APK ↗</a>
+            </div>
+          </div>
+
+          <ul class="checklist-mini">
+            <li><strong>Wine Never Uses QEMU:</strong> Direct Box64 / WoWBox64 / FEX-Emu + Adreno Turnip + loopback <code>WinlatorXServer</code> (<code>127.0.0.1:0</code>).</li>
+            <li><strong>SnapCore &amp; SnapUEFI:</strong> Virtual TPM 2.0, Secure Boot, <code>0x7C00</code> legacy MBR, persistent NVRAM &amp; COM1 debugger.</li>
+            <li><strong>Verified Live on Hardware:</strong> Galaxy S25+ (Snapdragon 8 Elite / Adreno 830 / One UI) across 12 device captures.</li>
+          </ul>
+        </aside>
       </div>
     </section>
 
-    <!-- ==================== REAL DEVICE SCREENSHOTS ==================== -->
-    <section id="screenshots">
-      <div class="section-head">
-        <span class="section-kicker">Verified On Real Flagship Hardware</span>
-        <h2 class="section-title">Real Screenshots Running on Samsung Galaxy S25+ (Snapdragon 8 Elite)</h2>
-        <p class="section-sub">
-          Every capture below is an unedited, live on-device capture from SnapVM Studio running on Android with native ARM64 QEMU 11.1.4 execution. Click any screenshot to inspect full screen.
-        </p>
-      </div>
-
-      <div class="filter-bar" role="toolbar" aria-label="Filter Screenshots">
-        <button type="button" class="filter-btn active" data-filter="all">All 12 Captures</button>
-        <button type="button" class="filter-btn" data-filter="windows">Windows &amp; Display</button>
-        <button type="button" class="filter-btn" data-filter="storage">Disks &amp; Firmware</button>
-        <button type="button" class="filter-btn" data-filter="telemetry">Telemetry &amp; Profiles</button>
-      </div>
-
-      <div class="gallery-grid" id="gallery-grid">
-        <article class="shot-card" data-cat="windows">
-          <div class="shot-img-wrap" data-lb-index="0">
-            <span class="shot-tag">01 • Windows 7 x64</span>
-            <img src="screenshots/01_edit_vm_windows7_x64.jpg" alt="SnapVM Studio Windows 7 x64 VM configuration with Aero Glass 3D on Samsung Galaxy S25+" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Windows 7 x64 VM Architect</h3>
-            <p>Configure SMP cores, RAM, Aero Glass 3D GPU drivers, Intel HDA sound, and UEFI/BIOS boot order per virtual machine.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="windows">
-          <div class="shot-img-wrap" data-lb-index="1">
-            <span class="shot-tag">02 • VM Dashboard</span>
-            <img src="screenshots/02_vm_manager_dashboard.jpg" alt="SnapVM Studio VM Manager Dashboard showing multi-architecture ARM64 and x86_64 machines" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Multi-Architecture VM Manager</h3>
-            <p>Launch, clone, snapshot, and manage ARM64, x86_64, and i386 machines side-by-side from a unified dark obsidian console.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="windows">
-          <div class="shot-img-wrap" data-lb-index="2">
-            <span class="shot-tag">03 • Live Display</span>
-            <img src="screenshots/03_live_display_console.jpg" alt="SnapVM Studio Live Display Console with VNC framebuffer, right-edge HUD slider, and live audio" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Live Display &amp; Edge-Slider HUD</h3>
-            <p>Real-time VNC/SPICE framebuffer with draggable right-edge fullscreen slider, full-container Performance HUD, and live 44.1 kHz audio.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="storage">
-          <div class="shot-img-wrap" data-lb-index="3">
-            <span class="shot-tag">04 • Virtual Disks</span>
-            <img src="screenshots/04_virtual_disks_snapshots.jpg" alt="SnapVM Studio Virtual Disk Manager supporting 6 disk formats, linked clones, LUKS AES-256, and snapshots" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>6 Disk Formats, LUKS &amp; Snapshots</h3>
-            <p>Create, resize, convert, auto-trim, and encrypt .qcow2, .raw, .vmdk, .vhdx, .vhd, and .vdi images with Copy-on-Write linked clones.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="telemetry">
-          <div class="shot-img-wrap" data-lb-index="4">
-            <span class="shot-tag">05 • Live /proc Telemetry</span>
-            <img src="screenshots/05_proc_telemetry_snapdragon.jpg" alt="SnapVM Studio Live /proc Telemetry monitoring Snapdragon 8 Elite CPU clocks, RAM, and thermals" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Real-Time Snapdragon /proc Telemetry</h3>
-            <p>Direct Linux kernel /proc/stat, /proc/meminfo, and thermal zone monitoring with zero simulated data.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="storage">
-          <div class="shot-img-wrap" data-lb-index="5">
-            <span class="shot-tag">06 • 87 Firmware Pack</span>
-            <img src="screenshots/06_qemu_bundled_file_pack.jpg" alt="SnapVM Studio bundled QEMU 11.1.4 native ELF libraries and 87 BIOS/UEFI firmware ROM pack" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Bundled QEMU 11.1.4 &amp; 87 ROMs</h3>
-            <p>Built-in verifier inspecting all 136 ARM64 native .so binaries and 87 BIOS, UEFI, iPXE, and VBIOS firmware assets on disk.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="windows">
-          <div class="shot-img-wrap" data-lb-index="6">
-            <span class="shot-tag">07 • Driver Matrix</span>
-            <img src="screenshots/07_hardware_driver_matrix.jpg" alt="SnapVM Studio Hardware and Driver Matrix for VirtIO-GPU, QXL, VMware SVGA, Intel HDA, and VirtIO-Net" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Hardware &amp; Driver Compatibility Matrix</h3>
-            <p>Instant compatibility matrix for Windows 7 Aero Glass 3D, Windows 10/11 VirtIO, and Linux KMS/DRM guest drivers.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="telemetry">
-          <div class="shot-img-wrap" data-lb-index="7">
-            <span class="shot-tag">08 • Tools &amp; Prober</span>
-            <img src="screenshots/08_tools_and_prober.jpg" alt="SnapVM Studio Hardware Prober, Cloud-Init Builder, Crash Analyzer, and LAN QR Remote Tools" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Hardware Prober &amp; Studio Tools</h3>
-            <p>Probe host KVM/Vulkan/VirGL capabilities, generate Cloud-Init ISOs, analyze crashes with 1-tap fixes, and share VMs over LAN QR.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="storage">
-          <div class="shot-img-wrap" data-lb-index="8">
-            <span class="shot-tag">09 • VM &amp; ISO Catalog</span>
-            <img src="screenshots/09_vm_download_catalog.jpg" alt="SnapVM Studio Official OS and ISO Download Catalog with HTTP/HTTPS remote streaming support" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>OS, Driver &amp; Remote ISO Catalog</h3>
-            <p>Download official open-source Linux images, VirtIO Windows driver ISOs, or stream remote HTTP/HTTPS ISOs directly into QEMU.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="storage">
-          <div class="shot-img-wrap" data-lb-index="9">
-            <span class="shot-tag">10 • UEFI &amp; Bootloaders</span>
-            <img src="screenshots/10_boot_firmware_uefi.jpg" alt="SnapVM Studio 14+ Bootloader and EDK2 UEFI AAVMF/OVMF firmware configuration screen" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>14+ Bootloaders &amp; EDK2 UEFI</h3>
-            <p>Switch seamlessly between EDK2 AAVMF/OVMF UEFI, SeaBIOS, direct Linux kernel/initrd, iPXE network boot, and legacy ROMs.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="windows">
-          <div class="shot-img-wrap" data-lb-index="10">
-            <span class="shot-tag">11 • VirGL 3D GPU</span>
-            <img src="screenshots/11_gpu_virgl_3d_config.jpg" alt="SnapVM Studio VirtIO-GPU VirGL 3D, Native Context, and Multi-Monitor configuration screen" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>VirtIO-GPU 3D, VirGL &amp; Multi-Monitor</h3>
-            <p>Hardware-accelerated OpenGL/Vulkan via VirtIO-GPU Native Context, VirGL, Mesa Turnip/Zink, and dual-output multi-monitor support.</p>
-          </div>
-        </article>
-
-        <article class="shot-card" data-cat="telemetry">
-          <div class="shot-img-wrap" data-lb-index="11">
-            <span class="shot-tag">12 • Snapdragon Profiles</span>
-            <img src="screenshots/12_snapdragon_profiles.jpg" alt="SnapVM Studio Snapdragon 8 Elite, 8 Gen 3, and 8 Gen 2 tuning profiles with UFS 4.1 Write Booster" loading="lazy" />
-          </div>
-          <div class="shot-meta">
-            <h3>Snapdragon SoC &amp; UFS 4.1 Profiles</h3>
-            <p>Pre-tuned big.LITTLE core pinning, TCG multi-thread acceleration, and UFS 4.1 Direct I/O Write Booster for flagship Android silicon.</p>
-          </div>
-        </article>
-      </div>
-    </section>
-
-    <!-- ==================== v27.0 FEATURES (PURE CSS TABS) ==================== -->
-    <section id="features">
-      <div class="section-head">
-        <span class="section-kicker">What's Inside Release v27.0</span>
-        <h2 class="section-title">Complete Native Virtualization Stack — Zero Mockups, 100% Real Engine</h2>
-        <p class="section-sub">
-          Switch tabs below to inspect every subsystem engineered into SnapVM Studio v27.0 across QEMU 11.1.4, Android 16 display &amp; audio, encrypted storage, and diagnostics.
-        </p>
-      </div>
-
-      <div class="css-tabs">
-        <input type="radio" name="feature-tabs" id="ftab-1" class="tab-radio" checked />
-        <input type="radio" name="feature-tabs" id="ftab-2" class="tab-radio" />
-        <input type="radio" name="feature-tabs" id="ftab-3" class="tab-radio" />
-        <input type="radio" name="feature-tabs" id="ftab-4" class="tab-radio" />
-
-        <div class="tab-labels" role="tablist">
-          <label for="ftab-1" class="tab-label">QEMU 11.1.4 Core</label>
-          <label for="ftab-2" class="tab-label">Display, Audio &amp; Android 16</label>
-          <label for="ftab-3" class="tab-label">Storage, LUKS &amp; Cloud-Init</label>
-          <label for="ftab-4" class="tab-label">Remote, Recorder &amp; Diagnostics</label>
-        </div>
-
-        <div class="tab-panels">
-          <!-- TAB 1: QEMU 11.1.4 CORE -->
-          <div id="fpanel-1" class="tab-panel">
-            <div class="feature-card">
-              <span class="feature-badge">QEMU 11.1.4 Native</span>
-              <h3>ARM64, x86_64 &amp; i386 Multi-Arch</h3>
-              <p>Executes 136 native 16 KB aligned ARM64 ELF binaries directly from Android's native library directory with multi-threaded TCG (`-accel tcg,thread=multi`) and automatic KVM detection.</p>
-              <code class="code-chip">libqemu_system_aarch64.so • x86_64 • i386</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">QEMU 11 Modern QMP</span>
-              <h3>Zero-Deprecation QMP Control Bus</h3>
-              <p>Upgraded to QEMU 11's modern object-based QMP control protocol with automatic cold-boot fallback if a saved warm snapshot is missing or deleted.</p>
-              <code class="code-chip">-object monitor-qmp,id=qmp0,chardev=qmpchar0</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">UFS 4.1 Storage</span>
-              <h3>UFS 4.1 Direct I/O Write Booster</h3>
-              <p>Bypasses redundant Android page-cache double buffering using `cache=none`, `aio=io_uring`, and `discard=unmap` for rapid Windows &amp; Linux disk installs.</p>
-              <code class="code-chip">cache=none,aio=io_uring,discard=unmap</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Silicon Extensions</span>
-              <h3>ARM64 SVE/SME &amp; 32-Bit ARM Mode</h3>
-              <p>Enable Scalable Vector/Matrix Extensions on modern ARMv9 Snapdragon silicon or toggle `aarch64=off` to boot legacy 32-bit ARMv7 guests cleanly.</p>
-              <code class="code-chip">-cpu max,sve=on,sme=on | aarch64=off</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">GPU 3D Pipeline</span>
-              <h3>VirtIO-GPU Native Context &amp; VirGL</h3>
-              <p>Hardware-accelerated 3D rendering for Windows 7 Aero Glass, Linux desktop compositors, and Mesa Turnip/Zink Vulkan passthrough plus `max_outputs=2` dual-monitor mode.</p>
-              <code class="code-chip">-device virtio-gpu-gl-pci,max_outputs=2</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Android 15 &amp; 16</span>
-              <h3>16 KB ELF Page-Size Verified</h3>
-              <p>Every single `.so` inside `jniLibs/arm64-v8a` is verified for `2**14` (`0x4000`) LOAD segment alignment for full Google Play &amp; Android 16 compliance.</p>
-              <code class="code-chip">LOAD Align 0x4000 (16 KB) • 136/136 PASS</code>
-            </div>
-          </div>
-
-          <!-- TAB 2: DISPLAY, AUDIO & ANDROID 16 -->
-          <div id="fpanel-2" class="tab-panel">
-            <div class="feature-card">
-              <span class="feature-badge">Fullscreen UX</span>
-              <h3>Right-Edge Draggable Slider HUD</h3>
-              <p>Slide out quick VM controls, keyboard, mouse modes, and display actions from a slim right-edge pull handle — keeping 100% of the guest screen unobstructed.</p>
-              <code class="code-chip">Vertical Edge Drag + One-Tap Toggle</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Telemetry Overlay</span>
-              <h3>Full-Container Performance HUD</h3>
-              <p>Toggle an instant Performance overlay spanning the entire VM container with live FPS, host CPU/RAM load, thermal readings, audio buffer status, and QEMU uptime.</p>
-              <code class="code-chip">Live /proc + VNC Frame Pacing Metrics</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Live Sound</span>
-              <h3>44.1 kHz Intel HDA Audio Bridge</h3>
-              <p>Low-latency Android `AudioTrack` PCM bridge streaming live Windows &amp; Linux guest sound over `intel-hda` + `hda-duplex` with automatic stall recovery.</p>
-              <code class="code-chip">-audiodev wav • 44.1 kHz Stereo PCM</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Android 16 Display</span>
-              <h3>AGSL Retro Shaders &amp; ARR Sync</h3>
-              <p>Real-time GPU AGSL CRT/Scanline/LCD retro filters paired with Android 16 Adaptive Refresh Rate (`FRAME_RATE_COMPATIBILITY`) synchronization.</p>
-              <code class="code-chip">RuntimeShader AGSL + 60/120 Hz ARR</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Desktop Mode</span>
-              <h3>External Display + Touchpad &amp; PiP</h3>
-              <p>Project your VM onto an external USB-C/HDMI monitor while turning your phone into a precision multi-touch trackpad, or minimize into Picture-in-Picture.</p>
-              <code class="code-chip">Presentation API + EnterPiP + Race-Free VNC</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">6 OS Skins</span>
-              <h3>Authentic True OS Themes</h3>
-              <p>Transform SnapVM Studio's Material 3 interface across SnapVM Dark, Windows 95 Classic, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Mica, and macOS Dark.</p>
-              <code class="code-chip">DataStore Persisted Theme Engine</code>
-            </div>
-          </div>
-
-          <!-- TAB 3: STORAGE, LUKS & CLOUD-INIT -->
-          <div id="fpanel-3" class="tab-panel">
-            <div class="feature-card">
-              <span class="feature-badge">6 Disk Formats</span>
-              <h3>Full `qemu-img` Storage Studio</h3>
-              <p>Create, inspect, convert, compact, and live-resize `.qcow2`, `.raw`, `.vmdk`, `.vhdx`, `.vhd`, and `.vdi` virtual drives using native `libqemu_img.so`.</p>
-              <code class="code-chip">qcow2 • raw • vmdk • vhdx • vhd • vdi</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Zero-Space Clones</span>
-              <h3>Copy-on-Write Linked Clones</h3>
-              <p>Fork a clean Windows or Linux golden master image in milliseconds using QCOW2 backing files without duplicating gigabytes of storage.</p>
-              <code class="code-chip">qemu-img create -f qcow2 -b base.qcow2</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Disk Security</span>
-              <h3>LUKS AES-256 Virtual Encryption</h3>
-              <p>Encrypt sensitive virtual disks at rest with QEMU's native LUKS cipher engine so private guest data remains protected on mobile storage.</p>
-              <code class="code-chip">encrypt.format=luks,cipher-alg=aes-256</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Time Travel</span>
-              <h3>Snapshot Tree &amp; Auto-Checkpoint</h3>
-              <p>Capture named VM checkpoints, restore cleanly, or fall back seamlessly to Cold Boot if a snapshot tag no longer exists in the QCOW2 image.</p>
-              <code class="code-chip">QMP savevm / loadvm + Safe Cold-Boot</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Linux DevOps</span>
-              <h3>Zero-Touch Cloud-Init Builder</h3>
-              <p>Generate authentic `cidata` NoCloud seed ISOs right on Android to pre-configure hostname, SSH keys, sudo users, and boot packages on Ubuntu/Debian cloud images.</p>
-              <code class="code-chip">user-data + meta-data → cidata.iso</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Cloud Boot</span>
-              <h3>HTTP/HTTPS Remote ISO Streaming</h3>
-              <p>Boot live Linux or recovery ISOs directly over HTTPS via QEMU's `curl` block driver without downloading multi-gigabyte images to internal storage first.</p>
-              <code class="code-chip">blockdev driver=https,sslverify=on</code>
-            </div>
-          </div>
-
-          <!-- TAB 4: REMOTE, RECORDER & DIAGNOSTICS -->
-          <div id="fpanel-4" class="tab-panel">
-            <div class="feature-card">
-              <span class="feature-badge">LAN Access</span>
-              <h3>LAN QR-Code Remote Desktop</h3>
-              <p>Share your running VM's VNC display with any laptop, tablet, or desktop on the same Wi-Fi network via an auto-generated scannable QR code.</p>
-              <code class="code-chip">Wi-Fi LAN IP + VNC Port QR Generator</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Media Capture</span>
-              <h3>Live Hardware MP4 Recorder</h3>
-              <p>Record crisp gameplay, Windows boot demos, and Linux terminal sessions directly from the VNC framebuffer into H.264 MP4 files via Android `MediaCodec`.</p>
-              <code class="code-chip">MediaCodec H.264 + MediaMuxer MP4</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Self-Healing</span>
-              <h3>Smart Crash Analyzer &amp; 1-Tap Fix</h3>
-              <p>Automatically parses QEMU stderr for missing snapshots, OOM RAM exhaustion, unsupported KVM/CPU flags, or corrupted disks and applies 1-tap safe fixes.</p>
-              <code class="code-chip">QemuCrashAnalyzer • 1-Tap Remediation</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Host Health</span>
-              <h3>Live `/proc` Telemetry &amp; Thermal Guard</h3>
-              <p>Monitor per-core CPU frequency, real RAM headroom, and thermal zones from Linux `/proc` and `/sys` to keep sustained virtualization stable.</p>
-              <code class="code-chip">/proc/stat • /proc/meminfo • thermal_zone</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Portable VMs</span>
-              <h3>`.snapvm` Package Import/Export</h3>
-              <p>Bundle VM configuration, firmware references, and metadata into portable `.snapvm` packages for effortless backup and migration.</p>
-              <code class="code-chip">SnapVmPackageManager JSON Bundle</code>
-            </div>
-            <div class="feature-card">
-              <span class="feature-badge">Open Source</span>
-              <h3>In-App Website &amp; Binary Inspector</h3>
-              <p>Inspect every bundled ELF library, firmware checksum, GPLv2 upstream link, and GitHub Pages site directly inside the app's Tools tab.</p>
-              <code class="code-chip">100% Auditable GPL-2.0-only Codebase</code>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== INTERACTIVE 6-OS THEME PREVIEW ==================== -->
-    <section id="themes">
-      <div class="section-head">
-        <span class="section-kicker">Interactive Live Preview</span>
-        <h2 class="section-title">6 Authentic OS Themes Built Into SnapVM Studio</h2>
-        <p class="section-sub">
-          Click any theme below to preview how SnapVM Studio dynamically transforms its Material 3 chrome, typography, borders, and VM console framing.
-        </p>
-      </div>
-
-      <div class="theme-studio">
-        <input type="radio" name="os-theme" id="th-dark" class="tab-radio" checked />
-        <input type="radio" name="os-theme" id="th-win95" class="tab-radio" />
-        <input type="radio" name="os-theme" id="th-winxp" class="tab-radio" />
-        <input type="radio" name="os-theme" id="th-win7" class="tab-radio" />
-        <input type="radio" name="os-theme" id="th-win11" class="tab-radio" />
-        <input type="radio" name="os-theme" id="th-macos" class="tab-radio" />
-
-        <div class="theme-pills" role="radiogroup" aria-label="Preview SnapVM Studio OS Themes">
-          <label for="th-dark" class="theme-pill">SnapVM Studio Dark</label>
-          <label for="th-win95" class="theme-pill">Windows 95 Classic</label>
-          <label for="th-winxp" class="theme-pill">Windows XP Luna</label>
-          <label for="th-win7" class="theme-pill">Windows 7 Aero Glass</label>
-          <label for="th-win11" class="theme-pill">Windows 11 Fluent Mica</label>
-          <label for="th-macos" class="theme-pill">macOS Dark</label>
-        </div>
-
-        <div class="theme-stage">
-          <div class="mock-window">
-            <div class="mock-titlebar">
-              <span>SnapVM Studio v27.0 — Live Hypervisor Console</span>
-              <span class="mock-dots" aria-hidden="true">
-                <span class="mock-dot"></span>
-                <span class="mock-dot"></span>
-                <span class="mock-dot"></span>
-              </span>
-            </div>
-            <div class="mock-body">
-              <div class="mock-tile">
-                <div class="mock-tile-k">Engine</div>
-                <div class="mock-tile-v">QEMU 11.1.4 ARM64</div>
-              </div>
-              <div class="mock-tile">
-                <div class="mock-tile-k">Graphics Pipeline</div>
-                <div class="mock-tile-v">VirtIO-GPU 3D / VirGL</div>
-              </div>
-              <div class="mock-tile">
-                <div class="mock-tile-k">Audio &amp; Storage</div>
-                <div class="mock-tile-v">44.1 kHz HDA • UFS 4.1</div>
-              </div>
-            </div>
-          </div>
-          <p class="theme-caption">
-            All 6 themes persist automatically via Android Jetpack DataStore and adapt across Phones, Foldables, and Tablets.
+    <!-- ==================== ARCHITECTURE & ENGINES ==================== -->
+    <section id="engines">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Modular Flagship Architecture</span>
+          <h2 class="section-title">What’s Inside SnapVM Studio v59.0</h2>
+          <p class="section-desc">
+            Every component runs strictly without root or proot, pairing native Android Material 3 colors (<code>#00B4D8</code> electric cyan &amp; <code>#10B981</code> emerald) with hardware-tuned virtualization and container runtimes.
           </p>
         </div>
+
+        <div class="cards-grid">
+          <article class="card highlight">
+            <span class="card-tag green">ZERO QEMU • WINLATOR X11</span>
+            <h3>Non-QEMU Wine X11 Engine</h3>
+            <p>
+              Executes Windows x86/x64 apps natively via Box64, WoWBox64, or FEX-Emu inside a repaired Glibc Sysroot with relative <code>$SYSROOT/tmp</code> sockets, Adreno Turnip + Mesa Zink DXVK, custom branded wallpapers, and 3 dark Wine themes.
+            </p>
+            <div class="chip-group">
+              <span class="chip">DISPLAY=127.0.0.1:0</span>
+              <span class="chip">WinlatorXServer</span>
+              <span class="chip">Box64 / FEX</span>
+            </div>
+          </article>
+
+          <article class="card highlight">
+            <span class="card-tag">QEMU 11.1.4 + SNAPCORE</span>
+            <h3>SnapCore &amp; SnapAccel Engine</h3>
+            <p>
+              Core hypervisor orchestrator featuring 1–16 vCPU SMP scaling, Virtual TPM 2.0 &amp; Secure Boot for native Windows 11 ARM64/x64, modern <code>-object monitor-qmp</code> control, and UFS 4.1 <code>io_uring</code> Direct I/O.
+            </p>
+            <div class="chip-group">
+              <span class="chip">1–16 vCPUs</span>
+              <span class="chip">vTPM 2.0</span>
+              <span class="chip">Secure Boot</span>
+            </div>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">SNAPUEFI &amp; SNAPDRIVERS</span>
+            <h3>Custom Firmware &amp; Guest Drivers</h3>
+            <p>
+              Branded SnapUEFI UI with persistent NVRAM, legacy <code>0x7C00</code> BIOS/MBR boot for Windows XP/7, interactive debugger, COM1 serial console, plus SnapDrivers Studio ARM64 &amp; x64 VirtIO/SVGA packs.
+            </p>
+            <div class="chip-group">
+              <span class="chip">0x7C00 MBR</span>
+              <span class="chip">COM1 Serial</span>
+              <span class="chip">87 ROMs</span>
+            </div>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">MULTI-ENGINE + AVF EL2</span>
+            <h3>AVF Microdroid &amp; Retro Suite</h3>
+            <p>
+              Hardware Android 15–17 Virtualization Framework (AVF Microdroid EL2) integration alongside Cloud Hypervisor, AWS Firecracker, 86Box (3dfx Voodoo), PCem, Bochs, DOSBox-X, and TinyEMU.
+            </p>
+            <div class="chip-group">
+              <span class="chip">AVF EL2</span>
+              <span class="chip">86Box / PCem</span>
+              <span class="chip">DOSBox-X</span>
+            </div>
+          </article>
+
+          <article class="card">
+            <span class="card-tag green">STORAGE &amp; ENCRYPTION</span>
+            <h3>6 Disk Formats &amp; Snapshot Tree</h3>
+            <p>
+              Native <code>libqemu-img.so</code> management for QCOW2, RAW, VMDK, VHDX, VHD, and VDI, Zero-Space Linked Clones, AES-256 LUKS disk encryption, Cloud-Init ISO builder, and HTTPS ISO streaming.
+            </p>
+            <div class="chip-group">
+              <span class="chip">LUKS AES-256</span>
+              <span class="chip">Linked Clones</span>
+              <span class="chip">Cloud-Init</span>
+            </div>
+          </article>
+
+          <article class="card">
+            <span class="card-tag">DISPLAY &amp; PRO TOOLS</span>
+            <h3>120 Hz Console, Audio &amp; Remote</h3>
+            <p>
+              Zero-latency Compose VNC &amp; Wine X11 display streaming, AGSL CRT/Retro shaders, Android 16 ARR Sync, External Display + Touchpad mode, PiP, LAN QR-Code Remote, Live H.264 MP4 Recorder, and 44.1 kHz Intel HDA audio.
+            </p>
+            <div class="chip-group">
+              <span class="chip">AGSL Shaders</span>
+              <span class="chip">MP4 Recorder</span>
+              <span class="chip">LAN QR VNC</span>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
 
-    <!-- ==================== HARDWARE & DRIVER MATRIX ==================== -->
-    <section id="hardware">
-      <div class="section-head">
-        <span class="section-kicker">Architecture &amp; Driver Support</span>
-        <h2 class="section-title">Hardware, GPU, Audio &amp; Bootloader Matrix</h2>
-        <p class="section-sub">
-          Exact QEMU 11.1.4 machine types, GPU drivers, firmware ROMs, and I/O buses verified across SnapVM Studio's three native guest architectures.
-        </p>
-      </div>
+    <!-- ==================== 6 TRUE OS THEMES STUDIO ==================== -->
+    <section id="themes">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Live Theme Engine</span>
+          <h2 class="section-title">Preview All 6 True OS UI Themes Right Here</h2>
+          <p class="section-desc">
+            Select any theme preset below to restyle this website instantaneously using the exact Material 3 tokens defined in <code>Color.kt</code> and <code>Theme.kt</code>.
+          </p>
+        </div>
 
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Guest Arch</th>
-              <th>Machine &amp; CPU</th>
-              <th>GPU &amp; 3D Acceleration</th>
-              <th>Boot Firmware (87 ROMs)</th>
-              <th>Audio &amp; Network</th>
-              <th>Best For</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>ARM64 (aarch64)</strong></td>
-              <td><code>virt</code> • <code>max,sve=on</code> or <code>aarch64=off</code> (32-bit ARM)</td>
-              <td><code>virtio-gpu-gl-pci</code> (VirGL / Native Context), <code>ramfb</code>, <code>max_outputs=2</code></td>
-              <td>EDK2 <code>QEMU_EFI.fd</code> (AAVMF), Direct Kernel + Initrd, iPXE</td>
-              <td><code>intel-hda</code> + <code>hda-duplex</code> (44.1 kHz), <code>virtio-net-pci</code></td>
-              <td>Windows 11 ARM64, Ubuntu ARM64, Debian, Fedora, Arch, Alpine</td>
-            </tr>
-            <tr>
-              <td><strong>x86_64 (64-bit PC)</strong></td>
-              <td><code>q35</code> / <code>pc</code> • Multi-thread TCG (<code>max</code> / <code>Skylake-Client</code>)</td>
-              <td><code>qxl-vga</code>, <code>vmware-svga</code>, <code>virtio-gpu-gl-pci</code>, <code>std</code>, <code>cirrus</code></td>
-              <td>EDK2 OVMF UEFI, SeaBIOS <code>bios-256k.bin</code>, VGA VBIOS</td>
-              <td><code>intel-hda</code> + <code>hda-duplex</code>, <code>e1000e</code>, <code>virtio-net-pci</code>, <code>rtl8139</code></td>
-              <td>Windows 7 x64 (Aero Glass 3D), Windows 10 x64, x86_64 Linux</td>
-            </tr>
-            <tr>
-              <td><strong>i386 (32-bit x86)</strong></td>
-              <td><code>pc</code> (i440FX) • <code>pentium3</code> / <code>qemu32</code> / <code>max</code></td>
-              <td><code>vmware-svga</code>, <code>cirrus</code>, <code>std</code>, <code>qxl-vga</code></td>
-              <td>SeaBIOS Legacy BIOS, Bochs/Cirrus VBIOS, PXE ROMs</td>
-              <td><code>ac97</code> / <code>sb16</code> / <code>intel-hda</code>, <code>rtl8139</code> / <code>ne2k_pci</code></td>
-              <td>Windows 95, Windows 98, Windows XP, FreeDOS, Retro Games</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="theme-grid" role="group" aria-label="OS Theme Switcher">
+          <button type="button" class="theme-btn active" data-set-theme="snapvm">
+            <div><strong>SnapVM Studio Cyber</strong><span>Deep Dark • #00B4D8 &amp; #10B981</span></div>
+            <span class="swatch" style="background: linear-gradient(135deg, #00B4D8, #10B981);"></span>
+          </button>
+          <button type="button" class="theme-btn" data-set-theme="win95">
+            <div><strong>Windows 95 Classic</strong><span>3D Bevel • Battleship Gray</span></div>
+            <span class="swatch" style="background: linear-gradient(135deg, #000080, #C0C0C0);"></span>
+          </button>
+          <button type="button" class="theme-btn" data-set-theme="winxp">
+            <div><strong>Windows XP Luna</strong><span>Royal Blue • Warm Beige</span></div>
+            <span class="swatch" style="background: linear-gradient(135deg, #245EDC, #3C9E3C);"></span>
+          </button>
+          <button type="button" class="theme-btn" data-set-theme="win7">
+            <div><strong>Windows 7 Aero Glass</strong><span>Frosted Cyan Specular</span></div>
+            <span class="swatch" style="background: linear-gradient(135deg, #0B1628, #38BDF8);"></span>
+          </button>
+          <button type="button" class="theme-btn" data-set-theme="win11">
+            <div><strong>Windows 11 Fluent</strong><span>Mica Dark • #60CDFF</span></div>
+            <span class="swatch" style="background: linear-gradient(135deg, #202020, #60CDFF);"></span>
+          </button>
+          <button type="button" class="theme-btn" data-set-theme="macos">
+            <div><strong>macOS Dark</strong><span>Graphite • #0A84FF</span></div>
+            <span class="swatch" style="background: linear-gradient(135deg, #1E1E1E, #0A84FF);"></span>
+          </button>
+        </div>
       </div>
     </section>
 
-    <!-- ==================== NATIVE BINARY SOURCE CODE & GPLv2 ==================== -->
-    <section id="source-code">
-      <div class="section-head">
-        <span class="section-kicker">Full GPL-2.0-Only Transparency</span>
-        <h2 class="section-title">Native Binary Source Code &amp; Upstream Build Provenance</h2>
-        <p class="section-sub">
-          SnapVM Studio bundles 136 ARM64 native ELF libraries and 87 firmware files. Every binary is compiled from official open-source upstream repositories linked below for complete GPLv2 compliance.
-        </p>
+    <!-- ==================== 12 REAL DEVICE SCREENSHOTS ==================== -->
+    <section id="screenshots">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Verified Live on Samsung Galaxy S25+</span>
+          <h2 class="section-title">12 Authentic Device Screenshots</h2>
+          <p class="section-desc">
+            Tap any screenshot to open the full-screen lightbox viewer, or switch to the <a href="mobile.html#display">Mobile App Display Tab</a>.
+          </p>
+        </div>
+
+        <div class="filter-bar">
+          <button type="button" class="filter-btn active" data-filter="all">All Captures (12)</button>
+          <button type="button" class="filter-btn" data-filter="vm">Machines &amp; Display (4)</button>
+          <button type="button" class="filter-btn" data-filter="storage">Disks &amp; Firmware (4)</button>
+          <button type="button" class="filter-btn" data-filter="perf">GPU &amp; Telemetry (4)</button>
+        </div>
+
+        <div class="shot-grid">
+          <article class="shot-card" data-cat="vm">
+            <div class="shot-img-wrap"><img src="screenshots/01_edit_vm_windows7_x64.jpg" alt="Edit VM Windows 7 x64" loading="lazy" /></div>
+            <div class="shot-body"><h3>01. Windows 7 x64 Architect</h3><p>SMP CPU, RAM, VirGL/SVGA Aero 3D WDDM, and SnapUEFI config.</p></div>
+          </article>
+          <article class="shot-card" data-cat="vm">
+            <div class="shot-img-wrap"><img src="screenshots/02_vm_manager_dashboard.jpg" alt="VM Manager Dashboard" loading="lazy" /></div>
+            <div class="shot-body"><h3>02. Multi-Arch VM Dashboard</h3><p>Windows 7, Windows 11 ARM64, Wine X11 &amp; Linux VM cards with live PID status.</p></div>
+          </article>
+          <article class="shot-card" data-cat="vm">
+            <div class="shot-img-wrap"><img src="screenshots/03_live_display_console.jpg" alt="Live Display Console" loading="lazy" /></div>
+            <div class="shot-body"><h3>03. Live Display &amp; Edge HUD</h3><p>120 Hz triple-buffered Compose guest console with draggable side HUD.</p></div>
+          </article>
+          <article class="shot-card" data-cat="storage">
+            <div class="shot-img-wrap"><img src="screenshots/04_virtual_disks_snapshots.jpg" alt="Virtual Disks and Snapshots" loading="lazy" /></div>
+            <div class="shot-body"><h3>04. 6 Disk Types &amp; Snapshots</h3><p>QCOW2, RAW, VMDK, VHDX, VHD, VDI, Linked Clones &amp; LUKS AES-256.</p></div>
+          </article>
+          <article class="shot-card" data-cat="perf">
+            <div class="shot-img-wrap"><img src="screenshots/05_proc_telemetry_snapdragon.jpg" alt="Proc Telemetry Snapdragon" loading="lazy" /></div>
+            <div class="shot-body"><h3>05. Live /proc Telemetry</h3><p>Real Linux /proc CPU, VmRSS physical RAM, thermals &amp; battery telemetry.</p></div>
+          </article>
+          <article class="shot-card" data-cat="storage">
+            <div class="shot-img-wrap"><img src="screenshots/06_qemu_bundled_file_pack.jpg" alt="QEMU Bundled File Pack" loading="lazy" /></div>
+            <div class="shot-body"><h3>06. 136 Libs &amp; 87 ROMs</h3><p>Bundled 16 KB page-aligned arm64-v8a binaries and open-source firmware.</p></div>
+          </article>
+          <article class="shot-card" data-cat="perf">
+            <div class="shot-img-wrap"><img src="screenshots/07_hardware_driver_matrix.jpg" alt="Hardware Driver Matrix" loading="lazy" /></div>
+            <div class="shot-body"><h3>07. Hardware &amp; Driver Matrix</h3><p>Architecture-aware GPU, NIC, storage, audio &amp; VirtIO selections.</p></div>
+          </article>
+          <article class="shot-card" data-cat="vm">
+            <div class="shot-img-wrap"><img src="screenshots/08_tools_and_prober.jpg" alt="Tools and Prober" loading="lazy" /></div>
+            <div class="shot-body"><h3>08. Studio Tools &amp; Prober</h3><p>Live binary prober, storage breakdown &amp; 1-tap hardware diagnostics.</p></div>
+          </article>
+          <article class="shot-card" data-cat="storage">
+            <div class="shot-img-wrap"><img src="screenshots/09_vm_download_catalog.jpg" alt="VM Download Catalog" loading="lazy" /></div>
+            <div class="shot-body"><h3>09. OS &amp; Sysroot Catalog</h3><p>Linux, BSD, VirtIO Windows Drivers &amp; Winlator Glibc Sysroot packs.</p></div>
+          </article>
+          <article class="shot-card" data-cat="storage">
+            <div class="shot-img-wrap"><img src="screenshots/10_boot_firmware_uefi.jpg" alt="Boot Firmware UEFI" loading="lazy" /></div>
+            <div class="shot-body"><h3>10. SnapUEFI &amp; Bootloaders</h3><p>EDK2 Secure Boot, NVRAM, 0x7C00 MBR, SeaBIOS, iPXE &amp; COM1 serial.</p></div>
+          </article>
+          <article class="shot-card" data-cat="perf">
+            <div class="shot-img-wrap"><img src="screenshots/11_gpu_virgl_3d_config.jpg" alt="GPU VirGL 3D Config" loading="lazy" /></div>
+            <div class="shot-body"><h3>11. VirGL, Turnip &amp; DXVK 3D</h3><p>VirtIO-GPU Native Context, Adreno Turnip Vulkan, Zink &amp; Multi-Monitor.</p></div>
+          </article>
+          <article class="shot-card" data-cat="perf">
+            <div class="shot-img-wrap"><img src="screenshots/12_snapdragon_profiles.jpg" alt="Snapdragon Profiles" loading="lazy" /></div>
+            <div class="shot-body"><h3>12. Snapdragon 8 Elite Profiles</h3><p>Eco, Balanced &amp; Max Turbo SMP core pinning and thermal guards.</p></div>
+          </article>
+        </div>
       </div>
+    </section>
 
-      <div class="source-grid">
-        <div class="source-card">
-          <div class="source-card-head">
-            <h3>QEMU 11.1.4</h3>
-            <span class="pill pill-emerald">GPL-2.0-only</span>
-          </div>
-          <p>Core system emulators (<code>aarch64</code>, <code>x86_64</code>, <code>i386</code>) and <code>qemu-img</code> compiled natively for Android ARM64 with 16 KB page alignment.</p>
-          <a href="https://gitlab.com/qemu-project/qemu" target="_blank" rel="noopener noreferrer">gitlab.com/qemu-project/qemu ↗</a>
+    <!-- ==================== HARDWARE & ENGINE MATRIX ==================== -->
+    <section id="matrix">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Architecture &amp; Driver Compatibility</span>
+          <h2 class="section-title">Engine, Firmware &amp; Hardware Matrix</h2>
         </div>
 
-        <div class="source-card">
-          <div class="source-card-head">
-            <h3>VirGLRenderer</h3>
-            <span class="pill pill-cyan">MIT</span>
-          </div>
-          <p>Host-side 3D OpenGL ES &amp; Vulkan Venus/Native Context rendering library powering VirtIO-GPU 3D inside Android.</p>
-          <a href="https://gitlab.freedesktop.org/virgl/virglrenderer" target="_blank" rel="noopener noreferrer">gitlab.freedesktop.org/virgl/virglrenderer ↗</a>
-        </div>
-
-        <div class="source-card">
-          <div class="source-card-head">
-            <h3>Mesa 3D (Turnip / Zink)</h3>
-            <span class="pill pill-cyan">MIT</span>
-          </div>
-          <p>Open-source Adreno Vulkan (Turnip) and OpenGL-over-Vulkan (Zink) drivers enabling accelerated desktop rendering on Snapdragon GPUs.</p>
-          <a href="https://gitlab.freedesktop.org/mesa/mesa" target="_blank" rel="noopener noreferrer">gitlab.freedesktop.org/mesa/mesa ↗</a>
-        </div>
-
-        <div class="source-card">
-          <div class="source-card-head">
-            <h3>TianoCore EDK2 (UEFI)</h3>
-            <span class="pill pill-violet">BSD-2-Clause-Patent</span>
-          </div>
-          <p>Authentic ARM64 AAVMF and x86_64 OVMF UEFI firmware images powering Windows 10/11 ARM64 and modern Linux GPT installs.</p>
-          <a href="https://github.com/tianocore/edk2" target="_blank" rel="noopener noreferrer">github.com/tianocore/edk2 ↗</a>
-        </div>
-
-        <div class="source-card">
-          <div class="source-card-head">
-            <h3>SeaBIOS &amp; iPXE</h3>
-            <span class="pill pill-emerald">LGPLv3 / GPLv2</span>
-          </div>
-          <p>Legacy x86 BIOS firmware, VGA VBIOS ROMs, and PXE network bootloaders for Windows 7, Windows XP, and DOS compatibility.</p>
-          <a href="https://www.seabios.org/SeaBIOS" target="_blank" rel="noopener noreferrer">seabios.org • ipxe.org ↗</a>
-        </div>
-
-        <div class="source-card">
-          <div class="source-card-head">
-            <h3>SDL2, SPICE &amp; libslirp</h3>
-            <span class="pill pill-cyan">Zlib / LGPL / BSD</span>
-          </div>
-          <p>User-mode networking (`libslirp`), SPICE display protocol, audio/input bridges, GLib, Pixman, Zstd, and Curl block streaming libraries.</p>
-          <a href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer">Inspect Full Manifest on GitHub ↗</a>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Engine / Guest Arch</th>
+                <th>Machine / Translator</th>
+                <th>GPU &amp; 3D Acceleration</th>
+                <th>Firmware / Runtime</th>
+                <th>Audio &amp; Networking</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Wine X11 (Zero QEMU)</strong></td>
+                <td><code>Box64</code> / <code>WoWBox64</code> / <code>FEX-Emu</code></td>
+                <td>Adreno Turnip Vulkan + Mesa Zink + DXVK / VKD3D</td>
+                <td>Winlator Glibc Sysroot + <code>WinlatorXServer</code> (<code>127.0.0.1:0</code>)</td>
+                <td>PulseAudio / ALSA Loopback + Shared Drive C:</td>
+              </tr>
+              <tr>
+                <td><strong>QEMU <code>aarch64</code></strong></td>
+                <td><code>virt</code> (1–16 vCPU, SVE/SME, vTPM 2.0)</td>
+                <td><code>virtio-gpu-gl-pci</code> (VirGL / Native Context), <code>max_outputs=2</code></td>
+                <td>SnapUEFI / EDK2 <code>QEMU_EFI.fd</code>, Secure Boot, Direct Kernel</td>
+                <td><code>intel-hda</code> + <code>hda-duplex</code>, <code>virtio-net-pci</code></td>
+              </tr>
+              <tr>
+                <td><strong>QEMU <code>x86_64</code></strong></td>
+                <td><code>q35</code> / <code>pc</code> (MTTCG Multi-Core)</td>
+                <td><code>qxl-vga</code>, <code>vmware-svga</code> (Aero 3D), <code>virtio-gpu-gl-pci</code></td>
+                <td>SnapUEFI OVMF, SeaBIOS <code>0x7C00</code> MBR, VGA VBIOS</td>
+                <td><code>intel-hda</code>, <code>e1000e</code>, <code>virtio-net-pci</code></td>
+              </tr>
+              <tr>
+                <td><strong>QEMU <code>i386</code> / Retro</strong></td>
+                <td><code>pc</code> / <code>86Box</code> / <code>PCem</code> / <code>DOSBox-X</code></td>
+                <td>3dfx Voodoo, VMware SVGA, Cirrus, Standard VGA</td>
+                <td>SeaBIOS Legacy BIOS, Cirrus/Bochs VBIOS, PXE</td>
+                <td><code>ac97</code> / <code>sb16</code> / OPL3, <code>rtl8139</code></td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
+    </section>
 
-      <div class="code-box">
-        <div class="code-box-head">
-          <span>Build From Source &amp; Verify 16 KB ELF Page Alignment</span>
-          <button type="button" class="copy-btn" data-copy-target="cmd-build">Copy Commands</button>
+    <!-- ==================== BUILD FROM SOURCE ==================== -->
+    <section id="build">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Open-Source GNU GPL-2.0-only</span>
+          <h2 class="section-title">Build From Source &amp; 16 KB ELF Verification</h2>
+          <p class="section-desc">
+            Inspect every Kotlin/Compose source file, native build kit, and automated GitHub Actions release &amp; 16 KB compliance check.
+          </p>
         </div>
-        <pre id="cmd-build"># 1. Clone the public SnapVM Studio repository
-git clone https://github.com/bradley3398/SnapVM.git
+
+        <div class="code-wrap">
+          <div class="code-head">
+            <span>Local Gradle 9.3.1 / JDK 21 Build &amp; 16 KB Alignment Check</span>
+            <button type="button" class="copy-btn" data-copy-target="build-commands">Copy</button>
+          </div>
+          <pre class="code-pre" id="build-commands">git clone https://github.com/bradley3398/SnapVM.git
 cd SnapVM
 
-# 2. Verify all 136 bundled ARM64 native .so binaries are 16 KB (0x4000) aligned
-for f in app/src/main/jniLibs/arm64-v8a/*.so; do
-  readelf -l "$f" | grep -q "0x4000" || echo "CHECK ALIGNMENT: $f"
-done
+# Verify all 136 arm64-v8a libraries are >= 16 KB (0x4000) page-aligned
+bash scripts/check_16kb_alignment.sh
 
-# 3. Run unit tests and assemble signed ARM64 APK / AAB
-./gradlew :app:testDebugUnitTest :app:assembleRelease</pre>
+# Run unit &amp; Robolectric tests (JDK 21 + Gradle 9.3.1)
+./gradlew :app:testDebugUnitTest
+
+# Build ARM64 APK &amp; Play Bundle (AAB)
+./gradlew :app:assembleRelease :app:bundleRelease</pre>
+        </div>
       </div>
     </section>
 
-    <!-- ==================== PUBLIC GITHUB & GOOGLE SEARCH INDEXING ==================== -->
-    <section id="seo-guide">
-      <div class="section-head">
-        <span class="section-kicker">100% Public &amp; Search-Engine Indexed</span>
-        <h2 class="section-title">Public GitHub Visibility &amp; Google Search Engine Indexing Hub</h2>
-        <p class="section-sub">
-          Everything in this repository is configured for immediate public discovery across GitHub, GitHub Pages, Google Search, and Google Image Search.
-        </p>
-      </div>
-
-      <div class="seo-grid">
-        <div class="seo-card">
-          <span class="seo-status">● Verified Active</span>
-          <h3>Google Sitemap + Image Index</h3>
-          <p>Valid same-origin XML sitemap indexing the homepage, official logo, and all 12 Galaxy S25+ screenshots for Google Search &amp; Google Images.</p>
-          <a href="sitemap.xml" target="_blank" rel="noopener noreferrer">Open docs/sitemap.xml ↗</a>
-        </div>
-
-        <div class="seo-card">
-          <span class="seo-status">● Verified Active</span>
-          <h3>Crawler Permissions (robots.txt)</h3>
-          <p>Explicitly allows <code>Googlebot</code>, <code>Googlebot-Image</code>, <code>Bingbot</code>, and all search crawlers with direct sitemap discovery.</p>
-          <a href="robots.txt" target="_blank" rel="noopener noreferrer">Open docs/robots.txt ↗</a>
-        </div>
-
-        <div class="seo-card">
-          <span class="seo-status">● Verified Active</span>
-          <h3>4× Schema.org Rich Snippets</h3>
-          <p>Embedded JSON-LD for <code>SoftwareApplication</code>, <code>WebSite</code>, <code>BreadcrumbList</code>, and <code>FAQPage</code> plus Open Graph &amp; Twitter Cards.</p>
-          <a href="https://search.google.com/test/rich-results?url=https%3A%2F%2Fbradley3398.github.io%2FSnapVM%2F" target="_blank" rel="noopener noreferrer">Test in Google Rich Results ↗</a>
-        </div>
-
-        <div class="seo-card">
-          <span class="seo-status">● Auto-Deploy CI/CD</span>
-          <h3>Google Search Console &amp; Live Index</h3>
-          <p>GitHub Actions automatically deploys <code>/docs</code> on every push to <code>main</code> and syncs repository homepage &amp; topics.</p>
-          <a href="https://www.google.com/search?q=site:bradley3398.github.io/SnapVM" target="_blank" rel="noopener noreferrer">Check Live Google Index ↗</a>
-          <a href="https://search.google.com/search-console" target="_blank" rel="noopener noreferrer">Submit Sitemap in Search Console ↗</a>
-        </div>
-      </div>
-
-      <div class="code-box">
-        <div class="code-box-head">
-          <span>Guarantee Public GitHub Visibility, Search Topics &amp; Pages Deploy</span>
-          <button type="button" class="copy-btn" data-copy-target="cmd-seo">Copy Commands</button>
-        </div>
-        <pre id="cmd-seo"># 1. Push latest SnapVM Studio v27.0 + upgraded docs/ website to main
-git add .
-git commit -m "Upgrade SnapVM Studio v27.0 GitHub Pages, SEO &amp; README"
-git push origin main
-
-# 2. Enforce PUBLIC repository visibility, official homepage URL &amp; 12 Google/GitHub SEO topics
-gh repo edit bradley3398/SnapVM \
-  --visibility public \
-  --homepage "https://bradley3398.github.io/SnapVM/" \
-  --description "SnapVM Studio v27.0 by Lord Bradley Callison — Native ARM64 &amp; x86_64 QEMU 11.1.4 Virtualization Engine for Android with Windows 7 Aero 3D, Windows 11 ARM &amp; Linux" \
-  --add-topic android,qemu,virtualization,windows-7,windows-11-arm,snapdragon,virgl,kvm,hypervisor,kotlin,jetpack-compose,android-16
-
-# 3. Verify GitHub Pages deployment workflow (.github/workflows/pages.yml)
-# Live URL: https://bradley3398.github.io/SnapVM/
-# Sitemap:  https://bradley3398.github.io/SnapVM/sitemap.xml</pre>
-      </div>
-    </section>
-
-    <!-- ==================== FAQ (MATCHES SCHEMA.ORG FAQPAGE) ==================== -->
+    <!-- ==================== FAQ ==================== -->
     <section id="faq">
-      <div class="section-head">
-        <span class="section-kicker">Frequently Asked Questions</span>
-        <h2 class="section-title">Technical &amp; Compatibility FAQ</h2>
-      </div>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">Frequently Asked Questions</span>
+          <h2 class="section-title">Technical &amp; Compatibility FAQ</h2>
+        </div>
 
-      <div class="faq-list">
-        <details class="faq-item" open>
-          <summary>Does SnapVM Studio require root access or Termux / proot?</summary>
-          <p>No. SnapVM Studio executes 136 bundled, 16 KB page-aligned ARM64 QEMU 11.1.4 native ELF libraries directly inside Android's native library directory with zero root, zero Termux, and zero proot overhead.</p>
-        </details>
-        <details class="faq-item">
-          <summary>Which operating systems can run in SnapVM Studio?</summary>
-          <p>SnapVM Studio supports ARM64 (<code>aarch64</code>), <code>x86_64</code>, and <code>i386</code> virtual machines including Windows 7 (with Aero Glass 3D via VirGL/QXL/VMware SVGA), Windows 10/11 ARM64, Ubuntu, Debian, Alpine Linux, Fedora, Arch Linux, and legacy DOS/Windows 95/XP systems.</p>
-        </details>
-        <details class="faq-item">
-          <summary>Is SnapVM Studio compliant with Android 15 &amp; Android 16 16 KB memory page sizes?</summary>
-          <p>Yes. Every bundled ARM64 native <code>.so</code> binary is verified for 16 KB (<code>2**14</code> / <code>0x4000</code>) ELF LOAD segment alignment, ensuring smooth operation on Android 15, Android 16, and flagship Snapdragon 8 Elite devices like the Samsung Galaxy S25+.</p>
-        </details>
-        <details class="faq-item">
-          <summary>Is SnapVM Studio open source and publicly auditable?</summary>
-          <p>Yes. SnapVM Studio is published publicly on GitHub under the GNU General Public License v2.0 (<code>GPL-2.0-only</code>) with complete Kotlin/Jetpack Compose source code, Gradle build scripts, GitHub Actions CI/CD workflows, and exact upstream links for all bundled native libraries.</p>
-        </details>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Does Wine in SnapVM Studio v59.0 use QEMU?</summary>
+            <p>Never. Wine containers execute through Box64, WoWBox64, or FEX-Emu inside a repaired Glibc Sysroot backed by <code>WinlatorXServer</code> (<code>DISPLAY=127.0.0.1:0</code>), Adreno Turnip, Mesa Zink, and relative <code>$SYSROOT/tmp</code> sockets.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Does SnapVM Studio require root access or Termux / proot?</summary>
+            <p>No. All 136 bundled ARM64 native ELF libraries execute inside Android’s native library directory with zero root, zero Termux, and zero <code>proot</code>.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Is there a dedicated Mobile UI version of this website?</summary>
+            <p>Yes — visit <a href="mobile.html">SnapVM Studio Mobile UI</a> for a compact 5-tab layout mirroring the Android Compose app (<code>Machines</code>, <code>Disks</code>, <code>Stats</code>, <code>Display</code>, <code>Tools</code>).</p>
+          </details>
+        </div>
       </div>
     </section>
 
@@ -2143,12 +1308,13 @@ gh repo edit bradley3398/SnapVM \
   <footer>
     <div class="container footer-inner">
       <div>
-        <div class="brand-name" style="margin-bottom:4px;">SnapVM Studio v27.0</div>
-        <div class="footer-note">Created &amp; Architected by Lord Bradley Callison • Open-Source GNU GPL-2.0-only</div>
+        <div style="font-weight: 800; margin-bottom: 4px;">SnapVM Studio v59.0</div>
+        <div style="font-size: 0.84rem; color: var(--text-secondary);">Created &amp; Architected by Lord Bradley Callison • GNU GPL-2.0-only</div>
       </div>
       <div class="footer-links">
-        <a href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
-        <a href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release APK</a>
+        <a href="mobile.html">Mobile App UI</a>
+        <a href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer">Latest v59.0 APK</a>
         <a href="sitemap.xml" target="_blank" rel="noopener noreferrer">sitemap.xml</a>
         <a href="robots.txt" target="_blank" rel="noopener noreferrer">robots.txt</a>
         <a href="site.webmanifest" target="_blank" rel="noopener noreferrer">Manifest</a>
@@ -2156,32 +1322,40 @@ gh repo edit bradley3398/SnapVM \
     </div>
   </footer>
 
-  <!-- ==================== FULLSCREEN LIGHTBOX ==================== -->
+  <!-- ==================== LIGHTBOX ==================== -->
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot Zoom Viewer">
     <div class="lightbox-inner">
       <img id="lb-img" src="" alt="" />
       <div class="lightbox-caption" id="lb-caption"></div>
       <div class="lightbox-controls">
-        <button type="button" class="lb-btn" id="lb-prev">← Previous</button>
+        <button type="button" class="lb-btn" id="lb-prev">← Prev</button>
         <button type="button" class="lb-btn" id="lb-close">Close (Esc)</button>
         <button type="button" class="lb-btn" id="lb-next">Next →</button>
       </div>
     </div>
   </div>
 
-  <!-- ==================== PROGRESSIVE ENHANCEMENT SCRIPT ==================== -->
+  <!-- ==================== PROGRESSIVE ENHANCEMENT ==================== -->
   <script>
     (function () {
       'use strict';
 
-      // 1. Live GitHub Repository & Release Hydration (Only over http/https; zero mock data)
-      if (window.location.protocol === 'https:' || window.location.protocol === 'http:') {
-        var repoUrl = 'https://api.github.com/repos/bradley3398/SnapVM';
-        var relUrl = 'https://api.github.com/repos/bradley3398/SnapVM/releases/latest';
+      // 1. Interactive 6 OS Themes Switcher
+      var themeBtns = document.querySelectorAll('[data-set-theme]');
+      themeBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var theme = btn.getAttribute('data-set-theme');
+          document.documentElement.setAttribute('data-os-theme', theme);
+          themeBtns.forEach(function (b) { b.classList.remove('active'); });
+          btn.classList.add('active');
+        });
+      });
 
+      // 2. Live GitHub Repository & Release Hydration
+      if (window.location.protocol === 'https:' || window.location.protocol === 'http:') {
         Promise.allSettled([
-          fetch(repoUrl, { headers: { Accept: 'application/vnd.github+json' } }).then(function (r) { return r.ok ? r.json() : null; }),
-          fetch(relUrl, { headers: { Accept: 'application/vnd.github+json' } }).then(function (r) { return r.ok ? r.json() : null; })
+          fetch('https://api.github.com/repos/bradley3398/SnapVM', { headers: { Accept: 'application/vnd.github+json' } }).then(function (r) { return r.ok ? r.json() : null; }),
+          fetch('https://api.github.com/repos/bradley3398/SnapVM/releases/latest', { headers: { Accept: 'application/vnd.github+json' } }).then(function (r) { return r.ok ? r.json() : null; })
         ]).then(function (results) {
           var repo = results[0].status === 'fulfilled' ? results[0].value : null;
           var rel = results[1].status === 'fulfilled' ? results[1].value : null;
@@ -2190,6 +1364,7 @@ gh repo edit bradley3398/SnapVM \
           var relLabel = document.getElementById('gh-release-label');
           var relMeta = document.getElementById('gh-release-meta');
           var apkLink = document.getElementById('gh-apk-link');
+          var navApkLink = document.getElementById('nav-apk-link');
           var heroBtn = document.getElementById('hero-download-btn');
 
           if (repo && visPill) {
@@ -2197,9 +1372,7 @@ gh repo edit bradley3398/SnapVM \
           }
 
           if (rel && rel.tag_name) {
-            if (relLabel) {
-              relLabel.textContent = 'Live Release ' + rel.tag_name + (rel.name && rel.name !== rel.tag_name ? ' — ' + rel.name : '');
-            }
+            if (relLabel) relLabel.textContent = 'Live Release ' + rel.tag_name + (rel.name && rel.name !== rel.tag_name ? ' — ' + rel.name : '');
             var apkAsset = (rel.assets || []).find(function (a) { return /\.apk$/i.test(a.name); });
             var dateStr = rel.published_at ? new Date(rel.published_at).toISOString().slice(0, 10) : '';
             if (relMeta) {
@@ -2209,20 +1382,18 @@ gh repo edit bradley3398/SnapVM \
               parts.push('ARM64-v8a • 16 KB Aligned');
               relMeta.textContent = parts.join(' • ');
             }
-            var targetHref = (apkAsset && apkAsset.browser_download_url) ? apkAsset.browser_download_url : (rel.html_url || 'https://github.com/bradley3398/SnapVM/releases/latest');
-            if (apkLink) {
-              apkLink.href = targetHref;
-              apkLink.textContent = apkAsset ? 'Download ' + rel.tag_name + ' APK ↗' : 'View ' + rel.tag_name + ' Release ↗';
-            }
-            if (heroBtn) {
-              heroBtn.href = targetHref;
-              heroBtn.textContent = 'Download ' + rel.tag_name + ' APK (GitHub)';
-            }
+            var targetHref = (apkAsset && apkAsset.browser_download_url) || rel.html_url || 'https://github.com/bradley3398/SnapVM/releases/latest';
+            [apkLink, navApkLink, heroBtn].forEach(function (el) {
+              if (el) el.href = targetHref;
+            });
+            if (apkLink) apkLink.textContent = apkAsset ? 'Download ' + rel.tag_name + ' APK ↗' : 'View ' + rel.tag_name + ' Release ↗';
+            if (navApkLink) navApkLink.textContent = 'Download ' + rel.tag_name + ' APK';
+            if (heroBtn) heroBtn.textContent = 'Download ' + rel.tag_name + ' APK (GitHub)';
           }
         }).catch(function () {});
       }
 
-      // 2. Screenshot Category Filtering
+      // 3. Screenshot Filtering
       var filterBtns = document.querySelectorAll('.filter-btn');
       var shotCards = document.querySelectorAll('.shot-card');
       filterBtns.forEach(function (btn) {
@@ -2231,17 +1402,12 @@ gh repo edit bradley3398/SnapVM \
           filterBtns.forEach(function (b) { b.classList.remove('active'); });
           btn.classList.add('active');
           shotCards.forEach(function (card) {
-            var cat = card.getAttribute('data-cat');
-            if (target === 'all' || cat === target) {
-              card.classList.remove('hidden');
-            } else {
-              card.classList.add('hidden');
-            }
+            card.classList.toggle('hidden', target !== 'all' && card.getAttribute('data-cat') !== target);
           });
         });
       });
 
-      // 3. Fullscreen Lightbox for Screenshots
+      // 4. Fullscreen Lightbox
       var wraps = Array.prototype.slice.call(document.querySelectorAll('.shot-img-wrap'));
       var lightbox = document.getElementById('lightbox');
       var lbImg = document.getElementById('lb-img');
@@ -2253,54 +1419,36 @@ gh repo edit bradley3398/SnapVM \
         currentIdx = (idx + wraps.length) % wraps.length;
         var wrap = wraps[currentIdx];
         var img = wrap.querySelector('img');
-        var card = wrap.closest('.shot-card');
-        var title = card ? card.querySelector('h3').textContent : '';
+        var title = wrap.closest('.shot-card').querySelector('h3').textContent;
         lbImg.src = img.getAttribute('src');
         lbImg.alt = img.getAttribute('alt') || title;
         lbCaption.textContent = (currentIdx + 1) + ' / ' + wraps.length + ' — ' + title;
         lightbox.classList.add('open');
       }
+      function closeLightbox() { lightbox.classList.remove('open'); }
 
-      function closeLightbox() {
-        lightbox.classList.remove('open');
-      }
-
-      wraps.forEach(function (wrap, i) {
-        wrap.addEventListener('click', function () { openLightbox(i); });
-      });
-
-      var prevBtn = document.getElementById('lb-prev');
-      var nextBtn = document.getElementById('lb-next');
-      var closeBtn = document.getElementById('lb-close');
-      if (prevBtn) prevBtn.addEventListener('click', function () { openLightbox(currentIdx - 1); });
-      if (nextBtn) nextBtn.addEventListener('click', function () { openLightbox(currentIdx + 1); });
-      if (closeBtn) closeBtn.addEventListener('click', closeLightbox);
-      if (lightbox) {
-        lightbox.addEventListener('click', function (e) {
-          if (e.target === lightbox) closeLightbox();
-        });
-      }
+      wraps.forEach(function (wrap, i) { wrap.addEventListener('click', function () { openLightbox(i); }); });
+      document.getElementById('lb-prev').addEventListener('click', function () { openLightbox(currentIdx - 1); });
+      document.getElementById('lb-next').addEventListener('click', function () { openLightbox(currentIdx + 1); });
+      document.getElementById('lb-close').addEventListener('click', closeLightbox);
+      lightbox.addEventListener('click', function (e) { if (e.target === lightbox) closeLightbox(); });
       document.addEventListener('keydown', function (e) {
-        if (!lightbox || !lightbox.classList.contains('open')) return;
+        if (!lightbox.classList.contains('open')) return;
         if (e.key === 'Escape') closeLightbox();
         if (e.key === 'ArrowLeft') openLightbox(currentIdx - 1);
         if (e.key === 'ArrowRight') openLightbox(currentIdx + 1);
       });
 
-      // 4. One-Click Copy Buttons
+      // 5. Copy Code Snippet
       document.querySelectorAll('.copy-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          var targetId = btn.getAttribute('data-copy-target');
-          var el = document.getElementById(targetId);
-          if (!el) return;
-          var text = el.textContent || '';
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(function () {
-              var orig = btn.textContent;
-              btn.textContent = 'Copied!';
-              setTimeout(function () { btn.textContent = orig; }, 1800);
-            }).catch(function () {});
-          }
+          var el = document.getElementById(btn.getAttribute('data-copy-target'));
+          if (!el || !navigator.clipboard) return;
+          navigator.clipboard.writeText(el.textContent || '').then(function () {
+            var orig = btn.textContent;
+            btn.textContent = 'Copied!';
+            setTimeout(function () { btn.textContent = orig; }, 1600);
+          }).catch(function () {});
         });
       });
     })();

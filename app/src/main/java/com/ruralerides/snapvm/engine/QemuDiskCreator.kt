@@ -456,44 +456,6 @@ class QemuDiskCreator(
         }
     }
 
-    fun createQcow2Snapshot(diskPath: String, tag: String): Pair<Boolean, String> {
-        val file = File(diskPath)
-        if (!file.exists() || !file.isFile) return false to "QCOW2 disk not found: $diskPath"
-        if (!isValidQcow2Header(file)) return false to "'${file.name}' is not a QCOW2 image"
-        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
-        val args = VmSnapshotCommandBuilder.buildCreateSnapshotArgs(file.absolutePath, cleanTag)
-        val (ok, out) = runQemuImgBinary(args, file.parentFile ?: getDisksDirectory())
-        return ok to if (ok) "Created QCOW2 snapshot '$cleanTag' on ${file.name}" else "QCOW2 snapshot create failed: $out"
-    }
-
-    fun applyQcow2Snapshot(diskPath: String, tag: String): Pair<Boolean, String> {
-        val file = File(diskPath)
-        if (!file.exists() || !file.isFile) return false to "QCOW2 disk not found: $diskPath"
-        if (!isValidQcow2Header(file)) return false to "'${file.name}' is not a QCOW2 image"
-        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
-        val args = VmSnapshotCommandBuilder.buildApplySnapshotArgs(file.absolutePath, cleanTag)
-        val (ok, out) = runQemuImgBinary(args, file.parentFile ?: getDisksDirectory())
-        return ok to if (ok) "Reverted '${file.name}' to QCOW2 snapshot '$cleanTag'" else "QCOW2 snapshot revert failed: $out"
-    }
-
-    fun deleteQcow2Snapshot(diskPath: String, tag: String): Pair<Boolean, String> {
-        val file = File(diskPath)
-        if (!file.exists() || !file.isFile) return false to "QCOW2 disk not found: $diskPath"
-        if (!isValidQcow2Header(file)) return false to "'${file.name}' is not a QCOW2 image"
-        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
-        val args = VmSnapshotCommandBuilder.buildDeleteSnapshotArgs(file.absolutePath, cleanTag)
-        val (ok, out) = runQemuImgBinary(args, file.parentFile ?: getDisksDirectory())
-        return ok to if (ok) "Deleted QCOW2 snapshot '$cleanTag' from ${file.name}" else "QCOW2 snapshot delete failed: $out"
-    }
-
-    fun listQcow2Snapshots(diskPath: String): List<Qcow2SnapshotEntry> {
-        val file = File(diskPath)
-        if (!file.exists() || !file.isFile || !isValidQcow2Header(file)) return emptyList()
-        val args = VmSnapshotCommandBuilder.buildListSnapshotsArgs(file.absolutePath)
-        val (ok, out) = runQemuImgBinary(args, file.parentFile ?: getDisksDirectory())
-        return if (ok) VmSnapshotCommandBuilder.parseQemuImgSnapshotList(out) else emptyList()
-    }
-
     companion object {
         val DISK_IMAGE_EXTENSIONS = setOf("qcow2", "img", "raw", "vmdk", "vhdx", "vhd", "vdi", "iso")
         val SUPPORTED_QCOW2_CLUSTER_SIZES_KB = listOf(64, 128, 256, 512, 1024)

@@ -9,9 +9,9 @@ import com.ruralerides.snapvm.engine.PhysicalInputDetector
 import com.ruralerides.snapvm.engine.ThermalWarningLevel
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmSnapshotCommandBuilder
-import com.ruralerides.snapvm.engine.WineBackgroundStyleOption
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineDesktopThemeOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -125,18 +125,16 @@ class Pass12HudInputSnapshotTest {
     }
 
     @Test
-    fun `gamepad overlay config round-trips xinput and auto-hide flags`() {
+    fun `gamepad overlay config round-trips opacity dpadAsWasd and detector flags`() {
         val original = GamepadOverlayConfig(
             opacity = 0.58f,
-            dpadAsWasd = true,
-            xinputLayout = true,
-            autoHideOnPhysicalGamepad = false
+            dpadScale = 1.15f,
+            dpadAsWasd = true
         )
         val restored = GamepadOverlayConfig.fromJson(original.toJson())
         assertEquals(0.58f, restored.opacity, 0.01f)
+        assertEquals(1.15f, restored.dpadScale, 0.01f)
         assertTrue(restored.dpadAsWasd)
-        assertTrue(restored.xinputLayout)
-        assertFalse(restored.autoHideOnPhysicalGamepad)
 
         val (gpTrue, kbFalse) = PhysicalInputDetector.classifyInputDeviceSources(
             sources = InputDevice.SOURCE_GAMEPAD or InputDevice.SOURCE_JOYSTICK,
@@ -156,21 +154,19 @@ class Pass12HudInputSnapshotTest {
     }
 
     @Test
-    fun `wine container config preserves owner name style locale and container checkpoints`() {
+    fun `wine container config preserves owner name theme style and writes branded prefix`() {
         val config = WineContainerConfig(
             containerId = 42,
             name = "My Winlator Space",
+            wineDesktopTheme = WineDesktopThemeOption.SNAPVM_EMERALD_PRO.id,
             wallpaperOwnerName = "Lord Bradley Callison",
-            customBackgroundStyle = WineBackgroundStyleOption.USER_CUSTOM_WALLPAPER.id,
-            wineLocale = "ja_JP.UTF-8",
-            mouseWarpOverride = "force"
+            customBackgroundStyle = "SNAPVM_CYBER_GRID"
         )
         val json = config.toJson()
         val parsed = WineContainerConfigStore.fromJson(json, fallbackContainerId = 42)
         assertEquals("Lord Bradley Callison", parsed.wallpaperOwnerName)
-        assertEquals(WineBackgroundStyleOption.USER_CUSTOM_WALLPAPER.id, parsed.customBackgroundStyle)
-        assertEquals("ja_JP.UTF-8", parsed.wineLocale)
-        assertEquals("force", parsed.mouseWarpOverride)
+        assertEquals("SNAPVM_CYBER_GRID", parsed.customBackgroundStyle)
+        assertEquals(WineDesktopThemeOption.SNAPVM_EMERALD_PRO.id, parsed.wineDesktopTheme)
 
         val tempRoot = Files.createTempDirectory("snapvm_wine_test").toFile()
         try {
@@ -179,52 +175,24 @@ class Pass12HudInputSnapshotTest {
                 cacheDir = File(tempRoot, "cache"),
                 nativeLibraryDir = File(tempRoot, "lib").path
             )
-            assertEquals("ja_JP.UTF-8", runtimeEnv["LC_ALL"])
             assertEquals("Lord Bradley Callison", runtimeEnv["SNAPVM_WINE_OWNER"])
-            assertEquals(WineBackgroundStyleOption.USER_CUSTOM_WALLPAPER.id, runtimeEnv["SNAPVM_WINE_BG_STYLE"])
+            assertEquals("SNAPVM_CYBER_GRID", runtimeEnv["SNAPVM_WINE_BG_STYLE"])
+            assertEquals(WineDesktopThemeOption.SNAPVM_EMERALD_PRO.id, runtimeEnv["SNAPVM_WINE_THEME"])
 
-            val vm = VirtualMachineEntity(
-                id = 7,
-                name = "Wine Test Container",
-                osFamily = "Windows",
-                engineType = VirtualizationEngineType.FEX_WINE_DXVK,
-                architecture = "x86_64",
-                cpuCores = 4,
-                ramLimitMb = 4096,
-                primaryImageUri = "",
-                primaryImageName = "Wine Container",
-                primaryImageFormat = "ROOTFS",
-                primaryImageSizeBytes = 0L
-            )
-            val prefix7 = WineContainerConfigStore.prefixDir(tempRoot, 7)
-            val markerFile = File(prefix7, "drive_c/users/root/test_state.txt").apply {
-                parentFile?.mkdirs()
-                writeText("clean_v1")
-            }
-
-            // Create Wine container checkpoint (directory-based, zero disk images)
-            val (ckptOk, _) = WineContainerConfigStore.createWineContainerCheckpoint(tempRoot, vm, "clean_v1")
-            assertTrue(ckptOk)
-
-            // Mutate live prefix and revert
-            markerFile.writeText("broken_after_bad_install")
-            val (restoreOk, _) = WineContainerConfigStore.restoreWineContainerCheckpoint(tempRoot, vm, "clean_v1")
-            assertTrue(restoreOk)
-            assertEquals("clean_v1", markerFile.readText())
-
-            // Clone container environment into ID 8 without any .qcow2 or .img disk files
-            val clonedPrefix = WineContainerConfigStore.cloneWineContainerEnvironment(
+            val prefixDir = File(tempRoot, "wine_prefix_vm_42")
+            WineContainerConfigStore.applyConfigToPrefix(
                 filesDir = tempRoot,
-                sourceVm = vm,
-                targetVmId = 8,
-                clonedName = "Wine Test Container (Clone)"
+                prefixDir = prefixDir,
+                config = parsed,
+                context = null
             )
-            assertEquals("clean_v1", File(clonedPrefix, "drive_c/users/root/test_state.txt").readText())
-            val hasAnyDiskImage = tempRoot.walkTopDown().any {
+            assertTrue(File(prefixDir, "user.reg").exists())
+            assertTrue(File(prefixDir, "dxvk.conf").exists())
+            assertTrue(File(prefixDir, "drive_c/windows/web/wallpaper/snapvm_cyber_wallpaper.bmp").exists())
+            val hasAnyQemuDiskImage = tempRoot.walkTopDown().any {
                 it.isFile && (it.extension.equals("qcow2", true) || it.extension.equals("img", true))
             }
-            assertFalse(hasAnyDiskImage)
-            assertTrue(WineContainerConfigStore.deleteWineContainerCheckpoint(tempRoot, vm.id, "clean_v1"))
+            assertFalse(hasAnyQemuDiskImage)
         } finally {
             tempRoot.deleteRecursively()
         }

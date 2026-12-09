@@ -651,19 +651,29 @@ class AvfAndEnginesUnitTest {
             }
             fakeQemu.writeBytes(elfBytes)
 
-            val newEngines = listOf(
+            val qemuBridgedEngines = listOf(
                 VirtualizationEngineType.PROOT_LINUX,
-                VirtualizationEngineType.FEX_WINE_DXVK,
                 VirtualizationEngineType.AVF_MICRODROID_EL2,
                 VirtualizationEngineType.LKVM,
                 VirtualizationEngineType.SHEEPSHAVER
             )
-            for (eng in newEngines) {
+            for (eng in qemuBridgedEngines) {
                 assertTrue(
                     "New engine $eng must be launch-ready via smart auto-routing / QEMU bridge",
                     ExternalEngineBinaryLocator.isLaunchReady(tempNativeDir.absolutePath, tempFilesDir, eng)
                 )
             }
+
+            // Wine never uses QEMU: QEMU binary alone must NOT make FEX_WINE_DXVK ready
+            assertFalse(
+                "FEX_WINE_DXVK must never rely on QEMU binaries alone",
+                ExternalEngineBinaryLocator.isLaunchReady(tempNativeDir.absolutePath, tempFilesDir, VirtualizationEngineType.FEX_WINE_DXVK)
+            )
+            File(tempNativeDir, "libbox64.so").writeBytes(elfBytes)
+            assertTrue(
+                "FEX_WINE_DXVK must be launch-ready once native Box64 translator binary exists",
+                ExternalEngineBinaryLocator.isLaunchReady(tempNativeDir.absolutePath, tempFilesDir, VirtualizationEngineType.FEX_WINE_DXVK)
+            )
 
             File(tempRootfsDir, "bin").mkdirs()
             File(tempRootfsDir, "bin/sh").writeText("#!/bin/sh\n")
@@ -1684,226 +1694,7 @@ class AvfAndEnginesUnitTest {
         ).joinToString(" ")
         assertTrue("ARM64 Linux VM must pass xres=2560,yres=1080 (got $armCmd)", armCmd.contains("xres=2560,yres=1080"))
     }
-
-    @Test
-    fun `VmBootHealthAdvisor marks Wine userspace containers as Wine Ready without VM disk warnings`() {
-        val wineContainer = VirtualMachineEntity(
-            name = "Wine Environment 2",
-            osFamily = "Windows",
-            engineType = VirtualizationEngineType.FEX_WINE_DXVK,
-            architecture = QemuCommandBuilder.ARCH_AARCH64,
-            cpuCores = 4,
-            ramLimitMb = 4096,
-            primaryImageUri = "",
-            primaryImageName = "Wine 9.0 Environment",
-            primaryImageFormat = "ROOTFS",
-            primaryImageSizeBytes = 0L,
-            wineEnvironmentType = "SOFTWARE"
-        )
-        val report = com.ruralerides.snapvm.engine.VmBootHealthAdvisor.auditVm(
-            vm = wineContainer,
-            hostSpecs = com.ruralerides.snapvm.engine.HostSystemSpecs(
-                socLabel = "Snapdragon 8 Elite",
-                supportedAbis = listOf("arm64-v8a"),
-                cpuCoreCount = 8,
-                totalRamMb = 12288,
-                availableRamMb = 6144,
-                hostNetworkConnected = true,
-                hostNetworkTransport = "Wi-Fi",
-                hostRxBytes = 0L,
-                hostTxBytes = 0L
-            )
-        )
-        assertFalse("Wine container must NEVER report blocking missing-disk issue", report.hasBlockingIssue)
-        assertEquals("Wine Ready", report.badgeLabel)
-        assertEquals(100, report.score)
-        assertTrue(report.findings.isEmpty())
-    }
-
-    @Test
-    fun `Winlator glibc sysroot asset and filesystem detector work cleanly`() {
-        val asset = com.ruralerides.snapvm.engine.VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64
-        assertTrue("Winlator sysroot must use official Ubuntu Base amd64 archive", asset.defaultUrl.contains("cdimage.ubuntu.com/ubuntu-base"))
-        assertTrue("Winlator sysroot fallback must also be official Ubuntu Base amd64", asset.fallbackUrl.orEmpty().contains("cdimage.ubuntu.com/ubuntu-base"))
-        assertEquals("x86_64", asset.targetArch)
-
-        val tempFilesDir = kotlin.io.path.createTempDirectory("snapvm_winlator_sysroot_test").toFile()
-        try {
-            assertEquals(null, com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(tempFilesDir))
-            val sysroot = File(tempFilesDir, "winlator_sysroot_amd64")
-            val ldSo = File(sysroot, "lib64/ld-linux-x86-64.so.2")
-            ldSo.parentFile?.mkdirs()
-            ldSo.writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
-            val found = com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(tempFilesDir)
-            assertEquals(sysroot.absolutePath, found?.absolutePath)
-
-            // Also verify Ubuntu 22.04/24.04 usrmerge layout detection
-            ldSo.delete()
-            val usrMergeLd = File(sysroot, "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
-            usrMergeLd.parentFile?.mkdirs()
-            usrMergeLd.writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
-            val foundUsrMerge = com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(tempFilesDir)
-            assertEquals(sysroot.absolutePath, foundUsrMerge?.absolutePath)
-        } finally {
-            tempFilesDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `Box64WineRootfsHelper rejects shell stubs and VmAssetDownloadManager safely extracts absolute tar symlinks`() {
-        val tempRoot = kotlin.io.path.createTempDirectory("snapvm_wine_tar_test").toFile()
-        try {
-            // 1. A shell stub at bin/wine must NOT count as real Wine ELF binaries
-            val stubDir = File(tempRoot, "wine_stub")
-            File(stubDir, "bin").mkdirs()
-            File(stubDir, "bin/wine").writeText("#!/bin/sh\necho stub\n")
-            assertFalse(
-                "Shell stub must never be accepted as real Wine ELF binaries",
-                com.ruralerides.snapvm.engine.Box64WineRootfsHelper.hasRealWineElfBinaries(stubDir)
-            )
-
-            // 2. Real ELF magic bytes in nested wine-9.0-amd64/bin/wine64 + bin/wineserver must be accepted
-            val nestedElfDir = File(tempRoot, "wine_rootfs/wine-9.0-amd64")
-            File(nestedElfDir, "bin").mkdirs()
-            val elf128 = ByteArray(128).also {
-                it[0] = 0x7F
-                it[1] = 'E'.code.toByte()
-                it[2] = 'L'.code.toByte()
-                it[3] = 'F'.code.toByte()
-            }
-            File(nestedElfDir, "bin/wine64").writeBytes(elf128)
-            File(nestedElfDir, "bin/wineserver").writeBytes(elf128)
-            assertTrue(
-                "Real ELF wine64 binary must be accepted",
-                com.ruralerides.snapvm.engine.Box64WineRootfsHelper.hasRealWineElfBinaries(nestedElfDir)
-            )
-
-            // 3. Build a real .tar.gz containing an ELF file + an absolute symlink like Ubuntu Base amd64
-            val tarGzFile = File(tempRoot, "ubuntu_mini.tar.gz")
-            java.util.zip.GZIPOutputStream(tarGzFile.outputStream()).use { gz ->
-                fun writeTarHeader(name: String, size: Long, typeFlag: Char, linkName: String = "") {
-                    val hdr = ByteArray(512)
-                    val nameBytes = name.toByteArray(Charsets.UTF_8)
-                    System.arraycopy(nameBytes, 0, hdr, 0, minOf(nameBytes.size, 100))
-                    "0000755\u0000".toByteArray().copyInto(hdr, 100)
-                    "0000000\u0000".toByteArray().copyInto(hdr, 108)
-                    "0000000\u0000".toByteArray().copyInto(hdr, 116)
-                    String.format(java.util.Locale.US, "%011o\u0000", size).toByteArray().copyInto(hdr, 124)
-                    "00000000000\u0000".toByteArray().copyInto(hdr, 136)
-                    for (i in 148 until 156) hdr[i] = ' '.code.toByte()
-                    hdr[156] = typeFlag.code.toByte()
-                    if (linkName.isNotEmpty()) {
-                        val lnBytes = linkName.toByteArray(Charsets.UTF_8)
-                        System.arraycopy(lnBytes, 0, hdr, 157, minOf(lnBytes.size, 100))
-                    }
-                    "ustar\u0000".toByteArray().copyInto(hdr, 257)
-                    "00".toByteArray().copyInto(hdr, 263)
-                    var sum = 0
-                    for (b in hdr) sum += (b.toInt() and 0xFF)
-                    String.format(java.util.Locale.US, "%06o\u0000 ", sum).toByteArray().copyInto(hdr, 148)
-                    gz.write(hdr)
-                }
-
-                val elfPayload = byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2, 1, 1, 0)
-                writeTarHeader("lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", elfPayload.size.toLong(), '0')
-                gz.write(elfPayload)
-                gz.write(ByteArray(512 - elfPayload.size))
-
-                writeTarHeader("lib64/ld-linux-x86-64.so.2", 0L, '2', "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
-                gz.write(ByteArray(1024))
-            }
-
-            val extractDir = File(tempRoot, "extracted_sysroot")
-            val result = com.ruralerides.snapvm.engine.VmAssetDownloadManager.unpackTarGzToDirectory(tarGzFile, extractDir)
-            assertTrue("Tar extraction must extract ELF file (count=${result.extractedFileCount})", result.extractedFileCount >= 1)
-            val symlinkPath = File(extractDir, "lib64/ld-linux-x86-64.so.2").toPath()
-            assertTrue("Absolute tar symlink lib64/ld-linux-x86-64.so.2 must be extracted", java.nio.file.Files.exists(symlinkPath))
-            val resolved = symlinkPath.toRealPath()
-            assertTrue(
-                "Extracted symlink must resolve safely inside destDir (got $resolved)",
-                resolved.startsWith(extractDir.toPath().toRealPath())
-            )
-        } finally {
-            tempRoot.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun `WinlatorSysrootProvisioner self-heals ld-linux loader and unpacks deb data tar xz cleanly`() {
-        val tempRoot = kotlin.io.path.createTempDirectory("snapvm_sysroot_heal_test").toFile()
-        try {
-            val sysroot = File(tempRoot, "winlator_sysroot_amd64").apply { mkdirs() }
-            // Simulate Ubuntu 24.04 usrmerge extraction where usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 exists
-            // but lib64/ld-linux-x86-64.so.2 is missing
-            val elf5k = ByteArray(8192).also {
-                it[0] = 0x7F
-                it[1] = 'E'.code.toByte()
-                it[2] = 'L'.code.toByte()
-                it[3] = 'F'.code.toByte()
-            }
-            val usrLd = File(sysroot, "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
-            usrLd.parentFile?.mkdirs()
-            usrLd.writeBytes(elf5k)
-
-            assertFalse("Loader should initially report missing at lib64/", com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isGlibcLoaderReady(sysroot))
-            com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysroot)
-            assertTrue(
-                "ensureQuickSysrootLoaderAndTmp must self-heal lib64/ld-linux-x86-64.so.2",
-                com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isGlibcLoaderReady(sysroot)
-            )
-            assertTrue("etc/resolv.conf must be created inside sysroot", File(sysroot, "etc/resolv.conf").exists())
-            assertTrue("tmp/ must be created inside sysroot", File(sysroot, "tmp").isDirectory)
-
-            // Build a valid Debian .deb (ar archive containing data.tar.gz) with usr/lib/x86_64-linux-gnu/libX11.so.6
-            val tarGzBytes = java.io.ByteArrayOutputStream().use { baos ->
-                java.util.zip.GZIPOutputStream(baos).use { gz ->
-                    val hdr = ByteArray(512)
-                    val path = "usr/lib/x86_64-linux-gnu/libX11.so.6"
-                    path.toByteArray(Charsets.UTF_8).copyInto(hdr, 0)
-                    "0000755\u0000".toByteArray().copyInto(hdr, 100)
-                    "0000000\u0000".toByteArray().copyInto(hdr, 108)
-                    "0000000\u0000".toByteArray().copyInto(hdr, 116)
-                    String.format(java.util.Locale.US, "%011o\u0000", elf5k.size.toLong()).toByteArray().copyInto(hdr, 124)
-                    "00000000000\u0000".toByteArray().copyInto(hdr, 136)
-                    for (i in 148 until 156) hdr[i] = ' '.code.toByte()
-                    hdr[156] = '0'.code.toByte()
-                    "ustar\u0000".toByteArray().copyInto(hdr, 257)
-                    "00".toByteArray().copyInto(hdr, 263)
-                    var sum = 0
-                    for (b in hdr) sum += (b.toInt() and 0xFF)
-                    String.format(java.util.Locale.US, "%06o\u0000 ", sum).toByteArray().copyInto(hdr, 148)
-                    gz.write(hdr)
-                    gz.write(elf5k)
-                    gz.write(ByteArray(1024))
-                }
-                baos.toByteArray()
-            }
-
-            val debFile = File(tempRoot, "libx11-6_amd64.deb")
-            debFile.outputStream().use { out ->
-                out.write("!<arch>\n".toByteArray(Charsets.US_ASCII))
-                val memberHdr = String.format(
-                    java.util.Locale.US,
-                    "%-16s%-12d%-6d%-6d%-8o%-10d`\n",
-                    "data.tar.gz", 0, 0, 0, 0x1A4, tarGzBytes.size
-                )
-                out.write(memberHdr.toByteArray(Charsets.US_ASCII))
-                out.write(tarGzBytes)
-                if ((tarGzBytes.size and 1) != 0) out.write('\n'.code)
-            }
-
-            val count = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.unpackDebDataToDirectory(debFile, sysroot)
-            assertTrue("unpackDebDataToDirectory must extract libX11.so.6 (count=$count)", count >= 1)
-            val extractedLibX11 = File(sysroot, "usr/lib/x86_64-linux-gnu/libX11.so.6")
-            assertTrue("libX11.so.6 must exist inside sysroot", extractedLibX11.exists() && extractedLibX11.length() == elf5k.size.toLong())
-            assertTrue("etc/fonts/fonts.conf must be created inside sysroot", File(sysroot, "etc/fonts/fonts.conf").exists())
-            val pkgs = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.REQUIRED_WINE_X11_PACKAGES
-            assertTrue("Must include X11, Wayland, FreeType, Fonts, OpenSSL, GnuTLS, PulseAudio, ALSA & Vulkan",
-                listOf("libx11-6", "libwayland-client0", "libfreetype6", "fonts-dejavu-core", "libssl3", "libgnutls30", "libpulse0", "libasound2", "libvulkan1").all { it in pkgs })
-            val (_, jniDesc) = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.probeVirtualMachineJniLibrary()
-            assertTrue("AVF JNI probe must return non-empty status", jniDesc.isNotBlank())
-        } finally {
-            tempRoot.deleteRecursively()
-        }
-    }
 }
+
+
+

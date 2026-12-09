@@ -484,16 +484,6 @@ fun SnapshotTimelineDialog(
     var newTag by remember { mutableStateOf("") }
     val dateFmt = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.US) }
 
-    val isWineEnv = remember(vm) {
-        com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(vm)
-    }
-    val hasLocalQcow2 = remember(vm.primaryImageUri, vm.primaryImageFormat) {
-        vm.primaryImageUri.isNotBlank() && !vm.primaryImageUri.startsWith("content://") &&
-            (vm.primaryImageFormat.equals("QCOW2", ignoreCase = true) ||
-                vm.primaryImageUri.endsWith(".qcow2", ignoreCase = true))
-    }
-    val canRestoreNow = isVmRunning || (isWineEnv && !isVmRunning) || (!isVmRunning && hasLocalQcow2)
-
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(18.dp),
@@ -512,23 +502,8 @@ fun SnapshotTimelineDialog(
                 ) {
                     Icon(Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isWineEnv) "Wine Container Checkpoints — ${vm.name}" else "QCOW2 Snapshots — ${vm.name}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${vmSnapshots.size} checkpoint(s) • " + when {
-                                isWineEnv -> if (isVmRunning) "Stop container before reverting" else "Environment prefix checkpoint ready"
-                                isVmRunning -> "Live QMP savevm/loadvm active"
-                                hasLocalQcow2 -> "Offline QCOW2 snapshot mode ready"
-                                else -> "Attach local QCOW2 disk or boot VM"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text("Snapshot Timeline — ${vm.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${vmSnapshots.size} checkpoint(s)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close Snapshot Timeline")
@@ -551,24 +526,19 @@ fun SnapshotTimelineDialog(
                     OutlinedTextField(
                         value = newTag,
                         onValueChange = { newTag = it },
-                        label = { Text("Snapshot / checkpoint name") },
+                        label = { Text("Checkpoint name") },
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("timeline_new_tag_input")
                     )
                     Button(
                         onClick = {
-                            val tag = newTag.trim().ifBlank { "snap_${System.currentTimeMillis() / 1000}" }
-                            val desc = when {
-                                isWineEnv -> "Wine prefix checkpoint"
-                                isVmRunning -> "Live QMP checkpoint"
-                                else -> "Offline QCOW2 snapshot"
-                            }
-                            onCreateCheckpoint(tag, desc)
+                            val tag = newTag.trim().ifBlank { "ckpt_${System.currentTimeMillis() / 1000}" }
+                            onCreateCheckpoint(tag, if (isVmRunning) "Live QMP checkpoint" else "Offline checkpoint")
                             newTag = ""
                         },
                         colors = snapVmPrimaryButtonColors(tokens),
                         shape = tokens.buttonShape(),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("timeline_create_btn")
+                        modifier = Modifier.testTag("timeline_create_btn")
                     ) {
                         Icon(Icons.Default.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -584,11 +554,7 @@ fun SnapshotTimelineDialog(
                             .padding(14.dp)
                     ) {
                         Text(
-                            text = if (isWineEnv) {
-                                "No container checkpoints yet for '${vm.name}'. Save a named checkpoint before experimenting with Wine packages or DLL overrides."
-                            } else {
-                                "No snapshots yet for '${vm.name}'. Create a named QCOW2 snapshot above before risky driver or Windows updates."
-                            },
+                            text = "No checkpoints yet for '${vm.name}'. Save a named checkpoint above or enable Auto-Checkpoint.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -634,18 +600,18 @@ fun SnapshotTimelineDialog(
                                 }
                                 OutlinedButton(
                                     onClick = { onRestoreCheckpoint(snap) },
-                                    enabled = canRestoreNow,
+                                    enabled = isVmRunning,
                                     shape = tokens.buttonShape(),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("restore_snapshot_${snap.id}")
+                                    modifier = Modifier.testTag("restore_snapshot_${snap.id}")
                                 ) {
                                     Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Revert", style = MaterialTheme.typography.labelSmall)
+                                    Text("Restore", style = MaterialTheme.typography.labelSmall)
                                 }
                                 IconButton(
                                     onClick = { onDeleteCheckpoint(snap) },
-                                    modifier = Modifier.size(48.dp).testTag("delete_snapshot_${snap.id}")
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete snapshot ${snap.tag}", tint = MaterialTheme.colorScheme.error)
                                 }

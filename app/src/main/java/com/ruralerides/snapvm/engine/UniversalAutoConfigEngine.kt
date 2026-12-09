@@ -747,13 +747,12 @@ object UniversalAutoConfigEngine {
         )
         val box64Bin = File(nativeLibDir, "libbox64.so").takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
             ?: File(filesDir, "engines/libbox64.so").takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
-        val qemuUserX64 = File(nativeLibDir, "libqemu-x86_64.so").takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
+            ?: File(filesDir, "engines/libwowbox64.so").takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
         val activeTrans = when {
             fexInterpOk -> "FEX-Emu (libFEXInterpreter.so)"
             fexEmuOk -> "FEX-Emu (libfex_emu.so)"
-            box64Bin != null -> "Box64 Dynarec (libbox64.so)"
-            qemuUserX64 != null -> "QEMU x86_64 User Translator (libqemu-x86_64.so)"
-            else -> "Bundled QEMU Translator"
+            box64Bin != null -> "Box64 Dynarec (${box64Bin.name})"
+            else -> "Box64 / FEX Translator Required (Non-QEMU)"
         }
 
         val isInstalled = wineRootfs != null && Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)

@@ -1,10 +1,13 @@
 package com.ruralerides.snapvm.engine
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.PowerManager
 import android.os.Process as AndroidProcess
 import android.system.Os
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.service.QemuForegroundService
 import kotlinx.coroutines.CoroutineScope
@@ -99,10 +102,6 @@ class QemuProcessManager(
     private val _activeVncSocketPath = MutableStateFlow<String?>(null)
     val activeVncSocketPath: StateFlow<String?> = _activeVncSocketPath.asStateFlow()
 
-    private val _activeWinlatorXServer = MutableStateFlow<WinlatorXServer?>(null)
-    val activeWinlatorXServer: StateFlow<WinlatorXServer?> = _activeWinlatorXServer.asStateFlow()
-    private var winlatorWineServerProcess: Process? = null
-
     private val _activeRdpHostPort = MutableStateFlow<Int?>(null)
     val activeRdpHostPort: StateFlow<Int?> = _activeRdpHostPort.asStateFlow()
 
@@ -174,6 +173,9 @@ class QemuProcessManager(
 
     private var currentProcess: Process? = null
     private var activeAvfSession: AvfVirtualMachineSession? = null
+    private var activeWinlatorXServer: WinlatorXServer? = null
+    private val _wineX11Framebuffer = MutableStateFlow<ImageBitmap?>(null)
+    val wineX11Framebuffer: StateFlow<ImageBitmap?> = _wineX11Framebuffer.asStateFlow()
     private val _activeH264DisplayBridge = MutableStateFlow<HardwareH264DisplayBridge?>(null)
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
     private var virglServerProcess: Process? = null
@@ -185,6 +187,16 @@ class QemuProcessManager(
     private var processLaunchedAtMs: Long = 0L
     @Volatile
     private var cachedCapabilities: QemuCapabilities? = null
+
+    fun isWineSessionActive(): Boolean = activeWinlatorXServer?.isRunning() == true
+
+    fun sendWinePointerEvent(buttonMask: Int, x: Int, y: Int) {
+        activeWinlatorXServer?.injectPointerEvent(x, y, buttonMask)
+    }
+
+    fun sendWineKeyEvent(keysym: Int, down: Boolean) {
+        activeWinlatorXServer?.injectKeyEvent(keysym, down)
+    }
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -486,15 +498,8 @@ class QemuProcessManager(
             val safProgress: (String) -> Unit = { msg -> appendLog("SYSTEM", msg) }
             val primaryReadOnly = vm.primaryImageFormat.equals("ISO", ignoreCase = true)
             var engine = VirtualizationEngineRegistry.getEngine(vm.engineType)
-            val isWineEnvContainer = WineContainerConfigStore.isWineEnvironment(vm) ||
-                engine.engineId == VirtualizationEngineType.FEX_WINE_DXVK
-            val allowsEmptyPrimaryDisk = engine.engineId == VirtualizationEngineType.AVF_MICRODROID_EL2 || isWineEnvContainer
-            val primaryLocalFile = vm.primaryImageUri
-                .takeIf { it.isNotBlank() && !it.startsWith("content://") }
-                ?.let { File(it) }
-            val isWinePrefixDir = isWineEnvContainer &&
-                (primaryLocalFile?.isDirectory == true || vm.primaryImageFormat.equals("ROOTFS", ignoreCase = true))
-            val primaryTarget = if (vm.primaryImageUri.isNotBlank() && !isWinePrefixDir) {
+            val allowsEmptyPrimaryDisk = engine.engineId == VirtualizationEngineType.AVF_MICRODROID_EL2
+            val primaryTarget = if (vm.primaryImageUri.isNotBlank()) {
                 safHelper.resolveForQemuProcess(vm.primaryImageUri, readOnly = primaryReadOnly, onProgress = safProgress)
             } else {
                 null
@@ -576,20 +581,20 @@ class QemuProcessManager(
                 primaryPathForEngine.lowercase().let { p ->
                     p.endsWith(".qcow2") || p.endsWith(".iso") || p.endsWith(".img") || p.endsWith(".raw") || p.endsWith(".vmdk") || p.endsWith(".vhdx")
                 }
-            if (engine.engineId == VirtualizationEngineType.BOX64_FEX && isDiskOrIsoTarget) {
-                appendLog(
-                    "SYSTEM",
-                    "QEMU User-Mode / Box64 only translates standalone Linux ELF binaries (not ${vm.primaryImageFormat} disk/ISO images). Switching automatically to Native QEMU 11.1.4 Full-System Engine..."
-                )
-                engine = VirtualizationEngineRegistry.getEngine(VirtualizationEngineType.QEMU)
-                _activeEngineId.value = engine.engineId
-            }
-
             val isWineTarget = vm.wineEnvironmentType.isNotBlank() ||
                 MicrodroidEl2RootfsBridge.isBox64WineEl2Profile(vm) ||
                 engine.engineId == VirtualizationEngineType.FEX_WINE_DXVK ||
                 (engine.engineId == VirtualizationEngineType.BOX64_FEX && Box64WineRootfsHelper.isWindowsBinary(primaryPathForEngine)) ||
                 vm.name.contains("wine", ignoreCase = true)
+
+            if (engine.engineId == VirtualizationEngineType.BOX64_FEX && isDiskOrIsoTarget && !isWineTarget) {
+                appendLog(
+                    "SYSTEM",
+                    "Box64 / FEX-Emu only translates Linux/Wine executables (not ${vm.primaryImageFormat} disk/ISO images). Switching automatically to Native QEMU 11.1.4 Full-System Engine..."
+                )
+                engine = VirtualizationEngineRegistry.getEngine(VirtualizationEngineType.QEMU)
+                _activeEngineId.value = engine.engineId
+            }
 
             if (engine.engineId == VirtualizationEngineType.AVF_MICRODROID_EL2 && isWineTarget) {
                 appendLog(
@@ -613,6 +618,10 @@ class QemuProcessManager(
                     return@launch
                 }
             }
+
+            val isWineSession = isWineTarget ||
+                engine.engineId == VirtualizationEngineType.FEX_WINE_DXVK ||
+                engine.engineId == VirtualizationEngineType.BOX64_FEX
 
             val isAvfOrGunyahEngine = engine.engineId in setOf(
                 VirtualizationEngineType.AVF_FERROCHROME,
@@ -767,15 +776,10 @@ class QemuProcessManager(
                 _activeAccelStatus.value = ""
             }
 
-            val isDiskImagePath = primaryPathForEngine.lowercase().let { p ->
-                p.endsWith(".qcow2") || p.endsWith(".iso") || p.endsWith(".img") || p.endsWith(".raw") || p.endsWith(".vmdk") || p.endsWith(".vhdx")
-            }
-            val usesWinlatorX11 = isWineEnvContainer && !isDiskImagePath
-            val supportsQemuSockets = !usesWinlatorX11 && engine.engineId in setOf(
+            val supportsQemuSockets = !isWineSession && engine.engineId in setOf(
                 VirtualizationEngineType.QEMU,
                 VirtualizationEngineType.UTM,
                 VirtualizationEngineType.PROOT_LINUX,
-                VirtualizationEngineType.FEX_WINE_DXVK,
                 VirtualizationEngineType.LKVM,
                 VirtualizationEngineType.SHEEPSHAVER,
                 VirtualizationEngineType.AVF_MICRODROID_EL2
@@ -904,37 +908,47 @@ class QemuProcessManager(
                 return@launch
             }
 
-            var plan = engine.prepareLaunchPlan(
-                context = context,
-                vm = effectiveVm,
-                nativeLibraryDir = preFlight.nativeLibraryDir,
-                kvmAccessible = preFlight.kvmAccessible,
-                primaryImagePath = primaryPathForEngine,
-                driverIsoPath = driverTarget?.pathForQemu,
-                uefiBiosPath = biosTarget?.pathForQemu,
-                qmpSocketPath = qmpPath,
-                sharedFolderHostPath = sharedFolderHostPath,
-                kernelPath = kernelTarget?.pathForQemu,
-                initrdPath = initrdTarget?.pathForQemu,
-                dtbPath = dtbTarget?.pathForQemu,
-                guestAgentSocketPath = qgaPath,
-                audioStreamWavPath = audioStreamWavPath,
-                qemuCapabilities = effectiveCapabilities,
-                vncUnixSocketPath = vncUnixPath,
-                loadVmTag = effectiveLoadVmTag,
-                sandboxSnapshotMode = sandboxSnapshotMode,
-                luksPassphrase = luksPassphrase,
-                lanVncBindAll = lanVncBindAll
-            )
+            var plan = try {
+                engine.prepareLaunchPlan(
+                    context = context,
+                    vm = effectiveVm,
+                    nativeLibraryDir = preFlight.nativeLibraryDir,
+                    kvmAccessible = preFlight.kvmAccessible,
+                    primaryImagePath = primaryPathForEngine,
+                    driverIsoPath = driverTarget?.pathForQemu,
+                    uefiBiosPath = biosTarget?.pathForQemu,
+                    qmpSocketPath = qmpPath,
+                    sharedFolderHostPath = sharedFolderHostPath,
+                    kernelPath = kernelTarget?.pathForQemu,
+                    initrdPath = initrdTarget?.pathForQemu,
+                    dtbPath = dtbTarget?.pathForQemu,
+                    guestAgentSocketPath = qgaPath,
+                    audioStreamWavPath = audioStreamWavPath,
+                    qemuCapabilities = effectiveCapabilities,
+                    vncUnixSocketPath = vncUnixPath,
+                    loadVmTag = effectiveLoadVmTag,
+                    sandboxSnapshotMode = sandboxSnapshotMode,
+                    luksPassphrase = luksPassphrase,
+                    lanVncBindAll = lanVncBindAll
+                )
+            } catch (e: Exception) {
+                releaseOpenStorageTargets()
+                val err = e.message ?: "Failed to prepare ${engine.displayName} launch plan"
+                appendLog("STDERR", "[${engine.engineId}] $err")
+                _lastError.value = err
+                _processState.value = QemuProcessState.ERROR
+                return@launch
+            }
 
             // App sandboxes (UID >= 10000) can NEVER directly execve `/apex/com.android.virt/bin/*`
             // due to Android SELinux policy (even when MANAGE_VIRTUAL_MACHINE is granted — native AVF
             // must go through VirtualMachineManager or Wireless ADB shell above). Route cleanly via
             // bundled 16 KB-aligned QEMU 11.1.4 whenever the plan points to /apex/com.android.virt/
-            // or a non-bundled standalone binary.
+            // or a non-bundled standalone binary (Wine containers NEVER bridge to QEMU).
             val isApexVirtSandboxExec = plan.binaryPath.startsWith("/apex/com.android.virt/") &&
                 (android.os.Process.myUid() >= 10000)
-            if (engine.engineId != VirtualizationEngineType.QEMU &&
+            if (!isWineSession &&
+                engine.engineId != VirtualizationEngineType.QEMU &&
                 (!QemuVirtualizationEngine.isValidElfBinary(File(plan.binaryPath)) || isApexVirtSandboxExec)
             ) {
                 val originalEngineId = engine.engineId
@@ -1025,7 +1039,8 @@ class QemuProcessManager(
             try {
                 // Auto-repair dirty QCOW2 v3 refcounts before QEMU opens the disk so unclean prior stops
                 // don't spam hundreds of `ERROR cluster ... refcount=0 reference=1` lines at boot.
-                if ((engine.engineId == VirtualizationEngineType.QEMU || plan.binaryPath.contains("libqemu-system-")) &&
+                if (!isWineSession &&
+                    (engine.engineId == VirtualizationEngineType.QEMU || plan.binaryPath.contains("libqemu-system-")) &&
                     primaryPathForEngine.isNotBlank() &&
                     !primaryPathForEngine.startsWith("/proc/")
                 ) {
@@ -1113,139 +1128,51 @@ class QemuProcessManager(
                     )
                 }
 
-                val isWinlatorX11Launch = usesWinlatorX11 || plan.environmentVars["WINLATOR_X11_SERVER"] == "1"
-                if (isWinlatorX11Launch) {
-                    _activeWinlatorXServer.value?.let { oldServer ->
-                        _activeWinlatorXServer.value = null
-                        runCatching { oldServer.stop() }
-                    }
+                var wineSysrootDir: File? = null
+                if (isWineSession) {
+                    val prefixDir = File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}").apply { mkdirs() }
                     val wineCfg = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
-                    val resParts = wineCfg.screenSize.ifBlank { effectiveVm.displayResolution.ifBlank { "1280x720" } }
-                        .lowercase()
-                        .split("x")
-                    val xWidth = resParts.getOrNull(0)?.trim()?.toIntOrNull()?.coerceIn(640, 3840) ?: 1280
-                    val xHeight = resParts.getOrNull(1)?.trim()?.toIntOrNull()?.coerceIn(480, 2160) ?: 720
-                    val prefixDir = File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}")
+                    runCatching {
+                        WineContainerConfigStore.applyConfigToPrefix(
+                            filesDir = context.filesDir,
+                            prefixDir = prefixDir,
+                            config = wineCfg,
+                            context = context
+                        )
+                    }
+                    wineSysrootDir = WinlatorXServer.findGlibcSysroot(context.filesDir)
+                        ?: File(context.filesDir, "winlator_sysroot_amd64").apply { mkdirs() }
+                    WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(wineSysrootDir, prefixDir)
+                    Box64WineRootfsHelper.findWineRootfs(context)?.let { rootfs ->
+                        File(rootfs, "bin/wineserver").takeIf { it.exists() }?.let { ws ->
+                            WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(ws)
+                        }
+                    }
+
+                    activeWinlatorXServer?.stop()
+                    val (winW, winH) = QemuCommandBuilder.parseResolution(effectiveVm.displayResolution)
                     val wallpaperBmp = File(prefixDir, "drive_c/windows/web/wallpaper/snapvm_cyber_wallpaper.bmp")
-                        .takeIf { it.exists() }
+                        .takeIf { it.exists() && it.length() > 54L }
                     val xServer = WinlatorXServer(
-                        screenWidth = xWidth,
-                        screenHeight = xHeight,
+                        screenWidth = winW,
+                        screenHeight = winH,
                         displayNumber = 0,
                         containerName = effectiveVm.name,
                         wallpaperBmpFile = wallpaperBmp,
-                        ownerName = wineCfg.wallpaperOwnerName,
-                        onLog = { channel, msg -> appendLog(channel, msg) }
+                        ownerName = wineCfg.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" },
+                        onLog = { stream, msg -> appendLog(stream, msg) }
                     )
-                    xServer.start()
-                    _activeWinlatorXServer.value = xServer
-                    appendLog(
-                        "SYSTEM",
-                        "[WINLATOR] Embedded X11R6 Display Server active on DISPLAY=${xServer.displayEnvValue} (${xWidth}x${xHeight}) — direct framebuffer bridge (zero VNC)"
-                    )
-
-                    // Self-heal sysroot loader/tmp + server-<dev>-<ino> and pre-start companion wineserver
-                    // under qemu-x86_64 so wine64 connects directly to its Unix socket without needing binfmt_misc execve.
-                    val sysrootPath = plan.environmentVars["WINLATOR_SYSROOT_DIR"]
-                    val wineRootfsPath = plan.environmentVars["WINLATOR_WINE_ROOTFS"]
-                    val guestLdPath = plan.environmentVars["WINLATOR_GUEST_LD_LIBRARY_PATH"]
-                    val resolvedServerDir = if (!sysrootPath.isNullOrBlank()) {
-                        WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(File(sysrootPath), prefixDir)
-                    } else {
-                        null
-                    }
-                    // Clear stale lock/socket from any crashed previous session before starting wineserver
-                    resolvedServerDir?.let { sDir ->
-                        runCatching { File(sDir, "socket").delete() }
-                        runCatching { File(sDir, "lock").delete() }
-                    }
-                    winlatorWineServerProcess?.let { oldWs ->
-                        runCatching { oldWs.destroyForcibly() }
-                        winlatorWineServerProcess = null
-                    }
-                    if (!sysrootPath.isNullOrBlank() &&
-                        !wineRootfsPath.isNullOrBlank() &&
-                        plan.binaryPath.endsWith("libqemu-x86_64.so")
-                    ) {
-                        val wineServerBin = File(wineRootfsPath, "bin/wineserver")
-                        if (wineServerBin.exists()) {
-                            runCatching { wineServerBin.setExecutable(true, false) }
-                            val patchedWs = WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServerBin)
-                            if (patchedWs) {
-                                appendLog("SYSTEM", "[WINLATOR] Verified sysroot-relative wineserver socket path (tmp//.wine-)")
-                            }
-                            val effectiveWsLdPath = when {
-                                guestLdPath.isNullOrBlank() -> preFlight.nativeLibraryDir
-                                guestLdPath.contains(preFlight.nativeLibraryDir) -> guestLdPath
-                                else -> "$guestLdPath:${preFlight.nativeLibraryDir}"
-                            }
-                            val wsArgs = buildList {
-                                add(plan.binaryPath)
-                                add("-L")
-                                add(sysrootPath)
-                                add("-E")
-                                add("QEMU_LD_PREFIX=$sysrootPath")
-                                add("-E")
-                                add("LD_LIBRARY_PATH=$effectiveWsLdPath")
-                                plan.environmentVars["WINEPREFIX"]?.let { add("-E"); add("WINEPREFIX=$it") }
-                                add("-E"); add("WINESERVER=${wineServerBin.absolutePath}")
-                                plan.environmentVars["WINEDLLPATH"]?.let { add("-E"); add("WINEDLLPATH=$it") }
-                                plan.environmentVars["WINEESYNC"]?.let { add("-E"); add("WINEESYNC=$it") }
-                                plan.environmentVars["WINEFSYNC"]?.let { add("-E"); add("WINEFSYNC=$it") }
-                                plan.environmentVars["TMPDIR"]?.let { add("-E"); add("TMPDIR=$it") }
-                                plan.environmentVars["XDG_RUNTIME_DIR"]?.let { add("-E"); add("XDG_RUNTIME_DIR=$it") }
-                                plan.environmentVars["HOME"]?.let { add("-E"); add("HOME=$it") }
-                                add("-E"); add("USER=root")
-                                plan.environmentVars["PATH"]?.let { add("-E"); add("PATH=$it") }
-                                add(wineServerBin.absolutePath)
-                                add("-p")
-                                add("30")
-                            }
-                            runCatching {
-                                val sysrootDirFile = File(sysrootPath).takeIf { it.isDirectory } ?: context.filesDir
-                                val wsPb = ProcessBuilder(wsArgs).directory(sysrootDirFile)
-                                wsPb.environment().putAll(plan.environmentVars)
-                                wsPb.environment()["QEMU_LD_PREFIX"] = sysrootPath
-                                wsPb.environment()["LD_LIBRARY_PATH"] = preFlight.nativeLibraryDir
-                                val wsProc = wsPb.start()
-                                winlatorWineServerProcess = wsProc
-                                val wsPid = extractChildPid(wsProc)
-                                appendLog("SYSTEM", "[WINLATOR] wineserver daemon started (PID=${wsPid ?: "active"}, dir=${resolvedServerDir?.name ?: "auto"})")
-                                launch(Dispatchers.IO) {
-                                    runCatching {
-                                        wsProc.errorStream.bufferedReader().useLines { lines ->
-                                            lines.take(40).forEach { errLine ->
-                                                if (errLine.isNotBlank()) appendLog("STDERR", "[wineserver] $errLine")
-                                            }
-                                        }
-                                    }
-                                }
-                                val socketFile = resolvedServerDir?.let { File(it, "socket") }
-                                var waitedMs = 0L
-                                while (waitedMs < 2500L) {
-                                    if (socketFile != null && socketFile.exists()) break
-                                    val exited = runCatching { !wsProc.isAlive }.getOrDefault(false)
-                                    if (exited) break
-                                    kotlinx.coroutines.delay(50L)
-                                    waitedMs += 50L
-                                }
-                                if (socketFile != null && socketFile.exists()) {
-                                    appendLog("SYSTEM", "[WINLATOR] wineserver Unix socket ready in ${waitedMs}ms")
-                                }
-                            }.onFailure { err ->
-                                appendLog("STDERR", "[WINLATOR] wineserver pre-start warning: ${err.message}")
-                            }
+                    xServer.addFrameListener { bmp, _, _ ->
+                        runCatching {
+                            _wineX11Framebuffer.value = bmp.copy(Bitmap.Config.ARGB_8888, false).asImageBitmap()
                         }
                     }
+                    xServer.start()
+                    activeWinlatorXServer = xServer
                 }
 
                 val pb = ProcessBuilder(plan.commandArgs)
-                val wineSysrootCwd = if (isWinlatorX11Launch) {
-                    plan.environmentVars["WINLATOR_SYSROOT_DIR"]?.let { File(it) }?.takeIf { it.isDirectory }
-                } else {
-                    null
-                }
-                pb.directory(wineSysrootCwd ?: context.filesDir)
+                pb.directory(if (isWineSession) (wineSysrootDir ?: context.filesDir) else context.filesDir)
 
                 // Apply environment vars (including LD_LIBRARY_PATH, VIRGL_RENDER_SERVER_PATH, Vulkan ICD, Zink/Turnip, EGL)
                 val env = pb.environment()
@@ -1257,8 +1184,16 @@ class QemuProcessManager(
                 }
                 env["LD_LIBRARY_PATH"] = plan.environmentVars["LD_LIBRARY_PATH"] ?: preFlight.nativeLibraryDir
                 env["VIRGL_RENDER_SERVER_PATH"] = virglRenderServerFile.absolutePath
-                env["TMPDIR"] = plan.environmentVars["TMPDIR"] ?: context.cacheDir.absolutePath
-                env["HOME"] = plan.environmentVars["HOME"] ?: context.filesDir.absolutePath
+                if (isWineSession) {
+                    val sysTmpFallback = File(wineSysrootDir ?: context.filesDir, "tmp").apply { mkdirs() }.absolutePath
+                    val sysHomeFallback = File(wineSysrootDir ?: context.filesDir, "home").apply { mkdirs() }.absolutePath
+                    env["TMPDIR"] = plan.environmentVars["TMPDIR"] ?: sysTmpFallback
+                    env["HOME"] = plan.environmentVars["HOME"] ?: sysHomeFallback
+                    env.putIfAbsent("DISPLAY", "127.0.0.1:0")
+                } else {
+                    env["TMPDIR"] = context.cacheDir.absolutePath
+                    env["HOME"] = context.filesDir.absolutePath
+                }
 
                 appendLog(
                     "SYSTEM",
@@ -1272,7 +1207,7 @@ class QemuProcessManager(
                 )
 
                 // Launch VirGL-EGL 3D Acceleration Server sidecar and log explicit 3D library verification
-                val usesVirglDevice = plan.commandArgs.any {
+                val usesVirglDevice = !isWineSession && plan.commandArgs.any {
                     it.contains("virtio-gpu-gl") || it.contains("virtio-vga-gl") || it.contains("virtio-gpu-rutabaga") || it.contains("egl-headless")
                 }
                 if (usesVirglDevice) {
@@ -1335,10 +1270,8 @@ class QemuProcessManager(
                     ""
                 }
                 val baseAccelLabel = when {
-                    isWinlatorX11Launch -> {
-                        val wineCfg = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
-                        "Winlator X11 • ${wineCfg.graphicsDriver.label}"
-                    }
+                    isWineSession -> "Wine X11 (Box64/FEX • Zero QEMU)"
+                    plan.binaryPath.endsWith("libbox64.so") || plan.binaryPath.endsWith("libwowbox64.so") -> "Box64 Dynarec (ARM64 • Zero QEMU)"
                     plan.binaryPath.endsWith("libproot.so") -> "PRoot Native (ARM64)"
                     plan.binaryPath.endsWith("libFEXInterpreter.so") || plan.binaryPath.endsWith("libfex_emu.so") -> "FEX + Turnip Vulkan (JIT)"
                     plan.binaryPath.endsWith("liblkvm.so") -> if (preFlight.kvmAccessible) "KVMtool EL2 (Hardware)" else "QEMU TCG (Software)"
@@ -1355,14 +1288,9 @@ class QemuProcessManager(
                 if (startupChime != VmStartupChime.NONE) {
                     VmStartupChimePlayer.playAsync(startupChime.id)
                 }
-                val displaySummary = if (isWinlatorX11Launch) {
-                    "Winlator-X11 (:0)"
-                } else {
-                    "${effectiveVm.displayBackend}:${effectiveVm.displayPort}"
-                }
                 appendLog(
                     "SYSTEM",
-                    "${engine.displayName} started (PID=${pid ?: "unknown"}, Accel=$baseAccelLabel, Display=$displaySummary, VGA=${effectiveVm.vgaCard}, 3D=${effectiveVm.enable3dAcceleration}, CPU=${effectiveVm.cpuModel})"
+                    "${engine.displayName} started (PID=${pid ?: "unknown"}, Accel=$baseAccelLabel, Display=${effectiveVm.displayBackend}:${effectiveVm.displayPort}, VGA=${effectiveVm.vgaCard}, 3D=${effectiveVm.enable3dAcceleration}, CPU=${effectiveVm.cpuModel})"
                 )
 
                 if (pid != null) {
@@ -1781,9 +1709,7 @@ class QemuProcessManager(
                             return@launch
                         }
 
-                        val isWineContainerEngine = engine.engineId == VirtualizationEngineType.FEX_WINE_DXVK ||
-                            WineContainerConfigStore.isWineEnvironment(effectiveVm)
-                        if (!isWineContainerEngine && !VirtualizationEngineType.isQemuBackedRuntime(engine.engineId)) {
+                        if (!VirtualizationEngineType.isQemuBackedRuntime(engine.engineId) && !isWineSession) {
                             val lowTail = stderrTail.lowercase()
                             val fullStderrLow = stderrBuffer.joinToString("\n").lowercase()
                             val isPermOrServiceError = fullStderrLow.contains("virtualizationservice") ||
@@ -2475,13 +2401,9 @@ class QemuProcessManager(
             val sockPath = _activeQmpSocketPath.value
             val isAlreadyShuttingDown = _isShuttingDownCleanly.value
 
-            val isWineSession = _activeWinlatorXServer.value != null || winlatorWineServerProcess != null
             if (force || isAlreadyShuttingDown || sockPath.isNullOrBlank()) {
                 forceKillProcessInternal()
-                onProgress?.invoke(
-                    if (isWineSession) "Exited Wine container cleanly"
-                    else "Terminated QEMU process forcibly"
-                )
+                onProgress?.invoke("Terminated QEMU process forcibly")
             } else {
                 // First tap: send {"execute":"system_powerdown"} and wait up to 15s
                 _isShuttingDownCleanly.value = true
@@ -2562,14 +2484,6 @@ class QemuProcessManager(
         audioBridge.stopStreaming()
         adBlockDnsServer.stop()
         stopVirgl3dSidecar()
-        winlatorWineServerProcess?.let { ws ->
-            winlatorWineServerProcess = null
-            runCatching { ws.destroyForcibly() }
-        }
-        _activeWinlatorXServer.value?.let { xServer ->
-            _activeWinlatorXServer.value = null
-            runCatching { xServer.stop() }
-        }
         _activeH264DisplayBridge.value?.let { bridge ->
             _activeH264DisplayBridge.value = null
             runCatching { bridge.stop() }
@@ -2578,6 +2492,11 @@ class QemuProcessManager(
             activeAvfSession = null
             runCatching { session.stop() }
         }
+        activeWinlatorXServer?.let { xServer ->
+            activeWinlatorXServer = null
+            runCatching { xServer.stop() }
+        }
+        _wineX11Framebuffer.value = null
         currentProcess = null
         _activePid.value = null
         _activeVmId.value = null
@@ -2909,14 +2828,6 @@ class QemuProcessManager(
         shutdownTimeoutJob?.cancel()
         shutdownTimeoutJob = null
         _isShuttingDownCleanly.value = false
-        winlatorWineServerProcess?.let { ws ->
-            winlatorWineServerProcess = null
-            runCatching { ws.destroyForcibly() }
-        }
-        _activeWinlatorXServer.value?.let { xServer ->
-            _activeWinlatorXServer.value = null
-            runCatching { xServer.stop() }
-        }
         _activeH264DisplayBridge.value?.let { bridge ->
             _activeH264DisplayBridge.value = null
             runCatching { bridge.stop() }

@@ -103,8 +103,6 @@ import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironme
 import com.ruralerides.snapvm.engine.UniversalAutoConfigEngine
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmBootHealthAdvisor
-import com.ruralerides.snapvm.engine.VmSnapshotCommandBuilder
-import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.VmDriverDownloadState
 import com.ruralerides.snapvm.engine.VmDriverManager
 import com.ruralerides.snapvm.engine.VmDriverPackageId
@@ -475,7 +473,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val vncConnectionState: StateFlow<VncConnectionState> = vncClient.connectionState
     val secondaryVncConnectionState: StateFlow<VncConnectionState> = secondaryVncClient.connectionState
     val vncFramebuffer: StateFlow<ImageBitmap?> = vncClient.framebuffer
+    val wineX11Framebuffer: StateFlow<ImageBitmap?> = processManager.wineX11Framebuffer
     val secondaryVncFramebuffer: StateFlow<ImageBitmap?> = secondaryVncClient.framebuffer
+    @Volatile
+    private var wineButtonMask: Int = 0
     val vncCurrentFps: StateFlow<Int> = vncClient.currentFps
     val vncTargetFps: StateFlow<Int> = vncClient.targetFps
     val vncTurboVideoMode: StateFlow<Boolean> = vncClient.turboVideoMode
@@ -529,8 +530,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _kioskLocked = MutableStateFlow(false)
     val kioskLocked: StateFlow<Boolean> = _kioskLocked.asStateFlow()
-
-    private val isProvisioningWinlatorSysroot = AtomicBoolean(false)
 
     private val _pointerSpeedScale = MutableStateFlow(
         prefs.getFloat("default_pointer_speed", 1.4f).coerceIn(0.4f, 3.0f)
@@ -1263,12 +1262,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
         _statusBanner.value = null
-        if (tab == AppTab.DISPLAY_CONSOLE &&
-            processManager.processState.value == QemuProcessState.STOPPED &&
-            vncClient.connectionState.value is VncConnectionState.Error
-        ) {
-            vncClient.disconnect(clearFramebuffer = false)
-        }
     }
 
     fun setImmersiveFullscreen(enabled: Boolean) {
@@ -2694,32 +2687,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun cloneVm(vm: VirtualMachineEntity, linkedClone: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            if (WineContainerConfigStore.isWineEnvironment(vm)) {
-                val cloned = vm.copy(
-                    id = 0,
-                    name = "${vm.name} (Clone)",
-                    primaryImageUri = "",
-                    primaryImageName = "Wine 9.0 Environment",
-                    primaryImageFormat = "ROOTFS",
-                    primaryImageSizeBytes = 0L,
-                    warmBootSnapshotTag = "",
-                    displayPort = (vm.displayPort + 1).coerceAtMost(65535),
-                    createdAt = System.currentTimeMillis()
-                )
-                val newId = repository.insertVm(cloned).toInt()
-                val appContext = getApplication<Application>()
-                val clonedPrefix = WineContainerConfigStore.cloneWineContainerEnvironment(
-                    filesDir = appContext.filesDir,
-                    sourceVm = vm,
-                    targetVmId = newId,
-                    clonedName = cloned.name,
-                    context = appContext
-                )
-                repository.updateVm(cloned.copy(id = newId, primaryImageUri = clonedPrefix.absolutePath))
-                _statusBanner.value = "Cloned Wine Container '${vm.name}' -> '${cloned.name}' (Winlator prefix)"
-                return@launch
-            }
-
             val baseFileName = vm.primaryImageName.substringBeforeLast('.').ifBlank { "vm_disk" }
             val stamp = (System.currentTimeMillis() / 1000L) % 100000L
             val targetName = "${baseFileName}_${if (linkedClone) "linked" else "clone"}_$stamp"
@@ -2954,107 +2921,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 repository.updateVm(normalizedVm)
             }
         }
-        // Seamless Winlator-Method Wine Container Launch: ensure BOTH Kron4ek Wine 9.0 runtime AND
-        // the Winlator x86_64 glibc sysroot are extracted & verified before launching on embedded X11.
-        if (com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(normalizedVm)) {
-            if (vncClient.connectionState.value is VncConnectionState.Error) {
-                vncClient.disconnect(clearFramebuffer = false)
-            }
-            val app = getApplication<Application>()
-            val existingWine = Box64WineRootfsHelper.findWineRootfs(app)
-            if (existingWine == null || !Box64WineRootfsHelper.hasRealWineElfBinaries(existingWine)) {
-                val envType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
-                    .fromId(normalizedVm.wineEnvironmentType)
-                val wineAssetFile = File(assetDownloadManager.assetsDir, VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.fileName)
-                if (wineAssetFile.exists() && wineAssetFile.length() > 1_000_000L) {
-                    _statusBanner.value = "Extracting verified Kron4ek Wine 9.0 archive for '${normalizedVm.name}'..."
-                    viewModelScope.launch(Dispatchers.IO) {
-                        val extracted = assetDownloadManager.extractExistingAssetIfPresent(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS)
-                        val verifiedWine = Box64WineRootfsHelper.findWineRootfs(app)
-                        if (extracted && verifiedWine != null && Box64WineRootfsHelper.hasRealWineElfBinaries(verifiedWine)) {
-                            _statusBanner.value = "Wine 9.0 extracted! Checking Winlator glibc sysroot..."
-                            launchVm(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                        } else {
-                            // Corrupted partial archive on disk — delete and download cleanly
-                            runCatching { wineAssetFile.delete() }
-                            startWineRuntimeDownloadForLaunch(normalizedVm, envType, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                        }
-                    }
-                    return
-                }
-                startWineRuntimeDownloadForLaunch(normalizedVm, envType, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                return
-            }
-            val existingGlibcSysroot = com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(app.filesDir)
-            if (existingGlibcSysroot == null) {
-                val sysrootAssetFile = File(assetDownloadManager.assetsDir, VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64.fileName)
-                if (sysrootAssetFile.exists() && sysrootAssetFile.length() > 1_000_000L) {
-                    _statusBanner.value = "Extracting Winlator x86_64 glibc Sysroot for '${normalizedVm.name}'..."
-                    viewModelScope.launch(Dispatchers.IO) {
-                        val extracted = assetDownloadManager.extractExistingAssetIfPresent(VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64)
-                        if (extracted && com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(app.filesDir) != null) {
-                            _statusBanner.value = "Winlator glibc sysroot ready! Launching '${normalizedVm.name}' on X11 (:0)..."
-                            launchVm(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                        } else {
-                            runCatching { sysrootAssetFile.delete() }
-                            startWinlatorSysrootDownloadForLaunch(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                        }
-                    }
-                    return
-                }
-                startWinlatorSysrootDownloadForLaunch(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                return
-            }
-
-            // Step 3/3: Self-heal glibc ld-linux-x86-64.so.2 symlinks + install x86_64 X11/FreeType libs (~2.8 MB)
-            val loaderReady = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isGlibcLoaderReady(existingGlibcSysroot)
-            val x11LibsReady = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.areWineX11LibsInstalled(existingGlibcSysroot)
-            if (!loaderReady || !x11LibsReady) {
-                if (!isProvisioningWinlatorSysroot.compareAndSet(false, true)) {
-                    _statusBanner.value = "Winlator Setup (3/3): Finishing glibc loader & X11 library installation..."
-                    return
-                }
-                _statusBanner.value = if (!loaderReady) {
-                    "Winlator Setup (3/3): Repairing x86_64 glibc dynamic loader & symlinks..."
-                } else {
-                    "Winlator Setup (3/3): Installing x86_64 X11 & FreeType libraries (~2.8 MB)..."
-                }
-                viewModelScope.launch(Dispatchers.IO) {
-                    try {
-                        val repaired = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairAndVerifyGlibcSysroot(
-                            filesDir = app.filesDir,
-                            assetsDir = assetDownloadManager.assetsDir,
-                            sysrootDir = existingGlibcSysroot,
-                            onStatus = { msg -> _statusBanner.value = msg }
-                        )
-                        if (!repaired) {
-                            _statusBanner.value = "Winlator glibc dynamic loader (/lib64/ld-linux-x86-64.so.2) missing — re-downloading sysroot..."
-                            val sysrootAssetFile = File(assetDownloadManager.assetsDir, VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64.fileName)
-                            runCatching { sysrootAssetFile.delete() }
-                            runCatching { existingGlibcSysroot.deleteRecursively() }
-                            startWinlatorSysrootDownloadForLaunch(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                            return@launch
-                        }
-                        if (!com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.areWineX11LibsInstalled(existingGlibcSysroot)) {
-                            val x11Res = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureWineX11LibsProvisioned(
-                                sysrootDir = existingGlibcSysroot,
-                                onProgress = { msg -> _statusBanner.value = msg }
-                            )
-                            if (x11Res.isFailure) {
-                                _statusBanner.value = "Winlator X11 libs setup failed: ${x11Res.exceptionOrNull()?.message ?: "check internet"} — tap Launch Wine to retry."
-                                return@launch
-                            }
-                        }
-                        _statusBanner.value = "Winlator runtime verified (Wine 9.0 + glibc + X11)! Launching '${normalizedVm.name}'..."
-                        isProvisioningWinlatorSysroot.set(false)
-                        launchVm(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                    } finally {
-                        isProvisioningWinlatorSysroot.set(false)
-                    }
-                }
-                return
-            }
-        }
         val tier = VmPerformanceTier.fromVm(normalizedVm)
         val effectiveFps = if (prefs.contains("default_target_fps")) {
             prefs.getInt("default_target_fps", tier.targetFps).coerceIn(30, 144)
@@ -3125,28 +2991,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch(Dispatchers.IO) {
             SnapVmPinnedWidget.refreshAll(getApplication())
-            val isWineEnvLaunch = com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(launchTarget)
-            if (isWineEnvLaunch) {
-                // Authentic Winlator launch method: attach directly to SnapVM's embedded X11R6 Display Server
-                // (DISPLAY=127.0.0.1:0 / @/tmp/.X11-unix/X0) — NEVER dial VNC port 5900!
-                var waitedMs = 0L
-                while (waitedMs < 15_000L) {
-                    val xServer = processManager.activeWinlatorXServer.value
-                    if (xServer != null && xServer.isRunning()) {
-                        vncClient.attachWinlatorXServer(
-                            xServer = xServer,
-                            desktopName = "Winlator X11 • ${launchTarget.name}"
-                        )
-                        _statusBanner.value = "Winlator X11 Server active on :0 (${xServer.screenWidth}x${xServer.screenHeight}) for '${launchTarget.name}'"
-                        return@launch
-                    }
-                    val curState = processManager.processState.value
-                    if (curState == QemuProcessState.ERROR || curState == QemuProcessState.STOPPED) {
-                        return@launch
-                    }
-                    delay(60L)
-                    waitedMs += 60L
-                }
+            if (com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(launchTarget) ||
+                launchTarget.engineType == VirtualizationEngineType.FEX_WINE_DXVK
+            ) {
+                wineButtonMask = 0
+                vncClient.disconnect()
                 return@launch
             }
             if (launchTarget.headlessNoVnc &&
@@ -3853,140 +3702,40 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createSnapshot(vmId: Int, tag: String, description: String) {
-        val cleanTag = VmSnapshotCommandBuilder.sanitizeSnapshotTag(tag)
+        val cleanTag = tag.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank {
+            "snap_${System.currentTimeMillis() / 1000}"
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            val vm = virtualMachines.value.firstOrNull { it.id == vmId }
-            val isWine = vm != null && WineContainerConfigStore.isWineEnvironment(vm)
-            val isRunning = processManager.activeVmId.value == vmId &&
+            val snap = VmSnapshotEntity(
+                vmId = vmId,
+                tag = cleanTag,
+                description = description.ifBlank { "QMP savevm snapshot" }
+            )
+            repository.insertSnapshot(snap)
+            if (processManager.activeVmId.value == vmId &&
                 (processManager.processState.value == QemuProcessState.RUNNING ||
                     processManager.processState.value == QemuProcessState.PAUSED)
-
-            if (isWine && vm != null) {
-                val (ok, msg) = WineContainerConfigStore.createWineContainerCheckpoint(
-                    filesDir = getApplication<Application>().filesDir,
-                    vm = vm,
-                    tag = cleanTag
-                )
-                if (ok) {
-                    repository.insertSnapshot(
-                        VmSnapshotEntity(
-                            vmId = vmId,
-                            tag = cleanTag,
-                            description = description.ifBlank { "Wine container checkpoint" }
-                        )
-                    )
-                }
-                _statusBanner.value = msg
-                return@launch
-            }
-
-            if (isRunning) {
-                repository.insertSnapshot(
-                    VmSnapshotEntity(
-                        vmId = vmId,
-                        tag = cleanTag,
-                        description = description.ifBlank { "Live QMP savevm snapshot" }
-                    )
-                )
+            ) {
                 processManager.saveSnapshotViaQmp(cleanTag) { res ->
                     _statusBanner.value = res.message
                 }
-                return@launch
-            }
-
-            val localDiskPath = vm?.primaryImageUri?.takeIf {
-                it.isNotBlank() && !it.startsWith("content://") &&
-                    (vm.primaryImageFormat.equals("QCOW2", ignoreCase = true) ||
-                        it.endsWith(".qcow2", ignoreCase = true))
-            }
-            if (localDiskPath != null) {
-                val (ok, msg) = diskCreator.createQcow2Snapshot(localDiskPath, cleanTag)
-                if (ok) {
-                    repository.insertSnapshot(
-                        VmSnapshotEntity(
-                            vmId = vmId,
-                            tag = cleanTag,
-                            description = description.ifBlank { "Offline QCOW2 snapshot" }
-                        )
-                    )
-                }
-                _statusBanner.value = msg
             } else {
-                repository.insertSnapshot(
-                    VmSnapshotEntity(
-                        vmId = vmId,
-                        tag = cleanTag,
-                        description = description.ifBlank { "Metadata checkpoint" }
-                    )
-                )
-                _statusBanner.value = "Recorded snapshot '$cleanTag' (start VM or attach a local QCOW2 disk to capture disk state)"
+                _statusBanner.value = "Recorded snapshot '$cleanTag' (start VM to execute QMP savevm)"
             }
         }
     }
 
     fun restoreSnapshot(snapshot: VmSnapshotEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val vm = virtualMachines.value.firstOrNull { it.id == snapshot.vmId }
-            val isWine = vm != null && WineContainerConfigStore.isWineEnvironment(vm)
-            val isRunning = processManager.activeVmId.value == snapshot.vmId &&
-                (processManager.processState.value == QemuProcessState.RUNNING ||
-                    processManager.processState.value == QemuProcessState.PAUSED)
-
-            if (isWine && vm != null) {
-                if (isRunning) {
-                    _statusBanner.value = "Stop '${vm.name}' before restoring its Wine container checkpoint."
-                    return@launch
-                }
-                val appContext = getApplication<Application>()
-                val (_, msg) = WineContainerConfigStore.restoreWineContainerCheckpoint(
-                    filesDir = appContext.filesDir,
-                    vm = vm,
-                    tag = snapshot.tag,
-                    context = appContext
-                )
-                _statusBanner.value = msg
-                return@launch
-            }
-
-            if (isRunning) {
-                processManager.loadSnapshotViaQmp(snapshot.tag) { res ->
-                    _statusBanner.value = res.message
-                }
-                return@launch
-            }
-
-            val localDiskPath = vm?.primaryImageUri?.takeIf {
-                it.isNotBlank() && !it.startsWith("content://") &&
-                    (vm.primaryImageFormat.equals("QCOW2", ignoreCase = true) ||
-                        it.endsWith(".qcow2", ignoreCase = true))
-            }
-            if (localDiskPath != null) {
-                val (_, msg) = diskCreator.applyQcow2Snapshot(localDiskPath, snapshot.tag)
-                _statusBanner.value = msg
-            } else {
-                _statusBanner.value = "Start this VM (or attach a local QCOW2 disk) to restore '${snapshot.tag}'."
-            }
+        processManager.loadSnapshotViaQmp(snapshot.tag) { res ->
+            _statusBanner.value = res.message
         }
     }
 
     fun deleteSnapshot(snapshot: VmSnapshotEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            val vm = virtualMachines.value.firstOrNull { it.id == snapshot.vmId }
-            val isWine = vm != null && WineContainerConfigStore.isWineEnvironment(vm)
             repository.deleteSnapshotById(snapshot.id)
-            if (isWine) {
-                WineContainerConfigStore.deleteWineContainerCheckpoint(getApplication<Application>().filesDir, snapshot.vmId, snapshot.tag)
-            } else if (processManager.activeVmId.value == snapshot.vmId) {
+            if (processManager.activeVmId.value == snapshot.vmId) {
                 processManager.deleteSnapshotViaQmp(snapshot.tag)
-            } else {
-                val localDiskPath = vm?.primaryImageUri?.takeIf {
-                    it.isNotBlank() && !it.startsWith("content://") &&
-                        (vm.primaryImageFormat.equals("QCOW2", ignoreCase = true) ||
-                            it.endsWith(".qcow2", ignoreCase = true))
-                }
-                if (localDiskPath != null) {
-                    diskCreator.deleteQcow2Snapshot(localDiskPath, snapshot.tag)
-                }
             }
             _statusBanner.value = "Deleted snapshot '${snapshot.tag}'"
         }
@@ -4699,16 +4448,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 config = config
             )
             val insertedId = repository.insertVm(baseEntity).toInt()
-            val prefixDir = File(app.filesDir, "wine_prefix_vm_$insertedId").apply { mkdirs() }
-            val wineRootfsDir = Box64WineRootfsHelper.findWineRootfs(app)
-            val insertedVm = baseEntity.copy(
-                id = insertedId,
-                primaryImageUri = prefixDir.absolutePath,
-                primaryImageName = "Wine 9.0 Prefix (C:)",
-                primaryImageSizeBytes = wineRootfsDir?.length()?.takeIf { it > 0L } ?: 0L
-            )
-            repository.updateVm(insertedVm)
+            val insertedVm = baseEntity.copy(id = insertedId)
             val finalConfig = config.copy(containerId = insertedId)
+            val prefixDir = File(app.filesDir, "wine_prefix_vm_$insertedId").apply { mkdirs() }
             com.ruralerides.snapvm.engine.WineContainerConfigStore.applyConfigToPrefix(
                 filesDir = app.filesDir,
                 prefixDir = prefixDir,
@@ -4764,104 +4506,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         return plan.commandArgs.joinToString(" ")
     }
 
-    private fun startWineRuntimeDownloadForLaunch(
-        normalizedVm: VirtualMachineEntity,
-        envType: com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType,
-        bypassWarmBoot: Boolean,
-        sandboxSnapshotMode: Boolean,
-        luksPassphrase: String?
-    ) {
-        val app = getApplication<Application>()
-        val existingDl = managedAssets.value[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS]
-        if (existingDl?.phase == AssetDownloadPhase.DOWNLOADING) {
-            val pct = (existingDl.progressFraction * 100f).toInt()
-            _statusBanner.value = "Winlator Setup (1/2): Downloading Wine 9.0 ($pct%) — will launch '${normalizedVm.name}' automatically!"
-        } else {
-            _statusBanner.value = "Winlator Setup (1/2): Downloading Kron4ek Wine 9.0 (~52 MB) for '${normalizedVm.name}'..."
-        }
-        assetDownloadManager.downloadAsset(
-            assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
-            resumeIfPossible = true,
-            onComplete = { verifiedState ->
-                viewModelScope.launch(Dispatchers.IO) {
-                    if (verifiedState.phase == AssetDownloadPhase.VERIFIED_READY) {
-                        val profile = DeviceHardwareProfiler.getOrProbeProfile(app)
-                        UniversalAutoConfigEngine.autoConfigureWineEnvironment(app, profile, envType)
-                        val prefixDir = File(app.filesDir, "wine_prefix_vm_${normalizedVm.id}").apply { mkdirs() }
-                        val wineCfg = com.ruralerides.snapvm.engine.WineContainerConfigStore.loadOrCreate(app, normalizedVm)
-                        com.ruralerides.snapvm.engine.WineContainerConfigStore.applyConfigToPrefix(
-                            filesDir = app.filesDir,
-                            prefixDir = prefixDir,
-                            config = wineCfg,
-                            context = app
-                        )
-                        com.ruralerides.snapvm.engine.MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
-                            filesDir = app.filesDir,
-                            vm = normalizedVm,
-                            rootfsOrPrefixBaseDir = prefixDir,
-                            context = app,
-                            wineConfig = wineCfg
-                        )
-                        _statusBanner.value = "Wine 9.0 extracted! Checking Winlator glibc sysroot..."
-                        launchVm(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                    } else {
-                        _statusBanner.value = "Wine 9.0 download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
-                    }
-                }
-            }
-        )
-    }
-
-    private fun startWinlatorSysrootDownloadForLaunch(
-        normalizedVm: VirtualMachineEntity,
-        bypassWarmBoot: Boolean,
-        sandboxSnapshotMode: Boolean,
-        luksPassphrase: String?
-    ) {
-        val existingDl = managedAssets.value[VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64]
-        if (existingDl?.phase == AssetDownloadPhase.DOWNLOADING) {
-            val pct = (existingDl.progressFraction * 100f).toInt()
-            _statusBanner.value = "Winlator Setup (2/2): Downloading glibc Sysroot ($pct%) — launching '${normalizedVm.name}' automatically!"
-        } else {
-            _statusBanner.value = "Winlator Setup (2/2): Downloading x86_64 glibc Sysroot (~29 MB) for '${normalizedVm.name}'..."
-        }
-        assetDownloadManager.downloadAsset(
-            assetId = VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64,
-            resumeIfPossible = true,
-            onComplete = { verifiedState ->
-                viewModelScope.launch(Dispatchers.IO) {
-                    if (verifiedState.phase == AssetDownloadPhase.VERIFIED_READY) {
-                        _statusBanner.value = "Winlator glibc sysroot ready! Launching '${normalizedVm.name}' on X11 (:0)..."
-                        launchVm(normalizedVm, bypassWarmBoot, sandboxSnapshotMode, luksPassphrase)
-                    } else {
-                        _statusBanner.value = "Winlator sysroot download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
-                    }
-                }
-            }
-        )
-    }
-
     fun connectVnc(port: Int = 5900, preserveLastFrame: Boolean = false) {
-        val activeXServer = processManager.activeWinlatorXServer.value
-        if (activeXServer != null && activeXServer.isRunning()) {
-            val vmName = processManager.activeVmName.value ?: "Wine Environment"
-            vncClient.attachWinlatorXServer(activeXServer, "Winlator X11 • $vmName")
-            return
-        }
-        val procState = processManager.processState.value
-        val activeVm = virtualMachines.value.firstOrNull { it.id == processManager.activeVmId.value }
-        if (activeVm != null && com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(activeVm)) {
-            if (procState == QemuProcessState.STOPPED || procState == QemuProcessState.ERROR) {
-                launchVm(activeVm)
-            }
-            return
-        }
-        // Never dial VNC 127.0.0.1:5900 when no machine is running (prevents ECONNREFUSED errors on stopped containers).
-        if (procState == QemuProcessState.STOPPED || procState == QemuProcessState.ERROR) {
-            vncClient.disconnect(clearFramebuffer = false)
-            _statusBanner.value = "No machine is currently running — tap Launch on Machines to start."
-            return
-        }
         val unixSockPath = processManager.activeVncSocketPath.value
         if (!unixSockPath.isNullOrBlank()) {
             vncClient.connectUnix(
@@ -4882,16 +4527,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         if ((state == QemuProcessState.RUNNING || state == QemuProcessState.STARTING) &&
             vm != null
         ) {
-            if (com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(vm)) {
-                val activeXServer = processManager.activeWinlatorXServer.value
-                val vncState = vncClient.connectionState.value
-                if (activeXServer != null && activeXServer.isRunning() &&
-                    (vncState is VncConnectionState.Disconnected || vncState is VncConnectionState.Error)
-                ) {
-                    vncClient.attachWinlatorXServer(activeXServer, "Winlator X11 • ${vm.name}")
-                }
-                return
-            }
             val vncState = vncClient.connectionState.value
             if (vncState is VncConnectionState.Disconnected || vncState is VncConnectionState.Error) {
                 val unixSockPath = processManager.activeVncSocketPath.value
@@ -4916,10 +4551,24 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncPointer(buttonMask: Int, x: Int, y: Int) {
+        if (processManager.isWineSessionActive()) {
+            wineButtonMask = buttonMask
+            processManager.sendWinePointerEvent(buttonMask, x, y)
+            return
+        }
         vncClient.sendPointerEvent(buttonMask, x, y)
     }
 
     fun setVncPointerButtonState(buttonBit: Int, pressed: Boolean) {
+        if (processManager.isWineSessionActive()) {
+            wineButtonMask = if (pressed) {
+                wineButtonMask or buttonBit
+            } else {
+                wineButtonMask and buttonBit.inv()
+            }
+            processManager.sendWinePointerEvent(wineButtonMask, 0, 0)
+            return
+        }
         vncClient.setPointerButtonState(buttonBit, pressed)
     }
 
@@ -4934,11 +4583,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         return when (keyCode) {
             android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                vncClient.setPointerButtonState(1, isDown)
+                setVncPointerButtonState(1, isDown)
                 true
             }
             android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                vncClient.setPointerButtonState(4, isDown)
+                setVncPointerButtonState(4, isDown)
                 true
             }
             else -> false
@@ -4946,6 +4595,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncKey(keysym: Int, down: Boolean) {
+        if (processManager.isWineSessionActive()) {
+            processManager.sendWineKeyEvent(keysym, down)
+            return
+        }
         vncClient.sendKeyEvent(keysym, down)
     }
 
@@ -4956,6 +4609,20 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         shift: Boolean,
         superWin: Boolean
     ) {
+        if (processManager.isWineSessionActive()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                if (ctrl) processManager.sendWineKeyEvent(0xFFE3, true)
+                if (alt) processManager.sendWineKeyEvent(0xFFE9, true)
+                if (shift) processManager.sendWineKeyEvent(0xFFE1, true)
+                processManager.sendWineKeyEvent(keysym, true)
+                delay(90L)
+                processManager.sendWineKeyEvent(keysym, false)
+                if (shift) processManager.sendWineKeyEvent(0xFFE1, false)
+                if (alt) processManager.sendWineKeyEvent(0xFFE9, false)
+                if (ctrl) processManager.sendWineKeyEvent(0xFFE3, false)
+            }
+            return
+        }
         ensureVncConnectedIfVmRunning()
         vncClient.sendKeyClick(
             keysym = keysym,
@@ -5122,6 +4789,21 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncText(text: String) {
+        if (processManager.isWineSessionActive()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                for (ch in text) {
+                    val keysym = when (ch) {
+                        '\n', '\r' -> 0xFF0D
+                        '\t' -> 0xFF09
+                        else -> ch.code
+                    }
+                    processManager.sendWineKeyEvent(keysym, true)
+                    delay(12L)
+                    processManager.sendWineKeyEvent(keysym, false)
+                }
+            }
+            return
+        }
         ensureVncConnectedIfVmRunning()
         vncClient.sendTextString(text)
     }
@@ -5131,6 +4813,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncCtrlAltDel() {
+        if (processManager.isWineSessionActive()) {
+            sendVncKeyWithModifiers(0xFFFF, ctrl = true, alt = true, shift = false, superWin = false)
+            return
+        }
         ensureVncConnectedIfVmRunning()
         vncClient.sendCtrlAltDel()
         processManager.sendKeyViaQmp(listOf("ctrl", "alt", "delete"), holdTimeMs = 150)

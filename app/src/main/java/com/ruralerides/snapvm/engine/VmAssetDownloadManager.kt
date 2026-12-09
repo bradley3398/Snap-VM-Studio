@@ -678,8 +678,8 @@ enum class VmAssetId(
     ),
     WINE_BOX64_MINIMAL_ROOTFS(
         fileName = "wine-9.0-amd64.tar.xz",
-        title = "Wine 9.0 & Box64 Windows Container Runtime",
-        subtitle = "Official Kron4ek Wine 9.0 amd64 rootfs (bin/wine, bin/wineserver, lib/wine, drive_c) to run Windows .exe & PC games directly on Android with Turnip/DXVK.",
+        title = "Wine 9.0 Windows Container Runtime",
+        subtitle = "Official Kron4ek Wine 9.0 amd64 rootfs (bin/wine, bin/wineserver, lib/wine, drive_c) for native ARM64 Box64/FEX Wine containers with Turnip/DXVK (non-QEMU).",
         defaultUrl = "https://github.com/Kron4ek/Wine-Builds/releases/download/9.0/wine-9.0-amd64.tar.xz",
         fallbackUrl = "https://github.com/Kron4ek/Wine-Builds/releases/download/10.0/wine-10.0-amd64-wow64.tar.xz",
         category = VmAssetCategory.WINDOWS_PREMADE,
@@ -690,15 +690,15 @@ enum class VmAssetId(
     ),
     WINLATOR_GLIBC_SYSROOT_AMD64(
         fileName = "ubuntu-base-22.04.5-base-amd64.tar.gz",
-        title = "Winlator x86_64 glibc Sysroot (Ubuntu Base)",
-        subtitle = "Official Ubuntu Base amd64 glibc rootfs (/lib64/ld-linux-x86-64.so.2, libc, libX11 deps) required by Winlator-method Wine 9.0 launches on Android.",
-        defaultUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-amd64.tar.gz",
-        fallbackUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.1-base-amd64.tar.gz",
-        category = VmAssetCategory.WINDOWS_PREMADE,
+        title = "Winlator x86_64 glibc Sysroot (Ubuntu 22.04)",
+        subtitle = "Official Ubuntu 22.04.5 amd64 base sysroot (/lib64/ld-linux-x86-64.so.2, glibc & CA store) extracted into winlator_sysroot_amd64/ for Wine X11 containers.",
+        defaultUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04.5/release/ubuntu-base-22.04.5-base-amd64.tar.gz",
+        fallbackUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.4-base-amd64.tar.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
-        hasGuiDesktop = true,
+        hasGuiDesktop = false,
         approximateSizeLabel = "~29 MB",
-        desktopEnvironment = "Winlator X11 glibc Sysroot"
+        desktopEnvironment = "Wine Sysroot"
     );
 
     val isDownloadableVm: Boolean
@@ -864,8 +864,6 @@ class VmAssetDownloadManager(
     val assetsDir: File = File(context.filesDir, "assets").apply { mkdirs() }
 
     private val activeDownloadJobs = mutableMapOf<VmAssetId, Job>()
-    private val pendingCompletionCallbacks = mutableMapOf<VmAssetId, MutableList<(ManagedVmAssetState) -> Unit>>()
-    private val downloadLock = Any()
     private val pausedAssetIds = java.util.Collections.synchronizedSet(mutableSetOf<VmAssetId>())
 
     private val _assetsState = MutableStateFlow<Map<VmAssetId, ManagedVmAssetState>>(emptyMap())
@@ -953,46 +951,13 @@ class VmAssetDownloadManager(
      * Streams the requested firmware or driver ISO over HTTPS via OkHttp into `context.filesDir/assets/`,
      * computes its SHA-256 digest on the fly, updates byte-level progress, and verifies integrity.
      */
-    private fun notifyCompletionCallbacks(assetId: VmAssetId, finalState: ManagedVmAssetState) {
-        val callbacks = synchronized(downloadLock) {
-            activeDownloadJobs.remove(assetId)
-            pendingCompletionCallbacks.remove(assetId)?.toList().orEmpty()
-        }
-        callbacks.forEach { cb -> runCatching { cb(finalState) } }
-    }
-
-    /**
-     * If [assetId] already has a complete valid `.tar.xz` or `.tar.gz` archive on disk in [assetsDir],
-     * extracts it immediately into its target directory (e.g. `wine_rootfs` or `winlator_sysroot_amd64`)
-     * without re-downloading.
-     */
-    fun extractExistingAssetIfPresent(assetId: VmAssetId): Boolean {
-        val targetFile = File(assetsDir, assetId.fileName)
-        if (!targetFile.exists() || targetFile.length() <= 0L) return false
-        val isArchive = isXzFile(targetFile) || isGzipFile(targetFile)
-        if (!isArchive) return false
-        unpackTarGzForAssetIfNeeded(assetId, targetFile)
-        return true
-    }
-
     fun downloadAsset(
         assetId: VmAssetId,
         resumeIfPossible: Boolean = true,
         onComplete: ((ManagedVmAssetState) -> Unit)? = null
     ) {
         pausedAssetIds.remove(assetId)
-        synchronized(downloadLock) {
-            val existingJob = activeDownloadJobs[assetId]
-            if (existingJob != null && existingJob.isActive) {
-                if (onComplete != null) {
-                    pendingCompletionCallbacks.getOrPut(assetId) { mutableListOf() }.add(onComplete)
-                }
-                return
-            }
-            if (onComplete != null) {
-                pendingCompletionCallbacks.getOrPut(assetId) { mutableListOf() }.add(onComplete)
-            }
-        }
+        activeDownloadJobs[assetId]?.cancel()
 
         val job = scope.launch(Dispatchers.IO) {
             val current = _assetsState.value[assetId] ?: ManagedVmAssetState(
@@ -1081,7 +1046,7 @@ class VmAssetDownloadManager(
                         errorMessage = if (lastHttpCode > 0) "HTTP $lastHttpCode: $lastHttpMsg" else lastHttpMsg
                     )
                     updateState(assetId, failState)
-                    notifyCompletionCallbacks(assetId, failState)
+                    onComplete?.invoke(failState)
                     return@launch
                 }
 
@@ -1092,7 +1057,7 @@ class VmAssetDownloadManager(
                             errorMessage = "HTTP ${res.code}: ${res.message}"
                         )
                         updateState(assetId, failState)
-                        notifyCompletionCallbacks(assetId, failState)
+                        onComplete?.invoke(failState)
                         return@use
                     }
 
@@ -1103,7 +1068,7 @@ class VmAssetDownloadManager(
                             errorMessage = "Empty HTTP response body"
                         )
                         updateState(assetId, failState)
-                        notifyCompletionCallbacks(assetId, failState)
+                        onComplete?.invoke(failState)
                         return@use
                     }
 
@@ -1166,7 +1131,7 @@ class VmAssetDownloadManager(
                             errorMessage = "SHA-256 verification failed! Expected $expectedSha but computed $actualSha256"
                         )
                         updateState(assetId, mismatchState)
-                        notifyCompletionCallbacks(assetId, mismatchState)
+                        onComplete?.invoke(mismatchState)
                         return@use
                     }
 
@@ -1192,13 +1157,9 @@ class VmAssetDownloadManager(
                         errorMessage = null
                     )
                     updateState(assetId, verifiedState)
-                    notifyCompletionCallbacks(assetId, verifiedState)
+                    onComplete?.invoke(verifiedState)
                 }
             } catch (ce: CancellationException) {
-                synchronized(downloadLock) {
-                    activeDownloadJobs.remove(assetId)
-                    pendingCompletionCallbacks.remove(assetId)
-                }
                 if (pausedAssetIds.remove(assetId) && tempFile.exists()) {
                     val savedBytes = tempFile.length()
                     val prevTotal = _assetsState.value[assetId]?.totalBytes ?: current.totalBytes
@@ -1229,28 +1190,22 @@ class VmAssetDownloadManager(
                     errorMessage = e.message ?: e.javaClass.simpleName
                 )
                 updateState(assetId, errState)
-                notifyCompletionCallbacks(assetId, errState)
+                onComplete?.invoke(errState)
             }
         }
-        synchronized(downloadLock) {
-            activeDownloadJobs[assetId] = job
-        }
+        activeDownloadJobs[assetId] = job
     }
 
     fun pauseDownload(assetId: VmAssetId) {
         pausedAssetIds.add(assetId)
-        synchronized(downloadLock) {
-            activeDownloadJobs.remove(assetId)?.cancel()
-            pendingCompletionCallbacks.remove(assetId)
-        }
+        activeDownloadJobs[assetId]?.cancel()
+        activeDownloadJobs.remove(assetId)
     }
 
     fun cancelDownload(assetId: VmAssetId) {
         pausedAssetIds.remove(assetId)
-        synchronized(downloadLock) {
-            activeDownloadJobs.remove(assetId)?.cancel()
-            pendingCompletionCallbacks.remove(assetId)
-        }
+        activeDownloadJobs[assetId]?.cancel()
+        activeDownloadJobs.remove(assetId)
         val partFile = File(assetsDir, "${assetId.fileName}.part")
         if (partFile.exists()) partFile.delete()
         refreshLocalAssetInventory()
@@ -1513,9 +1468,21 @@ class VmAssetDownloadManager(
         }
         if (assetId == VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) {
             runCatching {
+                val wineServer = Box64WineRootfsHelper.findWineRootfs(context)?.let { File(it, "bin/wineserver") }
+                if (wineServer != null && wineServer.exists()) {
+                    WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServer)
+                }
                 val profile = DeviceHardwareProfiler.getOrProbeProfile(context)
                 UniversalAutoConfigEngine.autoConfigureWineEnvironment(context, profile, WineEnvironmentType.SOFTWARE)
                 UniversalAutoConfigEngine.autoConfigureWineEnvironment(context, profile, WineEnvironmentType.GAMING)
+            }
+        } else if (assetId == VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64) {
+            runCatching {
+                WinlatorSysrootProvisioner.repairAndVerifyGlibcSysroot(
+                    filesDir = context.filesDir,
+                    assetsDir = File(context.filesDir, "assets"),
+                    sysrootDir = destDir
+                )
             }
         }
     }
@@ -1626,8 +1593,7 @@ class VmAssetDownloadManager(
 
         internal fun unpackTarStreamToDirectory(tarIn: java.io.InputStream, destDir: File): TarExtractResult {
             destDir.mkdirs()
-            val canonicalDestDir = destDir.canonicalFile
-            val baseCanonical = canonicalDestDir.path
+            val baseCanonical = destDir.canonicalPath
             var extractedCount = 0
             val extractedFiles = mutableListOf<File>()
 
@@ -1635,8 +1601,6 @@ class VmAssetDownloadManager(
                 val header = ByteArray(512)
                 val copyBuf = ByteArray(64 * 1024)
                 var pendingLongName: String? = null
-                var pendingLongLink: String? = null
-                val basePath = canonicalDestDir.toPath().normalize().toAbsolutePath()
 
                 while (readExactTarBytes(tarIn, header, 512)) {
                     if (header.all { it == 0.toByte() }) break
@@ -1645,9 +1609,7 @@ class VmAssetDownloadManager(
                     val prefix = readTarString(header, 345, 155)
                     val defaultName = if (prefix.isNotBlank()) "$prefix/$rawHeaderName" else rawHeaderName
                     val entryName = (pendingLongName ?: defaultName).trim()
-                    val headerLinkTarget = (pendingLongLink ?: readTarString(header, 157, 100)).trim()
                     pendingLongName = null
-                    pendingLongLink = null
 
                     val entrySize = parseTarSize(header)
                     val typeFlag = header[156].toInt().toChar()
@@ -1658,35 +1620,28 @@ class VmAssetDownloadManager(
                             pendingLongName = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
                             skipTarPadding(tarIn, entrySize)
                         }
-                        'K' -> {
-                            val linkBytes = readExactAllocatedBytes(tarIn, entrySize)
-                            pendingLongLink = String(linkBytes, Charsets.UTF_8).trimEnd('\u0000', '\n', '\r')
-                            skipTarPadding(tarIn, entrySize)
-                        }
                         'x', 'g' -> {
                             val paxBytes = readExactAllocatedBytes(tarIn, entrySize)
                             val paxText = String(paxBytes, Charsets.UTF_8)
                             if (typeFlag == 'x') {
                                 extractPaxPathAttribute(paxText)?.let { pendingLongName = it }
-                                extractPaxLinkpathAttribute(paxText)?.let { pendingLongLink = it }
                             }
                             skipTarPadding(tarIn, entrySize)
                         }
                         '5' -> {
-                            val outDir = resolveSafeTarDestination(canonicalDestDir, baseCanonical, entryName)
+                            val outDir = resolveSafeTarDestination(destDir, baseCanonical, entryName)
                             outDir?.mkdirs()
                             skipFully(tarIn, entrySize)
                             skipTarPadding(tarIn, entrySize)
                         }
                         '1' -> {
-                            val outLink = resolveSafeTarDestination(canonicalDestDir, baseCanonical, entryName)
-                            val srcTarget = resolveSafeTarDestination(canonicalDestDir, baseCanonical, headerLinkTarget)
+                            val linkTarget = readTarString(header, 157, 100)
+                            val outLink = resolveSafeTarDestination(destDir, baseCanonical, entryName)
+                            val srcTarget = resolveSafeTarDestination(destDir, baseCanonical, linkTarget)
                             if (outLink != null && srcTarget != null && srcTarget.exists()) {
                                 runCatching {
                                     outLink.parentFile?.mkdirs()
-                                    if (outLink.exists() || java.nio.file.Files.isSymbolicLink(outLink.toPath())) {
-                                        java.nio.file.Files.deleteIfExists(outLink.toPath())
-                                    }
+                                    if (outLink.exists()) outLink.delete()
                                     srcTarget.copyTo(outLink, overwrite = true)
                                     if (srcTarget.canExecute()) outLink.setExecutable(true, false)
                                 }
@@ -1695,26 +1650,20 @@ class VmAssetDownloadManager(
                             skipTarPadding(tarIn, entrySize)
                         }
                         '2' -> {
-                            val outLink = resolveSafeTarDestination(canonicalDestDir, baseCanonical, entryName)
-                            if (outLink != null && headerLinkTarget.isNotBlank()) {
+                            val linkTarget = readTarString(header, 157, 100)
+                            val outLink = resolveSafeTarDestination(destDir, baseCanonical, entryName)
+                            if (outLink != null && linkTarget.isNotBlank() && !linkTarget.startsWith("/")) {
                                 runCatching {
-                                    outLink.parentFile?.mkdirs()
-                                    val parentPath = outLink.parentFile!!.toPath().toAbsolutePath().normalize()
-                                    val targetAbsPath = if (headerLinkTarget.startsWith("/")) {
-                                        basePath.resolve(headerLinkTarget.trimStart('/')).normalize()
-                                    } else {
-                                        parentPath.resolve(headerLinkTarget).normalize()
-                                    }
-                                    if (targetAbsPath.startsWith(basePath)) {
-                                        val safeRelativeTarget = parentPath.relativize(targetAbsPath)
-                                        java.nio.file.Files.deleteIfExists(outLink.toPath())
-                                        runCatching {
-                                            java.nio.file.Files.createSymbolicLink(outLink.toPath(), safeRelativeTarget)
-                                        }.onFailure {
-                                            runCatching {
-                                                android.system.Os.symlink(safeRelativeTarget.toString(), outLink.absolutePath)
-                                            }
-                                        }
+                                    val parentPath = outLink.parentFile?.toPath()?.normalize()
+                                    val resolvedTarget = parentPath?.resolve(linkTarget)?.normalize()?.toAbsolutePath()
+                                    val basePath = destDir.canonicalFile.toPath().normalize().toAbsolutePath()
+                                    if (resolvedTarget != null && resolvedTarget.startsWith(basePath)) {
+                                        outLink.parentFile?.mkdirs()
+                                        if (outLink.exists()) outLink.delete()
+                                        java.nio.file.Files.createSymbolicLink(
+                                            outLink.toPath(),
+                                            java.nio.file.Paths.get(linkTarget)
+                                        )
                                     }
                                 }
                             }
@@ -1722,15 +1671,12 @@ class VmAssetDownloadManager(
                             skipTarPadding(tarIn, entrySize)
                         }
                         '0', '\u0000' -> {
-                            val outFile = resolveSafeTarDestination(canonicalDestDir, baseCanonical, entryName)
+                            val outFile = resolveSafeTarDestination(destDir, baseCanonical, entryName)
                             if (outFile == null || entryName.isBlank()) {
                                 skipFully(tarIn, entrySize)
                                 skipTarPadding(tarIn, entrySize)
                             } else {
                                 outFile.parentFile?.mkdirs()
-                                if (java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
-                                    java.nio.file.Files.deleteIfExists(outFile.toPath())
-                                }
                                 FileOutputStream(outFile).use { fos ->
                                     var remaining = entrySize
                                     while (remaining > 0L) {
@@ -1741,12 +1687,7 @@ class VmAssetDownloadManager(
                                         remaining -= read
                                     }
                                 }
-                                if (entryName.contains("/bin/") ||
-                                    entryName.startsWith("bin/") ||
-                                    entryName.contains("ld-linux") ||
-                                    entryName.endsWith(".so") ||
-                                    entryName.contains(".so.")
-                                ) {
+                                if (entryName.contains("/bin/") || entryName.startsWith("bin/")) {
                                     runCatching { outFile.setExecutable(true, false) }
                                 }
                                 skipTarPadding(tarIn, entrySize)
@@ -1947,16 +1888,6 @@ class VmAssetDownloadManager(
                 val idx = line.indexOf(" path=")
                 if (idx >= 0) {
                     return line.substring(idx + 6).trim().takeIf { it.isNotEmpty() }
-                }
-            }
-            return null
-        }
-
-        private fun extractPaxLinkpathAttribute(paxText: String): String? {
-            paxText.lineSequence().forEach { line ->
-                val idx = line.indexOf(" linkpath=")
-                if (idx >= 0) {
-                    return line.substring(idx + 10).trim().takeIf { it.isNotEmpty() }
                 }
             }
             return null

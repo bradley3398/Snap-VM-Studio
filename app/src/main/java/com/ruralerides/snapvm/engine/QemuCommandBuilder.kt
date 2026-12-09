@@ -802,7 +802,7 @@ object QemuCommandBuilder {
         VmConfigurationPreset(
             id = "X86_TO_ARM64_TRANSLATOR",
             title = "x86_64 / i386 -> ARM64 Binary Translator",
-            subtitle = "Direct User-Mode ARM64 Translation (libqemu-x86_64 / libqemu-i386) • 10x Faster than Full PC",
+            subtitle = "Native ARM64 Translation (Box64 / FEX-Emu • Zero QEMU) • 10x Faster than Full PC",
             defaultVmName = "x86_64 to ARM64 Translator",
             osFamily = "Linux",
             recommendedOsTheme = OsVisualTheme.SNAPVM_CYBER,

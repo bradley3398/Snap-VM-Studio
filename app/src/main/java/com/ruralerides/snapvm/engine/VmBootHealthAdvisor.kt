@@ -39,35 +39,11 @@ object VmBootHealthAdvisor {
         var optimizable = false
         var blocking = false
 
-        // 0. Userspace Wine Containers use a Wine Prefix (drive_c), NOT a VM block disk or ISO.
-        if (WineContainerConfigStore.isWineEnvironment(vm)) {
-            if (hostSpecs.totalRamMb > 0) {
-                val safeCapMb = computeSafeRamCapMb(hostSpecs.totalRamMb)
-                if (vm.ramLimitMb > safeCapMb) {
-                    optimizable = true
-                    score -= 15
-                    findings += VmHealthFinding(
-                        title = "RAM exceeds safe host headroom (${vm.ramLimitMb} MB)",
-                        detail = "Recommended max on ${hostSpecs.totalRamMb} MB device is $safeCapMb MB.",
-                        severity = HealthFindingSeverity.WARNING
-                    )
-                }
-            }
-            return VmHealthReport(
-                score = score.coerceIn(0, 100),
-                badgeLabel = if (findings.isEmpty()) "Wine Ready" else "Tune RAM",
-                canAutoOptimize = optimizable,
-                hasBlockingIssue = false,
-                findings = findings
-            )
-        }
-
         // 1. Storage / boot media check
         val hasPrimary = vm.primaryImageUri.isNotBlank()
         val hasIso = !vm.driverIsoUri.isNullOrBlank()
         val hasDirectKernel = !vm.kernelUri.isNullOrBlank()
-        val isDisklessMicrodroid = vm.engineType == VirtualizationEngineType.AVF_MICRODROID_EL2
-        if (!hasPrimary && !hasIso && !hasDirectKernel && !isDisklessMicrodroid) {
+        if (!hasPrimary && !hasIso && !hasDirectKernel) {
             blocking = true
             score -= 35
             findings += VmHealthFinding(
