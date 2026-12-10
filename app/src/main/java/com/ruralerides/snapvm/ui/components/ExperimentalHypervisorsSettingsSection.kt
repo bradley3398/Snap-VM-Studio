@@ -429,9 +429,9 @@ fun ExperimentalHypervisorsSettingsSection(
             )
         }
 
-        if (importFeedbackMessage != null) {
+        importFeedbackMessage?.let { feedbackMsg ->
             Text(
-                text = importFeedbackMessage!!,
+                text = feedbackMsg,
                 style = MaterialTheme.typography.labelSmall,
                 color = tokens.primaryAccent,
                 fontWeight = FontWeight.SemiBold

@@ -626,8 +626,8 @@ object AvfVirtualMachineRunner {
                     )
                 invokeIfPresent(customBuilder, "setName", arrayOf(String::class.java), arrayOf(safeAvfName))
 
-                if (hasKernel) {
-                    invokeIfPresent(customBuilder, "setKernelPath", arrayOf(String::class.java), arrayOf(kernelPath!!))
+                if (hasKernel && !kernelPath.isNullOrBlank()) {
+                    invokeIfPresent(customBuilder, "setKernelPath", arrayOf(String::class.java), arrayOf(kernelPath))
                     if (!initrdPath.isNullOrBlank() && File(initrdPath).exists()) {
                         invokeIfPresent(customBuilder, "setInitrdPath", arrayOf(String::class.java), arrayOf(initrdPath))
                     }
@@ -635,8 +635,8 @@ object AvfVirtualMachineRunner {
                     cmdline.split(Regex("\\s+")).filter { it.isNotBlank() }.forEach { param ->
                         invokeIfPresent(customBuilder, "addParam", arrayOf(String::class.java), arrayOf(param))
                     }
-                } else if (hasBootloader) {
-                    invokeIfPresent(customBuilder, "setBootloaderPath", arrayOf(String::class.java), arrayOf(uefiBiosPath!!))
+                } else if (hasBootloader && !uefiBiosPath.isNullOrBlank()) {
+                    invokeIfPresent(customBuilder, "setBootloaderPath", arrayOf(String::class.java), arrayOf(uefiBiosPath))
                 } else {
                     // Check bundled ARM64 UEFI firmware in filesDir/firmware
                     val bundledUefi = File(File(context.filesDir, "firmware"), "QEMU_EFI.fd").takeIf { it.exists() }
@@ -656,7 +656,9 @@ object AvfVirtualMachineRunner {
                     }
                     if (diskFactory != null) {
                         val diskObj = diskFactory.invoke(null, primaryImagePath)
-                        invokeIfPresent(customBuilder, "addDisk", arrayOf(diskClass), arrayOf(diskObj!!))
+                        if (diskObj != null) {
+                            invokeIfPresent(customBuilder, "addDisk", arrayOf(diskClass), arrayOf(diskObj))
+                        }
                     }
                 }
 

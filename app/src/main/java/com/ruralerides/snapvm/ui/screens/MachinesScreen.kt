@@ -249,7 +249,6 @@ fun MachinesScreen(
     modifier: Modifier = Modifier
 ) {
     var showCreateSheet by remember { mutableStateOf(false) }
-    var showCreateWineSheet by remember { mutableStateOf(false) }
     LaunchedEffect(openCreateVmRequested) {
         if (openCreateVmRequested) {
             onClearPendingFiles()
@@ -273,7 +272,6 @@ fun MachinesScreen(
     var adbStatusRefreshKey by remember { mutableStateOf(0) }
     val hasAnyMachinesModalOpen = showAdbBridgeDialog ||
         showCreateSheet ||
-        showCreateWineSheet ||
         editingVmId != null ||
         viewingErrorsVmId != null ||
         showVmCatalogSheet ||
@@ -298,7 +296,6 @@ fun MachinesScreen(
             snapshotTimelineVmId != null -> snapshotTimelineVmId = null
             showVmCatalogSheet -> showVmCatalogSheet = false
             editingVmId != null -> editingVmId = null
-            showCreateWineSheet -> showCreateWineSheet = false
             showCreateSheet -> showCreateSheet = false
         }
     }
@@ -346,9 +343,6 @@ fun MachinesScreen(
                 onCreateVmClick = {
                     onClearPendingFiles()
                     showCreateSheet = true
-                },
-                onCreateWineClick = {
-                    showCreateWineSheet = true
                 }
             )
         }
@@ -521,16 +515,16 @@ fun MachinesScreen(
                                 Text("Create VM", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                             FilledTonalButton(
-                                onClick = { showCreateWineSheet = true },
+                                onClick = { showVmCatalogSheet = true },
                                 colors = snapVmTonalButtonColors(tokens),
                                 shape = tokens.buttonShape(),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .testTag("empty_create_wine_button")
+                                    .testTag("empty_open_vm_catalog_button")
                             ) {
-                                Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Create Wine", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text("VM Catalog", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -740,6 +734,11 @@ fun MachinesScreen(
                 val vmState = if (isThisActive) processState else QemuProcessState.STOPPED
 
                 val vmErrCount = vmRuntimeErrors[vm.id]?.size ?: 0
+                val safeCliPreview = remember(vm) {
+                    runCatching { onBuildCliPreview(vm) }.getOrElse { err ->
+                        "# Preview unavailable: ${err.message ?: "check engine configuration"}"
+                    }
+                }
                 VmConfigCard(
                     vm = vm,
                     hostSpecs = hostSpecs,
@@ -747,7 +746,7 @@ fun MachinesScreen(
                     vmState = vmState,
                     activePid = if (isThisActive) activePid else null,
                     errorCount = vmErrCount,
-                    cliPreview = onBuildCliPreview(vm),
+                    cliPreview = safeCliPreview,
                     onLaunch = { launchWithGuards(vm, false, false) },
                     onQuickResume = {
                         if (vm.biometricLocked) {
@@ -828,80 +827,11 @@ fun MachinesScreen(
         )
     }
 
-    if (showCreateWineSheet) {
-        val draftWineEntity = remember(virtualMachines.size) {
-            val wineCount = virtualMachines.count { WineContainerConfigStore.isWineEnvironment(it) }
-            val defaultName = if (wineCount == 0) {
-                "Wine Productivity Studio"
-            } else {
-                "Wine Environment ${wineCount + 1}"
-            }
-            VirtualMachineEntity(
-                id = 0,
-                name = defaultName,
-                osFamily = "Windows",
-                engineType = com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK,
-                architecture = com.ruralerides.snapvm.engine.QemuCommandBuilder.ARCH_AARCH64,
-                cpuCores = hostSpecs.cpuCoreCount.coerceIn(4, 8),
-                ramLimitMb = 4096,
-                primaryImageUri = "",
-                primaryImageName = "Wine 9.0 Environment",
-                primaryImageFormat = "ROOTFS",
-                primaryImageSizeBytes = 0L,
-                wineEnvironmentType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE.id,
-                vmFolderTag = "Wine Containers"
-            )
-        }
-        CreateWineContainerWindow(
-            draftVm = draftWineEntity,
-            hostSpecs = hostSpecs,
-            wineDownloadState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
-            winlatorSysrootState = managedAssets[VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64],
-            onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
-            onCancelWineDownload = { onCancelAssetDownload(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
-            onDownloadSysroot = { onDownloadAsset(VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64) },
-            onCancelSysrootDownload = { onCancelAssetDownload(VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64) },
-            vmSoftwareStates = vmSoftwareStates,
-            onDownloadWineSoftware = onDownloadWineSoftware,
-            onDownloadWineStarterPack = onDownloadWineStarterPack,
-            onDismiss = { showCreateWineSheet = false },
-            onCreate = { cfg, entity, launchNow ->
-                onCreateWineEnvironment(cfg, entity, launchNow)
-                showCreateWineSheet = false
-            }
-        )
-    }
-
     editingVm?.let { target ->
-        if (WineContainerConfigStore.isWineEnvironment(target)) {
-            WineEnvironmentConfigSheet(
-                vm = target,
-                hostSpecs = hostSpecs,
-                wineDownloadState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
-                onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
-                onCancelWineDownload = { onCancelAssetDownload(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
-                vmSoftwareStates = vmSoftwareStates,
-                onRefreshSoftwareForVm = onRefreshSoftwareForVm,
-                onDownloadWineSoftware = onDownloadWineSoftware,
-                onDownloadWineStarterPack = onDownloadWineStarterPack,
-                onCreateNewWine = {
-                    editingVmId = null
-                    showCreateWineSheet = true
-                },
-                onDismiss = { editingVmId = null },
-                onSave = { _, updated, launchNow ->
-                    onUpdateVm(updated)
-                    editingVmId = null
-                    if (launchNow) {
-                        onLaunchVm(updated)
-                    }
-                }
-            )
-        } else {
-            EditVmBottomSheet(
-                vm = target,
-                hostSpecs = hostSpecs,
-                preFlight = preFlightStatus,
+        EditVmBottomSheet(
+            vm = target,
+            hostSpecs = hostSpecs,
+            preFlight = preFlightStatus,
                 createdLocalDisks = createdLocalDisks,
                 onMountIsoClick = onMountIsoForVm,
                 onMountDriversIsoClick = onMountDriversIsoForVm,
@@ -918,8 +848,7 @@ fun MachinesScreen(
                     onUpdateVm(updated)
                     editingVmId = null
                 }
-            )
-        }
+        )
     }
 
     val errorTargetVm = viewingErrorsVmId?.let { id -> virtualMachines.firstOrNull { it.id == id } }
@@ -1190,8 +1119,7 @@ private fun PreFlightBanner(
     onImportUtmClick: () -> Unit,
     adbStatusRefreshKey: Int,
     onOpenAdbBridgeClick: () -> Unit,
-    onCreateVmClick: () -> Unit,
-    onCreateWineClick: () -> Unit
+    onCreateVmClick: () -> Unit
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -1321,48 +1249,21 @@ private fun PreFlightBanner(
                     )
                 }
                 FilledTonalButton(
-                    onClick = onCreateWineClick,
-                    colors = snapVmTonalButtonColors(tokens),
-                    shape = tokens.buttonShape(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("create_wine_env_button")
-                ) {
-                    Icon(Icons.Default.DesktopWindows, contentDescription = "Create Wine Environment", modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Create Wine",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilledTonalButton(
                     onClick = onOpenVmCatalogClick,
                     colors = snapVmTonalButtonColors(tokens),
                     shape = tokens.buttonShape(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("download_vms_catalog_button")
                 ) {
-                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.CloudDownload, contentDescription = "VM Catalog", modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "VM Catalog",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -1372,7 +1273,9 @@ private fun PreFlightBanner(
                         onClick = { showImportMenu = true },
                         shape = tokens.buttonShape(),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                        modifier = Modifier.testTag("preflight_more_menu_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("preflight_more_menu_button")
                     ) {
                         Icon(Icons.Default.MoreVert, contentDescription = "Import and Assets", modifier = Modifier.size(18.dp))
                     }
@@ -1457,7 +1360,7 @@ private fun PreFlightBanner(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "ADB Bridge (One-Tap AVF Enabler)",
+                            text = "Wireless ADB Bridge • AVF",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -1521,7 +1424,7 @@ private fun PreFlightBanner(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Real SnapUEFI / SnapBIOS • All Windows",
+                            text = "SnapUEFI / SnapBIOS • Windows",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,

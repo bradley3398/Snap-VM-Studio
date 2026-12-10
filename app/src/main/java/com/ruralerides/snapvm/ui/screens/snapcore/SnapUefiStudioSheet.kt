@@ -467,9 +467,10 @@ fun SnapUefiStudioSheet(
                         SnapUefiPhase.RUNNING_OS -> {
                             val colorFilter = remember(displayShader) { buildShaderColorFilter(displayShader) }
                             Box(modifier = Modifier.fillMaxSize()) {
-                                if (framebuffer != null) {
+                                val currentFramebuffer = framebuffer
+                                if (currentFramebuffer != null) {
                                     Image(
-                                        bitmap = framebuffer!!,
+                                        bitmap = currentFramebuffer,
                                         contentDescription = "SnapCore VM Live Display",
                                         contentScale = ContentScale.Fit,
                                         filterQuality = FilterQuality.None,

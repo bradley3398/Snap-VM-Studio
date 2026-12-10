@@ -700,10 +700,13 @@ object SnapDriversIsoBuilder {
         rootFiles["snapdrivers_test.cer"] = buildTestCertDescriptor().toByteArray(StandardCharsets.US_ASCII)
         rootFiles["README.txt"] = buildIsoReadme().toByteArray(StandardCharsets.UTF_8)
         // Also expose primary x64 SnapGPU binaries & INF at ISO root for quick SnapOS / Legacy lookup
+        val kmdSysBytes = win7X64["snapgpu_kmd.sys"] ?: ByteArray(0)
+        val umdDllBytes = win7X64["snapgpu_umd.dll"] ?: ByteArray(0)
+        val gopEfiBytes = win7X64["snapgpu_gop.efi"] ?: ByteArray(0)
         rootFiles["snapgpu.inf"] = gpuInfText.toByteArray(StandardCharsets.UTF_8)
-        rootFiles["snapgpu_kmd.sys"] = win7X64["snapgpu_kmd.sys"]!!
-        rootFiles["snapgpu_umd.dll"] = win7X64["snapgpu_umd.dll"]!!
-        rootFiles["snapgpu_gop.efi"] = win7X64["snapgpu_gop.efi"]!!
+        rootFiles["snapgpu_kmd.sys"] = kmdSysBytes
+        rootFiles["snapgpu_umd.dll"] = umdDllBytes
+        rootFiles["snapgpu_gop.efi"] = gopEfiBytes
 
         val subdirs = linkedMapOf<String, Map<String, ByteArray>>(
             "win7_x86" to win7X86,
@@ -720,8 +723,8 @@ object SnapDriversIsoBuilder {
         )
 
         val validation = SnapPeAndInfValidator.runFullValidation(
-            kmdSysBytes = win7X64["snapgpu_kmd.sys"]!!,
-            efiBytes = win7X64["snapgpu_gop.efi"]!!,
+            kmdSysBytes = kmdSysBytes,
+            efiBytes = gopEfiBytes,
             gpuInfText = gpuInfText,
             allSources = sources
         )

@@ -10,6 +10,9 @@ permissions:
   pages: write
   id-token: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 concurrency:
   group: "pages"
   cancel-in-progress: false
@@ -17,6 +20,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      pages_ready: ${{ steps.check_pages.outputs.pages_ready }}
     steps:
       - name: Checkout Public Repository
         uses: actions/checkout@v4
@@ -43,13 +48,55 @@ jobs:
           test "${SCREENSHOT_COUNT}" -ge 12
           ls -lh docs/ docs/assets/ docs/screenshots/
 
+      - name: Check GitHub Pages Site Status
+        id: check_pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          HTTP_CODE=$(curl -s -o /tmp/pages_status.json -w "%{http_code}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
+          if [ "${HTTP_CODE}" = "200" ]; then
+            echo "GitHub Pages is enabled for ${GITHUB_REPOSITORY}."
+            echo "pages_ready=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          # Attempt non-fatal enablement when repository permissions permit it
+          CREATE_CODE=$(curl -s -o /tmp/pages_create.json -w "%{http_code}" \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" \
+            -d '{"build_type":"workflow"}')
+          if [ "${CREATE_CODE}" = "201" ] || [ "${CREATE_CODE}" = "200" ] || [ "${CREATE_CODE}" = "409" ]; then
+            echo "GitHub Pages workflow deployment enabled for ${GITHUB_REPOSITORY}."
+            echo "pages_ready=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "pages_ready=false" >> "${GITHUB_OUTPUT}"
+          {
+            echo "### GitHub Pages One-Time Setup Required"
+            echo ""
+            echo "The **/docs** website (desktop + mobile edition, 12 screenshots, SEO files) passed all checks, but GitHub Pages is not yet enabled on \`${GITHUB_REPOSITORY}\` (API status: GET=${HTTP_CODE}, POST=${CREATE_CODE})."
+            echo ""
+            echo "To publish the live site:"
+            echo "1. Open **Settings -> Pages** in \`${GITHUB_REPOSITORY}\`."
+            echo "2. Under **Build and deployment -> Source**, select **GitHub Actions** (or **Deploy from a branch** -> \`main\` / \`/docs\`)."
+            echo "3. Re-run this workflow — it will deploy automatically with zero errors."
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "::notice::Website verified in /docs. Enable GitHub Pages (Settings -> Pages -> Source: GitHub Actions) on ${GITHUB_REPOSITORY} to publish live."
+
       - name: Configure GitHub Pages
+        if: steps.check_pages.outputs.pages_ready == 'true'
         id: pages_config
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload /docs Website & Screenshots Artifact
+        if: steps.check_pages.outputs.pages_ready == 'true'
         uses: actions/upload-pages-artifact@v4
         with:
           path: './docs'
@@ -57,6 +104,7 @@ jobs:
 
   deploy:
     needs: build
+    if: needs.build.outputs.pages_ready == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

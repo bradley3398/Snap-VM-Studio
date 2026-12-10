@@ -1764,7 +1764,9 @@ object SnapVmAdbBridge {
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
-            while (currentChunk == null || currentOffset >= currentChunk!!.size) {
+            while (true) {
+                val cur = currentChunk
+                if (cur != null && currentOffset < cur.size) break
                 if (isClosed.get() && queue.isEmpty()) return -1
                 currentChunk = queue.poll(250, TimeUnit.MILLISECONDS)
                 currentOffset = 0

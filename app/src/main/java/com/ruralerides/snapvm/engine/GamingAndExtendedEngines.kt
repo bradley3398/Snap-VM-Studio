@@ -170,9 +170,407 @@ class ProotNativeLinuxEngine : VirtualizationEngine {
     }
 }
 
+/**
+ * Unified 3-tier Linux userspace x86_64 -> ARM64 translator resolver & command builder for Wine.
+ *
+ * Resolution order:
+ *  1. Verified Android Bionic Box64 executable (passes ELF `PT_INTERP` + live `--version` probe)
+ *  2. Verified Android Bionic FEXInterpreter executable (passes ELF `PT_INTERP` + live `--version` probe)
+ *  3. Pre-bundled, 16 KB-aligned, W^X SELinux-safe `nativeLibraryDir/libqemu-x86_64.so -L <sysroot>`
+ *     userspace syscall translator (NOT a VM — zero BIOS, zero kernel, zero VNC; runs Kron4ek Wine
+ *     directly in userspace against the Debian/Ubuntu amd64 glibc sysroot & embedded Winlator X11 :0).
+ */
+object WineUserspaceTranslatorPipeline {
+    enum class TranslatorKind(val displayLabel: String) {
+        BOX64("Box64 Dynarec"),
+        FEX_EMU("FEX-Emu JIT"),
+        BUNDLED_USERSPACE_X86_64("Bundled Userspace x86_64 (W^X Safe)")
+    }
+
+    data class ResolvedTranslator(
+        val binary: File,
+        val kind: TranslatorKind,
+        val probeNotes: List<String>
+    )
+
+    private val shellWrapperExecCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    fun resolveTranslator(
+        nativeLibraryDir: String,
+        filesDir: File,
+        preference: WineTranslatorOption,
+        forceBundledUserspace: Boolean = false
+    ): ResolvedTranslator? {
+        val notes = mutableListOf<String>()
+        val bundledUserspace = ExternalEngineBinaryLocator.resolveBundledUserspaceX86Translator(nativeLibraryDir)
+
+        if (forceBundledUserspace || preference == WineTranslatorOption.USERSPACE_X86_64) {
+            if (bundledUserspace != null) {
+                notes += "Using bundled W^X-safe Userspace x86_64 Translator (${bundledUserspace.name}) with -L sysroot"
+                return ResolvedTranslator(bundledUserspace, TranslatorKind.BUNDLED_USERSPACE_X86_64, notes)
+            }
+        }
+
+        fun tryExternal(names: List<String>, kind: TranslatorKind): ResolvedTranslator? {
+            for (name in names) {
+                val candidate = ExternalEngineBinaryLocator.resolveBinaryFile(nativeLibraryDir, filesDir, name)
+                    ?: continue
+                val (ok, reason) = ExternalEngineBinaryLocator.probeTranslatorExecutable(
+                    binary = candidate,
+                    nativeLibraryDir = nativeLibraryDir,
+                    filesDir = filesDir
+                )
+                if (ok) {
+                    notes += "Verified ${candidate.name}: $reason"
+                    return ResolvedTranslator(candidate, kind, notes)
+                } else {
+                    notes += "Skipped ${candidate.name}: $reason"
+                }
+            }
+            return null
+        }
+
+        val order: List<() -> ResolvedTranslator?> = when (preference) {
+            WineTranslatorOption.BOX64 -> listOf(
+                { tryExternal(listOf("libbox64.so", "libwowbox64.so"), TranslatorKind.BOX64) },
+                { tryExternal(listOf("libFEXInterpreter.so", "libfex_emu.so"), TranslatorKind.FEX_EMU) },
+                { bundledUserspace?.let { ResolvedTranslator(it, TranslatorKind.BUNDLED_USERSPACE_X86_64, notes + "Fallback to bundled Userspace x86_64 Translator (${it.name})") } }
+            )
+            WineTranslatorOption.FEX_EMU -> listOf(
+                { tryExternal(listOf("libFEXInterpreter.so", "libfex_emu.so"), TranslatorKind.FEX_EMU) },
+                { tryExternal(listOf("libbox64.so", "libwowbox64.so"), TranslatorKind.BOX64) },
+                { bundledUserspace?.let { ResolvedTranslator(it, TranslatorKind.BUNDLED_USERSPACE_X86_64, notes + "Fallback to bundled Userspace x86_64 Translator (${it.name})") } }
+            )
+            WineTranslatorOption.USERSPACE_X86_64 -> listOf(
+                { bundledUserspace?.let { ResolvedTranslator(it, TranslatorKind.BUNDLED_USERSPACE_X86_64, notes) } },
+                { tryExternal(listOf("libbox64.so", "libwowbox64.so"), TranslatorKind.BOX64) },
+                { tryExternal(listOf("libFEXInterpreter.so", "libfex_emu.so"), TranslatorKind.FEX_EMU) }
+            )
+            WineTranslatorOption.AUTO -> listOf(
+                { tryExternal(listOf("libbox64.so", "libwowbox64.so"), TranslatorKind.BOX64) },
+                { tryExternal(listOf("libFEXInterpreter.so", "libfex_emu.so"), TranslatorKind.FEX_EMU) },
+                { bundledUserspace?.let { ResolvedTranslator(it, TranslatorKind.BUNDLED_USERSPACE_X86_64, notes + "Fallback to bundled Userspace x86_64 Translator (${it.name})") } }
+            )
+        }
+
+        for (step in order) {
+            val found = step()
+            if (found != null) return found
+        }
+        return null
+    }
+
+    /**
+     * Probes once per app session whether `#!/system/bin/sh` scripts in `filesDir` can be directly
+     * executed via `execve()`. When permitted, `WINELOADER` and `WINESERVER` wrapper scripts allow
+     * child Windows processes (`services.exe`, `wineboot.exe`, `explorer.exe`) to transparently
+     * re-enter `libqemu-x86_64.so -L <sysroot>` without requiring kernel `binfmt_misc`.
+     */
+    fun canExecShellWrappersInFilesDir(targetDir: File): Boolean {
+        val key = targetDir.absolutePath
+        shellWrapperExecCache[key]?.let { return it }
+        val ok = runCatching {
+            targetDir.mkdirs()
+            val probeScript = File(targetDir, ".snapvm_probe_exec.sh")
+            probeScript.writeText("#!/system/bin/sh\nexit 0\n")
+            probeScript.setReadable(true, false)
+            probeScript.setExecutable(true, false)
+            val p = ProcessBuilder(probeScript.absolutePath).start()
+            val finished = p.waitFor(1000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            val exitOk = finished && p.exitValue() == 0
+            if (!finished) p.destroyForcibly()
+            runCatching { probeScript.delete() }
+            exitOk
+        }.getOrDefault(false)
+        shellWrapperExecCache[key] = ok
+        return ok
+    }
+
+    fun buildGuestLibraryPath(wineRootfs: File, sysrootDir: File? = null): String = listOfNotNull(
+        File(wineRootfs, "lib").takeIf { it.isDirectory }?.absolutePath,
+        File(wineRootfs, "lib64").takeIf { it.isDirectory }?.absolutePath,
+        File(wineRootfs, "lib/wine/x86_64-unix").takeIf { it.isDirectory }?.absolutePath,
+        File(wineRootfs, "lib64/wine/x86_64-unix").takeIf { it.isDirectory }?.absolutePath
+    ).distinct().joinToString(":")
+
+    private fun shellQuote(value: String): String =
+        "'" + value.replace("'", "'\"'\"'") + "'"
+
+    /**
+     * Escapes commas for QEMU user-mode `-E` / `QEMU_SET_ENV` syntax (QEMU splits `-E` values on `,`
+     * unless doubled as `,,`). We also only pass `LD_LIBRARY_PATH` via `-E` so host ARM64 `linker64`
+     * keeps `nativeLibraryDir` while the x86_64 guest inherits all other Wine env vars verbatim from
+     * `ProcessBuilder.environment()` without ever triggering QEMU's `-E` comma parser.
+     */
+    private fun escapeQemuEnvValue(value: String): String = value.replace(",", ",,")
+
+    /**
+     * Builds the `libqemu-x86_64.so -L <sysroot> -E LD_LIBRARY_PATH=<guestLd> <guestBinary> [guestArgs...]`
+     * invocation along with the clean host/inherited environment map.
+     */
+    fun buildBundledUserspaceInvocation(
+        translatorBinary: File,
+        nativeLibraryDir: String,
+        filesDir: File,
+        sysrootDir: File,
+        wineRootfs: File,
+        prefixDir: File,
+        guestBinary: File,
+        guestArgs: List<String>,
+        baseEnv: Map<String, String>,
+        wineConfig: WineContainerConfig,
+        extraQemuEnv: Map<String, String> = emptyMap(),
+        extraDisabledDlls: List<String> = emptyList()
+    ): Pair<List<String>, MutableMap<String, String>> {
+        val guestLdPath = buildGuestLibraryPath(wineRootfs, sysrootDir)
+        val sysTmpDir = File(sysrootDir, "tmp").apply { mkdirs() }
+        val sysRootHome = File(sysrootDir, "root").apply { mkdirs() }
+
+        // Ensure lib <-> lib64 parity inside Kron4ek Wine rootfs so load_ntdll() always finds x86_64-unix/ntdll.so
+        val rootfsLib = File(wineRootfs, "lib")
+        val rootfsLib64 = File(wineRootfs, "lib64")
+        if (rootfsLib.isDirectory && !rootfsLib64.exists()) {
+            runCatching { android.system.Os.symlink("lib", rootfsLib64.absolutePath) }
+        } else if (rootfsLib64.isDirectory && !rootfsLib.exists()) {
+            runCatching { android.system.Os.symlink("lib64", rootfsLib.absolutePath) }
+        }
+
+        // Pre-populate prefixDir/drive_c/windows/system32 & syswow64 with Kron4ek Wine PE binaries
+        // and patch ntdll.so + wineserver to use relative tmp//.wine- socket paths!
+        WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
+        WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
+
+        val wineLib = File(wineRootfs, "lib/wine").takeIf { it.exists() }
+            ?: File(wineRootfs, "lib64/wine").takeIf { it.exists() }
+        val wineBinDir = File(wineRootfs, "bin").apply { mkdirs() }
+        val wineBin = listOf(File(wineBinDir, "wine64"), File(wineBinDir, "wine"))
+            .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
+            ?: File(wineBinDir, "wine64")
+        val wineServerFile = File(wineBinDir, "wineserver")
+        val wineServerBackupElf = File(wineBinDir, "wineserver.elf")
+        if (wineServerFile.exists() && QemuVirtualizationEngine.isValidElfBinary(wineServerFile) && !wineServerBackupElf.exists()) {
+            runCatching {
+                wineServerFile.copyTo(wineServerBackupElf, overwrite = true)
+                wineServerBackupElf.setReadable(true, false)
+                wineServerBackupElf.setExecutable(true, false)
+                WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServerBackupElf)
+            }
+        }
+        val wineServerElf = wineServerBackupElf.takeIf { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
+            ?: wineServerFile
+
+        // Inherited guest environment variables (forwarded verbatim by libqemu-x86_64.so, commas safe!)
+        val inheritedGuestEnv = linkedMapOf<String, String>()
+        inheritedGuestEnv["PATH"] = "${wineBinDir.absolutePath}:/usr/local/bin:/usr/bin:/bin"
+        inheritedGuestEnv["DISPLAY"] = "127.0.0.1:0"
+        inheritedGuestEnv["WINEPREFIX"] = prefixDir.absolutePath
+        inheritedGuestEnv["WINEARCH"] = "win64"
+        // CRITICAL for QEMU user-mode without binfmt_misc: tells Wine ntdll/loader to skip
+        // execv(wine64-preloader) on startup and directly execute in-process after dlopen(ntdll.so)!
+        inheritedGuestEnv["WINELOADERNOEXEC"] = "1"
+        inheritedGuestEnv["WINEESYNC"] = "0"
+        inheritedGuestEnv["WINEFSYNC"] = "0"
+        inheritedGuestEnv["WINENTSYNC"] = "0"
+        inheritedGuestEnv["WINEDEBUG"] = wineConfig.customEnvVars["WINEDEBUG"] ?: "err+all,fixme-all"
+        inheritedGuestEnv["WINE_LARGE_ADDRESS_AWARE"] = "1"
+        inheritedGuestEnv["STAGING_SHARED_MEMORY"] = "1"
+        inheritedGuestEnv["MESA_GLTHREAD"] = "true"
+        inheritedGuestEnv["__GL_THREADED_OPTIMIZATIONS"] = "1"
+        inheritedGuestEnv["GLIBC_TUNABLES"] = "glibc.cpu.hwcaps=-AVX512F,-AVX2,-AVX,-ERMS,-FSRM"
+        inheritedGuestEnv["HOME"] = sysRootHome.absolutePath
+        inheritedGuestEnv["USER"] = "root"
+        inheritedGuestEnv["LOGNAME"] = "root"
+        inheritedGuestEnv["TMPDIR"] = sysTmpDir.absolutePath
+        inheritedGuestEnv["TMP"] = sysTmpDir.absolutePath
+        inheritedGuestEnv["TEMP"] = sysTmpDir.absolutePath
+        inheritedGuestEnv["XDG_RUNTIME_DIR"] = sysTmpDir.absolutePath
+        inheritedGuestEnv["LC_ALL"] = "C.UTF-8"
+        inheritedGuestEnv["LANG"] = "C.UTF-8"
+        inheritedGuestEnv["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        inheritedGuestEnv["MESA_GL_VERSION_OVERRIDE"] = "3.3"
+        inheritedGuestEnv["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
+        val fontsConf = File(sysrootDir, "etc/fonts/fonts.conf")
+        if (fontsConf.exists()) {
+            inheritedGuestEnv["FONTCONFIG_FILE"] = fontsConf.absolutePath
+        }
+        val caCerts = File(sysrootDir, "etc/ssl/certs/ca-certificates.crt")
+        if (caCerts.exists()) {
+            inheritedGuestEnv["SSL_CERT_FILE"] = caCerts.absolutePath
+        }
+        val wineDllPaths = buildList {
+            listOf(
+                "lib/wine/x86_64-unix", "lib/wine/x86_64-windows",
+                "lib64/wine/x86_64-unix", "lib64/wine/x86_64-windows",
+                "lib/wine/i386-unix", "lib/wine/i386-windows",
+                "lib64/wine/i386-unix", "lib64/wine/i386-windows",
+                "lib/wine", "lib64/wine", "lib", "lib64"
+            ).forEach { sub ->
+                val f = File(wineRootfs, sub)
+                if (f.exists()) add(f.absolutePath)
+            }
+        }.distinct().joinToString(":")
+        if (wineDllPaths.isNotBlank()) {
+            inheritedGuestEnv["WINEDLLPATH"] = wineDllPaths
+        }
+        baseEnv["WINEDLLOVERRIDES"]?.takeIf { it.isNotBlank() }?.let {
+            inheritedGuestEnv["WINEDLLOVERRIDES"] = it
+        }
+        if (wineConfig.dxWrapper.dllOverrides.isNotBlank() && !inheritedGuestEnv.containsKey("WINEDLLOVERRIDES")) {
+            inheritedGuestEnv["WINEDLLOVERRIDES"] = wineConfig.dxWrapper.dllOverrides
+        }
+        // Prevent Wine from generating desktop shortcuts or spawning Linux-incompatible
+        // Windows kernel/RPC services (services/rpcss/winedevice/plugplay/svchost) that crash wineserver
+        // inside Android's SELinux sandbox
+        val existingOverrides = inheritedGuestEnv["WINEDLLOVERRIDES"].orEmpty()
+        val fastBootOverrides = (
+            listOf(
+                "winemenubuilder.exe=d",
+                "services.exe=d",
+                "rpcss.exe=d",
+                "winedevice.exe=d",
+                "plugplay.exe=d",
+                "svchost.exe=d"
+            ) + extraDisabledDlls
+            )
+            .distinct()
+            .filterNot { existingOverrides.contains(it.substringBefore("="), ignoreCase = true) }
+        if (fastBootOverrides.isNotEmpty()) {
+            inheritedGuestEnv["WINEDLLOVERRIDES"] = (listOf(existingOverrides).filter { it.isNotBlank() } + fastBootOverrides).joinToString(";")
+        }
+
+        val safeGuestLdArg = "LD_LIBRARY_PATH=${escapeQemuEnvValue(guestLdPath)}"
+
+        // Co-locate WINELOADER, WINESERVER, AND wine64-preloader / wine-preloader / wineserver trampolines INSIDE wineRootfs/bin/!
+        // Why these trampolines are critical:
+        // 1. In Wine 9.21 `dlls/ntdll/unix/loader.c`, `exec_wineloader()` calls `preloader_exec()` which executes
+        //    `execv("<bin_dir>/wine64-preloader", [preloader, wineloader, args...])`.
+        // 2. In `exec_wineserver()` (line 621), Wine calls `posix_spawn(pid, "<bin_dir>/wineserver", ...)` BEFORE
+        //    checking `getenv("WINESERVER")`!
+        // Replacing `wine64-preloader`, `wine-preloader`, and `wineserver` with `#!/system/bin/sh` trampolines
+        // (while backing up the original ELFs to `.elf`) lets the Android kernel execute `/system/bin/sh` natively
+        // and re-enter `libqemu-x86_64.so -L <sysroot>` seamlessly!
+        val shimsExecutable = canExecShellWrappersInFilesDir(wineBinDir) || canExecShellWrappersInFilesDir(filesDir)
+        if (shimsExecutable) {
+            val loaderShim = File(wineBinDir, "snapvm_wineloader.sh")
+            val serverShim = File(wineBinDir, "snapvm_wineserver.sh")
+            if (wineServerElf.exists()) {
+                inheritedGuestEnv["WINESERVER"] = serverShim.absolutePath
+            }
+            inheritedGuestEnv["WINELOADER"] = loaderShim.absolutePath
+
+            val commonHeader = buildString {
+                appendLine("#!/system/bin/sh")
+                appendLine("unset LD_PRELOAD")
+                appendLine("unset LD_CONFIG_FILE")
+                // Never let wineserver's QEMU_ONE_INSN_PER_TB=1 leak into Wine PE processes:
+                // QEMU 11.1.4 single-insn TB breaks x86_64 SEH page-fault trap delivery (trap -1) in explorer.exe!
+                appendLine("unset QEMU_ONE_INSN_PER_TB")
+                appendLine("export LD_LIBRARY_PATH=${shellQuote(nativeLibraryDir)}")
+                appendLine("export QEMU_LD_PREFIX=${shellQuote(sysrootDir.absolutePath)}")
+                appendLine("export QEMU_UNAME=5.15.0")
+                appendLine("export QEMU_CPU=Nehalem")
+                appendLine("export GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX512F,-AVX2,-AVX,-ERMS,-FSRM")
+                appendLine("export WINELOADERNOEXEC=1")
+                appendLine("export WINEESYNC=0")
+                appendLine("export WINEFSYNC=0")
+                appendLine("export WINENTSYNC=0")
+                appendLine("export WINEPREFIX=${shellQuote(prefixDir.absolutePath)}")
+                appendLine("export TMPDIR=${shellQuote(sysTmpDir.absolutePath)}")
+                appendLine("export WINEARCH=win64")
+                appendLine("export WINELOADER=${shellQuote(loaderShim.absolutePath)}")
+                if (wineServerElf.exists()) {
+                    appendLine("export WINESERVER=${shellQuote(serverShim.absolutePath)}")
+                }
+            }
+            val preloaderTrampolineScript = buildString {
+                append(commonHeader)
+                // preloader_exec passes argv = [wine64-preloader, wineloader_path, target_exe, ...];
+                // strip argv[1] when it points to wine / wine64 / snapvm_wineloader.sh so wineBin receives [target_exe, ...]
+                appendLine("case \"\$1\" in")
+                appendLine("  */wine|*/wine64|*/snapvm_wineloader.sh|wine|wine64) shift ;;")
+                appendLine("esac")
+                appendLine("exec ${shellQuote(translatorBinary.absolutePath)} -L ${shellQuote(sysrootDir.absolutePath)} -U LD_PRELOAD -E ${shellQuote(safeGuestLdArg)} ${shellQuote(wineBin.absolutePath)} \"\$@\"")
+            }
+            val serverTrampolineScript = commonHeader +
+                "export QEMU_ONE_INSN_PER_TB=1\n" +
+                "cd ${shellQuote(prefixDir.absolutePath)}\n" +
+                "exec ${shellQuote(translatorBinary.absolutePath)} -L ${shellQuote(sysrootDir.absolutePath)} -U LD_PRELOAD -E ${shellQuote(safeGuestLdArg)} ${shellQuote(wineServerElf.absolutePath)} \"\$@\"\n"
+            runCatching {
+                loaderShim.writeText(
+                    commonHeader +
+                        "exec ${shellQuote(translatorBinary.absolutePath)} -L ${shellQuote(sysrootDir.absolutePath)} -U LD_PRELOAD -E ${shellQuote(safeGuestLdArg)} ${shellQuote(wineBin.absolutePath)} \"\$@\"\n"
+                )
+                loaderShim.setReadable(true, false)
+                loaderShim.setExecutable(true, false)
+
+                if (wineServerElf.exists()) {
+                    serverShim.writeText(serverTrampolineScript)
+                    serverShim.setReadable(true, false)
+                    serverShim.setExecutable(true, false)
+                    if (wineServerBackupElf.exists() && QemuVirtualizationEngine.isValidElfBinary(wineServerBackupElf)) {
+                        wineServerFile.writeText(serverTrampolineScript)
+                        wineServerFile.setReadable(true, false)
+                        wineServerFile.setExecutable(true, false)
+                    }
+                }
+
+                for (preloaderName in listOf("wine64-preloader", "wine-preloader")) {
+                    val preloaderFile = File(wineBinDir, preloaderName)
+                    val backupElf = File(wineBinDir, "$preloaderName.elf")
+                    if (preloaderFile.exists() && QemuVirtualizationEngine.isValidElfBinary(preloaderFile) && !backupElf.exists()) {
+                        preloaderFile.copyTo(backupElf, overwrite = true)
+                    }
+                    preloaderFile.writeText(preloaderTrampolineScript)
+                    preloaderFile.setReadable(true, false)
+                    preloaderFile.setExecutable(true, false)
+                }
+            }
+        }
+        inheritedGuestEnv["SNAPVM_WINE_SHIMS_EXEC"] = if (shimsExecutable) "YES" else "NO"
+
+        // If caller requested guestBinary = bin/wineserver and we backed up the real ELF to bin/wineserver.elf,
+        // pass the real ELF binary to libqemu-x86_64.so!
+        val effectiveGuestBinary = if (guestBinary.name == "wineserver" && wineServerElf.exists()) {
+            wineServerElf
+        } else {
+            guestBinary
+        }
+
+        // Only LD_LIBRARY_PATH needs -E (to keep host Android linker64 isolated from guest x86_64 glibc)
+        // and -U LD_PRELOAD prevents Android Zygote's ARM64 libsigchain.so from leaking into guest ld-linux-x86-64.so.2;
+        // every other variable is inherited directly from ProcessBuilder.environment() so commas in
+        // WINEDEBUG / WINEDLLOVERRIDES never trigger QEMU's -E comma-delimiter syntax error!
+        val cmd = mutableListOf(
+            translatorBinary.absolutePath,
+            "-L", sysrootDir.absolutePath,
+            "-U", "LD_PRELOAD",
+            "-E", safeGuestLdArg,
+            effectiveGuestBinary.absolutePath
+        )
+        cmd.addAll(guestArgs)
+
+        val hostEnv = LinkedHashMap<String, String>()
+        hostEnv.putAll(baseEnv)
+        if (!shimsExecutable) {
+            hostEnv.remove("WINELOADER")
+        }
+        hostEnv.putAll(inheritedGuestEnv)
+        hostEnv.remove("LD_PRELOAD")
+        hostEnv.remove("LD_CONFIG_FILE")
+        hostEnv["LD_LIBRARY_PATH"] = nativeLibraryDir
+        hostEnv["QEMU_LD_PREFIX"] = sysrootDir.absolutePath
+        hostEnv["QEMU_UNAME"] = "5.15.0"
+        hostEnv["QEMU_CPU"] = "Nehalem"
+        hostEnv["QEMU_TB_SIZE"] = "256"
+        hostEnv["GLIBC_TUNABLES"] = "glibc.cpu.hwcaps=-AVX512F,-AVX2,-AVX,-ERMS,-FSRM"
+        hostEnv.putAll(extraQemuEnv)
+        return cmd to hostEnv
+    }
+}
+
 class FexWineDxvkGamingEngine : VirtualizationEngine {
     override val engineId: String = VirtualizationEngineType.FEX_WINE_DXVK
-    override val displayName: String = "Wine Container (Box64 / FEX-Emu + Winlator X11)"
+    override val displayName: String = "Wine Container (Userspace x86_64 / Box64 / FEX + Winlator X11)"
     override val upstreamRepoUrl: String = "https://github.com/ptitSeb/box64"
     override val licenseSpdx: String = "MIT"
     override val supportedArchitectures: List<String> = listOf("x86_64", "i386")
@@ -182,51 +580,57 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
         nativeLibraryDir: String,
         kvmAccessible: Boolean
     ): EngineAvailabilityReport {
-        val (fexInterp, fexInterpInstalled) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+        val (fexInterp, fexInterpRaw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
             nativeLibraryDir = nativeLibraryDir,
             filesDir = context.filesDir,
             binaryFileName = "libFEXInterpreter.so"
         )
-        val (fexEmu, fexEmuInstalled) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+        val fexInterpInstalled = fexInterpRaw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(fexInterp)
+        val (fexEmu, fexEmuRaw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
             nativeLibraryDir = nativeLibraryDir,
             filesDir = context.filesDir,
             binaryFileName = "libfex_emu.so"
         )
-        val (box64File, box64Installed) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+        val fexEmuInstalled = fexEmuRaw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(fexEmu)
+        val (box64File, box64Raw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
             nativeLibraryDir = nativeLibraryDir,
             filesDir = context.filesDir,
             binaryFileName = "libbox64.so"
         )
-        val (wowBox64File, wowBox64Installed) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+        val box64Installed = box64Raw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(box64File)
+        val (wowBox64File, wowBox64Raw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
             nativeLibraryDir = nativeLibraryDir,
             filesDir = context.filesDir,
             binaryFileName = "libwowbox64.so"
         )
-        val wineRootfs = Box64WineRootfsHelper.findWineRootfs(context)
-        val wineElfReady = wineRootfs != null && Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)
-        val sysrootReady = WinlatorSysrootProvisioner.isGlibcLoaderReady(
-            WinlatorXServer.findGlibcSysroot(context.filesDir) ?: File(context.filesDir, "winlator_sysroot_amd64")
-        )
-        val hasFex = fexInterpInstalled || fexEmuInstalled
-        val hasBox64 = box64Installed || wowBox64Installed
+        val wowBox64Installed = wowBox64Raw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(wowBox64File)
+        val bundledUserspace = ExternalEngineBinaryLocator.resolveBundledUserspaceX86Translator(nativeLibraryDir)
+
+        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
+        val wineElfReady = wineRootfs != null
+        val sysrootReady = Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
+        val hasTranslator = box64Installed || wowBox64Installed || fexInterpInstalled || fexEmuInstalled || bundledUserspace != null
 
         val found = buildList {
-            if (fexInterpInstalled) add(fexInterp.name)
-            if (fexEmuInstalled) add(fexEmu.name)
-            if (box64Installed) add(box64File.name)
+            if (box64Installed) add("${box64File.name} (Bionic)")
             if (wowBox64Installed) add(wowBox64File.name)
+            if (fexInterpInstalled) add("${fexInterp.name} (Bionic)")
+            if (fexEmuInstalled) add(fexEmu.name)
+            if (bundledUserspace != null) add("${bundledUserspace.name} (Bundled W^X Userspace)")
             if (wineRootfs != null) add("Wine RootFS (${wineRootfs.name})")
             if (sysrootReady) add("Winlator x86_64 Sysroot")
         }
         val missing = buildList {
-            if (!hasFex && !hasBox64) add("libbox64.so or libFEXInterpreter.so (ARM64 translator)")
-            if (!wineElfReady) add("Kron4ek Wine 9.0 RootFS")
+            if (!hasTranslator) add("Userspace x86_64 translator (libqemu-x86_64.so / libbox64.so)")
+            if (!wineElfReady) add("Kron4ek Wine 9.21 WoW64 Runtime")
+            if (!sysrootReady) add("Winlator glibc amd64 Sysroot")
         }
 
         val activeBinary = when {
-            fexInterpInstalled -> fexInterp
-            fexEmuInstalled -> fexEmu
             box64Installed -> box64File
+            fexInterpInstalled -> fexInterp
+            bundledUserspace != null -> bundledUserspace
+            fexEmuInstalled -> fexEmu
             else -> wowBox64File
         }
 
@@ -238,21 +642,39 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             supportedArchitectures = supportedArchitectures,
             primaryBinaryName = activeBinary.name,
             primaryBinaryPath = activeBinary.absolutePath,
-            isInstalled = (hasFex || hasBox64) && wineElfReady,
+            isInstalled = hasTranslator && wineElfReady,
             isHardwareAccelerated = true,
             foundDependencies = found,
             missingDependencies = missing,
             statusSummary = when {
-                (hasFex || hasBox64) && wineElfReady ->
-                    "Wine X11 Ready (Box64/FEX-Emu + DXVK + Winlator XServer, zero QEMU)"
+                hasTranslator && wineElfReady && sysrootReady ->
+                    "Wine WoW64 X11 Ready (${activeBinary.name} + Winlator XServer :0)"
                 !wineElfReady ->
-                    "Install Kron4ek Wine 9.0 Runtime Pack & Winlator Sysroot in Sources"
+                    "Download Kron4ek Wine 9.21 WoW64 Runtime in Wine -> Binaries"
+                !sysrootReady ->
+                    "Download Winlator glibc amd64 Sysroot in Wine -> Binaries"
                 else ->
-                    "Import or install libbox64.so / libFEXInterpreter.so (Wine does not use QEMU)"
+                    "Install an ARM64 userspace x86_64 translator in Wine -> Binaries"
             },
             isHostOptional = false
         )
     }
+
+    /**
+     * Reads the current Android process `RLIMIT_NOFILE` soft limit from `/proc/self/limits`.
+     * Wine ESync uses 1 eventfd per Win32 handle; if the soft fd limit is below 4096, ESync
+     * can exhaust file descriptors and crash `wineserver`, so we safely fall back to SERVER sync.
+     */
+    internal fun readProcessMaxOpenFilesSoftLimit(): Long = runCatching {
+        val limitsFile = File("/proc/self/limits")
+        if (!limitsFile.canRead()) return@runCatching 1024L
+        limitsFile.useLines { seq ->
+            val line = seq.firstOrNull { it.startsWith("Max open files") } ?: return@useLines 1024L
+            val afterLabel = line.removePrefix("Max open files").trim()
+            val softToken = afterLabel.split(Regex("\\s+")).firstOrNull() ?: return@useLines 1024L
+            if (softToken.equals("unlimited", ignoreCase = true)) Long.MAX_VALUE else (softToken.toLongOrNull() ?: 1024L)
+        }
+    }.getOrDefault(1024L)
 
     fun buildGamingEnvironment(
         context: Context,
@@ -314,39 +736,19 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
         lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val wineConfig = WineContainerConfigStore.loadOrCreate(context, vm)
-        val (fexInterp, fexInterpOk) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libFEXInterpreter.so"
-        )
-        val (fexEmu, fexEmuOk) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libfex_emu.so"
-        )
-        val (box64Resolved, box64Ok) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libbox64.so"
-        )
-        val (wowBox64Resolved, wowBox64Ok) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libwowbox64.so"
-        )
-        val box64Bin = when {
-            box64Ok -> box64Resolved
-            wowBox64Ok -> wowBox64Resolved
-            else -> null
-        }
-        val fexBin = when {
-            fexInterpOk -> fexInterp
-            fexEmuOk -> fexEmu
-            else -> null
-        }
-        val activeTranslator = when (wineConfig.translatorEngine) {
-            WineTranslatorOption.BOX64 -> box64Bin ?: fexBin
-            WineTranslatorOption.FEX_EMU -> fexBin ?: box64Bin
-            WineTranslatorOption.AUTO -> fexBin ?: box64Bin
-        } ?: throw IllegalStateException(
-            "Wine requires Box64 (libbox64.so) or FEX-Emu (libFEXInterpreter.so) in filesDir/engines/ or nativeLibraryDir. Wine never uses QEMU."
+        val forceBundledUserspace = vm.customCliFlags.contains("--snapvm-force-userspace-x86", ignoreCase = true)
+        val resolved = WineUserspaceTranslatorPipeline.resolveTranslator(
+            nativeLibraryDir = nativeLibraryDir,
+            filesDir = context.filesDir,
+            preference = wineConfig.translatorEngine,
+            forceBundledUserspace = forceBundledUserspace
+        ) ?: throw IllegalStateException(
+            "No runnable ARM64 x86_64 userspace translator found (checked Box64, FEX-Emu, and bundled libqemu-x86_64.so)."
         )
 
-        val wineRootfs = Box64WineRootfsHelper.findWineRootfs(context)
+        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
             ?: throw IllegalStateException(
-                "Kron4ek Wine 9.0 Runtime Pack is not installed yet. Download Wine 9.0 in Required Libraries or Apps & Sources."
+                "Kron4ek Wine 9.21 WoW64 Runtime Pack is not installed yet. Download Wine in Wine -> Binaries."
             )
         val configuredExe = wineConfig.launchExecutablePath.trim()
         val effectiveTargetPath = configuredExe.ifBlank { primaryImagePath }
@@ -358,15 +760,20 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
 
         WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysrootDir, prefixDir)
+        WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
+        WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
 
-        val wineBin = File(wineRootfs, "bin/wine64").takeIf { it.exists() }
+        // Kron4ek WoW64 builds ship unified 64-bit `bin/wine` (and/or `bin/wine64`); prefer valid ELF binary
+        val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
+            .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
+            ?: File(wineRootfs, "bin/wine64").takeIf { it.exists() }
             ?: File(wineRootfs, "bin/wine")
-        val wineServerBin = File(wineRootfs, "bin/wineserver")
+        val wineServerBin = File(wineRootfs, "bin/wineserver.elf").takeIf { it.exists() }
+            ?: File(wineRootfs, "bin/wineserver")
         runCatching { wineBin.setExecutable(true, false) }
         if (wineServerBin.exists()) {
-            WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServerBin)
             runCatching { wineServerBin.setExecutable(true, false) }
-            env["WINESERVER"] = wineServerBin.absolutePath
+            env["WINESERVER"] = File(wineRootfs, "bin/wineserver").absolutePath
         }
 
         MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
@@ -376,53 +783,180 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             context = context,
             wineConfig = wineConfig
         )
+        val rawUserFlags = QemuCommandBuilder.tokenizeCustomFlags(vm.customCliFlags)
+        val isWineDirectSafe = rawUserFlags.any { it.equals("--snapvm-wine-direct-safe", ignoreCase = true) }
+        val extraUserFlags = rawUserFlags.filterNot {
+            it.equals("--snapvm-force-userspace-x86", ignoreCase = true) ||
+                it.equals("--snapvm-wine-direct-safe", ignoreCase = true)
+        }
+
         WineContainerConfigStore.applyConfigToPrefix(
             filesDir = context.filesDir,
             prefixDir = prefixDir,
             config = wineConfig,
-            context = context
+            context = context,
+            virtualDesktopEnabled = !isWineDirectSafe
         )
 
+        val res = vm.displayResolution.ifBlank { "1024x600" }
+        val guestWineArgs = mutableListOf<String>()
+        if (isWineDirectSafe) {
+            guestWineArgs.add(effectiveTargetPath.ifBlank { "C:\\windows\\system32\\winefile.exe" })
+        } else {
+            guestWineArgs.add("explorer.exe")
+            guestWineArgs.add("/desktop=SnapVM,$res")
+            guestWineArgs.add(if (isExeTarget && effectiveTargetPath.isNotBlank()) effectiveTargetPath else "winefile.exe")
+        }
+        guestWineArgs.addAll(extraUserFlags)
+
+        if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+            val (userspaceArgs, hostEnv) = WineUserspaceTranslatorPipeline.buildBundledUserspaceInvocation(
+                translatorBinary = resolved.binary,
+                nativeLibraryDir = nativeLibraryDir,
+                filesDir = context.filesDir,
+                sysrootDir = sysrootDir,
+                wineRootfs = wineRootfs,
+                prefixDir = prefixDir,
+                guestBinary = wineBin,
+                guestArgs = guestWineArgs,
+                baseEnv = env,
+                wineConfig = wineConfig,
+                extraQemuEnv = emptyMap(),
+                extraDisabledDlls = emptyList()
+            )
+            hostEnv["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
+            hostEnv["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
+            if (isWineDirectSafe) {
+                hostEnv["SNAPVM_WINE_DIRECT_SAFE"] = "1"
+            }
+            return EngineLaunchPlan(
+                engineId = engineId,
+                binaryPath = resolved.binary.absolutePath,
+                commandArgs = userspaceArgs,
+                environmentVars = hostEnv
+            )
+        }
+
+        val activeTranslator = resolved.binary
         val sysTmp = File(sysrootDir, "tmp").apply { mkdirs() }
         val sysHome = File(sysrootDir, "home").apply { mkdirs() }
         env["DISPLAY"] = "127.0.0.1:0"
         env["WINEPREFIX"] = prefixDir.absolutePath
+        env["WINEARCH"] = "win64"
         env["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
         env["TMPDIR"] = sysTmp.absolutePath
         env["TMP"] = sysTmp.absolutePath
         env["TEMP"] = sysTmp.absolutePath
         env["XDG_RUNTIME_DIR"] = sysTmp.absolutePath
         env["HOME"] = sysHome.absolutePath
-        env["BOX64_LD_LIBRARY_PATH"] = listOf(
-            File(sysrootDir, "lib/x86_64-linux-gnu").absolutePath,
-            File(sysrootDir, "usr/lib/x86_64-linux-gnu").absolutePath,
-            File(sysrootDir, "lib64").absolutePath,
-            File(wineRootfs, "lib").absolutePath,
-            File(wineRootfs, "lib64").absolutePath
-        ).joinToString(":")
-        if (fexBin != null && activeTranslator.absolutePath == fexBin.absolutePath) {
-            env["FEX_ROOTFS"] = sysrootDir.absolutePath
+        env["LC_ALL"] = "C.UTF-8"
+        env["LANG"] = "C.UTF-8"
+        env["WINEDEBUG"] = "err+all"
+        env["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
+        env["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
+
+        // Guard ESync against Android's RLIMIT_NOFILE cap & missing /dev/shm
+        val softNoFile = readProcessMaxOpenFilesSoftLimit()
+        val hasHostDevShm = File("/dev/shm").let { it.isDirectory && it.canWrite() }
+        if (env["WINEESYNC"] == "1" && (softNoFile < 4096L || !hasHostDevShm)) {
+            env["WINEESYNC"] = "0"
+            env["WINEFSYNC"] = "0"
+            env["SNAPVM_ESYNC_AUTO_GUARD"] = if (!hasHostDevShm) "no_host_dev_shm" else "fallback_server_sync_nofile_$softNoFile"
         }
 
-        val wineLib = File(wineRootfs, "lib/wine").takeIf { it.exists() }
-            ?: File(wineRootfs, "lib64/wine").takeIf { it.exists() }
-        if (wineLib != null) {
-            env["WINEDLLPATH"] = wineLib.absolutePath
+        val fontsConf = File(sysrootDir, "etc/fonts/fonts.conf")
+        if (fontsConf.exists()) {
+            env["FONTCONFIG_FILE"] = fontsConf.absolutePath
         }
+        val caCerts = File(sysrootDir, "etc/ssl/certs/ca-certificates.crt")
+        if (caCerts.exists()) {
+            env["SSL_CERT_FILE"] = caCerts.absolutePath
+        }
+
         val wineBinDir = File(wineRootfs, "bin")
+        val guestLdPath = WineUserspaceTranslatorPipeline.buildGuestLibraryPath(wineRootfs, sysrootDir)
+        env["BOX64_PATH"] = "${wineBinDir.absolutePath}:/usr/local/bin:/usr/bin:/bin"
+        env["BOX64_LD_LIBRARY_PATH"] = guestLdPath
+        env["BOX64_DYNAREC"] = "1"
+        env["BOX64_DYNAREC_FASTNAN"] = "1"
+        env["BOX64_DYNAREC_FASTROUND"] = "1"
+        env["BOX64_DYNAREC_SAFEFLAGS"] = "1"
+        env["BOX64_DYNAREC_CALLRET"] = "1"
+        env["BOX64_DYNAREC_BIGBLOCK"] = "1"
+        env["BOX64_DYNAREC_STRONGMEM"] = "1"
+        env["BOX64_BOGOMIPS"] = "100"
+        env["BOX64_PREFER_WRAPPED"] = "1"
+        env["BOX64_ALLOW_SEGV"] = "1"
+        env["BOX64_NOBANNER"] = "1"
+        env["BOX64_SHOWSEGV"] = "1"
+        env["BOX64_LOG"] = "1"
+        env["WINELOADERNOEXEC"] = "1"
+
+        if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU) {
+            env["FEX_ROOTFS"] = sysrootDir.absolutePath
+            env["FEX_TSO_ENABLED"] = "1"
+            env["FEX_MULTIBLOCK"] = "1"
+        }
+
+        // Clean stale .wine-* Unix domain sockets left over from previous stopped or crashed runs
+        for (tmpCandidate in listOf(File(prefixDir, "tmp"), File(sysrootDir, "tmp"), File(context.filesDir, "tmp"))) {
+            if (tmpCandidate.isDirectory) {
+                runCatching {
+                    tmpCandidate.listFiles()?.forEach { f ->
+                        if (f.name.startsWith(".wine-") || f.name.startsWith("server-") || f.name == "socket") {
+                            f.deleteRecursively()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Generate robust wineserver shell shim for Box64 / FEX-Emu so wineserver runs via translator safely
+        val wineServerFile = File(wineBinDir, "wineserver")
+        val wineServerBackup = File(wineBinDir, "wineserver.elf")
+        if (wineServerFile.exists() && QemuVirtualizationEngine.isValidElfBinary(wineServerFile) && !wineServerBackup.exists()) {
+            runCatching { wineServerFile.copyTo(wineServerBackup, overwrite = true) }
+        }
+        val wineServerElf = wineServerBackup.takeIf { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) } ?: wineServerFile
+
+        val translatorServerShim = File(wineBinDir, "snapvm_translator_wineserver.sh")
+        val resolvedWineLib = File(wineRootfs, "lib/wine").takeIf { it.exists() }
+            ?: File(wineRootfs, "lib64/wine").takeIf { it.exists() }
+
+        fun qQuote(v: String): String = "'" + v.replace("'", "'\"'\"'") + "'"
+
+        if (wineServerElf.exists()) {
+            val shimText = buildString {
+                appendLine("#!/system/bin/sh")
+                appendLine("cd ${qQuote(prefixDir.absolutePath)}")
+                appendLine("export LD_LIBRARY_PATH=${qQuote(nativeLibraryDir)}")
+                env.forEach { (k, v) ->
+                    if (k.startsWith("BOX64_") || k.startsWith("FEX_")) {
+                        appendLine("export $k=${qQuote(v)}")
+                    }
+                }
+                if (resolvedWineLib != null) {
+                    appendLine("export WINEDLLPATH=${qQuote(resolvedWineLib.absolutePath)}")
+                }
+                appendLine("exec ${qQuote(activeTranslator.absolutePath)} ${qQuote(wineServerElf.absolutePath)} \"\$@\"")
+            }
+            runCatching {
+                translatorServerShim.writeText(shimText)
+                translatorServerShim.setReadable(true, false)
+                translatorServerShim.setExecutable(true, false)
+                env["WINESERVER"] = translatorServerShim.absolutePath
+            }
+        }
+
+        if (resolvedWineLib != null) {
+            env["WINEDLLPATH"] = resolvedWineLib.absolutePath
+        }
         if (wineBinDir.exists()) {
             env["PATH"] = "${wineBinDir.absolutePath}:${env["PATH"].orEmpty()}"
         }
 
         val args = mutableListOf(activeTranslator.absolutePath, wineBin.absolutePath)
-        if (isExeTarget && effectiveTargetPath.isNotBlank()) {
-            args.add(effectiveTargetPath)
-        } else {
-            val desktopRes = wineConfig.screenSize.ifBlank { vm.displayResolution.ifBlank { "1280x720" } }
-            args.add("explorer.exe")
-            args.add("/desktop=SnapVM,$desktopRes")
-        }
-        args.addAll(QemuCommandBuilder.tokenizeCustomFlags(vm.customCliFlags))
+        args.addAll(guestWineArgs)
 
         return EngineLaunchPlan(
             engineId = engineId,

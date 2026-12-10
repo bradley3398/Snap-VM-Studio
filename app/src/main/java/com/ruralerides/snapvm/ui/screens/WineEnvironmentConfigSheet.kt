@@ -184,7 +184,14 @@ fun WineEnvironmentConfigSheet(
                     profile = profile
                 )
             } else {
-                WineContainerConfigStore.loadOrCreate(context, vm)
+                runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrElse {
+                    WineContainerConfig.presetFor(
+                        containerId = vm.id,
+                        name = vm.name.ifBlank { WineEnvironmentType.SOFTWARE.presetTitle },
+                        envType = WineEnvironmentType.fromId(vm.wineEnvironmentType.ifBlank { WineEnvironmentType.SOFTWARE.id }),
+                        profile = profile
+                    )
+                }
             }
         )
     }
@@ -195,7 +202,7 @@ fun WineEnvironmentConfigSheet(
     val scrollState = rememberScrollState()
 
     val isWineRuntimeInstalled = remember(wineDownloadState?.phase, context) {
-        Box64WineRootfsHelper.findWineRootfs(context) != null
+        Box64WineRootfsHelper.isWineRuntimeReady(context)
     }
     val hostCoreCount = hostSpecs.cpuCoreCount.coerceIn(4, 16)
     val liveAutoTunePreview = remember(profile, config.environmentType) {
@@ -694,9 +701,9 @@ internal fun WineGeneralTab(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            hasDownloadError -> "Wine 9.0 Download Interrupted — Tap Retry"
-                            isWineRuntimeInstalled -> "Kron4ek Wine 9.0 Runtime Ready"
-                            else -> "Wine 9.0 Runtime Pack Required (~52 MB)"
+                            hasDownloadError -> "Proton 9.0 Download Interrupted — Tap Retry"
+                            isWineRuntimeInstalled -> "Android Bionic Proton 9.0 Runtime Ready"
+                            else -> "Android Bionic Proton 9.0 Runtime Pack Required (~85 MB)"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
@@ -704,9 +711,9 @@ internal fun WineGeneralTab(
                     )
                     Text(
                         text = if (isWineRuntimeInstalled) {
-                            "ELF Wine rootfs verified. Tuned for $hostGpuLabel with auto-set user.reg & dxvk.conf."
+                            "Android Bionic Proton 9.0 ELF runtime verified. Tuned for $hostGpuLabel with Box64/FEX & dxvk.conf."
                         } else {
-                            "Downloads official Kron4ek Wine 9.0 amd64 (.tar.xz) with live GitHub Releases mirror failover & auto-extracts wine_rootfs."
+                            "Downloads official Android Bionic Proton x86_64 (.wcp) with Box64/FEX support & auto-extracts bionic_proton_x86_64."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -737,9 +744,9 @@ internal fun WineGeneralTab(
                 ) {
                     Text(
                         text = if (wineDownloadState.phase == AssetDownloadPhase.VERIFYING_SHA256) {
-                            "Extracting & configuring Wine 9.0 rootfs..."
+                            "Extracting & configuring Proton 9.0 rootfs..."
                         } else {
-                            "Downloading Wine 9.0... $pct% ($sizeInfo)"
+                            "Downloading Proton 9.0... $pct% ($sizeInfo)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
@@ -786,9 +793,9 @@ internal fun WineGeneralTab(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
-                            hasDownloadError -> "Retry Wine 9.0 Download & Auto-Configure"
-                            isWineRuntimeInstalled -> "Re-Run Auto-Configure for Wine 9.0"
-                            else -> "Download Wine 9.0 & Auto-Configure Env"
+                            hasDownloadError -> "Retry Proton 9.0 Download & Auto-Configure"
+                            isWineRuntimeInstalled -> "Re-Run Auto-Configure for Proton 9.0"
+                            else -> "Download Proton 9.0 & Auto-Configure Env"
                         },
                         fontWeight = FontWeight.Bold
                     )

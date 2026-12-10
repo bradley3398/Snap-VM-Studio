@@ -18,8 +18,10 @@ import com.ruralerides.snapvm.engine.ConsoleLogLine
 import com.ruralerides.snapvm.engine.DiskImageInfo
 import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.EngineBuildKitManager
+import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.HostBenchmarkResult
 import com.ruralerides.snapvm.engine.HostSystemSpecs
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.IsoOsDetectionResult
 import com.ruralerides.snapvm.engine.IsoOsDetector
 import com.ruralerides.snapvm.engine.LocalPortProbeResult
@@ -191,6 +193,18 @@ import com.ruralerides.snapvm.engine.SnapWin11ReadinessChecker
 import com.ruralerides.snapvm.engine.VirtualFatFileEntry
 import com.ruralerides.snapvm.engine.VirtualFatFileInput
 import com.ruralerides.snapvm.engine.Win11ReadinessReport
+
+enum class SnapVmWorkspaceMode(val label: String) {
+    VIRTUAL_MACHINES("Virtual Machines"),
+    WINE_CONTAINERS("Wine")
+}
+
+enum class WineWorkspaceTab(val label: String) {
+    CONTAINERS("Containers"),
+    VIEWER("Viewer"),
+    BINARIES("Binaries"),
+    SETTINGS("Settings")
+}
 
 enum class AppTab {
     MACHINES,
@@ -416,6 +430,20 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _snapDriversIsoResult = MutableStateFlow<SnapDriversIsoBuildResult?>(null)
     val snapDriversIsoResult: StateFlow<SnapDriversIsoBuildResult?> = _snapDriversIsoResult.asStateFlow()
+
+    private val _workspaceMode = MutableStateFlow(
+        runCatching {
+            val saved = prefs.getString("snapvm_workspace_mode", SnapVmWorkspaceMode.VIRTUAL_MACHINES.name)
+            SnapVmWorkspaceMode.valueOf(saved ?: SnapVmWorkspaceMode.VIRTUAL_MACHINES.name)
+        }.getOrDefault(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+    )
+    val workspaceMode: StateFlow<SnapVmWorkspaceMode> = _workspaceMode.asStateFlow()
+
+    private val _wineTab = MutableStateFlow(WineWorkspaceTab.CONTAINERS)
+    val wineTab: StateFlow<WineWorkspaceTab> = _wineTab.asStateFlow()
+
+    private val _selectedWineVmId = MutableStateFlow<Int?>(null)
+    val selectedWineVmId: StateFlow<Int?> = _selectedWineVmId.asStateFlow()
 
     private val _snapGpuDriverState = MutableStateFlow(SnapGpuLoadedDriverState())
     val snapGpuDriverState: StateFlow<SnapGpuLoadedDriverState> = _snapGpuDriverState.asStateFlow()
@@ -948,57 +976,79 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
+        val vmInitExceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("VmManagerViewModel", "Recovered from background coroutine error", throwable)
+            _statusBanner.value = "Recovered from background error: ${throwable.message ?: throwable.javaClass.simpleName}"
+        }
+
+        viewModelScope.launch(Dispatchers.IO + vmInitExceptionHandler) {
             if (_appUpdateAutoCheckEnabled.value) {
-                checkForAppUpdates(userInitiated = false)
+                runCatching { checkForAppUpdates(userInitiated = false) }
             }
-            QemuFirmwareManager.ensureFirmwareExtracted(application)
-            EngineBuildKitManager.ensureAllBuildKits(application)
-            assetDownloadManager.refreshLocalAssetInventory()
-            processManager.runPreFlightCheck()
-            refreshCreatedLocalDisks()
-            _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(application)
-            SystemToolsRunner.clearTempAudioAndScreenshots(application)
-            _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(application)
+            runCatching { QemuFirmwareManager.ensureFirmwareExtracted(application) }
+            runCatching { EngineBuildKitManager.ensureAllBuildKits(application) }
+            runCatching { assetDownloadManager.refreshLocalAssetInventory() }
+            runCatching { processManager.runPreFlightCheck() }
+            runCatching { refreshCreatedLocalDisks() }
+            runCatching { _qemuFileInventory.value = QemuFirmwareManager.listAllExtractedQemuFiles(application) }
+            runCatching { SystemToolsRunner.clearTempAudioAndScreenshots(application) }
+            runCatching { _storageBreakdown.value = SystemToolsRunner.computeAppStorageBreakdown(application) }
             // Automatic GPU detection & zero-setup Adreno Turnip auto-installer
-            val probe = VulkanDriverManager.probeHostGpu()
-            _hostGpuProbe.value = probe
-            val installedDrivers = VulkanDriverManager.listInstalledDrivers(application)
-            _installedTurnipDrivers.value = installedDrivers
-            _activeTurnipDriverId.value = VulkanDriverManager.getActiveDriverId(application)
-            if (probe.family.supportsTurnip && installedDrivers.isEmpty() && !VulkanDriverManager.hasAttemptedAutoInstall(application)) {
-                VulkanDriverManager.markAutoInstallAttempted(application)
-                _turnipAutoInstallBusy.value = true
-                _turnipStatusMessage.value = "Detected ${probe.rendererString} — fetching optimal Mesa Turnip..."
-                val res = VulkanDriverManager.autoInstallBestTurnipDriver(application, probe.family)
-                _turnipAutoInstallBusy.value = false
-                _turnipStatusMessage.value = res.message
-                _installedTurnipDrivers.value = VulkanDriverManager.listInstalledDrivers(application)
+            runCatching {
+                val probe = VulkanDriverManager.probeHostGpu()
+                _hostGpuProbe.value = probe
+                val installedDrivers = VulkanDriverManager.listInstalledDrivers(application)
+                _installedTurnipDrivers.value = installedDrivers
                 _activeTurnipDriverId.value = VulkanDriverManager.getActiveDriverId(application)
+                if (probe.family.supportsTurnip && installedDrivers.isEmpty() && !VulkanDriverManager.hasAttemptedAutoInstall(application)) {
+                    VulkanDriverManager.markAutoInstallAttempted(application)
+                    _turnipAutoInstallBusy.value = true
+                    _turnipStatusMessage.value = "Detected ${probe.rendererString} — fetching optimal Mesa Turnip..."
+                    val res = VulkanDriverManager.autoInstallBestTurnipDriver(application, probe.family)
+                    _turnipAutoInstallBusy.value = false
+                    _turnipStatusMessage.value = res.message
+                    _installedTurnipDrivers.value = VulkanDriverManager.listInstalledDrivers(application)
+                    _activeTurnipDriverId.value = VulkanDriverManager.getActiveDriverId(application)
+                }
             }
-            // Preserve user-selected live audio backends (android_live, spice, pa, wav, none) and keep local disk list in sync
+            // Preserve user-selected live audio backends, normalize legacy Wine rows away from UEFI/VIRTIO_2D, and keep local disk list in sync
             repository.allVirtualMachines.collect { list ->
-                refreshCreatedLocalDisks(list)
+                runCatching { refreshCreatedLocalDisks(list) }
                 for (existing in list) {
-                    if (existing.audioDevice != "none" &&
-                        existing.audioBackend.lowercase() !in setOf("android_live", "wav", "spice", "pa", "none")
+                    var patched = existing
+                    if (patched.audioDevice != "none" &&
+                        patched.audioBackend.lowercase() !in setOf("android_live", "wav", "spice", "pa", "none")
                     ) {
-                        repository.updateVm(existing.copy(audioBackend = "android_live"))
+                        patched = patched.copy(audioBackend = "android_live")
+                    }
+                    if (com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(patched) &&
+                        (patched.bootloaderMode == "UEFI_EDK2" ||
+                            patched.gpuAccelMode == "VIRTIO_2D" ||
+                            patched.engineType != VirtualizationEngineType.FEX_WINE_DXVK)
+                    ) {
+                        patched = patched.copy(
+                            engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+                            bootloaderMode = "WINE_USER_SPACE",
+                            gpuAccelMode = "TURNIP_ZINK_DXVK",
+                            primaryImageFormat = "ROOTFS"
+                        )
+                    }
+                    if (patched != existing) {
+                        runCatching { repository.updateVm(patched) }
                     }
                 }
             }
         }
 
-        startRealProcTelemetryPolling()
+        runCatching { startRealProcTelemetryPolling() }
 
         // Bidirectional Clipboard: auto-sync text copied inside the guest VM -> Android host clipboard
-        viewModelScope.launch(Dispatchers.Main) {
+        viewModelScope.launch(Dispatchers.Main + vmInitExceptionHandler) {
             vncClient.guestClipboardText.collect { guestText ->
                 if (!guestText.isNullOrEmpty()) {
-                    try {
-                        val cm = application.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("SnapVM Guest Clipboard", guestText))
-                    } catch (_: Exception) {
+                    runCatching {
+                        val cm = application.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Guest Clipboard", guestText))
                     }
                 }
             }
@@ -1012,13 +1062,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     previousState == QemuProcessState.PAUSED ||
                     previousState == QemuProcessState.STARTING
                 if (wasActive && currentState == QemuProcessState.STOPPED) {
+                    delay(150L)
+                    if (processManager.processState.value != QemuProcessState.STOPPED) {
+                        previousState = processManager.processState.value
+                        return@collect
+                    }
                     vncClient.disconnect()
                     _isImmersiveFullscreen.value = false
-                    if (_selectedTab.value == AppTab.DISPLAY_CONSOLE) {
-                        _selectedTab.value = AppTab.MACHINES
-                    }
-                    if (_statusBanner.value == null) {
-                        _statusBanner.value = "Guest VM shut down — exited display container to Machines tab"
+                    if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                        // Keep user in the Wine Viewer screen so they can view diagnostics or tap Launch Wine without being kicked out
+                        if (_statusBanner.value == null) {
+                            _statusBanner.value = "Wine container stopped"
+                        }
+                    } else {
+                        if (_selectedTab.value == AppTab.DISPLAY_CONSOLE) {
+                            _selectedTab.value = AppTab.MACHINES
+                        }
+                        if (_statusBanner.value == null) {
+                            _statusBanner.value = "Guest VM shut down — exited display container to Machines tab"
+                        }
                     }
                 }
                 previousState = currentState
@@ -1257,6 +1319,42 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             .putString("disk_target_dir_name", defaultLabel)
             .apply()
         _statusBanner.value = "Disk target directory reset to $defaultLabel"
+    }
+
+    fun setWorkspaceMode(mode: SnapVmWorkspaceMode) {
+        _workspaceMode.value = mode
+        _isImmersiveFullscreen.value = false
+        prefs.edit().putString("snapvm_workspace_mode", mode.name).apply()
+        _statusBanner.value = null
+    }
+
+    fun selectWineTab(tab: WineWorkspaceTab) {
+        _wineTab.value = tab
+        _statusBanner.value = null
+    }
+
+    fun selectWineContainer(vmId: Int?) {
+        _selectedWineVmId.value = vmId
+    }
+
+    fun importWineTranslatorBinary(engineId: String, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val result = ExternalEngineBinaryLocator.importEngineBinaryFromUri(
+                context = app,
+                engineType = engineId,
+                uri = uri
+            )
+            result.fold(
+                onSuccess = { importedFile ->
+                    refreshPreFlight()
+                    _statusBanner.value = "Imported ${importedFile.name} (${importedFile.length() / 1024} KB) — ready for Wine!"
+                },
+                onFailure = { err ->
+                    _statusBanner.value = "Translator import failed: ${err.message ?: "Invalid ELF binary"}"
+                }
+            )
+        }
     }
 
     fun selectTab(tab: AppTab) {
@@ -1879,8 +1977,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openSettingsDirectly() {
-        _toolsHubSection.value = 1
-        _selectedTab.value = AppTab.SETUP_ASSETS_LICENSES
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+            _wineTab.value = WineWorkspaceTab.SETTINGS
+        } else {
+            _workspaceMode.value = SnapVmWorkspaceMode.VIRTUAL_MACHINES
+            _toolsHubSection.value = 1
+            _selectedTab.value = AppTab.SETUP_ASSETS_LICENSES
+        }
     }
 
     fun runQemuBinaryProbes() {
@@ -2113,8 +2216,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                         assetNotifJobs.remove(assetId)?.cancel()
                     }
                     AssetDownloadPhase.VERIFIED_READY -> {
+                        val readyText = if (assetId.isWineAsset) {
+                            "${assetId.title} installed for Wine"
+                        } else {
+                            "${assetId.fileName} ready for VM creation"
+                        }
                         LiveUpdateProgressNotificationManager.postCompleted(
-                            app, taskId, "Download Verified", "${assetId.fileName} ready for VM creation", true
+                            app, taskId, "Download Verified", readyText, true
                         )
                         assetNotifJobs.remove(assetId)?.cancel()
                     }
@@ -2130,9 +2238,16 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         assetDownloadManager.downloadAsset(assetId) { result ->
             if (result.isReadyForVm) {
-                val msg = "Verified ${assetId.fileName} (SHA-256: ${result.computedSha256?.take(12)}...) -> Ready for VM creation"
-                processManager.appendLog("SYSTEM", msg)
-                _statusBanner.value = msg
+                if (assetId.isWineAsset) {
+                    refreshPreFlight()
+                    val msg = "Installed ${assetId.title} — verified and ready for Wine!"
+                    processManager.appendLog("SYSTEM", msg)
+                    _statusBanner.value = msg
+                } else {
+                    val msg = "Verified ${assetId.fileName} (SHA-256: ${result.computedSha256?.take(12)}...) -> Ready for VM creation"
+                    processManager.appendLog("SYSTEM", msg)
+                    _statusBanner.value = msg
+                }
             } else if (result.errorMessage != null) {
                 processManager.appendLog("STDERR", "${assetId.fileName}: ${result.errorMessage}")
                 _statusBanner.value = "${assetId.fileName}: ${result.errorMessage}"
@@ -2153,7 +2268,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteVmAsset(assetId: VmAssetId) {
         assetDownloadManager.deleteDownloadedAsset(assetId)
-        _statusBanner.value = "Deleted ${assetId.fileName} from filesDir/assets/"
+        if (assetId.isWineAsset) {
+            refreshPreFlight()
+            _statusBanner.value = "Removed ${assetId.title} from Wine runtime storage"
+        } else {
+            _statusBanner.value = "Deleted ${assetId.fileName} from filesDir/assets/"
+        }
     }
 
     fun requestOnDemandEngineModule(moduleName: String) {
@@ -2897,7 +3017,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         vm: VirtualMachineEntity,
         bypassWarmBoot: Boolean = false,
         sandboxSnapshotMode: Boolean = false,
-        luksPassphrase: String? = null
+        luksPassphrase: String? = null,
+        skipAutoDownloadCheck: Boolean = false
     ) {
         val normalizedVm = when {
             vm.engineType.equals(VirtualizationEngineType.SNAPCORE_X86, ignoreCase = true) -> {
@@ -2919,6 +3040,23 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         if (normalizedVm.engineType != vm.engineType) {
             viewModelScope.launch(Dispatchers.IO) {
                 repository.updateVm(normalizedVm)
+            }
+        }
+        val isWineLaunchTarget = WineContainerConfigStore.isWineEnvironment(normalizedVm) ||
+            normalizedVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            normalizedVm.engineType == VirtualizationEngineType.BOX64_FEX
+        if (isWineLaunchTarget && !skipAutoDownloadCheck) {
+            val app = getApplication<Application>()
+            val isWineReady = Box64WineRootfsHelper.isWineRuntimeReady(app)
+            if (!isWineReady) {
+                autoProvisionMissingWineFilesAndLaunch(
+                    vm = normalizedVm,
+                    isWineReady = isWineReady,
+                    bypassWarmBoot = bypassWarmBoot,
+                    sandboxSnapshotMode = sandboxSnapshotMode,
+                    luksPassphrase = luksPassphrase
+                )
+                return
             }
         }
         val tier = VmPerformanceTier.fromVm(normalizedVm)
@@ -2977,7 +3115,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             sandboxSnapshotMode = sandboxSnapshotMode,
             luksPassphrase = luksPassphrase
         )
-        _selectedTab.value = AppTab.DISPLAY_CONSOLE
+        val isWineLaunch = WineContainerConfigStore.isWineEnvironment(launchTarget) ||
+            launchTarget.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            launchTarget.engineType == VirtualizationEngineType.BOX64_FEX
+        if (isWineLaunch) {
+            _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS
+            _selectedWineVmId.value = launchTarget.id
+            _wineTab.value = WineWorkspaceTab.VIEWER
+        } else {
+            _workspaceMode.value = SnapVmWorkspaceMode.VIRTUAL_MACHINES
+            _selectedTab.value = AppTab.DISPLAY_CONSOLE
+        }
         _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
         when {
             sandboxSnapshotMode ->
@@ -4324,6 +4472,46 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun autoProvisionMissingWineFilesAndLaunch(
+        vm: VirtualMachineEntity,
+        isWineReady: Boolean,
+        bypassWarmBoot: Boolean,
+        sandboxSnapshotMode: Boolean,
+        luksPassphrase: String?
+    ) {
+        val app = getApplication<Application>()
+        val envType = WineEnvironmentType.entries.firstOrNull {
+            it.id.equals(vm.wineEnvironmentType, ignoreCase = true)
+        } ?: WineEnvironmentType.SOFTWARE
+
+        if (!isWineReady) {
+            _statusBanner.value = "Auto-downloading Android Bionic Proton 9.0 (~54 MB) before launching '${vm.name}'..."
+            assetDownloadManager.downloadAsset(
+                assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
+                resumeIfPossible = true,
+                onComplete = { wineState ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        if (wineState.phase == AssetDownloadPhase.VERIFIED_READY) {
+                            val profile = DeviceHardwareProfiler.getOrProbeProfile(app)
+                            UniversalAutoConfigEngine.autoConfigureWineEnvironment(app, profile, envType)
+                            viewModelScope.launch(Dispatchers.Main) {
+                                launchVm(
+                                    vm = vm,
+                                    bypassWarmBoot = bypassWarmBoot,
+                                    sandboxSnapshotMode = sandboxSnapshotMode,
+                                    luksPassphrase = luksPassphrase,
+                                    skipAutoDownloadCheck = true
+                                )
+                            }
+                        } else {
+                            _statusBanner.value = "Proton 9.0 runtime download failed: ${wineState.errorMessage ?: wineState.phase.name}"
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     /**
      * 1-Tap "Download Wine 9.0 & Auto-Configure Env":
      * Downloads the official Kron4ek Wine 9.0 `.tar.xz` pack if not already installed, extracts
@@ -4358,10 +4546,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                             osFamily = "Windows",
                             engineType = VirtualizationEngineType.FEX_WINE_DXVK,
                             architecture = QemuCommandBuilder.ARCH_AARCH64,
+                            bootloaderMode = "WINE_USER_SPACE",
+                            gpuAccelMode = "TURNIP_ZINK_DXVK",
                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                             ramLimitMb = 4096,
                             primaryImageUri = "",
-                            primaryImageName = "Wine 9.0 Runtime Container",
+                            primaryImageName = "Wine 9.21 WoW64 Runtime Container",
                             primaryImageFormat = "ROOTFS",
                             primaryImageSizeBytes = 0L,
                             vmFolderTag = "Wine Containers"
@@ -4374,7 +4564,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     if (launchWhenReady) launchVm(insertedVm)
                 }
             } else {
-                _statusBanner.value = "Downloading official Kron4ek Wine 9.0 (~48 MB) and auto-configuring environment..."
+                _statusBanner.value = "Downloading official Kron4ek Wine 9.21 WoW64 (~54 MB) and auto-configuring environment..."
                 assetDownloadManager.downloadAsset(
                     assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
                     resumeIfPossible = true,
@@ -4397,10 +4587,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                             osFamily = "Windows",
                                             engineType = VirtualizationEngineType.FEX_WINE_DXVK,
                                             architecture = QemuCommandBuilder.ARCH_AARCH64,
+                                            bootloaderMode = "WINE_USER_SPACE",
+                                            gpuAccelMode = "TURNIP_ZINK_DXVK",
                                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                                             ramLimitMb = 4096,
                                             primaryImageUri = "",
-                                            primaryImageName = "Wine 9.0 Runtime Container",
+                                            primaryImageName = "Wine 9.21 WoW64 Runtime Container",
                                             primaryImageFormat = "ROOTFS",
                                             primaryImageSizeBytes = 0L,
                                             vmFolderTag = "Wine Containers"
@@ -4413,7 +4605,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                                 if (launchWhenReady) launchVm(finalVm)
                             } else {
-                                _statusBanner.value = "Wine 9.0 download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
+                                _statusBanner.value = "Wine 9.21 WoW64 download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
                             }
                         }
                     }
@@ -4437,6 +4629,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                         osFamily = "Windows",
                         engineType = VirtualizationEngineType.FEX_WINE_DXVK,
                         architecture = QemuCommandBuilder.ARCH_AARCH64,
+                        bootloaderMode = "WINE_USER_SPACE",
+                        gpuAccelMode = "TURNIP_ZINK_DXVK",
                         cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                         ramLimitMb = 4096,
                         primaryImageFormat = "ROOTFS",
@@ -4465,6 +4659,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 wineConfig = finalConfig
             )
             softwareManager.refreshVmSoftware(insertedId)
+            _selectedWineVmId.value = insertedId
+            _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS
+            if (!launchAfterCreate) {
+                _wineTab.value = WineWorkspaceTab.CONTAINERS
+            }
             _statusBanner.value = "Created Wine environment '${insertedVm.name}' with branded theme & compatibility fixes!"
             if (launchAfterCreate) {
                 launchVm(insertedVm)
@@ -4472,9 +4671,67 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun buildCliPreview(vm: VirtualMachineEntity): String {
+    fun launchWindowsProgramInWine(vm: VirtualMachineEntity, executablePath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
+                processManager.activeVmId.value == vm.id
+            if (isRunning) {
+                val launched = processManager.launchWineExecutableInActiveSession(executablePath)
+                if (launched) {
+                    _statusBanner.value = "Launched $executablePath in active Wine session"
+                    return@launch
+                }
+            }
+            val cfg = WineContainerConfigStore.loadOrCreate(app, vm)
+            WineContainerConfigStore.save(app.filesDir, cfg.copy(launchExecutablePath = executablePath))
+            launchVm(vm)
+        }
+    }
+
+    fun buildCliPreview(vm: VirtualMachineEntity): String = runCatching {
         val status = preFlightStatus.value
         val app = getApplication<Application>()
+        val isWine = WineContainerConfigStore.isWineEnvironment(vm) ||
+            vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            vm.engineType == VirtualizationEngineType.BOX64_FEX
+        if (isWine) {
+            val (box64File, box64Ok) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+                status.nativeLibraryDir, app.filesDir, "libbox64.so"
+            )
+            val (wowBox64File, wowBox64Ok) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+                status.nativeLibraryDir, app.filesDir, "libwowbox64.so"
+            )
+            val (fexInterpFile, fexInterpOk) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+                status.nativeLibraryDir, app.filesDir, "libFEXInterpreter.so"
+            )
+            val (fexEmuFile, fexEmuOk) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+                status.nativeLibraryDir, app.filesDir, "libfex_emu.so"
+            )
+            val translatorPath = when {
+                fexInterpOk -> fexInterpFile.absolutePath
+                fexEmuOk -> fexEmuFile.absolutePath
+                box64Ok -> box64File.absolutePath
+                wowBox64Ok -> wowBox64File.absolutePath
+                else -> null
+            }
+            val wineRootfs = Box64WineRootfsHelper.findWineRootfs(app)
+            val res = vm.displayResolution.ifBlank { "1280x720" }
+            return@runCatching when {
+                translatorPath != null && wineRootfs != null -> {
+                    val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
+                        .firstOrNull { it.exists() }?.absolutePath ?: "${wineRootfs.absolutePath}/bin/wine"
+                    "DISPLAY=127.0.0.1:0 WINEARCH=win64 $translatorPath $wineBin explorer.exe /desktop=SnapVM,$res"
+                }
+                translatorPath == null && wineRootfs == null ->
+                    "# Wine 9.21 WoW64 (Zero QEMU) • Install Box64/FEX & Wine Runtime Pack in Tools → Required Libraries"
+                translatorPath == null ->
+                    "# Wine 9.21 WoW64 (Zero QEMU) • Wine installed; import libbox64.so or libFEXInterpreter.so to launch"
+                else ->
+                    "# Wine 9.21 WoW64 (Zero QEMU) • Translator ready; download Kron4ek Wine 9.21 WoW64 Pack in Tools → Required Libraries"
+            }
+        }
+
         val qmpSock = "${app.filesDir.absolutePath}/qmp/qmp_vm_${vm.id}.sock"
         val qgaSock = "${app.filesDir.absolutePath}/qmp/qga_vm_${vm.id}.sock"
         val vncSock = if (vm.displayBackend.equals(QemuCommandBuilder.DISPLAY_VNC, true) && vm.useUnixSocketVnc) {
@@ -4503,7 +4760,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             loadVmTag = if (vm.autoWarmResumeEnabled) vm.warmBootSnapshotTag else null,
             sandboxSnapshotMode = false
         )
-        return plan.commandArgs.joinToString(" ")
+        plan.commandArgs.joinToString(" ")
+    }.getOrElse { err ->
+        "# ${vm.engineType} preview pending: ${err.message ?: "install required runtime components"}"
     }
 
     fun connectVnc(port: Int = 5900, preserveLastFrame: Boolean = false) {
@@ -4566,7 +4825,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 wineButtonMask and buttonBit.inv()
             }
-            processManager.sendWinePointerEvent(wineButtonMask, 0, 0)
+            processManager.sendWinePointerButtonState(buttonBit, pressed)
             return
         }
         vncClient.setPointerButtonState(buttonBit, pressed)

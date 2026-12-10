@@ -74,8 +74,6 @@ import com.ruralerides.snapvm.ui.theme.snapVmSunkenPanel
 import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
 
 private val CORE_SETTINGS_SOURCES = listOf(
-    VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
-    VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64,
     VmAssetId.VIRTIO_WIN_DRIVER_ISO,
     VmAssetId.ARM64_UEFI_FIRMWARE,
     VmAssetId.X86_64_UEFI_FIRMWARE,
@@ -84,8 +82,8 @@ private val CORE_SETTINGS_SOURCES = listOf(
 )
 
 /**
- * Apps, Wine Runtimes & Live Download Sources Settings panel inside Settings.
- * Allows direct Wine / Sysroot downloads, URL + SHA-256 source editing, and catalog jump.
+ * VM Firmware, Drivers & OS Live Download Sources panel inside VM Settings.
+ * Allows direct UEFI / VirtIO / OS ISO downloads, URL + SHA-256 editing, and catalog jump.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -101,13 +99,8 @@ fun AppsAndSourcesSettingsCard(
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     var editingAssetId by remember { mutableStateOf<VmAssetId?>(null) }
-    val wineReady = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS]?.phase == AssetDownloadPhase.VERIFIED_READY
-    val sysrootReady = managedAssets[VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64]?.phase == AssetDownloadPhase.VERIFIED_READY
-    val summaryLabel = when {
-        wineReady && sysrootReady -> "Wine 9 + Sysroot Ready"
-        wineReady -> "Wine 9 Ready"
-        else -> "${CORE_SETTINGS_SOURCES.size} Live Sources"
-    }
+    val readyCount = CORE_SETTINGS_SOURCES.count { managedAssets[it]?.phase == AssetDownloadPhase.VERIFIED_READY }
+    val summaryLabel = "$readyCount/${CORE_SETTINGS_SOURCES.size} VM Sources"
 
     Column(
         modifier = Modifier
@@ -124,14 +117,14 @@ fun AppsAndSourcesSettingsCard(
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     SnapVmWindowHeaderStrip(
-                        title = "Apps, Wine Runtimes & Download Sources",
+                        title = "VM Firmware, Drivers & OS Sources",
                         subtitle = summaryLabel,
                         tokens = tokens
                     )
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Collapse Apps & Sources" else "Expand Apps & Sources",
+                    contentDescription = if (expanded) "Collapse VM Sources" else "Expand VM Sources",
                     tint = tokens.primaryAccent,
                     modifier = Modifier.padding(end = 12.dp).size(20.dp)
                 )
@@ -147,7 +140,7 @@ fun AppsAndSourcesSettingsCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Apps, Wine Runtimes & Download Sources",
+                    text = "VM Firmware, Drivers & OS Sources",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = tokens.textPrimary,
@@ -216,7 +209,7 @@ fun AppsAndSourcesSettingsCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Download Kron4ek Wine 9.0, Winlator glibc Sysroot, UEFI/OVMF firmware & customize upstream mirror URLs with SHA-256 verification.",
+                            text = "Download Kron4ek Wine 9.21 WoW64, Winlator glibc Sysroot, UEFI/OVMF firmware & customize upstream mirror URLs with SHA-256 verification.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

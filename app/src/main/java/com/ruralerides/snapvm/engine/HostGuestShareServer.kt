@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,7 +47,9 @@ data class SharedFolderFileItem(
 class HostGuestShareServer(
     private val context: Context? = null
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, _ -> }
+    )
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -84,9 +87,10 @@ class HostGuestShareServer(
 
         val raw = rootPathOrTreeUri?.trim().orEmpty()
         if (raw.startsWith("content://") && context != null) {
-            backingTreeUri = Uri.parse(raw)
+            val treeUri = Uri.parse(raw)
+            backingTreeUri = treeUri
             backingDir = null
-            _activeRootLabel.value = resolveTreeRootName(context, backingTreeUri!!)
+            _activeRootLabel.value = resolveTreeRootName(context, treeUri)
         } else {
             val dir = if (raw.isNotBlank()) File(raw) else defaultShareDir()
             if (dir == null) {

@@ -1051,9 +1051,9 @@ fun EditVmBottomSheet(
                                                 }
                                             }
                                         }
-                                        if (editBinaryImportMessage != null) {
+                                        editBinaryImportMessage?.let { importMsg ->
                                             Text(
-                                                text = editBinaryImportMessage!!,
+                                                text = importMsg,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = tokens.primaryAccent
                                             )
@@ -1965,9 +1965,9 @@ fun EditVmBottomSheet(
                                                 }
                                             }
                                         }
-                                        if (customBiosStatusMsg != null) {
+                                        customBiosStatusMsg?.let { biosMsg ->
                                             Text(
-                                                text = customBiosStatusMsg!!,
+                                                text = biosMsg,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = tokens.secondaryAccent
                                             )

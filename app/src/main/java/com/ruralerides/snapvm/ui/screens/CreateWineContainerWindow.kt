@@ -151,10 +151,10 @@ fun CreateWineContainerWindow(
     val scrollState = rememberScrollState()
 
     val isWineRuntimeInstalled = remember(wineDownloadState?.phase, context) {
-        Box64WineRootfsHelper.findWineRootfs(context) != null
+        Box64WineRootfsHelper.isWineRuntimeReady(context)
     }
     val isSysrootInstalled = remember(winlatorSysrootState?.phase, context) {
-        com.ruralerides.snapvm.engine.WinlatorXServer.findGlibcSysroot(context.filesDir) != null
+        Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
     }
     val hostCoreCount = hostSpecs.cpuCoreCount.coerceIn(4, 16)
     val liveAutoTunePreview = remember(profile, config.environmentType) {
@@ -497,18 +497,18 @@ private fun WineSourcesDownloadCard(
                 color = Color(0xFF7DD3FC)
             )
             DownloadSourceRow(
-                title = "Kron4ek Wine 9.0 (amd64 .tar.xz)",
+                title = "Kron4ek Wine 9.21 WoW64 (amd64 .tar.xz)",
                 sourceUrl = wineState?.downloadUrl ?: VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.defaultUrl,
                 isInstalled = isWineInstalled,
                 state = wineState,
-                installLabel = if (isWineInstalled) "Re-Verify Wine 9.0" else "Download Wine 9.0",
+                installLabel = if (isWineInstalled) "Re-Verify Wine 9.21" else "Download Wine 9.21",
                 buttonTag = "wine_create_download_wine_btn",
                 onDownload = onDownloadWine,
                 onCancel = onCancelWine
             )
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
             DownloadSourceRow(
-                title = "Winlator x86_64 glibc Sysroot (Ubuntu 22.04)",
+                title = "Winlator x86_64 glibc Sysroot (Ubuntu 24.04 + Debian X11)",
                 sourceUrl = sysrootState?.downloadUrl ?: VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64.defaultUrl,
                 isInstalled = isSysrootInstalled,
                 state = sysrootState,

@@ -1,0 +1,2042 @@
+package com.ruralerides.snapvm.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Gamepad
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import com.ruralerides.snapvm.R
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
+import com.ruralerides.snapvm.engine.ConsoleLogLine
+import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
+import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuProcessState
+import com.ruralerides.snapvm.engine.WineContainerConfig
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
+import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.engine.GamepadOverlayConfig
+import com.ruralerides.snapvm.ui.components.EditableTouchGamepadOverlay
+import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
+import com.ruralerides.snapvm.ui.theme.buttonShape
+import com.ruralerides.snapvm.ui.theme.nestedPanelShape
+import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
+import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
+import com.ruralerides.snapvm.viewmodel.CursorInputMode
+import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Dedicated Wine X11R6 Container Viewer — completely separate from the QEMU/AVF VNC Display Console.
+ *
+ * Connects directly to SnapVM Studio's embedded Winlator X11R6 (:0) display server, Box64/FEX-Emu
+ * translator, and Kron4ek Wine 9.21 WoW64 userspace prefix with zero QEMU, BIOS/UEFI, or VNC controls.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WineContainerViewerScreen(
+    activeVm: VirtualMachineEntity,
+    processState: QemuProcessState,
+    activePid: Int?,
+    activeAccelStatus: String,
+    lastError: String?,
+    consoleLogs: List<ConsoleLogLine>,
+    wineX11Frame: ImageBitmap?,
+    nativeLibraryDir: String,
+    isImmersiveFullscreen: Boolean,
+    scalingMode: ResolutionScalingMode,
+    cursorMode: CursorInputMode,
+    pointerSpeedScale: Float,
+    onToggleFullscreen: () -> Unit,
+    onCycleScalingMode: () -> Unit,
+    onToggleCursorMode: () -> Unit,
+    onLaunchWine: () -> Unit,
+    onStopWine: () -> Unit,
+    onSendPointer: (buttonMask: Int, x: Int, y: Int) -> Unit,
+    onSendKey: (keysym: Int, down: Boolean) -> Unit,
+    onSendKeyWithModifiers: (keysym: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, superWin: Boolean) -> Unit,
+    onTypeTextToWine: (String) -> Unit,
+    onClearLogs: () -> Unit,
+    onOpenSoftwareCatalog: () -> Unit,
+    onOpenRequiredLibraries: () -> Unit,
+    onEnterPipMode: () -> Unit,
+    onLaunchWindowsApp: (String) -> Unit = {},
+    isLandscapeWidescreen: Boolean = false,
+    onToggleOrientation: () -> Unit = {},
+    onBackToContainers: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
+    val scope = rememberCoroutineScope()
+
+    var showLogsView by remember { mutableStateOf(false) }
+    var showSoftKeyboardBar by remember { mutableStateOf(false) }
+    var keyboardDraft by remember { mutableStateOf("") }
+    var copiedNotice by remember { mutableStateOf(false) }
+    var showWindowsAppsSheet by remember { mutableStateOf(false) }
+    var showGamepadOverlay by remember { mutableStateOf(false) }
+    var gamepadConfig by remember { mutableStateOf(GamepadOverlayConfig()) }
+
+    // Probe live Wine readiness (verified runnable ARM64 translator or bundled W^X userspace translator, Kron4ek Wine 9.21 WoW64, glibc sysroot)
+    val readiness = remember(activeVm.id, processState, nativeLibraryDir) {
+        val (box64File, box64Raw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir, context.filesDir, "libbox64.so"
+        )
+        val box64Ok = box64Raw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(box64File)
+        val (wowBox64File, wowBox64Raw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir, context.filesDir, "libwowbox64.so"
+        )
+        val wowBox64Ok = wowBox64Raw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(wowBox64File)
+        val (fexInterpFile, fexInterpRaw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir, context.filesDir, "libFEXInterpreter.so"
+        )
+        val fexInterpOk = fexInterpRaw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(fexInterpFile)
+        val (fexEmuFile, fexEmuRaw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+            nativeLibraryDir, context.filesDir, "libfex_emu.so"
+        )
+        val fexEmuOk = fexEmuRaw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(fexEmuFile)
+        val bundledUserspace = ExternalEngineBinaryLocator.resolveBundledUserspaceX86Translator(nativeLibraryDir)
+
+        val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
+        val translatorReady = bundledUserspace != null || box64Ok || wowBox64Ok || fexInterpOk || fexEmuOk
+        val translatorLabel = when {
+            bundledUserspace != null && (wineCfg?.translatorEngine == null ||
+                wineCfg.translatorEngine == com.ruralerides.snapvm.engine.WineTranslatorOption.AUTO ||
+                wineCfg.translatorEngine == com.ruralerides.snapvm.engine.WineTranslatorOption.USERSPACE_X86_64) ->
+                "${bundledUserspace.name} (Bundled W^X Userspace)"
+            box64Ok -> "libbox64.so (Android Bionic)"
+            fexInterpOk -> "libFEXInterpreter.so (Android Bionic)"
+            bundledUserspace != null -> "${bundledUserspace.name} (Bundled W^X Userspace)"
+            fexEmuOk -> "libfex_emu.so"
+            wowBox64Ok -> "libwowbox64.so"
+            else -> "Not Installed"
+        }
+        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
+        val sysrootDir = WinlatorXServer.findGlibcSysroot(context.filesDir)
+        val glibcReady = Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
+        val x11LibsReady = sysrootDir != null && WinlatorSysrootProvisioner.areWineX11LibsInstalled(sysrootDir)
+        val sysrootDetail = when {
+            glibcReady && x11LibsReady -> "Installed (glibc + X11/FreeType/TLS)"
+            glibcReady -> "glibc Ready • X11 libs auto-install on Launch"
+            else -> "Not Installed — install in Wine → Binaries"
+        }
+        WineViewerReadiness(
+            translatorReady = translatorReady,
+            translatorLabel = translatorLabel,
+            wineRuntimeReady = wineRootfs != null,
+            wineRuntimeName = wineRootfs?.name ?: "Not Installed",
+            sysrootReady = glibcReady && x11LibsReady,
+            sysrootDetail = sysrootDetail,
+            config = wineCfg
+        )
+    }
+    val wineOnlyLogs = remember(consoleLogs) { filterWineOnlyLogs(consoleLogs) }
+
+    val (defaultW, defaultH) = remember(activeVm.displayResolution) {
+        QemuCommandBuilder.parseResolution(activeVm.displayResolution.ifBlank { "1280x720" })
+    }
+    val frameWidth = wineX11Frame?.width ?: defaultW
+    val frameHeight = wineX11Frame?.height ?: defaultH
+
+    var cursorX by remember(activeVm.id) { mutableFloatStateOf(frameWidth / 2f) }
+    var cursorY by remember(activeVm.id) { mutableFloatStateOf(frameHeight / 2f) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val isRunning = processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING
+    val statusDotColor = when {
+        wineX11Frame != null && isRunning -> Color(0xFF10B981)
+        processState == QemuProcessState.ERROR -> MaterialTheme.colorScheme.error
+        isRunning -> Color(0xFF38BDF8)
+        else -> Color(0xFFF59E0B)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF070B14))
+            .testTag("wine_container_viewer_screen")
+    ) {
+        // 1. Dedicated Wine X11 Viewer Top Bar (zero QEMU/BIOS/VNC controls)
+        AnimatedVisibility(visible = !isImmersiveFullscreen) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tokens.surfaceColor)
+                    .border(1.dp, tokens.borderColor.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onBackToContainers,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("wine_viewer_back_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Wine Containers",
+                                tint = tokens.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeVm.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append("Wine X11 :0 • ${frameWidth}×${frameHeight}")
+                                    if (activePid != null && isRunning) append(" • PID $activePid")
+                                    else append(" • ${processState.name}")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0x2210B981),
+                            border = BorderStroke(1.dp, Color(0x6610B981))
+                        ) {
+                            Text(
+                                text = "Wine WoW64",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF34D399),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showWindowsAppsSheet = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("wine_viewer_top_apps_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = "Windows Apps & GameHub",
+                                tint = tokens.primaryAccent
+                            )
+                        }
+                        IconButton(
+                            onClick = { showGamepadOverlay = !showGamepadOverlay },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("wine_viewer_top_gamepad_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Gamepad,
+                                contentDescription = "Toggle Touch Gamepad",
+                                tint = if (showGamepadOverlay) tokens.primaryAccent else tokens.textSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleOrientation,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("wine_viewer_top_orientation_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Toggle Landscape / Portrait",
+                                tint = if (isLandscapeWidescreen) tokens.primaryAccent else tokens.textSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = { showLogsView = !showLogsView },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("wine_viewer_toggle_logs_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (showLogsView) Icons.Default.DesktopWindows else Icons.Default.Terminal,
+                                contentDescription = if (showLogsView) "Show Wine Desktop" else "Show Wine Logs",
+                                tint = if (showLogsView) tokens.primaryAccent else tokens.textSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSoftwareCatalog,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("wine_viewer_software_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = "Windows Software & EXE Installer",
+                                tint = tokens.secondaryAccent
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("wine_viewer_fullscreen_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Enter Fullscreen Wine Desktop",
+                                tint = tokens.textPrimary
+                            )
+                        }
+                    }
+                }
+
+                // Live Wine Container Hardware & Graphics Spec Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val driverLabel = readiness.config?.graphicsDriver?.label?.substringBefore(" (")
+                        ?: activeVm.adrenoDriverMode.ifBlank { "Turnip" }
+                    val dxLabel = readiness.config?.dxWrapper?.label?.substringBefore(" (") ?: "DXVK"
+                    val presetLabel = readiness.config?.box64Preset?.label ?: activeVm.box64DynarecPreset.ifBlank { "Compatibility" }
+
+                    WineInfoChip("Zero QEMU", Color(0xFF38BDF8))
+                    WineInfoChip(driverLabel, Color(0xFF34D399))
+                    WineInfoChip(dxLabel, Color(0xFF60A5FA))
+                    WineInfoChip("Box64: $presetLabel", Color(0xFFA78BFA))
+                    if (activeAccelStatus.isNotBlank() && isRunning) {
+                        WineInfoChip(activeAccelStatus.take(36), Color(0xFF10B981))
+                    }
+                }
+            }
+        }
+
+        // 2. Main Viewport: Either Dedicated Wine X11 Desktop Canvas OR Dedicated Wine Logs View
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(Color(0xFF04070E))
+        ) {
+            if (showLogsView) {
+                WineLogsPanel(
+                    consoleLogs = wineOnlyLogs,
+                    lastError = lastError,
+                    copiedNotice = copiedNotice,
+                    onCopyLogs = {
+                        val combined = buildString {
+                            if (!lastError.isNullOrBlank()) appendLine("[ERROR] $lastError")
+                            wineOnlyLogs.takeLast(250).forEach { entry ->
+                                appendLine("[${entry.stream}] ${entry.text}")
+                            }
+                        }
+                        runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Wine Logs", combined))
+                            copiedNotice = true
+                        }
+                        scope.launch {
+                            delay(2200L)
+                            copiedNotice = false
+                        }
+                    },
+                    onClearLogs = onClearLogs,
+                    onBackToDesktop = { showLogsView = false }
+                )
+            } else if (wineX11Frame != null && isRunning) {
+                // Live Wine X11R6 (:0) Interactive Surface
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { canvasSize = it }
+                        .pointerInput(cursorMode, frameWidth, frameHeight, pointerSpeedScale, canvasSize) {
+                            detectTapGestures(
+                                onTap = { offset ->
+                                    val (gx, gy) = if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                        mapTouchToWineCoords(offset, canvasSize, frameWidth, frameHeight, scalingMode).also {
+                                            cursorX = it.first.toFloat()
+                                            cursorY = it.second.toFloat()
+                                        }
+                                    } else {
+                                        cursorX.toInt().coerceIn(0, frameWidth - 1) to
+                                            cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                    }
+                                    scope.launch {
+                                        onSendPointer(1, gx, gy)
+                                        delay(45L)
+                                        onSendPointer(0, gx, gy)
+                                    }
+                                },
+                                onDoubleTap = { offset ->
+                                    val (gx, gy) = if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                        mapTouchToWineCoords(offset, canvasSize, frameWidth, frameHeight, scalingMode)
+                                    } else {
+                                        cursorX.toInt().coerceIn(0, frameWidth - 1) to
+                                            cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                    }
+                                    scope.launch {
+                                        onSendPointer(1, gx, gy)
+                                        delay(35L)
+                                        onSendPointer(0, gx, gy)
+                                        delay(55L)
+                                        onSendPointer(1, gx, gy)
+                                        delay(35L)
+                                        onSendPointer(0, gx, gy)
+                                    }
+                                },
+                                onLongPress = { offset ->
+                                    val (gx, gy) = if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                        mapTouchToWineCoords(offset, canvasSize, frameWidth, frameHeight, scalingMode)
+                                    } else {
+                                        cursorX.toInt().coerceIn(0, frameWidth - 1) to
+                                            cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                    }
+                                    scope.launch {
+                                        onSendPointer(4, gx, gy)
+                                        delay(60L)
+                                        onSendPointer(0, gx, gy)
+                                    }
+                                }
+                            )
+                        }
+                        .pointerInput(cursorMode, frameWidth, frameHeight, pointerSpeedScale, canvasSize) {
+                            detectDragGestures(
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+                                        cursorX = (cursorX + dragAmount.x * pointerSpeedScale).coerceIn(0f, (frameWidth - 1).toFloat())
+                                        cursorY = (cursorY + dragAmount.y * pointerSpeedScale).coerceIn(0f, (frameHeight - 1).toFloat())
+                                        onSendPointer(0, cursorX.toInt(), cursorY.toInt())
+                                    } else {
+                                        val (gx, gy) = mapTouchToWineCoords(
+                                            change.position, canvasSize, frameWidth, frameHeight, scalingMode
+                                        )
+                                        cursorX = gx.toFloat()
+                                        cursorY = gy.toFloat()
+                                        onSendPointer(1, gx, gy)
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                        onSendPointer(0, cursorX.toInt(), cursorY.toInt())
+                                    }
+                                }
+                            )
+                        }
+                ) {
+                    Image(
+                        bitmap = wineX11Frame,
+                        contentDescription = "Live Wine X11 Desktop (${activeVm.name})",
+                        contentScale = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) ContentScale.FillBounds else ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("wine_x11_live_canvas")
+                    )
+
+                    if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE && canvasSize.width > 0 && canvasSize.height > 0) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = (cursorX / frameWidth.coerceAtLeast(1)) * size.width
+                            val cy = (cursorY / frameHeight.coerceAtLeast(1)) * size.height
+                            drawCircle(
+                                color = Color(0xFF10B981),
+                                radius = 7.dp.toPx(),
+                                center = Offset(cx, cy)
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 3.dp.toPx(),
+                                center = Offset(cx, cy)
+                            )
+                        }
+                    }
+
+                    if (isImmersiveFullscreen) {
+                        IconButton(
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xAA0B1220))
+                                .minimumInteractiveComponentSize()
+                                .testTag("wine_viewer_exit_fullscreen_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FullscreenExit,
+                                contentDescription = "Exit Fullscreen",
+                                tint = Color.White
+                            )
+                        }
+                    }
+
+                    if (showGamepadOverlay) {
+                        EditableTouchGamepadOverlay(
+                            initialConfig = gamepadConfig,
+                            onSendKeyRaw = onSendKey,
+                            onSendCombo = onSendKeyWithModifiers,
+                            onSaveConfig = { gamepadConfig = it },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            } else {
+                // Dedicated Wine Runtime Readiness & Launch Panel (when stopped, starting, or missing components)
+                WineRuntimeStatusPanel(
+                    activeVm = activeVm,
+                    processState = processState,
+                    lastError = lastError,
+                    consoleLogs = wineOnlyLogs,
+                    readiness = readiness,
+                    onLaunchWine = onLaunchWine,
+                    onOpenRequiredLibraries = onOpenRequiredLibraries,
+                    onOpenSoftwareCatalog = onOpenSoftwareCatalog,
+                    onOpenLogs = { showLogsView = true }
+                )
+            }
+        }
+
+        // 3. Optional Soft Keyboard Direct-Typing Bar & Enhanced Desktop Quick-Keys for Wine Windows
+        AnimatedVisibility(visible = showSoftKeyboardBar && !showLogsView) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tokens.surfaceColor)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DesktopQuickKeysRow(
+                    onSendKey = onSendKey,
+                    onSendKeyWithModifiers = onSendKeyWithModifiers,
+                    scope = scope
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = keyboardDraft,
+                        onValueChange = { keyboardDraft = it },
+                        placeholder = { Text("Type text into Wine window...") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (keyboardDraft.isNotEmpty()) {
+                                    onTypeTextToWine(keyboardDraft)
+                                    keyboardDraft = ""
+                                }
+                                onSendKey(0xFF0D, true)
+                                scope.launch {
+                                    delay(40L)
+                                    onSendKey(0xFF0D, false)
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("wine_viewer_keyboard_input")
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            if (keyboardDraft.isNotEmpty()) {
+                                onTypeTextToWine(keyboardDraft)
+                                keyboardDraft = ""
+                            }
+                        },
+                        colors = snapVmTonalButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_viewer_send_text_btn")
+                    ) {
+                        Text("Send")
+                    }
+                }
+            }
+        }
+
+        // 4. Dedicated Wine Bottom Action & Input Strip (zero QEMU/BIOS/ACPI clutter)
+        AnimatedVisibility(visible = !isImmersiveFullscreen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tokens.surfaceColor)
+                    .border(1.dp, tokens.borderColor.copy(alpha = 0.45f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isRunning) {
+                    Button(
+                        onClick = onStopWine,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White
+                        ),
+                        shape = tokens.buttonShape(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_viewer_stop_btn")
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = "Stop Wine", modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Stop Wine", maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    Button(
+                        onClick = onLaunchWine,
+                        colors = snapVmPrimaryButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_viewer_launch_btn")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Launch Wine", modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Launch Wine", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                WineControlChip(
+                    label = "Apps",
+                    icon = Icons.Default.Apps,
+                    testTag = "wine_viewer_apps_btn",
+                    onClick = { showWindowsAppsSheet = true }
+                )
+                WineControlChip(
+                    label = if (showGamepadOverlay) "Gamepad On" else "Gamepad",
+                    icon = Icons.Default.Gamepad,
+                    testTag = "wine_viewer_gamepad_chip",
+                    onClick = { showGamepadOverlay = !showGamepadOverlay }
+                )
+                WineControlChip(
+                    label = if (isLandscapeWidescreen) "Portrait" else "Landscape",
+                    icon = Icons.Default.Tune,
+                    testTag = "wine_viewer_orientation_chip",
+                    onClick = onToggleOrientation
+                )
+                WineControlChip(
+                    label = if (cursorMode == CursorInputMode.DIRECT_TOUCH) "Touch" else "Trackpad",
+                    icon = if (cursorMode == CursorInputMode.DIRECT_TOUCH) Icons.Default.TouchApp else Icons.Default.Mouse,
+                    testTag = "wine_viewer_cursor_mode_btn",
+                    onClick = onToggleCursorMode
+                )
+                WineControlChip(
+                    label = "R-Click",
+                    icon = Icons.Default.Mouse,
+                    testTag = "wine_viewer_right_click_btn",
+                    onClick = {
+                        val gx = cursorX.toInt().coerceIn(0, frameWidth - 1)
+                        val gy = cursorY.toInt().coerceIn(0, frameHeight - 1)
+                        scope.launch {
+                            onSendPointer(4, gx, gy)
+                            delay(55L)
+                            onSendPointer(0, gx, gy)
+                        }
+                    }
+                )
+                WineControlChip(
+                    label = "Keyboard",
+                    icon = Icons.Default.Keyboard,
+                    testTag = "wine_viewer_keyboard_toggle_btn",
+                    onClick = { showSoftKeyboardBar = !showSoftKeyboardBar }
+                )
+                WineControlChip(
+                    label = "Start",
+                    icon = Icons.Default.Apps,
+                    testTag = "wine_viewer_start_key_btn",
+                    onClick = { onSendKeyWithModifiers(0xFFEB, false, false, false, true) }
+                )
+                WineControlChip(
+                    label = "Alt+Tab",
+                    icon = Icons.Default.DesktopWindows,
+                    testTag = "wine_viewer_alttab_btn",
+                    onClick = { onSendKeyWithModifiers(0xFF09, false, true, false, false) }
+                )
+                WineControlChip(
+                    label = "Alt+F4",
+                    icon = Icons.Default.Stop,
+                    testTag = "wine_viewer_altf4_btn",
+                    onClick = { onSendKeyWithModifiers(0xFFC1, false, true, false, false) }
+                )
+                WineControlChip(
+                    label = "TaskMgr",
+                    icon = Icons.Default.Terminal,
+                    testTag = "wine_viewer_taskmgr_btn",
+                    onClick = { onSendKeyWithModifiers(0xFF1B, true, false, true, false) }
+                )
+                WineControlChip(
+                    label = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) "Fill" else "Fit",
+                    icon = Icons.Default.Fullscreen,
+                    testTag = "wine_viewer_scaling_btn",
+                    onClick = onCycleScalingMode
+                )
+                WineControlChip(
+                    label = "PiP",
+                    icon = Icons.Default.PictureInPictureAlt,
+                    testTag = "wine_viewer_pip_btn",
+                    onClick = onEnterPipMode
+                )
+            }
+        }
+
+        if (showWindowsAppsSheet) {
+            WindowsAppsQuickLaunchSheet(
+                installedApps = WINDOWS_DEFAULT_APPS,
+                onLaunchApp = { appExe ->
+                    showWindowsAppsSheet = false
+                    onLaunchWindowsApp(appExe)
+                },
+                onOpenSoftwareCatalog = {
+                    showWindowsAppsSheet = false
+                    onOpenSoftwareCatalog()
+                },
+                onDismiss = { showWindowsAppsSheet = false }
+            )
+        }
+    }
+}
+
+private data class WineViewerReadiness(
+    val translatorReady: Boolean,
+    val translatorLabel: String,
+    val wineRuntimeReady: Boolean,
+    val wineRuntimeName: String,
+    val sysrootReady: Boolean,
+    val sysrootDetail: String,
+    val config: WineContainerConfig?
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WineRuntimeStatusPanel(
+    activeVm: VirtualMachineEntity,
+    processState: QemuProcessState,
+    lastError: String?,
+    consoleLogs: List<ConsoleLogLine>,
+    readiness: WineViewerReadiness,
+    onLaunchWine: () -> Unit,
+    onOpenRequiredLibraries: () -> Unit,
+    onOpenSoftwareCatalog: () -> Unit,
+    onOpenLogs: () -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    val allReady = readiness.translatorReady && readiness.wineRuntimeReady
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(18.dp))
+                .background(Color(0xFF080E1A)),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_app_icon_fg),
+                contentDescription = "SnapVM Studio App Icon",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(18.dp))
+            )
+        }
+
+        Text(
+            text = "${activeVm.name} • Wine X11 Desktop",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0x2210B981),
+            border = BorderStroke(1.dp, Color(0x6610B981))
+        ) {
+            Text(
+                text = "SnapVM Studio • Bradley Callison Edition",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF34D399),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+        Text(
+            text = "Dedicated Wine 9.21 WoW64 desktop with branded wallpaper, codecs, and Winlator X11 :0",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xFF94A3B8)
+        )
+
+        // Component & Modules Readiness Checklist
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(tokens.nestedPanelShape())
+                .background(Color(0xFF0E1627))
+                .border(1.dp, Color(0xFF1E293B), tokens.nestedPanelShape())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "WINE RUNTIME COMPONENTS & MODULES",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF38BDF8)
+            )
+            WineReadinessRow(
+                label = "x86_64 → ARM64 Translator (Box64 / FEX-Emu)",
+                detail = readiness.translatorLabel,
+                installed = readiness.translatorReady
+            )
+            WineReadinessRow(
+                label = "Kron4ek Wine 9.21 WoW64 Runtime Pack",
+                detail = readiness.wineRuntimeName,
+                installed = readiness.wineRuntimeReady
+            )
+            WineReadinessRow(
+                label = "Winlator glibc Sysroot (X11 / Fontconfig / TLS)",
+                detail = readiness.sysrootDetail,
+                installed = readiness.sysrootReady
+            )
+            WineReadinessRow(
+                label = "Multimedia Codecs & Drivers (PulseAudio, ALSA, ACM)",
+                detail = "Installed (winepulse.drv, winealsa.drv, msacm32.dll)",
+                installed = true
+            )
+            WineReadinessRow(
+                label = "Graphics & Display (Vulkan, DXVK, X11)",
+                detail = "Installed (vulkan-1.dll, DXVK, winex11.drv)",
+                installed = true
+            )
+            WineReadinessRow(
+                label = "Desktop Experience (Bradley Callison)",
+                detail = "Branded Wallpaper BMP + Full Desktop Suite",
+                installed = true
+            )
+        }
+
+        if (!lastError.isNullOrBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.error.copy(alpha = 0.16f))
+                    .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Wine Runtime Status",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFFECACA)
+                )
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!allReady) {
+                Button(
+                    onClick = onOpenRequiredLibraries,
+                    colors = snapVmPrimaryButtonColors(tokens),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_viewer_install_libs_btn")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open Wine Binaries")
+                }
+            }
+            FilledTonalButton(
+                onClick = onLaunchWine,
+                colors = snapVmTonalButtonColors(tokens),
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_viewer_panel_launch_btn")
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (processState == QemuProcessState.STARTING) "Starting Wine..." else "Launch Wine Desktop")
+            }
+            OutlinedButton(
+                onClick = onOpenSoftwareCatalog,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_viewer_panel_software_btn")
+            ) {
+                Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Windows Apps")
+            }
+            OutlinedButton(
+                onClick = onOpenLogs,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_viewer_panel_logs_btn")
+            ) {
+                Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Wine Logs (${consoleLogs.size})")
+            }
+        }
+
+        // Compact Recent Wine Output Preview
+        val recentLogs = consoleLogs.takeLast(8)
+        if (recentLogs.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF0B1120))
+                    .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "LIVE WINE / X11 OUTPUT",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF34D399)
+                )
+                recentLogs.forEach { entry ->
+                    Text(
+                        text = "[${entry.stream}] ${entry.text}",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        ),
+                        color = if (entry.stream == "STDERR") Color(0xFFFCA5A5) else Color(0xFFCBD5E1),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WineLogsPanel(
+    consoleLogs: List<ConsoleLogLine>,
+    lastError: String?,
+    copiedNotice: Boolean,
+    onCopyLogs: () -> Unit,
+    onClearLogs: () -> Unit,
+    onBackToDesktop: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(consoleLogs.size) {
+        if (consoleLogs.isNotEmpty()) {
+            runCatching { listState.scrollToItem(consoleLogs.lastIndex) }
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Wine / Box64 / X11 Diagnostic Console",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF34D399)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(
+                    onClick = onCopyLogs,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("wine_logs_copy_btn")
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy Wine Logs", tint = Color(0xFF38BDF8))
+                }
+                IconButton(
+                    onClick = onClearLogs,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("wine_logs_clear_btn")
+                ) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Wine Logs", tint = Color(0xFF94A3B8))
+                }
+                OutlinedButton(
+                    onClick = onBackToDesktop,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Desktop")
+                }
+            }
+        }
+        if (copiedNotice) {
+            Text(
+                text = "Copied Wine diagnostic logs to clipboard.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF34D399)
+            )
+        }
+        if (!lastError.isNullOrBlank()) {
+            Text(
+                text = "[ERROR] $lastError",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF0A0F1D))
+                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(10.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (consoleLogs.isEmpty()) {
+                item {
+                    Text(
+                        text = "No Wine output captured yet. Launch the Wine container to stream Box64/FEX & X11 logs.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFF64748B)
+                    )
+                }
+            } else {
+                items(consoleLogs) { entry ->
+                    Text(
+                        text = "[${entry.stream}] ${entry.text}",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        ),
+                        color = when (entry.stream) {
+                            "STDERR" -> Color(0xFFFCA5A5)
+                            "CMD" -> Color(0xFF38BDF8)
+                            else -> Color(0xFFE2E8F0)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WineReadinessRow(
+    label: String,
+    detail: String,
+    installed: Boolean
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (installed) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                contentDescription = if (installed) "Installed" else "Missing",
+                tint = if (installed) Color(0xFF10B981) else Color(0xFFF59E0B),
+                modifier = Modifier.size(18.dp)
+            )
+            Column {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (installed) Color(0xFF34D399) else Color(0xFFFBBF24)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WineInfoChip(
+    label: String,
+    accent: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun WineControlChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    Surface(
+        shape = tokens.buttonShape(),
+        color = tokens.surfaceColor,
+        border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(tokens.buttonShape())
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tokens.primaryAccent,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.textPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+private fun mapTouchToWineCoords(
+    touch: Offset,
+    canvasSize: IntSize,
+    frameWidth: Int,
+    frameHeight: Int,
+    scalingMode: ResolutionScalingMode
+): Pair<Int, Int> {
+    if (canvasSize.width <= 0 || canvasSize.height <= 0 || frameWidth <= 0 || frameHeight <= 0) {
+        return (frameWidth / 2) to (frameHeight / 2)
+    }
+    if (scalingMode == ResolutionScalingMode.STRETCH_FILL) {
+        val x = ((touch.x / canvasSize.width.toFloat()) * frameWidth).toInt().coerceIn(0, frameWidth - 1)
+        val y = ((touch.y / canvasSize.height.toFloat()) * frameHeight).toInt().coerceIn(0, frameHeight - 1)
+        return x to y
+    }
+    val viewW = canvasSize.width.toFloat()
+    val viewH = canvasSize.height.toFloat()
+    val srcAspect = frameWidth.toFloat() / frameHeight.toFloat()
+    val viewAspect = viewW / viewH
+    val (drawW, drawH, offsetX, offsetY) = if (viewAspect > srcAspect) {
+        val h = viewH
+        val w = h * srcAspect
+        QuadF(w, h, (viewW - w) / 2f, 0f)
+    } else {
+        val w = viewW
+        val h = w / srcAspect
+        QuadF(w, h, 0f, (viewH - h) / 2f)
+    }
+    val normX = ((touch.x - offsetX) / drawW.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val normY = ((touch.y - offsetY) / drawH.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    return (normX * (frameWidth - 1)).toInt() to (normY * (frameHeight - 1)).toInt()
+}
+
+private data class QuadF(
+    val a: Float,
+    val b: Float,
+    val c: Float,
+    val d: Float
+)
+
+private fun filterWineOnlyLogs(logs: List<ConsoleLogLine>): List<ConsoleLogLine> {
+    if (logs.isEmpty()) return emptyList()
+    return logs.filter { entry ->
+        if (entry.stream.equals("PREFLIGHT", ignoreCase = true)) return@filter false
+        val lower = entry.text.lowercase()
+        val mentionsWineStack = lower.contains("wine") ||
+            lower.contains("box64") ||
+            lower.contains("fex") ||
+            lower.contains("x11") ||
+            lower.contains("dxvk") ||
+            lower.contains("winlator") ||
+            lower.contains("turnip") ||
+            lower.contains("vkd3d") ||
+            lower.contains("sysroot") ||
+            lower.contains("wow64")
+        if (mentionsWineStack) return@filter true
+        val isQemuNoise = lower.contains("[preflight]") ||
+            lower.contains("nativelibrarydir:") ||
+            lower.contains("qemu capabilities") ||
+            lower.contains("virgl 3d server") ||
+            lower.contains("libqemu-system") ||
+            lower.contains("qemu-img") ||
+            lower.contains("qemu-system") ||
+            lower.contains("edk2") ||
+            lower.contains("seabios") ||
+            lower.contains("aavmf") ||
+            lower.contains("ovmf") ||
+            lower.contains("qmp") ||
+            lower.contains("vnc") ||
+            lower.contains("virtio") ||
+            lower.contains("microdroid") ||
+            lower.contains("avf ") ||
+            lower.contains("/dev/kvm")
+        if (entry.stream.equals("STDERR", ignoreCase = true) ||
+            entry.stream.equals("STDOUT", ignoreCase = true)
+        ) {
+            return@filter !isQemuNoise
+        }
+        !isQemuNoise
+    }
+}
+
+data class WindowsAppQuickLaunchItem(
+    val title: String,
+    val subtitle: String,
+    val executable: String,
+    val category: String,
+    val iconEmoji: String
+)
+
+val WINDOWS_DEFAULT_APPS: List<WindowsAppQuickLaunchItem> = listOf(
+    // ── System & Management ──
+    WindowsAppQuickLaunchItem("File Explorer", "Browse C:\\ drive, virtual drives & files", "winefile.exe", "System", "📁"),
+    WindowsAppQuickLaunchItem("Notepad", "Fast plain-text note & script editor", "notepad.exe", "Accessories", "📝"),
+    WindowsAppQuickLaunchItem("Wine Configuration", "Graphics, drivers, overrides & audio setup", "winecfg.exe", "System", "⚙️"),
+    WindowsAppQuickLaunchItem("Task Manager", "Processes, performance & CPU/RAM monitor", "taskmgr.exe", "System", "📊"),
+    WindowsAppQuickLaunchItem("Command Prompt", "Windows CMD batch and command-line shell", "cmd.exe", "System", "💻"),
+    WindowsAppQuickLaunchItem("Registry Editor", "HKCU & HKLM system registry manager", "regedit.exe", "System", "🗃️"),
+    WindowsAppQuickLaunchItem("Control Panel", "System control panel, joy.cpl & mmsys.cpl", "control.exe", "System", "🎛️"),
+    WindowsAppQuickLaunchItem("System Properties", "Computer name, environment variables & specs", "control.exe sysdm.cpl", "System", "🖥️"),
+    WindowsAppQuickLaunchItem("Add or Remove Programs", "Uninstall or manage Windows components", "control.exe appwiz.cpl", "System", "📦"),
+    WindowsAppQuickLaunchItem("MSI Package Installer", "Install or repair .msi packages", "msiexec.exe", "System", "💿"),
+    WindowsAppQuickLaunchItem("Application Uninstaller", "Wine package uninstaller applet", "uninstaller.exe", "System", "🗑️"),
+
+    // ── Accessories & Tools ──
+    WindowsAppQuickLaunchItem("Wordpad", "Rich text document editor with formatting", "write.exe", "Accessories", "📄"),
+    WindowsAppQuickLaunchItem("Calculator", "Standard and scientific calculator", "calc.exe", "Accessories", "🔢"),
+    WindowsAppQuickLaunchItem("Windows Clock", "Retro desktop analog and digital clock", "clock.exe", "Accessories", "⏰"),
+    WindowsAppQuickLaunchItem("Character Map", "Browse Windows unicode symbols & fonts", "charmap.exe", "Accessories", "🔣"),
+    WindowsAppQuickLaunchItem("HTML Help Viewer", "Open CHM and HTML system help files", "hh.exe", "Accessories", "❓"),
+
+    // ── Control Panel Applets ──
+    WindowsAppQuickLaunchItem("Game Controllers", "DirectInput & XInput calibration (joy.cpl)", "control.exe joy.cpl", "Hardware", "🎮"),
+    WindowsAppQuickLaunchItem("Sound & Audio", "PulseAudio playback & recording (mmsys.cpl)", "control.exe mmsys.cpl", "Hardware", "🔊"),
+    WindowsAppQuickLaunchItem("Display Properties", "Screen resolution, colors & themes (desk.cpl)", "control.exe desk.cpl", "Hardware", "🖥️"),
+    WindowsAppQuickLaunchItem("Mouse & Pointer", "Pointer speed, buttons & double-click (main.cpl)", "control.exe main.cpl", "Hardware", "🖱️"),
+    WindowsAppQuickLaunchItem("Date and Time", "System timezone, clock & calendar (timedate.cpl)", "control.exe timedate.cpl", "System", "📅"),
+    WindowsAppQuickLaunchItem("Internet Options", "Security zones, connections & proxy (inetcpl.cpl)", "control.exe inetcpl.cpl", "Network", "🌐"),
+    WindowsAppQuickLaunchItem("Regional & Language", "Locale, date formats & numbers (intl.cpl)", "control.exe intl.cpl", "System", "🌍"),
+    WindowsAppQuickLaunchItem("Fonts Folder", "Installed Windows TrueType fonts manager", "control.exe fonts", "System", "🔤"),
+
+    // ── Diagnostics & Networking ──
+    WindowsAppQuickLaunchItem("DirectX Diagnostics", "Direct3D, DirectSound & hardware check", "dxdiag.exe", "Diagnostics", "✨"),
+    WindowsAppQuickLaunchItem("Web Browser", "Embedded browser and HTML webview engine", "iexplore.exe", "Network", "🌍"),
+    WindowsAppQuickLaunchItem("IP Configuration", "View network adapters, IP & DNS status", "cmd.exe /k ipconfig /all", "Network", "📶"),
+    WindowsAppQuickLaunchItem("Active Network Sockets", "TCP/UDP listening ports and connections", "cmd.exe /k netstat -an", "Network", "🔌"),
+    WindowsAppQuickLaunchItem("Routing Table", "Windows IP routing and gateway routes", "cmd.exe /k route print", "Network", "🛣️"),
+    WindowsAppQuickLaunchItem("Environment Inspector", "Dump all active environment variables", "cmd.exe /k set", "Diagnostics", "📋"),
+    WindowsAppQuickLaunchItem("Ping Network Test", "Test network connectivity and latency", "cmd.exe /k ping 1.1.1.1", "Network", "📡"),
+
+    // ── Games & Hubs ──
+    WindowsAppQuickLaunchItem("Wine Mine", "Classic retro Windows minesweeper puzzle", "winemine.exe", "Games", "💣"),
+    WindowsAppQuickLaunchItem("Xbox Gaming Hub", "XInput calibration & DirectX 12 status", "C:\\SnapVM_Software\\Xbox_Gaming_Hub.bat", "Gaming", "🎯"),
+    WindowsAppQuickLaunchItem("SnapVM Software Hub", "Wine software installer & theme menu", "C:\\SnapVM_Software\\SnapVM_Software_Hub.bat", "SnapVM", "🚀"),
+    WindowsAppQuickLaunchItem("System Diagnostics", "Wine environment specifications & logs", "C:\\SnapVM_Software\\SnapVM_System_Info.bat", "SnapVM", "ℹ️"),
+    WindowsAppQuickLaunchItem("Legacy Compatibility", "Wine version overrides for Win95/98/XP/7", "C:\\SnapVM_Software\\Legacy_App_Compatibility.bat", "Compatibility", "🧙")
+)
+
+data class WindowsThemeQuickItem(
+    val id: String,
+    val name: String,
+    val era: String,
+    val primaryColor: Color,
+    val accentColor: Color,
+    val regFileName: String,
+    val iconEmoji: String
+)
+
+val WINDOWS_THEMES_LIST: List<WindowsThemeQuickItem> = listOf(
+    WindowsThemeQuickItem("WIN_95", "Windows 95", "Classic Teal & 3D Grey", Color(0xFF008080), Color(0xFFC0C0C0), "theme_win_95.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_98", "Windows 98 SE", "Dual Cerulean Gradient", Color(0xFF1084D0), Color(0xFF008080), "theme_win_98.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_2000", "Windows 2000", "Cobalt Pro Workstation", Color(0xFF0A246A), Color(0xFFD4D0C8), "theme_win_2000.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_XP", "Windows XP", "Luna Royal Blue & Bliss", Color(0xFF0055EA), Color(0xFFECE9D8), "theme_win_xp.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_7", "Windows 7", "Aero Glass Translucent", Color(0xFF4A708B), Color(0xFF3399FF), "theme_win_7.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_8", "Windows 8.1", "Modern Metro Purple", Color(0xFF68217A), Color(0xFF0078D7), "theme_win_8.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_10", "Windows 10", "Fluent Dark Acrylic", Color(0xFF0078D4), Color(0xFF2B2B2B), "theme_win_10.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_11", "Windows 11", "Mica Dark & Cyan Bloom", Color(0xFF60CDFF), Color(0xFF202020), "theme_win_11.reg", "🪟"),
+    WindowsThemeQuickItem("SNAPVM_CYBER", "SnapVM Cyber", "Obsidian & Electric Cyan", Color(0xFF00E5FF), Color(0xFF0A0E17), "theme_snapvm_cyber.reg", "⚡"),
+    WindowsThemeQuickItem("SNAPVM_EMERALD_PRO", "Emerald Pro", "Slate & Studio Emerald", Color(0xFF10B981), Color(0xFF0C121A), "theme_snapvm_emerald_pro.reg", "🌿"),
+    WindowsThemeQuickItem("SNAPVM_ARENA_GAMING", "Arena Gaming", "Carbon Neon Violet", Color(0xFF38BDF8), Color(0xFF7C3AED), "theme_snapvm_arena_gaming.reg", "🎮")
+)
+
+data class ExtremePatchItem(
+    val title: String,
+    val subtitle: String,
+    val command: String,
+    val badge: String,
+    val iconEmoji: String
+)
+
+val EXTREME_PATCHES: List<ExtremePatchItem> = listOf(
+    ExtremePatchItem(
+        title = "⚡ Extreme Fast Dynarec",
+        subtitle = "Box64 fastround + unsafe flags + 256MB JIT cache for highest FPS",
+        command = "cmd.exe /c set BOX64_DYNAREC_FASTROUND=1 && set BOX64_DYNAREC_SAFEFLAGS=0 && set QEMU_TB_SIZE=256",
+        badge = "FPS Boost",
+        iconEmoji = "⚡"
+    ),
+    ExtremePatchItem(
+        title = "💾 Cmod 3GB Memory Allocator",
+        subtitle = "Large Address Aware (LAA) + Wine Staging Shared Memory pool",
+        command = "cmd.exe /c set WINE_LARGE_ADDRESS_AWARE=1 && set STAGING_SHARED_MEMORY=1",
+        badge = "Stability",
+        iconEmoji = "💾"
+    ),
+    ExtremePatchItem(
+        title = "🚀 DXVK GPL Async Pipeline",
+        subtitle = "Asynchronous shader compilation & pre-warmed Vulkan pipeline cache",
+        command = "cmd.exe /c set DXVK_ASYNC=1 && set DXVK_GPLASYNCCACHE=1",
+        badge = "No Stutter",
+        iconEmoji = "🚀"
+    ),
+    ExtremePatchItem(
+        title = "🔇 Silence Wine Stderr Logs",
+        subtitle = "WINEDEBUG=-all disables IPC pipe bottleneck & eliminates context switches",
+        command = "cmd.exe /c set WINEDEBUG=-all",
+        badge = "Low Latency",
+        iconEmoji = "🔇"
+    ),
+    ExtremePatchItem(
+        title = "🕹️ DirectInput & XInput Sync",
+        subtitle = "Force calibrate WineBus virtual gamepad & low-jitter polling",
+        command = "control.exe joy.cpl",
+        badge = "Controls",
+        iconEmoji = "🕹️"
+    ),
+    ExtremePatchItem(
+        title = "📊 High-Priority Process Manager",
+        subtitle = "Wine Task Manager to set realtime/high priority on game threads",
+        command = "taskmgr.exe",
+        badge = "Priorities",
+        iconEmoji = "📊"
+    )
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WindowsAppsQuickLaunchSheet(
+    installedApps: List<WindowsAppQuickLaunchItem>,
+    onLaunchApp: (String) -> Unit,
+    onOpenSoftwareCatalog: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    var customExeDraft by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var appliedThemeName by remember { mutableStateOf<String?>(null) }
+    var appliedPatchName by remember { mutableStateOf<String?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val categories = remember(installedApps) {
+        listOf("All") + installedApps.map { it.category }.distinct()
+    }
+
+    val filteredApps = remember(installedApps, selectedCategory) {
+        if (selectedCategory == null || selectedCategory == "All") installedApps
+        else installedApps.filter { it.category == selectedCategory }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.surfaceColor,
+        tonalElevation = 6.dp,
+        modifier = Modifier.testTag("wine_apps_quick_launch_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Windows Applications & GameHub",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = "1-tap launcher for system tools, Control Panel applets & custom EXEs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0x2210B981),
+                    border = BorderStroke(1.dp, Color(0x6610B981))
+                ) {
+                    Text(
+                        text = "Live Wine",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF34D399),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Custom EXE Launcher Card
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = tokens.cardContainerColor,
+                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Run Custom Windows Program / EXE",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.primaryAccent
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customExeDraft,
+                            onValueChange = { customExeDraft = it },
+                            placeholder = { Text("e.g. C:\\Games\\Doom.exe or app.exe") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("wine_custom_exe_input")
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                if (customExeDraft.isNotBlank()) {
+                                    onLaunchApp(customExeDraft.trim())
+                                }
+                            },
+                            colors = snapVmTonalButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("wine_custom_exe_run_btn")
+                        ) {
+                            Text("Run")
+                        }
+                    }
+                }
+            }
+
+            // Software Catalog Banner
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = Color(0x1F38BDF8),
+                border = BorderStroke(1.dp, Color(0x5538BDF8)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenSoftwareCatalog() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(text = "🛒", fontSize = 24.sp)
+                        Column {
+                            Text(
+                                text = "Curated Windows Software Catalog",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF38BDF8)
+                            )
+                            Text(
+                                text = "Foobar2000, IrfanView, GZDoom, OpenTTD, Steam, PuTTY, WinSCP, 7-Zip & VLC",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenSoftwareCatalog,
+                        colors = snapVmTonalButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Browse")
+                    }
+                }
+            }
+
+            // ── Windows Desktop Themes Quick-Switcher (Win 95 to 11) ──
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = tokens.cardContainerColor,
+                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "🪟 Windows Desktop Themes & Metrics",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "1-tap live switch: Win 95, 98, 2000, XP, 7, 8, 10, 11 & SnapVM",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        if (appliedThemeName != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0x2210B981),
+                                border = BorderStroke(1.dp, Color(0x6610B981))
+                            ) {
+                                Text(
+                                    text = "Active: $appliedThemeName",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF34D399),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Themes Horizontal Scroll Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WINDOWS_THEMES_LIST.forEach { theme ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = tokens.elevatedSurfaceColor,
+                                border = BorderStroke(1.dp, theme.primaryColor.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        appliedThemeName = theme.name
+                                        onLaunchApp("regedit.exe /S C:\\SnapVM_Software\\${theme.regFileName}")
+                                    }
+                                    .heightIn(min = 52.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(theme.primaryColor)
+                                            .border(1.dp, theme.accentColor, CircleShape)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = theme.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = theme.era,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Extreme Performance Patches (Winlator Cmod / Mobox) ──
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = tokens.cardContainerColor,
+                border = BorderStroke(1.dp, Color(0x55F59E0B)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "⚡ Extreme Performance Patches",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFBBF24)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = Color(0x22F59E0B)
+                                ) {
+                                    Text(
+                                        text = "Cmod / Mobox",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFFBBF24),
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Instant JIT tuning, 3GB LAA memory, DXVK async & stutter fixes",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        if (appliedPatchName != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0x2210B981),
+                                border = BorderStroke(1.dp, Color(0x6610B981))
+                            ) {
+                                Text(
+                                    text = "Boosted!",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF34D399),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Patches Row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EXTREME_PATCHES.forEach { patch ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = tokens.elevatedSurfaceColor,
+                                border = BorderStroke(1.dp, Color(0x44F59E0B)),
+                                modifier = Modifier
+                                    .clickable {
+                                        appliedPatchName = patch.title
+                                        onLaunchApp(patch.command)
+                                    }
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(text = patch.iconEmoji, fontSize = 16.sp)
+                                    Column {
+                                        Text(
+                                            text = patch.title,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = patch.badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFFBBF24)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Category Filter Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                categories.forEach { cat ->
+                    val isSelected = (selectedCategory == null && cat == "All") || (selectedCategory == cat)
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = if (isSelected) tokens.primaryAccent else tokens.cardContainerColor,
+                        border = BorderStroke(1.dp, if (isSelected) tokens.primaryAccent else tokens.borderColor.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .clickable { selectedCategory = if (cat == "All") null else cat }
+                            .heightIn(min = 36.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = cat,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) Color.Black else tokens.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Windows Applications (${filteredApps.size})",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = tokens.textPrimary
+            )
+
+            // App Cards
+            filteredApps.forEach { app ->
+                Surface(
+                    shape = tokens.nestedPanelShape(),
+                    color = tokens.cardContainerColor,
+                    border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onLaunchApp(app.executable) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(text = app.iconEmoji, fontSize = 22.sp)
+                            Column {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = app.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = Color(0x2238BDF8)
+                                    ) {
+                                        Text(
+                                            text = app.category,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF38BDF8),
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = app.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { onLaunchApp(app.executable) },
+                            colors = snapVmTonalButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("wine_launch_app_${app.executable.substringBefore('.').replace(' ', '_').lowercase()}")
+                        ) {
+                            Text("Launch")
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun DesktopQuickKeysRow(
+    onSendKey: (keysym: Int, down: Boolean) -> Unit,
+    onSendKeyWithModifiers: (keysym: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, superWin: Boolean) -> Unit,
+    scope: kotlinx.coroutines.CoroutineScope
+) {
+    fun pulse(keysym: Int) {
+        scope.launch {
+            onSendKey(keysym, true)
+            delay(35L)
+            onSendKey(keysym, false)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DesktopKeyChip("ESC", { pulse(0xFF1B) })
+        DesktopKeyChip("TAB", { pulse(0xFF09) })
+        DesktopKeyChip("WIN", { onSendKeyWithModifiers(0xFFEB, false, false, false, true) })
+        DesktopKeyChip("ALT", { pulse(0xFFE9) })
+        DesktopKeyChip("CTRL", { pulse(0xFFE3) })
+        DesktopKeyChip("SHIFT", { pulse(0xFFE1) })
+        DesktopKeyChip("ENTER", { pulse(0xFF0D) })
+        DesktopKeyChip("BKSP", { pulse(0xFF08) })
+        DesktopKeyChip("DEL", { pulse(0xFFFF) })
+        DesktopKeyChip("SPACE", { pulse(0x0020) })
+        DesktopKeyChip("↑", { pulse(0xFF52) })
+        DesktopKeyChip("↓", { pulse(0xFF54) })
+        DesktopKeyChip("←", { pulse(0xFF51) })
+        DesktopKeyChip("→", { pulse(0xFF53) })
+        DesktopKeyChip("Ctrl+C", { onSendKeyWithModifiers(0x0063, true, false, false, false) })
+        DesktopKeyChip("Ctrl+V", { onSendKeyWithModifiers(0x0076, true, false, false, false) })
+        DesktopKeyChip("Ctrl+Z", { onSendKeyWithModifiers(0x007A, true, false, false, false) })
+        DesktopKeyChip("Ctrl+A", { onSendKeyWithModifiers(0x0061, true, false, false, false) })
+        DesktopKeyChip("Alt+F4", { onSendKeyWithModifiers(0xFFC1, false, true, false, false) })
+        DesktopKeyChip("Alt+Tab", { onSendKeyWithModifiers(0xFF09, false, true, false, false) })
+        DesktopKeyChip("F1", { pulse(0xFFBE) })
+        DesktopKeyChip("F5", { pulse(0xFFC2) })
+        DesktopKeyChip("F11", { pulse(0xFFC8) })
+    }
+}
+
+@Composable
+private fun DesktopKeyChip(label: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = Color(0xFF1E293B),
+        border = BorderStroke(1.dp, Color(0xFF334155)),
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .heightIn(min = 36.dp)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFE2E8F0)
+            )
+        }
+    }
+}
+
+

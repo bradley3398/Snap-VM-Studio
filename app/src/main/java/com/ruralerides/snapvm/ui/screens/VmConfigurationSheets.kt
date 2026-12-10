@@ -799,7 +799,12 @@ fun CreateVmBottomSheet(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            QemuCommandBuilder.VM_PRESETS.forEach { preset ->
+                                            QemuCommandBuilder.VM_PRESETS
+                                                .filter {
+                                                    it.engineType != VirtualizationEngineType.FEX_WINE_DXVK &&
+                                                        it.engineType != VirtualizationEngineType.BOX64_FEX
+                                                }
+                                                .forEach { preset ->
                                                 val selected = selectedPresetId == preset.id
                                                 FilterChip(
                                                     selected = selected,
@@ -873,46 +878,6 @@ fun CreateVmBottomSheet(
                                                 color = tokens.secondaryAccent
                                             )
                                         }
-
-                                        val contextForWine = androidx.compose.ui.platform.LocalContext.current
-                                        val hostHardwareProfile = remember(contextForWine) {
-                                            com.ruralerides.snapvm.engine.DeviceHardwareProfiler.getOrProbeProfile(contextForWine)
-                                        }
-                                        val selectedWineEnv = if (selectedPresetId == "WINE_SOFTWARE_PRODUCTIVITY") {
-                                            com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
-                                        } else {
-                                            com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
-                                        }
-                                        val isWineRuntimeInstalled = remember(wineDownloadState?.phase, wineDownloadState?.localFilePath) {
-                                            val root = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfs(contextForWine)
-                                            root != null && com.ruralerides.snapvm.engine.Box64WineRootfsHelper.hasRealWineElfBinaries(root)
-                                        }
-                                        com.ruralerides.snapvm.engine.WineEnvironmentPresetPickerCards(
-                                            selectedEnvironment = selectedWineEnv,
-                                            profile = hostHardwareProfile,
-                                            wineDownloadState = wineDownloadState,
-                                            isWineRuntimeInstalled = isWineRuntimeInstalled,
-                                            onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
-                                            onSelectEnvironment = { envType, envCfg ->
-                                                com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.provisionIsolatedWineEnvironmentPrefix(
-                                                    filesDir = contextForWine.filesDir,
-                                                    environmentType = envType,
-                                                    containerId = envCfg.presetId.lowercase()
-                                                )
-                                                selectedPresetId = envCfg.presetId
-                                                name = envCfg.presetTitle
-                                                osFamily = "Windows"
-                                                engineType = VirtualizationEngineType.FEX_WINE_DXVK
-                                                architecture = QemuCommandBuilder.ARCH_AARCH64
-                                                enable3dAcceleration = true
-                                                turnipZinkEnabled = true
-                                                displayResolution = envCfg.displayResolution
-                                                fexTsoMode = envCfg.fexTsoMode
-                                                dxvkHudEnabled = false
-                                                displayRenderScale = if (envType == com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE) 1.0f else 0.75f
-                                                inlineDiskName = envCfg.presetId.lowercase() + "_disk"
-                                            }
-                                        )
                                     }
 
                                     CategorySectionCard(
@@ -954,8 +919,6 @@ fun CreateVmBottomSheet(
                                                 VirtualizationEngineType.UTM to "UTM (QEMU + SPICE / .utm)",
                                                 VirtualizationEngineType.SNAPCORE to "SnapCore Hyper-Engine (QEMU Bridge)",
                                                 VirtualizationEngineType.PROOT_LINUX to "Native PRoot Linux (ARM64)",
-                                                VirtualizationEngineType.FEX_WINE_DXVK to "FEX-Emu + Wine DXVK (PC Gaming)",
-                                                VirtualizationEngineType.BOX64_FEX to "Box64 / FEX (x86 -> ARM64)",
                                                 VirtualizationEngineType.SHEEPSHAVER to "SheepShaver (PowerPC Mac)",
                                                 VirtualizationEngineType.BOCHS to "Bochs (x86 Cycle-Accurate)",
                                                 VirtualizationEngineType.EIGHTY_SIX_BOX to "86Box (Retro PC + 3dfx)",
@@ -981,12 +944,6 @@ fun CreateVmBottomSheet(
                                                                 architecture = QemuCommandBuilder.ARCH_AARCH64
                                                                 osFamily = "Linux"
                                                             }
-                                                            VirtualizationEngineType.FEX_WINE_DXVK -> {
-                                                                architecture = QemuCommandBuilder.ARCH_X86_64
-                                                                osFamily = "Windows"
-                                                                dxvkHudEnabled = true
-                                                            }
-                                                            VirtualizationEngineType.BOX64_FEX -> architecture = QemuCommandBuilder.ARCH_X86_64
                                                             VirtualizationEngineType.SHEEPSHAVER -> {
                                                                 architecture = "ppc"
                                                                 osFamily = "macOS"
@@ -1130,9 +1087,9 @@ fun CreateVmBottomSheet(
                                                 }
                                             }
                                         }
-                                        if (engineBinaryImportMessage != null) {
+                                        engineBinaryImportMessage?.let { importMsg ->
                                             Text(
-                                                text = engineBinaryImportMessage!!,
+                                                text = importMsg,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = tokens.primaryAccent
                                             )
@@ -2025,30 +1982,6 @@ fun CreateVmBottomSheet(
                                             }
                                         }
                                         ToggleRow("Use Phone as DeX Trackpad & Controller", externalControllerMode) { externalControllerMode = it }
-                                        if (engineType in setOf(
-                                                VirtualizationEngineType.FEX_WINE_DXVK,
-                                                VirtualizationEngineType.BOX64_FEX,
-                                                VirtualizationEngineType.PROOT_LINUX
-                                            ) || osFamily.equals("Linux", ignoreCase = true)
-                                        ) {
-                                            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
-                                            Text("PC Gaming & Translation Pipeline (FEX / Wine / DXVK):", style = MaterialTheme.typography.labelSmall, color = tokens.primaryAccent)
-                                            ToggleRow("DXVK HUD Overlay (FPS / Frametime / GPU)", dxvkHudEnabled) { dxvkHudEnabled = it }
-                                            ToggleRow("Wine ESync / FSync Lock Acceleration", wineEsyncEnabled) { wineEsyncEnabled = it }
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                listOf("FAST" to "TSO: Fast", "PARANOID" to "TSO: Strict").forEach { (tso, lbl) ->
-                                                    val sel = fexTsoMode == tso
-                                                    FilterChip(
-                                                        selected = sel,
-                                                        onClick = { fexTsoMode = tso },
-                                                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
-                                                        colors = snapVmFilterChipColors(tokens),
-                                                        border = snapVmFilterChipBorder(tokens, sel),
-                                                        shape = tokens.buttonShape()
-                                                    )
-                                                }
-                                            }
-                                        }
                                         Text("Hardware Render Scale:", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             listOf(1.0f to "1.0x Native", 0.75f to "0.75x Perf").forEach { (sc, lbl) ->

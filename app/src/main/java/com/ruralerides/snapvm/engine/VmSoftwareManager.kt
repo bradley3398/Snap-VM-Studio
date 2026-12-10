@@ -579,6 +579,89 @@ enum class VmSoftwarePackageId(
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("x86_64")
     ),
+    FOOBAR2000_WIN64(
+        title = "Foobar2000 Hi-Fi Audio Player (x64)",
+        subtitle = "Advanced freeware audio player with customizable interface, gapless playback, and low RAM usage.",
+        fileName = "foobar2000_v2.1.6_x64.exe",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://www.foobar2000.org/files/foobar2000_v2.1.6_x64.exe",
+        fallbackUrl = "https://files.foobar2000.org/foobar2000_v2.1.6_x64.exe",
+        approxSizeLabel = "~6.5 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    IRFANVIEW_WIN64(
+        title = "IrfanView Graphic & Image Viewer (x64)",
+        subtitle = "Fast and compact graphic viewer for BMP, JPEG, PNG, GIF, ICO, and RAW with batch conversion.",
+        fileName = "iview467_x64_setup.exe",
+        category = VmSoftwareCategory.OFFICE_GRAPHICS,
+        primaryUrl = "https://www.irfanview.info/files/iview467_x64_setup.exe",
+        fallbackUrl = "https://files.irfanview.com/iview467_x64_setup.exe",
+        approxSizeLabel = "~6.0 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    GZDOOM_WIN64(
+        title = "GZDoom Modern 3D Retro FPS Engine (x64)",
+        subtitle = "Enhanced port of the original Doom engine with OpenGL/Vulkan 3D rendering, freelook, and high-res modding.",
+        fileName = "gzdoom-bin-4-13-1-Windows-64bit.zip",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://github.com/ZDoom/gzdoom/releases",
+        githubLatestApiRepo = "ZDoom/gzdoom",
+        githubAssetPattern = "Windows-64bit.zip",
+        approxSizeLabel = "~22 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    OPENTTD_WIN64(
+        title = "OpenTTD Transport Simulation (Win64)",
+        subtitle = "Open-source transport tycoon simulation game from official OpenTTD GitHub releases.",
+        fileName = "openttd-windows-win64.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://github.com/OpenTTD/OpenTTD/releases",
+        githubLatestApiRepo = "OpenTTD/OpenTTD",
+        githubAssetPattern = "-windows-win64.exe",
+        approxSizeLabel = "~13 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    PUTTY_WIN64(
+        title = "PuTTY SSH & Telnet Client (x64)",
+        subtitle = "Official Simon Tatham SSH and telnet client for network administration and terminal sessions.",
+        fileName = "putty-64bit-installer.msi",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://the.earth.li/~sgtatham/putty/latest/w64/putty-64bit-installer.msi",
+        approxSizeLabel = "~3.8 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    WINSCP_WIN(
+        title = "WinSCP SFTP & FTP Client (Windows)",
+        subtitle = "Popular open-source SFTP, FTP, WebDAV, and S3 client for secure file transfer.",
+        fileName = "WinSCP-Setup.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://winscp.net/download/WinSCP-Setup.exe",
+        approxSizeLabel = "~11 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    HXD_HEX_EDITOR(
+        title = "HxD Hex Editor & Disk Editor (x64)",
+        subtitle = "Fast, full-featured hexadecimal editor for raw disk, process memory, and file editing.",
+        fileName = "HxDSetup.zip",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://mh-nexus.de/downloads/HxDSetup.zip",
+        approxSizeLabel = "~3.0 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine (x64 / x86)",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
 
     // ── Linux Software Packages (ARM64 & x86_64) ───────────────────────────────────────────
     LINUX_NEOVIM_X64(
@@ -1234,6 +1317,20 @@ class VmSoftwareManager(
                 files.firstOrNull { it.name.contains("visualcppredist", ignoreCase = true) || it.name.contains("vcredist", ignoreCase = true) }
             VmSoftwarePackageId.DOSBOX_STAGING_WIN ->
                 files.firstOrNull { it.name.contains("dosbox-staging", ignoreCase = true) }
+            VmSoftwarePackageId.FOOBAR2000_WIN64 ->
+                files.firstOrNull { it.name.contains("foobar2000", ignoreCase = true) }
+            VmSoftwarePackageId.IRFANVIEW_WIN64 ->
+                files.firstOrNull { it.name.contains("iview", ignoreCase = true) || it.name.contains("irfanview", ignoreCase = true) }
+            VmSoftwarePackageId.GZDOOM_WIN64 ->
+                files.firstOrNull { it.name.contains("gzdoom", ignoreCase = true) }
+            VmSoftwarePackageId.OPENTTD_WIN64 ->
+                files.firstOrNull { it.name.contains("openttd", ignoreCase = true) }
+            VmSoftwarePackageId.PUTTY_WIN64 ->
+                files.firstOrNull { it.name.contains("putty", ignoreCase = true) }
+            VmSoftwarePackageId.WINSCP_WIN ->
+                files.firstOrNull { it.name.contains("winscp", ignoreCase = true) }
+            VmSoftwarePackageId.HXD_HEX_EDITOR ->
+                files.firstOrNull { it.name.contains("hxd", ignoreCase = true) }
             VmSoftwarePackageId.LINUX_NEOVIM_X64 ->
                 files.firstOrNull { it.name.contains("nvim", ignoreCase = true) && it.name.contains("x86_64", ignoreCase = true) }
             VmSoftwarePackageId.LINUX_NEOVIM_ARM64 ->
@@ -1310,10 +1407,15 @@ class VmSoftwareManager(
             VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
             VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64,
             VmSoftwarePackageId.SUMATRA_PDF_X64,
+            VmSoftwarePackageId.IRFANVIEW_WIN64,
+            VmSoftwarePackageId.FOOBAR2000_WIN64,
             VmSoftwarePackageId.ONLYOFFICE_WIN_X64,
             VmSoftwarePackageId.LIBREOFFICE_WIN_X64,
             VmSoftwarePackageId.FIREFOX_LATEST_WIN_X64,
             VmSoftwarePackageId.THUNDERBIRD_WIN_X64,
+            VmSoftwarePackageId.PUTTY_WIN64,
+            VmSoftwarePackageId.WINSCP_WIN,
+            VmSoftwarePackageId.HXD_HEX_EDITOR,
             VmSoftwarePackageId.KEEPASSXC_WIN_X64,
             VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64,
             VmSoftwarePackageId.EVERYTHING_SEARCH_X64,
@@ -1326,6 +1428,9 @@ class VmSoftwareManager(
             VmSoftwarePackageId.HEROIC_GAMES_LAUNCHER_WIN,
             VmSoftwarePackageId.PLAYNITE_GAME_LAUNCHER_WIN,
             VmSoftwarePackageId.DISCORD_DESKTOP_WIN,
+            VmSoftwarePackageId.GZDOOM_WIN64,
+            VmSoftwarePackageId.OPENTTD_WIN64,
+            VmSoftwarePackageId.FOOBAR2000_WIN64,
             VmSoftwarePackageId.DIRECTX_END_USER_RUNTIME,
             VmSoftwarePackageId.VCREDIST_AIO_WIN,
             VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
@@ -1343,10 +1448,12 @@ class VmSoftwareManager(
             VmSoftwarePackageId.VCREDIST_AIO_WIN,
             VmSoftwarePackageId.WINE_MONO_RUNTIME,
             VmSoftwarePackageId.GIMP_WIN_X64,
+            VmSoftwarePackageId.IRFANVIEW_WIN64,
             VmSoftwarePackageId.KRITA_WIN_X64,
             VmSoftwarePackageId.INKSCAPE_WIN_X64,
             VmSoftwarePackageId.BLENDER_WIN_X64,
             VmSoftwarePackageId.AUDACITY_WIN64,
+            VmSoftwarePackageId.FOOBAR2000_WIN64,
             VmSoftwarePackageId.OBS_STUDIO_WIN_X64,
             VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64,
             VmSoftwarePackageId.SEVEN_ZIP_WIN_X64
@@ -1361,12 +1468,19 @@ class VmSoftwareManager(
             VmSoftwarePackageId.GIT_FOR_WINDOWS_X64,
             VmSoftwarePackageId.PYTHON_312_WIN_X64,
             VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64,
+            VmSoftwarePackageId.HXD_HEX_EDITOR,
+            VmSoftwarePackageId.PUTTY_WIN64,
+            VmSoftwarePackageId.WINSCP_WIN,
             VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
             VmSoftwarePackageId.SYSINTERNALS_PROCEXP
         )
 
         /** On-demand official installers for Retro & Classic Win9x/XP Wine containers. */
         val WINE_RETRO_CLASSIC_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.GZDOOM_WIN64,
+            VmSoftwarePackageId.OPENTTD_WIN64,
+            VmSoftwarePackageId.FOOBAR2000_WIN64,
+            VmSoftwarePackageId.IRFANVIEW_WIN64,
             VmSoftwarePackageId.DIRECTX_END_USER_RUNTIME,
             VmSoftwarePackageId.OPENAL_AUDIO_RUNTIME,
             VmSoftwarePackageId.VCREDIST_AIO_WIN,

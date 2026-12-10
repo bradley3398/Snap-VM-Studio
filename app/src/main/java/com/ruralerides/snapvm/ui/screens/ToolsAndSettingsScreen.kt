@@ -1324,7 +1324,7 @@ private fun ToolsSectionContent(
 
                 item {
                     ThemedToolCard(
-                        headerTitle = "Box64 / QEMU-User Linux ELF Runner",
+                        headerTitle = "QEMU-User Linux ELF Runner",
                         headerSubtitle = "ARM64 User-Mode",
                         tokens = tokens
                     ) {
@@ -1333,9 +1333,9 @@ private fun ToolsSectionContent(
                                 Icon(Icons.Default.Terminal, contentDescription = null, tint = tokens.primaryAccent)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
-                                    Text("Box64 / QEMU-User Linux ELF Runner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("QEMU-User Linux ELF Runner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     Text(
-                                        "Runs standalone x86_64/i386/aarch64 Linux binaries via bundled libbox64.so or qemu-user translators",
+                                        "Runs standalone x86_64/i386/aarch64 Linux binaries via bundled QEMU user-mode translators",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -3398,7 +3398,9 @@ private fun QemuFilesInventorySection(
             emptyList()
         } else {
             preFlightStatus.installedNativeSoFiles.filter { name ->
-                searchQuery.isBlank() || name.contains(searchQuery, ignoreCase = true)
+                val lower = name.lowercase()
+                val isWineTranslatorBinary = lower.contains("box64") || lower.contains("fex") || lower.contains("wine")
+                !isWineTranslatorBinary && (searchQuery.isBlank() || name.contains(searchQuery, ignoreCase = true))
             }
         }
     }

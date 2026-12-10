@@ -2862,10 +2862,11 @@ object QemuCommandBuilder {
                     } else {
                         safeAioMode
                     }
-                    val usesLuksSecret = fmt == "qcow2" && vm.luksEncrypted && !luksPassphrase.isNullOrBlank()
-                    if (usesLuksSecret) {
+                    val validLuksPass = luksPassphrase?.takeIf { it.isNotBlank() }
+                    val usesLuksSecret = fmt == "qcow2" && vm.luksEncrypted && validLuksPass != null
+                    if (usesLuksSecret && validLuksPass != null) {
                         args.add("-object")
-                        args.add("secret,id=disksec0,data=${escapeQemuOpt(luksPassphrase!!)}")
+                        args.add("secret,id=disksec0,data=${escapeQemuOpt(validLuksPass)}")
                     }
                     val luksSuffix = if (usesLuksSecret) ",encrypt.key-secret=disksec0" else ""
                     args.add("-drive")
@@ -3269,10 +3270,11 @@ object QemuCommandBuilder {
                 args.add("none")
             }
         } else {
-            val useUnixVnc = !lanVncBindAll && vm.useUnixSocketVnc && !vncUnixSocketPath.isNullOrBlank()
+            val validUnixVncPath = vncUnixSocketPath?.takeIf { it.isNotBlank() }
+            val useUnixVnc = !lanVncBindAll && vm.useUnixSocketVnc && validUnixVncPath != null
             val vncTarget = when {
                 lanVncBindAll -> "0.0.0.0:$vncIdx"
-                useUnixVnc -> "unix:${escapeQemuOpt(vncUnixSocketPath!!)}"
+                useUnixVnc && validUnixVncPath != null -> "unix:${escapeQemuOpt(validUnixVncPath)}"
                 else -> "127.0.0.1:$vncIdx"
             }
             val vncOptions = when {

@@ -190,7 +190,7 @@ class QemuForegroundService : Service() {
             ).apply {
                 description = "Keeps active QEMU virtual machines running in the background with a WakeLock"
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             nm.createNotificationChannel(channel)
         }
     }

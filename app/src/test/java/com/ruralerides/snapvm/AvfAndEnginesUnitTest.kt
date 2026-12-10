@@ -664,14 +664,38 @@ class AvfAndEnginesUnitTest {
                 )
             }
 
-            // Wine never uses QEMU: QEMU binary alone must NOT make FEX_WINE_DXVK ready
+            // Wine never uses QEMU system emulator: libqemu-system-aarch64.so alone must NOT make FEX_WINE_DXVK ready
             assertFalse(
-                "FEX_WINE_DXVK must never rely on QEMU binaries alone",
+                "FEX_WINE_DXVK must never rely on QEMU system binaries alone",
                 ExternalEngineBinaryLocator.isLaunchReady(tempNativeDir.absolutePath, tempFilesDir, VirtualizationEngineType.FEX_WINE_DXVK)
             )
+            // A shared library without PT_INTERP must be rejected (prevents exit code 139 SIGSEGV)
             File(tempNativeDir, "libbox64.so").writeBytes(elfBytes)
+            assertFalse(
+                "FEX_WINE_DXVK must reject non-executable ELF shared libs lacking PT_INTERP",
+                ExternalEngineBinaryLocator.isLaunchReady(tempNativeDir.absolutePath, tempFilesDir, VirtualizationEngineType.FEX_WINE_DXVK)
+            )
+            // Valid ARM64 Android Bionic ELF64 PIE executable with PT_INTERP=/system/bin/linker64
+            val interpPath = "/system/bin/linker64\u0000".toByteArray(Charsets.US_ASCII)
+            val bionicArm64Elf = ByteArray(64 + 56 + interpPath.size)
+            bionicArm64Elf[0] = 0x7F; bionicArm64Elf[1] = 'E'.code.toByte(); bionicArm64Elf[2] = 'L'.code.toByte(); bionicArm64Elf[3] = 'F'.code.toByte()
+            bionicArm64Elf[4] = 2 // ELFCLASS64
+            bionicArm64Elf[5] = 1 // ELFDATA2LSB
+            java.nio.ByteBuffer.wrap(bionicArm64Elf).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(16, 3)   // ET_DYN (PIE executable)
+                putShort(18, 183) // EM_AARCH64
+                putLong(32, 64L)  // e_phoff = 64
+                putShort(54, 56)  // e_phentsize = 56
+                putShort(56, 1)   // e_phnum = 1
+                // Program header 0: PT_INTERP (type = 3)
+                putInt(64, 3)                      // p_type = PT_INTERP
+                putLong(64 + 8, 120L)              // p_offset = 64 + 56
+                putLong(64 + 32, interpPath.size.toLong()) // p_filesz
+            }
+            System.arraycopy(interpPath, 0, bionicArm64Elf, 120, interpPath.size)
+            File(tempNativeDir, "libbox64.so").writeBytes(bionicArm64Elf)
             assertTrue(
-                "FEX_WINE_DXVK must be launch-ready once native Box64 translator binary exists",
+                "FEX_WINE_DXVK must be launch-ready once runnable ARM64 Bionic Box64 binary exists",
                 ExternalEngineBinaryLocator.isLaunchReady(tempNativeDir.absolutePath, tempFilesDir, VirtualizationEngineType.FEX_WINE_DXVK)
             )
 
@@ -1477,20 +1501,20 @@ class AvfAndEnginesUnitTest {
     }
 
     @Test
-    fun `Wine download asset uses verified Kron4ek amd64 URLs and never legacy broken x86_64 URL`() {
+    fun `Wine download asset uses verified Android Bionic Proton URLs and never legacy broken glibc URL`() {
         val wineAsset = com.ruralerides.snapvm.engine.VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
         assertTrue(
-            "Primary Wine download URL must use verified amd64 archive, got ${wineAsset.defaultUrl}",
-            wineAsset.defaultUrl.contains("wine-9.0-amd64.tar.xz")
+            "Primary Wine download URL must use verified Android Bionic Proton archive, got ${wineAsset.defaultUrl}",
+            wineAsset.defaultUrl.contains("Proton.9.0-x86_64.wcp")
         )
         assertFalse(
-            "Primary Wine URL must not use broken wine-9.0-x86_64.tar.xz",
-            wineAsset.defaultUrl.contains("wine-9.0-x86_64.tar.xz")
+            "Primary Wine URL must not use broken glibc wine-9.21-amd64-wow64.tar.xz",
+            wineAsset.defaultUrl.contains("wine-9.21-amd64-wow64.tar.xz")
         )
         val fallback = wineAsset.fallbackUrl.orEmpty()
         assertTrue(
-            "Fallback Wine URL must be a valid Kron4ek amd64 release, got $fallback",
-            fallback.contains("amd64") && fallback.startsWith("https://github.com/Kron4ek/Wine-Builds/releases/download/")
+            "Fallback Wine URL must be a valid proton-wine release, got $fallback",
+            fallback.contains("proton-wine") || fallback.contains("winlator-contents")
         )
     }
 
@@ -1694,7 +1718,694 @@ class AvfAndEnginesUnitTest {
         ).joinToString(" ")
         assertTrue("ARM64 Linux VM must pass xres=2560,yres=1080 (got $armCmd)", armCmd.contains("xres=2560,yres=1080"))
     }
-}
 
+    @Test
+    fun `WineContainerConfigStore applies zero-QEMU WoW64 defaults and stable Wine 9_21 environment`() {
+        val baseVm = VirtualMachineEntity(
+            name = "Wine Productivity Studio",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "",
+            primaryImageName = "Wine 9.0 Environment",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 0L,
+            bootloaderMode = "UEFI_EDK2",
+            gpuAccelMode = "VIRTIO_2D"
+        )
+        val cfg = com.ruralerides.snapvm.engine.WineContainerConfig(
+            containerId = 42,
+            name = "Wine Productivity Studio",
+            graphicsDriver = com.ruralerides.snapvm.engine.WineGraphicsDriverOption.TURNIP_ADRENO,
+            dxWrapper = com.ruralerides.snapvm.engine.WineDxWrapperOption.DXVK_GPLASYNC,
+            box64Preset = com.ruralerides.snapvm.engine.WinlatorBox64Preset.COMPATIBILITY,
+            syncPrimitive = com.ruralerides.snapvm.engine.WineSyncPrimitiveOption.ESYNC
+        )
+        val normalized = com.ruralerides.snapvm.engine.WineContainerConfigStore.applyConfigToEntity(baseVm, cfg)
+        assertEquals(VirtualizationEngineType.FEX_WINE_DXVK, normalized.engineType)
+        assertEquals("WINE_USER_SPACE", normalized.bootloaderMode)
+        assertEquals("TURNIP_ZINK_DXVK", normalized.gpuAccelMode)
+        assertEquals("ROOTFS", normalized.primaryImageFormat)
+        assertTrue(normalized.primaryImageName.contains("9.21"))
+
+        val tempCache = File(System.getProperty("java.io.tmpdir"), "snapvm_wine_env_test").apply { mkdirs() }
+        val env = cfg.buildRuntimeEnvironment(
+            baseEnv = linkedMapOf(),
+            cacheDir = tempCache,
+            nativeLibraryDir = "/data/app/lib/arm64"
+        )
+        assertEquals("win64", env["WINEARCH"])
+        assertEquals("1", env["BOX64_DYNAREC"])
+        assertEquals("1", env["BOX64_MMAP32"])
+        assertEquals("1", env["BOX64_UNITYPLAYER"])
+        assertEquals("1", env["WINEBOOT_DISABLE_WINEGECKO"])
+        assertEquals("1", env["WINEESYNC"])
+
+        val retroCfg = com.ruralerides.snapvm.engine.WineContainerConfig.presetFor(
+            containerId = 43,
+            name = "Retro Classic",
+            envType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.RETRO_CLASSIC
+        )
+        val retroEnv = retroCfg.buildRuntimeEnvironment(
+            baseEnv = linkedMapOf<String, String>(),
+            cacheDir = tempCache,
+            nativeLibraryDir = "/data/app/lib/arm64"
+        )
+        assertEquals("2003", retroEnv["MESA_EXTENSION_MAX_YEAR"])
+    }
+
+    @Test
+    fun `CrashRecoveryStore formats structured crash report with exception class and stack trace`() {
+        val sampleError = IllegalStateException("Simulated container failure")
+        val report = CrashRecoveryStore.formatCrashReport(Thread.currentThread(), sampleError)
+        assertTrue(report.contains("SnapVM Studio Crash Recovery Report"))
+        assertTrue(report.contains("IllegalStateException"))
+        assertTrue(report.contains("Simulated container failure"))
+        assertTrue(report.contains("Thread:"))
+    }
+
+    @Test
+    fun `two-mode workspace strictly isolates Wine containers and dedicated Wine viewer from Virtual Machines`() {
+        assertEquals(
+            listOf(
+                com.ruralerides.snapvm.viewmodel.SnapVmWorkspaceMode.VIRTUAL_MACHINES,
+                com.ruralerides.snapvm.viewmodel.SnapVmWorkspaceMode.WINE_CONTAINERS
+            ),
+            com.ruralerides.snapvm.viewmodel.SnapVmWorkspaceMode.entries
+        )
+        assertEquals(
+            listOf(
+                com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.CONTAINERS,
+                com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.VIEWER,
+                com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.BINARIES,
+                com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.SETTINGS
+            ),
+            com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.entries
+        )
+
+        val qemuVm = VirtualMachineEntity(
+            id = 1,
+            name = "Windows 11 ARM64",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.QEMU,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/tmp/win11.qcow2",
+            primaryImageName = "win11.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 64_000_000_000L
+        )
+        val wineContainer = VirtualMachineEntity(
+            id = 2,
+            name = "Wine 9.21 WoW64 Studio",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "",
+            primaryImageName = "Wine 9.21 WoW64 Environment",
+            primaryImageFormat = "ROOTFS",
+            primaryImageSizeBytes = 0L,
+            bootloaderMode = "WINE_USER_SPACE",
+            gpuAccelMode = "TURNIP_ZINK_DXVK"
+        )
+        val mixed = listOf(qemuVm, wineContainer)
+        val wineOnly = mixed.filter {
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
+                it.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                it.engineType == VirtualizationEngineType.BOX64_FEX
+        }
+        val vmsOnly = mixed.filterNot {
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
+                it.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                it.engineType == VirtualizationEngineType.BOX64_FEX
+        }
+        assertEquals(listOf(wineContainer), wineOnly)
+        assertEquals(listOf(qemuVm), vmsOnly)
+        assertFalse(com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(qemuVm))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(wineContainer))
+    }
+
+    @Test
+    fun `VM asset catalogs strictly exclude Wine packs and Wine Binaries include direct Box64 and FEX downloads`() {
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.downloadableVmEntries.none { it.isWineAsset })
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.firmwareAndDriverEntries.none { it.isWineAsset })
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.WINE_BOX64_MINIMAL_ROOTFS))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.BOX64_ARM64_BINARY))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.FEX_EMU_ARM64_BINARY))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.BOX86_ARM32_WOW64_BINARY))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.WINE_MONO_PACKAGE))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.WINE_GECKO_PACKAGE))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.GSTREAMER_CODECS_AMD64))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.wineRuntimeEntries.contains(com.ruralerides.snapvm.engine.VmAssetId.VKD3D_PROTON_DX12))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.BOX64_ARM64_BINARY.isWineTranslatorBinary)
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.FEX_EMU_ARM64_BINARY.isWineTranslatorBinary)
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetId.BOX86_ARM32_WOW64_BINARY.isWineTranslatorBinary)
+    }
+
+    @Test
+    fun `ExternalEngineBinaryLocator maps Box64 and FEX engines and strict ELF checks reject empty directories`() {
+        assertEquals("libbox64.so", ExternalEngineBinaryLocator.binaryFileNameForEngine(VirtualizationEngineType.BOX64_FEX))
+        assertEquals("libFEXInterpreter.so", ExternalEngineBinaryLocator.binaryFileNameForEngine(VirtualizationEngineType.FEX_WINE_DXVK))
+
+        val emptyDir = java.nio.file.Files.createTempDirectory("snapvm_empty_wine_test").toFile()
+        try {
+            assertFalse(com.ruralerides.snapvm.engine.Box64WineRootfsHelper.hasRealWineElfBinaries(emptyDir))
+            assertFalse(com.ruralerides.snapvm.engine.Box64WineRootfsHelper.isGlibcSysrootReady(emptyDir))
+            val fakeBin = File(emptyDir, "not_an_elf.so").apply { writeText("not elf content") }
+            assertFalse(ExternalEngineBinaryLocator.isArm64ElfBinary(fakeBin))
+
+            // Regression: legacy #!/bin/sh stub in wine_rootfs/bin/wine must NEVER shadow real extracted Android Bionic Proton runtime
+            val wineBase = File(emptyDir, "wine_rootfs").apply { mkdirs() }
+            File(wineBase, "bin").mkdirs()
+            File(wineBase, "bin/wine").writeText("#!/bin/sh\nexec box64 wine \"$@\"\n")
+            File(wineBase, "bin/wineserver").writeText("#!/bin/sh\nexec box64 wineserver \"$@\"\n")
+            assertEquals(null, com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfsIn(emptyDir))
+
+            val protonDir = File(wineBase, "bionic_proton_x86_64").apply { mkdirs() }
+            File(protonDir, "bin").mkdirs()
+            val elfBytes = ByteArray(128).apply {
+                this[0] = 0x7F
+                this[1] = 'E'.code.toByte()
+                this[2] = 'L'.code.toByte()
+                this[3] = 'F'.code.toByte()
+            }
+            File(protonDir, "bin/wine").writeBytes(elfBytes)
+            File(protonDir, "bin/wineserver").writeBytes(elfBytes)
+            val found = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfsIn(emptyDir)
+            assertEquals(protonDir.canonicalPath, found?.canonicalPath)
+            assertTrue(found != null && com.ruralerides.snapvm.engine.Box64WineRootfsHelper.hasRealWineElfBinaries(found))
+        } finally {
+            emptyDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `inspectArm64Executable rejects shared libs without PT_INTERP and accepts bundled libqemu-x86_64`() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("snapvm_elf_inspect_test").toFile()
+        try {
+            // 1. Simulated ARM64 shared library (.so with ET_DYN=3 and 0 program headers -> no PT_INTERP, would SIGSEGV 139)
+            val sharedLib = File(tmpDir, "libFEXCore_fake.so")
+            val soHdr = ByteArray(128)
+            soHdr[0] = 0x7F; soHdr[1] = 'E'.code.toByte(); soHdr[2] = 'L'.code.toByte(); soHdr[3] = 'F'.code.toByte()
+            soHdr[4] = 2 // ELFCLASS64
+            soHdr[5] = 1 // ELFDATA2LSB
+            java.nio.ByteBuffer.wrap(soHdr).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(16, 3) // ET_DYN
+                putShort(18, 183) // EM_AARCH64
+            }
+            sharedLib.writeBytes(soHdr)
+            val soInspection = ExternalEngineBinaryLocator.inspectArm64Executable(sharedLib)
+            assertTrue(soInspection.isArm64)
+            assertFalse("Shared library without PT_INTERP must be rejected to prevent SIGSEGV 139", soInspection.isRunnableOnAndroid)
+
+            // 2. Real bundled libqemu-x86_64.so in jniLibs/arm64-v8a MUST pass Android Bionic PT_INTERP inspection
+            val jniDir = listOf(
+                File("src/main/jniLibs/arm64-v8a"),
+                File("app/src/main/jniLibs/arm64-v8a")
+            ).firstOrNull { it.isDirectory }
+            val realUserspaceBin = jniDir?.let { File(it, "libqemu-x86_64.so") }
+            if (realUserspaceBin != null && realUserspaceBin.exists()) {
+                val realInsp = ExternalEngineBinaryLocator.inspectArm64Executable(realUserspaceBin)
+                assertTrue("Bundled libqemu-x86_64.so must be runnable on Android: ${realInsp.diagnosticReason}", realInsp.isRunnableOnAndroid)
+                assertEquals("/system/bin/linker64", realInsp.interpreterPath)
+
+                // 3. Verify bundled userspace Wine invocation isolates guest x86_64 LD_LIBRARY_PATH from host ARM64 nativeLibraryDir
+                val sysroot = File(tmpDir, "sysroot").apply { mkdirs() }
+                val wineRootfs = File(tmpDir, "wine-9.21-amd64-wow64").apply { mkdirs(); File(this, "bin").mkdirs() }
+                val wineBin = File(wineRootfs, "bin/wine64").apply { writeBytes(soHdr) }
+                val prefixDir = File(tmpDir, "pfx").apply { mkdirs() }
+                val (cmd, hostEnv) = com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.buildBundledUserspaceInvocation(
+                    translatorBinary = realUserspaceBin,
+                    nativeLibraryDir = jniDir.absolutePath,
+                    filesDir = tmpDir,
+                    sysrootDir = sysroot,
+                    wineRootfs = wineRootfs,
+                    prefixDir = prefixDir,
+                    guestBinary = wineBin,
+                    guestArgs = listOf("explorer.exe", "/desktop=SnapVM,1280x720"),
+                    baseEnv = emptyMap(),
+                    wineConfig = com.ruralerides.snapvm.engine.WineContainerConfig.presetFor(
+                        containerId = 1,
+                        name = "Wine Test",
+                        envType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE,
+                        profile = null
+                    )
+                )
+                assertEquals(realUserspaceBin.absolutePath, cmd.first())
+                assertTrue(cmd.contains("-L"))
+                assertTrue(cmd.contains(sysroot.absolutePath))
+                // Verify ONLY LD_LIBRARY_PATH is passed via -E and ZERO -E arguments contain unescaped commas
+                // (commas in -E cause qemu-x86_64 to split arguments, print usage help, and exit with code 1!)
+                val eValues = cmd.indices.filter { cmd[it] == "-E" && it + 1 < cmd.size }.map { cmd[it + 1] }
+                assertEquals(1, eValues.size)
+                assertTrue(eValues.first().startsWith("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu"))
+                assertFalse("No -E argument may contain unescaped commas (QEMU splits -E on ',')", eValues.any { it.contains(",") })
+                assertEquals(jniDir.absolutePath, hostEnv["LD_LIBRARY_PATH"])
+                assertEquals(sysroot.absolutePath, hostEnv["QEMU_LD_PREFIX"])
+                assertEquals("Nehalem", hostEnv["QEMU_CPU"])
+                assertFalse("QEMU_STACK_SIZE must not be overridden (causes SIGBUS on Android ARM64)", hostEnv.containsKey("QEMU_STACK_SIZE"))
+                assertEquals("5.15.0", hostEnv["QEMU_UNAME"])
+                assertTrue(hostEnv["GLIBC_TUNABLES"]?.contains("-AVX512F") == true)
+                assertTrue(hostEnv["GLIBC_TUNABLES"]?.contains("-ERMS") == true)
+                assertFalse("SSE4.2 must stay enabled for Nehalem x86_64 Wine builds", hostEnv["GLIBC_TUNABLES"]?.contains("-SSE4_2") == true)
+                assertEquals("1", hostEnv["WINELOADERNOEXEC"])
+                assertEquals("0", hostEnv["WINEESYNC"])
+                assertEquals("0", hostEnv["WINEFSYNC"])
+                assertEquals("0", hostEnv["WINENTSYNC"])
+                assertTrue(hostEnv["WINEDLLOVERRIDES"]?.contains("services.exe=d") == true)
+                assertTrue(hostEnv["WINEDLLOVERRIDES"]?.contains("rpcss.exe=d") == true)
+                assertTrue(hostEnv["WINEDLLOVERRIDES"]?.contains("winedevice.exe=d") == true)
+                assertTrue(hostEnv["WINEDLLOVERRIDES"]?.contains("plugplay.exe=d") == true)
+                assertTrue(hostEnv["WINEDLLOVERRIDES"]?.contains("svchost.exe=d") == true)
+                assertEquals("err+all,fixme-all", hostEnv["WINEDEBUG"])
+                assertEquals("127.0.0.1:0", hostEnv["DISPLAY"])
+                val requiredPkgs = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.REQUIRED_WINE_X11_PACKAGES
+                assertTrue(requiredPkgs.contains("libx11-data"))
+                assertTrue(requiredPkgs.contains("libx11-xcb1"))
+                assertTrue(requiredPkgs.contains("libxcb-glx0"))
+                assertTrue(requiredPkgs.contains("libstdc++6"))
+                assertTrue(requiredPkgs.contains("libgcc-s1"))
+                assertTrue(requiredPkgs.contains("fonts-liberation"))
+                assertTrue(
+                    com.ruralerides.snapvm.engine.VmAssetId.BOX86_ARM32_WOW64_BINARY.defaultUrl.contains("Pi-Apps-Coders.github.io/box86-debs")
+                )
+                assertTrue(
+                    com.ruralerides.snapvm.engine.VmAssetId.BOX86_ARM32_WOW64_BINARY.fallbackUrl?.contains("weekly-box86-debs") == true
+                )
+                hostEnv["WINELOADER"]?.let { loaderPath ->
+                    assertTrue(
+                        "WINELOADER shim must live inside wineRootfs/bin/ so ../lib/wine/x86_64-unix/ntdll.so resolves",
+                        loaderPath.startsWith(File(wineRootfs, "bin").absolutePath)
+                    )
+                }
+
+                // 4. Verify ensureQuickSysrootLoaderAndTmp creates WINEPREFIX/tmp -> $SYSROOT/tmp symlink and root/.wine -> prefixDir
+                com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysroot, prefixDir)
+                val prefixTmpLink = File(prefixDir, "tmp").toPath()
+                assertTrue("WINEPREFIX/tmp must be symlinked to sysroot/tmp for patched wineserver", java.nio.file.Files.isSymbolicLink(prefixTmpLink))
+                assertEquals(File(sysroot, "tmp").absolutePath, java.nio.file.Files.readSymbolicLink(prefixTmpLink).toString())
+                val rootDotWine = File(sysroot, "root/.wine").toPath()
+                assertTrue("sysroot/root/.wine must symlink to prefixDir", java.nio.file.Files.isSymbolicLink(rootDotWine))
+                assertEquals(prefixDir.absolutePath, java.nio.file.Files.readSymbolicLink(rootDotWine).toString())
+
+                // 4b. Verify populatePrefixSystem32FromWineRootfs copies/links explorer.exe & wineboot.exe and seeds system.reg
+                val win64PeDir = File(wineRootfs, "lib/wine/x86_64-windows").apply { mkdirs() }
+                File(win64PeDir, "explorer.exe").writeBytes("MZ-FAKE-PE-EXPLORER".toByteArray())
+                File(win64PeDir, "wineboot.exe").writeBytes("MZ-FAKE-PE-WINEBOOT".toByteArray())
+                File(win64PeDir, "ntdll.dll").writeBytes("MZ-FAKE-PE-NTDLL".toByteArray())
+                val populatedCount = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
+                assertTrue("populatePrefixSystem32FromWineRootfs must populate system32 PEs", populatedCount >= 3)
+                assertTrue(File(prefixDir, "drive_c/windows/system32/explorer.exe").exists())
+                assertTrue(File(prefixDir, "drive_c/windows/system32/wineboot.exe").exists())
+                assertTrue(File(prefixDir, "system.reg").exists())
+                val testWineCfg = com.ruralerides.snapvm.engine.WineContainerConfig.presetFor(
+                    containerId = 99,
+                    name = "Wine Reg Test",
+                    envType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE,
+                    profile = null
+                )
+                val desktopReg = com.ruralerides.snapvm.engine.WineContainerConfigStore.upsertWineUserReg(
+                    prefixDir = prefixDir,
+                    config = testWineCfg,
+                    virtualDesktopEnabled = true
+                ).readText()
+                assertTrue(desktopReg.contains("[Software\\\\Wine\\\\Explorer]"))
+                assertTrue(desktopReg.contains("\"Desktop\"=\"Default\""))
+                assertTrue(desktopReg.contains("[Software\\\\Wine\\\\Explorer\\\\Desktops]"))
+                val rootlessReg = com.ruralerides.snapvm.engine.WineContainerConfigStore.upsertWineUserReg(
+                    prefixDir = prefixDir,
+                    config = testWineCfg,
+                    virtualDesktopEnabled = false
+                ).readText()
+                assertFalse(rootlessReg.contains("\"Desktop\"=\"Default\""))
+                assertTrue("buildBundledUserspaceInvocation must pass -U LD_PRELOAD", cmd.contains("-U") && cmd.contains("LD_PRELOAD"))
+
+                // 5. AUTO mode must prioritize bundled W^X-safe userspace translator first
+                val autoResolved = com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.resolveTranslator(
+                    nativeLibraryDir = jniDir.absolutePath,
+                    filesDir = tmpDir,
+                    preference = com.ruralerides.snapvm.engine.WineTranslatorOption.AUTO
+                )
+                assertTrue(autoResolved != null)
+                assertEquals(
+                    com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64,
+                    autoResolved?.kind
+                )
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `unpackTarStreamToDirectory and unpackDebDataToDirectory preserve SONAME symlinks even through symlinked Android destDir`() {
+        val baseDir = java.nio.file.Files.createTempDirectory("snapvm_symlink_deb_test").toFile()
+        try {
+            // Simulate Android's /data/user/0/<pkg> -> /data/data/<pkg> directory symlink
+            val realDataDir = File(baseDir, "data_data_pkg").apply { mkdirs() }
+            val userZeroLink = File(baseDir, "data_user_0_pkg")
+            java.nio.file.Files.createSymbolicLink(userZeroLink.toPath(), realDataDir.toPath())
+            val symlinkedSysroot = File(userZeroLink, "winlator_sysroot_amd64").apply { mkdirs() }
+
+            // Build a synthetic POSIX ustar archive with:
+            //   1. Regular file ./usr/lib/x86_64-linux-gnu/libX11.so.6.4.0 (8192 bytes)
+            //   2. Relative symlink ./usr/lib/x86_64-linux-gnu/libX11.so.6 -> libX11.so.6.4.0
+            //   3. Absolute symlink ./usr/lib64/ld-linux-x86-64.so.2 -> /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+            fun buildTarHeader(name: String, size: Long, typeFlag: Char, linkName: String = ""): ByteArray {
+                val hdr = ByteArray(512)
+                val nameBytes = name.toByteArray(Charsets.UTF_8)
+                System.arraycopy(nameBytes, 0, hdr, 0, minOf(nameBytes.size, 100))
+                val modeBytes = "0000755\u0000".toByteArray(Charsets.US_ASCII)
+                System.arraycopy(modeBytes, 0, hdr, 100, modeBytes.size)
+                val sizeOctal = String.format(java.util.Locale.US, "%011o\u0000", size).toByteArray(Charsets.US_ASCII)
+                System.arraycopy(sizeOctal, 0, hdr, 124, sizeOctal.size)
+                hdr[156] = typeFlag.code.toByte()
+                if (linkName.isNotEmpty()) {
+                    val linkBytes = linkName.toByteArray(Charsets.UTF_8)
+                    System.arraycopy(linkBytes, 0, hdr, 157, minOf(linkBytes.size, 100))
+                }
+                val magic = "ustar\u000000".toByteArray(Charsets.US_ASCII)
+                System.arraycopy(magic, 0, hdr, 257, magic.size)
+                for (i in 148 until 156) hdr[i] = ' '.code.toByte()
+                val sum = hdr.sumOf { it.toInt() and 0xFF }
+                val chkBytes = String.format(java.util.Locale.US, "%06o\u0000 ", sum).toByteArray(Charsets.US_ASCII)
+                System.arraycopy(chkBytes, 0, hdr, 148, chkBytes.size)
+                return hdr
+            }
+
+            val elfPayload = ByteArray(8192).also {
+                it[0] = 0x7F; it[1] = 'E'.code.toByte(); it[2] = 'L'.code.toByte(); it[3] = 'F'.code.toByte()
+            }
+            val tarBuffer = java.io.ByteArrayOutputStream()
+            // Regular file: libX11.so.6.4.0
+            tarBuffer.write(buildTarHeader("./usr/lib/x86_64-linux-gnu/libX11.so.6.4.0", elfPayload.size.toLong(), '0'))
+            tarBuffer.write(elfPayload)
+            // Relative symlink: libX11.so.6 -> libX11.so.6.4.0
+            tarBuffer.write(buildTarHeader("./usr/lib/x86_64-linux-gnu/libX11.so.6", 0L, '2', "libX11.so.6.4.0"))
+            // Regular file: ld-linux-x86-64.so.2 in /lib/x86_64-linux-gnu
+            tarBuffer.write(buildTarHeader("./lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", elfPayload.size.toLong(), '0'))
+            tarBuffer.write(elfPayload)
+            // Absolute symlink inside sysroot: ./usr/lib64/ld-linux-x86-64.so.2 -> /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+            tarBuffer.write(buildTarHeader("./usr/lib64/ld-linux-x86-64.so.2", 0L, '2', "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"))
+            // Two 512-byte zero blocks at EOF
+            tarBuffer.write(ByteArray(1024))
+
+            // Compress tar into data.tar.xz and wrap inside an ar (.deb) archive
+            val xzOut = java.io.ByteArrayOutputStream()
+            org.tukaani.xz.XZOutputStream(xzOut, org.tukaani.xz.LZMA2Options(1)).use { xz ->
+                xz.write(tarBuffer.toByteArray())
+            }
+            val dataTarXz = xzOut.toByteArray()
+
+            val debOut = java.io.ByteArrayOutputStream()
+            debOut.write("!<arch>\n".toByteArray(Charsets.US_ASCII))
+            fun writeArMember(name: String, content: ByteArray) {
+                val header = String.format(
+                    java.util.Locale.US,
+                    "%-16s%-12d%-6d%-6d%-8s%-10d`\n",
+                    name, 0, 0, 0, "100644", content.size
+                ).toByteArray(Charsets.US_ASCII)
+                debOut.write(header)
+                debOut.write(content)
+                if (content.size % 2 != 0) debOut.write('\n'.code)
+            }
+            writeArMember("debian-binary", "2.0\n".toByteArray(Charsets.US_ASCII))
+            writeArMember("data.tar.xz", dataTarXz)
+
+            val debFile = File(baseDir, "libx11-6_test.deb").apply {
+                writeBytes(debOut.toByteArray())
+            }
+            val extractedCount = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.unpackDebDataToDirectory(
+                debFile,
+                symlinkedSysroot
+            )
+            assertTrue("Expected at least 4 entries extracted from synthetic .deb, got $extractedCount", extractedCount >= 4)
+            assertTrue(
+                "libX11.so.6 symlink must exist and resolve to >4KB ELF via symlinked destDir",
+                com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.hasSysrootLib(symlinkedSysroot, "libX11.so.6")
+            )
+            val absLinkTarget = File(symlinkedSysroot, "usr/lib64/ld-linux-x86-64.so.2")
+            assertTrue("Absolute sysroot symlink must resolve inside sysroot", absLinkTarget.exists() && absLinkTarget.length() == 8192L)
+
+            // Also verify repairVersionedSonameSymlinks self-heals missing SONAME links
+            val libDir = File(symlinkedSysroot, "usr/lib/x86_64-linux-gnu")
+            File(libDir, "libfreetype.so.6.18.3").writeBytes(elfPayload)
+            assertFalse(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.hasSysrootLib(symlinkedSysroot, "libfreetype.so.6"))
+            val repaired = com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairVersionedSonameSymlinks(symlinkedSysroot)
+            assertTrue("repairVersionedSonameSymlinks must create missing libfreetype.so.6 symlink", repaired >= 1)
+            assertTrue(
+                "libfreetype.so.6 must be found after repairVersionedSonameSymlinks",
+                com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.hasSysrootLib(symlinkedSysroot, "libfreetype.so.6")
+            )
+        } finally {
+            baseDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ensureWineRootfsRelativeTmpPaths patches ntdll_so and wineserver for relative tmp socket paths`() {
+        val baseDir = kotlin.io.path.createTempDirectory("snapvm_ntdll_tmp_patch_test").toFile()
+        try {
+            val wineRootfs = File(baseDir, "wine-9.21-amd64-wow64").apply { mkdirs() }
+            val binDir = File(wineRootfs, "bin").apply { mkdirs() }
+            val unix64Dir = File(wineRootfs, "lib/wine/x86_64-unix").apply { mkdirs() }
+            val unix32Dir = File(wineRootfs, "lib/wine/i386-unix").apply { mkdirs() }
+
+            fun makeSyntheticElfWithWineTmp(text: String): ByteArray {
+                val raw = ByteArray(256)
+                raw[0] = 0x7F; raw[1] = 'E'.code.toByte(); raw[2] = 'L'.code.toByte(); raw[3] = 'F'.code.toByte()
+                raw[4] = 2; raw[5] = 1; raw[6] = 1; raw[16] = 3; raw[18] = 62 // x86_64 ET_DYN
+                val strBytes = text.toByteArray(Charsets.US_ASCII)
+                System.arraycopy(strBytes, 0, raw, 64, strBytes.size)
+                return raw
+            }
+
+            val wsFile = File(binDir, "wineserver").apply {
+                writeBytes(makeSyntheticElfWithWineTmp("/tmp/.wine-%u"))
+            }
+            val ntdll64 = File(unix64Dir, "ntdll.so").apply {
+                writeBytes(makeSyntheticElfWithWineTmp("/tmp/.wine-%u/server-%llx-%llx"))
+            }
+            val ntdll32 = File(unix32Dir, "ntdll.so").apply {
+                writeBytes(makeSyntheticElfWithWineTmp("/tmp/.wine-%u/server-%llx-%llx"))
+            }
+
+            assertFalse(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isNtdllRelativeTmpPatched(ntdll64))
+            assertTrue(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs))
+            assertTrue("x86_64 ntdll.so must be patched to tmp//.wine-", com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isNtdllRelativeTmpPatched(ntdll64))
+            assertTrue("i386 ntdll.so must be patched to tmp//.wine-", com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isNtdllRelativeTmpPatched(ntdll32))
+            assertTrue("wineserver must be patched to tmp//.wine-", com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isNtdllRelativeTmpPatched(wsFile))
+
+            val prefixDir = File(baseDir, "wine_prefix_vm_1").apply { mkdirs() }
+            val x64PeDir = File(wineRootfs, "lib/wine/x86_64-windows").apply { mkdirs() }
+            File(x64PeDir, "explorer.exe").writeBytes("MZ-FAKE-PE-EXPLORER".toByteArray())
+            File(x64PeDir, "wineboot.exe").writeBytes("MZ-FAKE-PE-WINEBOOT".toByteArray())
+            File(x64PeDir, "winevulkan.dll").writeBytes("MZ-FAKE-PE-WINEVULKAN".toByteArray())
+            File(x64PeDir, "d3d11.dll").writeBytes("MZ-FAKE-PE-D3D11".toByteArray())
+            File(x64PeDir, "winex11.drv").writeBytes("MZ-FAKE-PE-WINEX11".toByteArray())
+            com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
+            assertEquals("disable", File(prefixDir, ".update-timestamp").readText().trim())
+            assertTrue("vulkan-1.dll must be generated from winevulkan.dll", File(prefixDir, "drive_c/windows/system32/vulkan-1.dll").exists())
+            assertTrue("explorer.exe must exist in system32", File(prefixDir, "drive_c/windows/system32/explorer.exe").exists())
+            assertTrue("winex11.drv must exist in system32 as real file", File(prefixDir, "drive_c/windows/system32/winex11.drv").isFile)
+            assertTrue("winex11.drv must exist in windows root as real file", File(prefixDir, "drive_c/windows/winex11.drv").isFile)
+            assertTrue("vulkan-1.dll must exist in windows root", File(prefixDir, "drive_c/windows/vulkan-1.dll").exists())
+        } finally {
+            baseDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ensureNtdllSegvTrapPatch redirects QEMU trap -1 and 0 to TRAP_x86_PAGEFLT idempotently`() {
+        val baseDir = kotlin.io.path.createTempDirectory("snapvm_ntdll_trap_patch_test").toFile()
+        try {
+            val wineRootfs = File(baseDir, "wine-9.21-amd64-wow64").apply { mkdirs() }
+            val unix64Dir = File(wineRootfs, "lib/wine/x86_64-unix").apply { mkdirs() }
+
+            // Build a minimal valid ELF64 x86_64 binary with 1 PT_LOAD segment mapping vaddr == fileOff
+            val img = ByteArray(4096)
+            fun putU16(off: Int, v: Int) {
+                img[off] = (v and 0xFF).toByte()
+                img[off + 1] = ((v ushr 8) and 0xFF).toByte()
+            }
+            fun putI32(off: Int, v: Int) {
+                img[off] = (v and 0xFF).toByte()
+                img[off + 1] = ((v ushr 8) and 0xFF).toByte()
+                img[off + 2] = ((v ushr 16) and 0xFF).toByte()
+                img[off + 3] = ((v ushr 24) and 0xFF).toByte()
+            }
+            fun putI64(off: Int, v: Long) {
+                for (i in 0 until 8) img[off + i] = ((v ushr (i * 8)) and 0xFFL).toByte()
+            }
+            img[0] = 0x7F; img[1] = 'E'.code.toByte(); img[2] = 'L'.code.toByte(); img[3] = 'F'.code.toByte()
+            img[4] = 2; img[5] = 1; img[6] = 1
+            putU16(16, 3)  // ET_DYN
+            putU16(18, 62) // EM_X86_64
+            putI64(32, 64L) // e_phoff = 64
+            putU16(54, 56) // e_phentsize = 56
+            putU16(56, 1)  // e_phnum = 1
+            // PT_LOAD at offset 64: p_type=1, p_offset=0, p_vaddr=0, p_filesz=4096
+            putI32(64, 1)
+            putI64(64 + 8, 0L)
+            putI64(64 + 16, 0L)
+            putI64(64 + 32, img.size.toLong())
+
+            val siteOff = 0x200
+            val defaultOff = siteOff + 38 // 0x226
+            val case14Off = 0x5CB         // mimics +0x3a5 distance from defaultOff
+            val tableOff = 0x800
+            val disp32 = tableOff - (siteOff + 20)
+
+            val segvSwitch = byteArrayOf(
+                0x4c, 0x8b.toByte(), 0x85.toByte(), 0xc8.toByte(), 0x00, 0x00, 0x00, // mov r8, [rbp+0xc8]
+                0x49, 0x83.toByte(), 0xf8.toByte(), 0x13,                           // cmp r8, 0x13
+                0x77, 0x19,                                                         // ja defaultOff
+                0x48, 0x8d.toByte(), 0x15,                                          // lea rdx, [rip+disp32]
+                0x00, 0x00, 0x00, 0x00,
+                0x4a, 0x63, 0x04, 0x82.toByte(),                                    // movsxd rax, [rdx+r8*4]
+                0x48, 0x01, 0xd0.toByte(),                                          // add rax, rdx
+                0xff.toByte(), 0xe0.toByte(),                                       // jmp rax
+                0x66, 0x0f, 0x1f, 0x84.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00      // 9-byte NOP cave
+            )
+            System.arraycopy(segvSwitch, 0, img, siteOff, segvSwitch.size)
+            putI32(siteOff + 16, disp32)
+
+            // Jump table: entries 0..19 default to defaultOff, entry 14 points to case14Off
+            for (i in 0 until 20) {
+                putI32(tableOff + i * 4, defaultOff - tableOff)
+            }
+            putI32(tableOff + 14 * 4, case14Off - tableOff)
+
+            // case 14 (TRAP_x86_PAGEFLT) prologue: mov rax, [rbp+0xc0] (ERROR_sig)
+            val pageFltBytes = byteArrayOf(0x48, 0x8b.toByte(), 0x85.toByte(), 0xc0.toByte(), 0x00, 0x00, 0x00)
+            System.arraycopy(pageFltBytes, 0, img, case14Off, pageFltBytes.size)
+
+            // Include virtual_handle_fault write-fault check patterns
+            val pat1 = byteArrayOf(
+                0x41, 0x83.toByte(), 0xe7.toByte(), 0x01,
+                0x0f, 0x84.toByte(), 0xe8.toByte(), 0x01, 0x00, 0x00
+            )
+            val pat2 = byteArrayOf(
+                0x41, 0x83.toByte(), 0xe7.toByte(), 0x01,
+                0x0f, 0x84.toByte(), 0xa3.toByte(), 0x00, 0x00, 0x00
+            )
+            val pat1Off = 0x900
+            val pat2Off = 0x980
+            System.arraycopy(pat1, 0, img, pat1Off, pat1.size)
+            System.arraycopy(pat2, 0, img, pat2Off, pat2.size)
+
+            val ntdllFile = File(unix64Dir, "ntdll.so").apply { writeBytes(img) }
+            assertFalse(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isNtdllSegvTrapPatched(ntdllFile))
+
+            assertTrue(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs))
+            assertTrue(
+                "x86_64 ntdll.so segv_handler must be patched for QEMU trap -1 and virtual_handle_fault write watch",
+                com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isNtdllSegvTrapPatched(ntdllFile)
+            )
+
+            val patched = ntdllFile.readBytes()
+            assertEquals("ja must target the 9-byte cave (+0x10)", 0x10.toByte(), patched[siteOff + 12])
+            assertEquals(0x49.toByte(), patched[siteOff + 29])
+            assertEquals(0xff.toByte(), patched[siteOff + 30])
+            assertEquals(0xc0.toByte(), patched[siteOff + 31])
+            assertEquals(0x0f.toByte(), patched[siteOff + 32])
+            assertEquals(0x84.toByte(), patched[siteOff + 33])
+            val patchedRel32 = (patched[siteOff + 34].toInt() and 0xFF) or
+                ((patched[siteOff + 35].toInt() and 0xFF) shl 8) or
+                ((patched[siteOff + 36].toInt() and 0xFF) shl 16) or
+                ((patched[siteOff + 37].toInt() and 0xFF) shl 24)
+            assertEquals("jz must target exact case14Off", case14Off - defaultOff, patchedRel32)
+
+            val entry0 = (patched[tableOff].toInt() and 0xFF) or
+                ((patched[tableOff + 1].toInt() and 0xFF) shl 8) or
+                ((patched[tableOff + 2].toInt() and 0xFF) shl 16) or
+                ((patched[tableOff + 3].toInt() and 0xFF) shl 24)
+            assertEquals("table[0] must redirect trap 0 on SIGSEGV to case14Off", case14Off - tableOff, entry0)
+
+            for (i in 0 until 10) {
+                assertEquals("pat1 byte $i must be NOP (0x90)", 0x90.toByte(), patched[pat1Off + i])
+                assertEquals("pat2 byte $i must be NOP (0x90)", 0x90.toByte(), patched[pat2Off + i])
+            }
+
+            // Idempotency check
+            assertTrue(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureNtdllSegvTrapPatch(ntdllFile))
+            assertTrue(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isNtdllSegvTrapPatched(ntdllFile))
+        } finally {
+            baseDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `win32u fontconfig null guard and glibc 2_36 symbol repair work cleanly`() {
+        val baseDir = kotlin.io.path.createTempDirectory("snapvm_win32u_glibc_test").toFile()
+        try {
+            val wineRootfs = File(baseDir, "wine_rootfs").apply { mkdirs() }
+            val unix64Dir = File(wineRootfs, "lib/wine/x86_64-unix").apply { mkdirs() }
+            val img = ByteArray(1024)
+            img[0] = 0x7F; img[1] = 'E'.code.toByte(); img[2] = 'L'.code.toByte(); img[3] = 'F'.code.toByte()
+            img[4] = 2; img[5] = 1; img[6] = 1
+
+            val epilogueSeq = byteArrayOf(
+                0x48, 0x83.toByte(), 0xc4.toByte(), 0x10,
+                0x4c, 0x89.toByte(), 0xe0.toByte(),
+                0x5b, 0x5d, 0x41, 0x5c, 0xc3.toByte()
+            )
+            val secondEpilogueAndNop = epilogueSeq + byteArrayOf(
+                0x0f, 0x1f, 0x84.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00
+            )
+            val funcPrologueAndTest = byteArrayOf(
+                0x41, 0x54, 0x41, 0x89.toByte(), 0xf4.toByte(),
+                0x53, 0x48, 0x89.toByte(), 0xd3.toByte(),
+                0x48, 0x83.toByte(), 0xec.toByte(), 0x18,
+                0x40, 0xf6.toByte(), 0xc7.toByte(), 0x01,
+                0x75, 0x55
+            )
+            val retFalseSeq = byteArrayOf(
+                0x48, 0x83.toByte(), 0xc4.toByte(), 0x18,
+                0x31, 0xc0.toByte(), 0x5b, 0x41, 0x5c, 0xc3.toByte()
+            )
+            val idx = 0x17c
+            System.arraycopy(epilogueSeq, 0, img, idx - 0x1f, epilogueSeq.size)
+            System.arraycopy(secondEpilogueAndNop, 0, img, idx, secondEpilogueAndNop.size)
+            System.arraycopy(funcPrologueAndTest, 0, img, idx + secondEpilogueAndNop.size, funcPrologueAndTest.size)
+            System.arraycopy(retFalseSeq, 0, img, idx + 0x6d, retFalseSeq.size)
+
+            val win32uFile = File(unix64Dir, "win32u.so").apply { writeBytes(img) }
+            assertFalse(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isWin32uFontconfigNullGuardPatched(win32uFile))
+            assertTrue(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.ensureWin32uFontconfigNullGuardPatch(win32uFile))
+            assertTrue(com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.isWin32uFontconfigNullGuardPatched(win32uFile))
+
+            // Verify glibc 2.36 symbol repair on libexpat.so.1.8.10
+            val sysrootDir = File(baseDir, "sysroot").apply { mkdirs() }
+            val libDir = File(sysrootDir, "usr/lib/x86_64-linux-gnu").apply { mkdirs() }
+            val expatBytes = ByteArray(256)
+            expatBytes[0] = 0x7F; expatBytes[1] = 'E'.code.toByte(); expatBytes[2] = 'L'.code.toByte(); expatBytes[3] = 'F'.code.toByte()
+            val arc4Buf = "arc4random_buf\u0000".toByteArray(Charsets.US_ASCII)
+            val glibc236 = "GLIBC_2.36\u0000".toByteArray(Charsets.US_ASCII)
+            val vernaux236 = byteArrayOf(0xb6.toByte(), 0x91.toByte(), 0x96.toByte(), 0x06, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+            System.arraycopy(arc4Buf, 0, expatBytes, 32, arc4Buf.size)
+            System.arraycopy(glibc236, 0, expatBytes, 64, glibc236.size)
+            System.arraycopy(vernaux236, 0, expatBytes, 128, vernaux236.size)
+            val expatFile = File(libDir, "libexpat.so.1.8.10").apply { writeBytes(expatBytes) }
+
+            assertEquals(1, com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner.repairGlibc236SymbolsInSysroot(sysrootDir))
+            val repairedExpat = expatFile.readBytes()
+            val repairedAscii = String(repairedExpat, Charsets.US_ASCII)
+            assertTrue(repairedAscii.contains("getentropy\u0000"))
+            assertTrue(repairedAscii.contains("GLIBC_2.25\u0000"))
+            assertFalse(repairedAscii.contains("arc4random_buf"))
+            assertFalse(repairedAscii.contains("GLIBC_2.36"))
+            assertEquals(0x85.toByte(), repairedExpat[128])
+        } finally {
+            baseDir.deleteRecursively()
+        }
+    }
+}
 
 

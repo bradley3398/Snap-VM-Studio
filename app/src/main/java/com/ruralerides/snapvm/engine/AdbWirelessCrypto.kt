@@ -384,7 +384,7 @@ class AdbSpake2Session(
         // Standard Ed25519 basepoint B
         internal val BASE_B: ExtPoint = run {
             val by = BigInteger.valueOf(4).multiply(BigInteger.valueOf(5).modInverse(P)).mod(P)
-            val bx = recoverX(by, false)!!
+            val bx = checkNotNull(recoverX(by, false)) { "Invalid Ed25519 basepoint X coordinate" }
             ExtPoint(bx, by, BigInteger.ONE, bx.multiply(by).mod(P))
         }
 

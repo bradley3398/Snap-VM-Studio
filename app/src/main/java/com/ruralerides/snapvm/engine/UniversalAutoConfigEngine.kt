@@ -662,6 +662,8 @@ object UniversalAutoConfigEngine {
         return baseVm.copy(
             osFamily = "Windows",
             engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+            bootloaderMode = "WINE_USER_SPACE",
+            gpuAccelMode = "TURNIP_ZINK_DXVK",
             enable3dAcceleration = true,
             turnipZinkEnabled = true,
             wineEnvironmentType = environmentType.id,
@@ -757,9 +759,9 @@ object UniversalAutoConfigEngine {
 
         val isInstalled = wineRootfs != null && Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)
         val summary = if (isInstalled) {
-            "${wineCfg.presetTitle} auto-configured! Wine 9.0 ready (${wineRootfs?.name}), GPU: ${wineCfg.gpuDriverRoute.displayName}, Translator: $activeTrans."
+            "${wineCfg.presetTitle} auto-configured! Proton 9.0 ready (${wineRootfs?.name}), GPU: ${wineCfg.gpuDriverRoute.displayName}, Translator: $activeTrans."
         } else {
-            "${wineCfg.presetTitle} thin prefix staged. Download Wine 9.0 Runtime Pack to execute Windows binaries."
+            "${wineCfg.presetTitle} thin prefix staged. Download Android Bionic Proton 9.0 Runtime Pack to execute Windows binaries."
         }
 
         return AutoConfiguredWineReport(
@@ -859,9 +861,9 @@ fun WineEnvironmentPresetPickerCards(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (isWineRuntimeInstalled) {
-                                    "Wine 9.0 Runtime Installed & Ready"
+                                    "Android Bionic Proton 9.0 Runtime Installed & Ready"
                                 } else {
-                                    "Wine 9.0 Runtime Pack Required (~48 MB)"
+                                    "Android Bionic Proton 9.0 Runtime Pack Required (~85 MB)"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
@@ -869,9 +871,9 @@ fun WineEnvironmentPresetPickerCards(
                             )
                             Text(
                                 text = if (isWineRuntimeInstalled) {
-                                    "Kron4ek Wine 9.0 ELF rootfs verified. Tap to re-tune prefix, C:\\SnapVM_Software, Cyber theme & ${profile.gpuFamily.displayName} rules."
+                                    "Android Bionic Proton 9.0 ELF rootfs verified. Tap to re-tune prefix, C:\\SnapVM_Software, Cyber theme & ${profile.gpuFamily.displayName} rules."
                                 } else {
-                                    "Downloads official Kron4ek Wine 9.0 (.tar.xz), extracts into wine_rootfs, provisions C:\\SnapVM_Software & configures DXVK/Turnip automatically."
+                                    "Downloads official Android Bionic Proton x86_64 (.wcp), extracts into bionic_proton_x86_64, provisions C:\\SnapVM_Software & configures DXVK/Turnip automatically."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFCBD5E1)
@@ -884,9 +886,9 @@ fun WineEnvironmentPresetPickerCards(
                         val mbDone = wineDownloadState.downloadedBytes / (1024f * 1024f)
                         Text(
                             text = if (wineDownloadState.phase == AssetDownloadPhase.VERIFYING_SHA256) {
-                                "Verifying & unpacking Wine 9.0 rootfs..."
+                                "Verifying & unpacking Proton 9.0 rootfs..."
                             } else {
-                                "Downloading Wine 9.0... $pct% (${String.format("%.1f", mbDone)} MB)"
+                                "Downloading Proton 9.0... $pct% (${String.format("%.1f", mbDone)} MB)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF38BDF8)
@@ -907,7 +909,7 @@ fun WineEnvironmentPresetPickerCards(
                         ) {
                             Icon(
                                 imageVector = if (isWineRuntimeInstalled) Icons.Default.AutoFixHigh else Icons.Default.CloudDownload,
-                                contentDescription = "Download and auto-configure Wine",
+                                contentDescription = "Download and auto-configure Proton",
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -915,7 +917,7 @@ fun WineEnvironmentPresetPickerCards(
                                 text = if (isWineRuntimeInstalled) {
                                     "Auto-Configure ${selectedEnvironment.cardHeadline} Container"
                                 } else {
-                                    "Download Wine 9.0 & Auto-Configure Env"
+                                    "Download Proton 9.0 & Auto-Configure Env"
                                 },
                                 fontWeight = FontWeight.Bold
                             )

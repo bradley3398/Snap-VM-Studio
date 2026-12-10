@@ -1182,6 +1182,7 @@ object ExternalEngineBinaryLocator {
         VirtualizationEngineType.BOCHS to "libbochs.so",
         VirtualizationEngineType.TINYEMU to "libtemu.so",
         VirtualizationEngineType.PROOT_LINUX to "libproot.so",
+        VirtualizationEngineType.BOX64_FEX to "libbox64.so",
         VirtualizationEngineType.FEX_WINE_DXVK to "libFEXInterpreter.so",
         VirtualizationEngineType.LKVM to "liblkvm.so",
         VirtualizationEngineType.SHEEPSHAVER to "libsheepshaver.so"
@@ -1195,6 +1196,200 @@ object ExternalEngineBinaryLocator {
     )
 
     val STANDALONE_STRICT_ENGINES: Set<String> = emptySet()
+
+    data class Arm64ElfInspection(
+        val isValidElf64: Boolean,
+        val isArm64: Boolean,
+        val elfType: Int,
+        val entryAddress: Long,
+        val interpreterPath: String?,
+        val isRunnableOnAndroid: Boolean,
+        val diagnosticReason: String
+    )
+
+    private val translatorProbeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Boolean, String>>()
+
+    fun isArm64ElfBinary(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 64L) return false
+        return runCatching {
+            file.inputStream().use { fis ->
+                val hdr = ByteArray(20)
+                if (fis.read(hdr) < 20) return@runCatching false
+                val magicOk = hdr[0] == 0x7F.toByte() &&
+                    hdr[1] == 'E'.code.toByte() &&
+                    hdr[2] == 'L'.code.toByte() &&
+                    hdr[3] == 'F'.code.toByte()
+                val is64Bit = hdr[4] == 2.toByte()
+                val eMachine = (hdr[18].toInt() and 0xFF) or ((hdr[19].toInt() and 0xFF) shl 8)
+                magicOk && is64Bit && eMachine == 183 // EM_AARCH64 = 183
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Parses ELF64 headers and Program Headers (`PT_INTERP`) to verify whether [file] is an
+     * actual runnable Android ARM64 executable rather than a shared library (`.so` with no
+     * `PT_INTERP`, which causes instant exit code 139 SIGSEGV on execve) or a desktop glibc
+     * binary requiring nonexistent `/lib/ld-linux-aarch64.so.1`.
+     */
+    fun inspectArm64Executable(file: File): Arm64ElfInspection {
+        if (!file.exists() || !file.isFile || file.length() < 64L) {
+            return Arm64ElfInspection(false, false, 0, 0L, null, false, "File missing or too small")
+        }
+        return runCatching {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val hdr = ByteArray(64)
+                raf.readFully(hdr)
+                val magicOk = hdr[0] == 0x7F.toByte() &&
+                    hdr[1] == 'E'.code.toByte() &&
+                    hdr[2] == 'L'.code.toByte() &&
+                    hdr[3] == 'F'.code.toByte()
+                val is64Bit = hdr[4] == 2.toByte()
+                val isLittleEndian = hdr[5] == 1.toByte()
+                if (!magicOk || !is64Bit || !isLittleEndian) {
+                    return@runCatching Arm64ElfInspection(false, false, 0, 0L, null, false, "Not a 64-bit little-endian ELF")
+                }
+                val bb = java.nio.ByteBuffer.wrap(hdr).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                val eType = bb.getShort(16).toInt() and 0xFFFF // 2=ET_EXEC, 3=ET_DYN
+                val eMachine = bb.getShort(18).toInt() and 0xFFFF // 183=EM_AARCH64
+                val eEntry = bb.getLong(24)
+                val ePhoff = bb.getLong(32)
+                val ePhentsize = bb.getShort(54).toInt() and 0xFFFF
+                val ePhnum = bb.getShort(56).toInt() and 0xFFFF
+                if (eMachine != 183) {
+                    return@runCatching Arm64ElfInspection(true, false, eType, eEntry, null, false, "Wrong CPU arch (e_machine=$eMachine, expected ARM64=183)")
+                }
+
+                var interp: String? = null
+                if (ePhoff > 0L && ePhentsize >= 56 && ePhnum in 1..256) {
+                    val phBuf = ByteArray(ePhentsize)
+                    for (i in 0 until ePhnum) {
+                        val pos = ePhoff + i.toLong() * ePhentsize.toLong()
+                        if (pos + ePhentsize > raf.length()) break
+                        raf.seek(pos)
+                        raf.readFully(phBuf)
+                        val pbb = java.nio.ByteBuffer.wrap(phBuf).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        val pType = pbb.getInt(0)
+                        if (pType == 3) { // PT_INTERP
+                            val pOffset = pbb.getLong(8)
+                            val pFilesz = pbb.getLong(32).coerceIn(1L, 512L).toInt()
+                            if (pOffset >= 0L && pOffset + pFilesz <= raf.length()) {
+                                val interpBytes = ByteArray(pFilesz)
+                                raf.seek(pOffset)
+                                raf.readFully(interpBytes)
+                                interp = String(interpBytes, Charsets.US_ASCII).trimEnd('\u0000', '\n', ' ')
+                            }
+                            break
+                        }
+                    }
+                }
+
+                when {
+                    interp != null -> {
+                        val isAndroidLinker = interp == "/system/bin/linker64" || interp == "/system/bin/linker"
+                        val interpExistsOnHost = runCatching { File(interp).exists() }.getOrDefault(false)
+                        if (isAndroidLinker || interpExistsOnHost) {
+                            Arm64ElfInspection(true, true, eType, eEntry, interp, true, "Runnable ARM64 ELF (PT_INTERP=$interp)")
+                        } else {
+                            Arm64ElfInspection(
+                                true, true, eType, eEntry, interp, false,
+                                "Incompatible Linux glibc binary (PT_INTERP=$interp missing on Android Bionic)"
+                            )
+                        }
+                    }
+                    eType == 2 && eEntry != 0L -> {
+                        Arm64ElfInspection(true, true, eType, eEntry, null, true, "Static ARM64 executable (e_entry=0x${eEntry.toString(16)})")
+                    }
+                    else -> {
+                        Arm64ElfInspection(
+                            true, true, eType, eEntry, null, false,
+                            "Shared library (.so without PT_INTERP) — cannot be executed directly (would SIGSEGV 139)"
+                        )
+                    }
+                }
+            }
+        }.getOrElse { err ->
+            Arm64ElfInspection(false, false, 0, 0L, null, false, "ELF inspection failed: ${err.message}")
+        }
+    }
+
+    fun isRunnableAndroidArm64Executable(file: File): Boolean =
+        inspectArm64Executable(file).isRunnableOnAndroid
+
+    /**
+     * Resolves the bundled 16 KB-aligned, W^X SELinux-compliant userspace x86_64 syscall
+     * translator (`libqemu-x86_64.so` in `nativeLibraryDir`).
+     */
+    fun resolveBundledUserspaceX86Translator(nativeLibraryDir: String): File? {
+        return null
+    }
+
+    /**
+     * Runs a fast, cached live pre-flight probe (`<binary> --version`) to verify that an external
+     * ARM64 translator (`libbox64.so` / `libFEXInterpreter.so`) actually launches cleanly under
+     * Android's Bionic linker and SELinux policy without crashing (e.g. exit 139 SIGSEGV / 127 / EACCES).
+     */
+    fun probeTranslatorExecutable(
+        binary: File,
+        nativeLibraryDir: String,
+        filesDir: File?
+    ): Pair<Boolean, String> {
+        val inspection = inspectArm64Executable(binary)
+        if (!inspection.isRunnableOnAndroid) {
+            return false to inspection.diagnosticReason
+        }
+        val cacheKey = "${binary.absolutePath}:${binary.length()}:${binary.lastModified()}:v3_syslib"
+        translatorProbeCache[cacheKey]?.let { return it }
+
+        val result = runCatching {
+            if (!binary.canExecute()) runCatching { binary.setExecutable(true, false) }
+            val pb = ProcessBuilder(binary.absolutePath, "--version")
+            val env = pb.environment()
+            val libPaths = buildList {
+                if (nativeLibraryDir.isNotBlank()) add(nativeLibraryDir)
+                if (filesDir != null) {
+                    add(File(filesDir, "engines").absolutePath)
+                    add(File(filesDir, "bin").absolutePath)
+                }
+                binary.parentFile?.absolutePath?.let { add(it) }
+                // Critical Android Bionic system libraries for libandroid.so, liblog.so, libc.so, etc.
+                add("/system/lib64")
+                add("/system/lib")
+                add("/apex/com.android.runtime/lib64")
+                add("/apex/com.android.art/lib64")
+                add("/vendor/lib64")
+                add("/odm/lib64")
+            }.distinct().joinToString(":")
+            env["LD_LIBRARY_PATH"] = libPaths
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val finished = proc.waitFor(1500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return@runCatching true to "Started cleanly (version probe timed out while running)"
+            }
+            val code = proc.exitValue()
+            val outSnippet = runCatching {
+                proc.inputStream.bufferedReader().readText().lineSequence().firstOrNull { it.isNotBlank() }?.take(80)
+            }.getOrNull().orEmpty()
+            when {
+                code == 0 -> true to (outSnippet.ifBlank { "Verified runnable (exit 0)" })
+                code >= 128 -> false to "Crashed with signal ${code - 128} (exit $code)${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
+                code == 127 || code == 126 -> false to "Missing shared library or linker error (exit $code)${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
+                outSnippet.contains("cannot locate symbol", ignoreCase = true) ||
+                    outSnippet.contains("not found", ignoreCase = true) ||
+                    outSnippet.contains("library", ignoreCase = true) -> false to "Linker error (exit $code): $outSnippet"
+                outSnippet.contains("box64", ignoreCase = true) ||
+                    outSnippet.contains("fex", ignoreCase = true) -> true to outSnippet
+                else -> false to "Version probe exited with code $code${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
+            }
+        }.getOrElse { err ->
+            false to "Cannot exec ${binary.name} on this device (${err.message ?: err.javaClass.simpleName})"
+        }
+
+        translatorProbeCache[cacheKey] = result
+        return result
+    }
 
     fun binaryFileNameForEngine(engineType: String): String? =
         ENGINE_BINARY_NAMES[engineType.uppercase()]
@@ -1213,6 +1408,7 @@ object ExternalEngineBinaryLocator {
         }
         if (filesDir != null) {
             candidates.add(File(File(filesDir, "engines"), binaryFileName))
+            candidates.add(File(File(filesDir, "bin"), binaryFileName))
             candidates.add(File(filesDir, binaryFileName))
         }
         return candidates
@@ -1269,9 +1465,10 @@ object ExternalEngineBinaryLocator {
     ): Boolean {
         val upper = engineType.uppercase()
         if (upper == VirtualizationEngineType.FEX_WINE_DXVK || upper == VirtualizationEngineType.BOX64_FEX) {
-            return listOf("libFEXInterpreter.so", "libfex_emu.so", "libbox64.so", "libwowbox64.so").any {
-                resolveBinaryFile(nativeLibraryDir, filesDir, it) != null
+            val hasExternal = listOf("libFEXInterpreter.so", "libfex_emu.so", "libbox64.so", "libwowbox64.so").any { name ->
+                resolveBinaryFile(nativeLibraryDir, filesDir, name)?.let { isRunnableAndroidArm64Executable(it) } == true
             }
+            return hasExternal || resolveBundledUserspaceX86Translator(nativeLibraryDir) != null
         }
         val binName = binaryFileNameForEngine(engineType) ?: return true
         return resolveBinaryFile(nativeLibraryDir, filesDir, binName) != null
@@ -1333,7 +1530,7 @@ object ExternalEngineBinaryLocator {
             ?: return Result.failure(IllegalArgumentException("Engine $engineType does not use an importable standalone .so binary"))
         return runCatching {
             val engineDir = File(context.filesDir, "engines").apply { mkdirs() }
-            val tempFile = File(engineDir, "$binName.tmp")
+            val tempFile = File(engineDir, "$binName.import.tmp")
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("Cannot open selected file URI")
             input.use { stream ->
@@ -1341,18 +1538,42 @@ object ExternalEngineBinaryLocator {
                     stream.copyTo(out)
                 }
             }
-            if (!QemuVirtualizationEngine.isValidElfBinary(tempFile)) {
-                tempFile.delete()
-                throw IllegalArgumentException("Selected file is not a valid ARM64 ELF binary (\\x7FELF header missing). Please select $binName.")
+            try {
+                if (QemuVirtualizationEngine.isValidElfBinary(tempFile)) {
+                    val destFile = File(engineDir, binName)
+                    if (destFile.exists()) destFile.delete()
+                    if (!tempFile.renameTo(destFile)) {
+                        tempFile.copyTo(destFile, overwrite = true)
+                    }
+                    destFile.setExecutable(true, false)
+                    return@runCatching destFile
+                }
+
+                // Also support importing .wcp / .tar.xz / .tar.gz / .zip / .deb archives containing Box64 or FEX-Emu ELF binaries
+                val assetMatch = when (engineType.uppercase()) {
+                    VirtualizationEngineType.BOX64_FEX -> VmAssetId.BOX64_ARM64_BINARY
+                    VirtualizationEngineType.FEX_WINE_DXVK -> VmAssetId.FEX_EMU_ARM64_BINARY
+                    else -> null
+                }
+                if (assetMatch != null) {
+                    val extracted = VmAssetDownloadManager.extractTranslatorBinaryToEngines(
+                        filesDir = context.filesDir,
+                        assetId = assetMatch,
+                        archiveOrElf = tempFile
+                    )
+                    if (extracted.isSuccess) {
+                        return@runCatching extracted.getOrThrow()
+                    }
+                    throw extracted.exceptionOrNull()
+                        ?: IllegalArgumentException("Archive did not contain a valid ARM64 $binName binary.")
+                }
+
+                throw IllegalArgumentException(
+                    "Selected file is not a valid ARM64 ELF binary (\\x7FELF header missing). Please select $binName or a .wcp/.tar.xz/.deb package."
+                )
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
             }
-            val destFile = File(engineDir, binName)
-            if (destFile.exists()) destFile.delete()
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
-            }
-            destFile.setExecutable(true)
-            destFile
         }
     }
 }

@@ -479,11 +479,15 @@ class VncClient(private val scope: CoroutineScope) {
 
                 // Triple-buffered reusable Bitmaps eliminate RenderThread texture contention
                 val bmpConfig = if (useRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-                var bmps = arrayOf(
-                    Bitmap.createBitmap(width, height, bmpConfig),
-                    Bitmap.createBitmap(width, height, bmpConfig),
-                    Bitmap.createBitmap(width, height, bmpConfig)
-                )
+                var bmps = try {
+                    arrayOf(
+                        Bitmap.createBitmap(width, height, bmpConfig),
+                        Bitmap.createBitmap(width, height, bmpConfig),
+                        Bitmap.createBitmap(width, height, bmpConfig)
+                    )
+                } catch (_: OutOfMemoryError) {
+                    throw IOException("Out of memory allocating ${width}x${height} VNC framebuffer")
+                }
                 var imgs = arrayOf(
                     bmps[0].asImageBitmap(),
                     bmps[1].asImageBitmap(),
@@ -618,9 +622,17 @@ class VncClient(private val scope: CoroutineScope) {
                                         input.readFully(zlibCompressed, 0, compLen)
 
                                         val bpp = if (useRgb565) 2 else 4
-                                        val expectedBytes = rw * rh * bpp
+                                        val expectedBytesLong = rw.toLong() * rh.toLong() * bpp.toLong()
+                                        if (expectedBytesLong <= 0L || expectedBytesLong > 64L * 1024L * 1024L) {
+                                            throw IllegalStateException("Invalid VNC Zlib rect size: ${rw}x${rh}")
+                                        }
+                                        val expectedBytes = expectedBytesLong.toInt()
                                         if (zlibUncompressed.size < expectedBytes) {
-                                            zlibUncompressed = ByteArray(expectedBytes)
+                                            zlibUncompressed = try {
+                                                ByteArray(expectedBytes)
+                                            } catch (_: OutOfMemoryError) {
+                                                throw IOException("Out of memory allocating VNC Zlib decode buffer ($expectedBytes bytes)")
+                                            }
                                         }
                                         inflater.setInput(zlibCompressed, 0, compLen)
                                         var inflatedTotal = 0
@@ -757,15 +769,20 @@ class VncClient(private val scope: CoroutineScope) {
                                         val newW = rw.coerceIn(64, 4096)
                                         val newH = rh.coerceIn(64, 4096)
                                         if (newW != width || newH != height) {
+                                            val newBmps = try {
+                                                arrayOf(
+                                                    Bitmap.createBitmap(newW, newH, bmpConfig),
+                                                    Bitmap.createBitmap(newW, newH, bmpConfig),
+                                                    Bitmap.createBitmap(newW, newH, bmpConfig)
+                                                )
+                                            } catch (_: OutOfMemoryError) {
+                                                throw IOException("Out of memory resizing VNC framebuffer to ${newW}x${newH}")
+                                            }
                                             width = newW
                                             height = newH
                                             fbWidth = newW
                                             fbHeight = newH
-                                            bmps = arrayOf(
-                                                Bitmap.createBitmap(newW, newH, bmpConfig),
-                                                Bitmap.createBitmap(newW, newH, bmpConfig),
-                                                Bitmap.createBitmap(newW, newH, bmpConfig)
-                                            )
+                                            bmps = newBmps
                                             imgs = arrayOf(
                                                 bmps[0].asImageBitmap(),
                                                 bmps[1].asImageBitmap(),

@@ -68,6 +68,7 @@ object VirtualizationEngineType {
  */
 object Box64WineRootfsHelper {
     private val CANDIDATE_ROOTFS_DIRS = listOf(
+        "wine_rootfs/bionic_proton_x86_64",
         "wine_rootfs",
         "rootfs/wine",
         "box64_wine",
@@ -76,19 +77,44 @@ object Box64WineRootfsHelper {
 
     fun findWineRootfs(context: Context): File? {
         val filesDir = context.filesDir ?: return null
+        return findWineRootfsIn(filesDir)
+    }
+
+    fun findWineRootfsIn(filesDir: File): File? {
+        val wineBase = File(filesDir, "wine_rootfs")
+        val oldKron = File(wineBase, "wine-9.21-amd64-wow64")
+        if (oldKron.exists()) {
+            runCatching { oldKron.deleteRecursively() }
+        }
+        val realElfMatches = mutableListOf<File>()
         for (relPath in CANDIDATE_ROOTFS_DIRS) {
             val dir = File(filesDir, relPath)
-            if (isValidWineRootfs(dir)) {
-                return dir
+            if (!dir.exists() || !dir.isDirectory) continue
+            if (hasRealWineElfBinaries(dir)) {
+                realElfMatches += dir
             }
-            // Kron4ek Wine .tar.xz archives extract into a versioned top-level subfolder (e.g. wine_rootfs/wine-9.0-x86_64/)
-            if (dir.exists() && dir.isDirectory) {
-                val nested = dir.listFiles()
-                    ?.firstOrNull { it.isDirectory && isValidWineRootfs(it) }
-                if (nested != null) return nested
+            dir.listFiles()?.forEach { child ->
+                if (child.isDirectory) {
+                    if (hasRealWineElfBinaries(child)) {
+                        realElfMatches += child
+                    } else {
+                        // Support 2-level nested archives
+                        child.listFiles()?.forEach { grandChild ->
+                            if (grandChild.isDirectory && hasRealWineElfBinaries(grandChild)) {
+                                realElfMatches += grandChild
+                            }
+                        }
+                    }
+                }
             }
         }
-        return null
+        return realElfMatches.maxByOrNull { candidate ->
+            val n = candidate.name.lowercase()
+            val protonBonus = if (n.contains("proton") || n.contains("bionic")) 2000L else 0L
+            val wow64Bonus = if (n.contains("wow64")) 1000L else 0L
+            val v921Bonus = if (n.contains("9.21") || n.contains("9.22") || n.contains("9.0") || n.contains("10.")) 500L else 0L
+            protonBonus + wow64Bonus + v921Bonus + (candidate.lastModified() / 1000L)
+        }
     }
 
     fun isValidWineRootfs(dir: File): Boolean {
@@ -106,8 +132,21 @@ object Box64WineRootfsHelper {
         if (!isValidWineRootfs(dir)) return false
         val candidates = listOf(File(dir, "bin/wine64"), File(dir, "bin/wine"))
         return candidates.any { bin ->
-            bin.exists() && bin.isFile && QemuVirtualizationEngine.isValidElfBinary(bin)
+            val target = runCatching { bin.canonicalFile }.getOrDefault(bin)
+            target.exists() && target.isFile && QemuVirtualizationEngine.isValidElfBinary(target)
         }
+    }
+
+    fun findReadyWineRootfs(context: Context): File? =
+        findWineRootfs(context)?.takeIf { hasRealWineElfBinaries(it) }
+
+    fun isWineRuntimeReady(context: Context): Boolean =
+        findReadyWineRootfs(context) != null
+
+    fun isGlibcSysrootReady(filesDir: File): Boolean {
+        val sysLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        val fontsConf = File(filesDir, "bionic_arm64_sysroot/etc/fonts/fonts.conf")
+        return sysLib.isDirectory && (sysLib.listFiles()?.size ?: 0) >= 5 && fontsConf.exists()
     }
 
     fun isWindowsBinary(filePath: String): Boolean {
@@ -199,8 +238,13 @@ object NativeProcessEnvironment {
     ): MutableMap<String, String> {
         cacheDir.mkdirs()
         filesDir.mkdirs()
+        val bionicArmLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        val ldPath = listOfNotNull(
+            bionicArmLib.takeIf { it.isDirectory }?.absolutePath,
+            nativeLibraryDir
+        ).joinToString(":")
         return mutableMapOf(
-            "LD_LIBRARY_PATH" to nativeLibraryDir,
+            "LD_LIBRARY_PATH" to ldPath,
             "VIRGL_RENDER_SERVER_PATH" to File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath,
             "TMPDIR" to cacheDir.absolutePath,
             "HOME" to filesDir.absolutePath,
@@ -218,7 +262,12 @@ object NativeProcessEnvironment {
     ) {
         val gpuMode = vm.gpuAccelMode
         val renderServerPath = File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath
-        env["LD_LIBRARY_PATH"] = nativeLibraryDir
+        val bionicArmLib = context?.filesDir?.let { File(it, "bionic_arm64_sysroot/usr/lib") }
+        val ldPath = listOfNotNull(
+            bionicArmLib?.takeIf { it.isDirectory }?.absolutePath,
+            nativeLibraryDir
+        ).joinToString(":")
+        env["LD_LIBRARY_PATH"] = ldPath
         env["VIRGL_RENDER_SERVER_PATH"] = renderServerPath
 
         val shaderRoot = cacheDir ?: env["TMPDIR"]?.takeIf { it.isNotBlank() }?.let { File(it) }
@@ -1185,47 +1234,24 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val wineConfig = WineContainerConfigStore.loadOrCreate(context, vm)
-        val (box64Bin, box64Installed) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
+        val forceBundledUserspace = vm.customCliFlags.contains("--snapvm-force-userspace-x86", ignoreCase = true)
+        val resolved = WineUserspaceTranslatorPipeline.resolveTranslator(
             nativeLibraryDir = nativeLibraryDir,
             filesDir = context.filesDir,
-            binaryFileName = "libbox64.so"
-        )
-        val (wowBox64Bin, wowBox64Installed) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir = nativeLibraryDir,
-            filesDir = context.filesDir,
-            binaryFileName = "libwowbox64.so"
-        )
-        val (fexInterpBin, fexInterpInstalled) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir = nativeLibraryDir,
-            filesDir = context.filesDir,
-            binaryFileName = "libFEXInterpreter.so"
-        )
-        val (fexBin, fexInstalled) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir = nativeLibraryDir,
-            filesDir = context.filesDir,
-            binaryFileName = "libfex_emu.so"
+            preference = wineConfig.translatorEngine,
+            forceBundledUserspace = forceBundledUserspace
+        ) ?: throw IllegalStateException(
+            "No runnable ARM64 x86_64 userspace translator found (checked Box64, FEX-Emu, and bundled libqemu-x86_64.so)."
         )
 
-        val binaryPath = when {
-            wineConfig.translatorEngine == WineTranslatorOption.FEX_EMU && fexInterpInstalled -> fexInterpBin.absolutePath
-            wineConfig.translatorEngine == WineTranslatorOption.FEX_EMU && fexInstalled -> fexBin.absolutePath
-            box64Installed -> box64Bin.absolutePath
-            wowBox64Installed -> wowBox64Bin.absolutePath
-            fexInterpInstalled -> fexInterpBin.absolutePath
-            fexInstalled -> fexBin.absolutePath
-            else -> throw IllegalStateException(
-                "Box64 / FEX-Emu binary not installed (libbox64.so, libwowbox64.so, or libFEXInterpreter.so). Wine and Box64/FEX translators do not use QEMU."
-            )
-        }
-
-        val args = mutableListOf(binaryPath)
+        val binaryPath = resolved.binary.absolutePath
         val isWineWorkload = WineContainerConfigStore.isWineEnvironment(vm) ||
             primaryImagePath.isBlank() ||
             Box64WineRootfsHelper.isWindowsBinary(primaryImagePath)
         val sysrootDir = WinlatorXServer.findGlibcSysroot(context.filesDir)
             ?: File(context.filesDir, "winlator_sysroot_amd64").apply { mkdirs() }
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
-        val wineRootfs = Box64WineRootfsHelper.findWineRootfs(context)
+        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
 
         val env = buildTurnipZinkBox64Env(
             nativeLibraryDir = nativeLibraryDir,
@@ -1236,19 +1262,55 @@ class Box64FexTranslationEngine : VirtualizationEngine {
 
         if (isWineWorkload && wineRootfs != null) {
             WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysrootDir, prefixDir)
-            File(wineRootfs, "bin/wineserver").takeIf { it.exists() }?.let {
-                WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(it)
+            WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
+            WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
+            val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
+                .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
+                ?: File(wineRootfs, "bin/wine64")
+            val guestArgs = mutableListOf<String>()
+            if (primaryImagePath.isNotBlank() && Box64WineRootfsHelper.isWindowsBinary(primaryImagePath)) {
+                guestArgs.add(primaryImagePath)
+            } else {
+                val primaryApp = when {
+                    File(prefixDir, "drive_c/windows/system32/winefile.exe").exists() ->
+                        "C:\\windows\\system32\\winefile.exe"
+                    File(prefixDir, "drive_c/windows/system32/notepad.exe").exists() ->
+                        "C:\\windows\\system32\\notepad.exe"
+                    else -> "C:\\windows\\system32\\explorer.exe"
+                }
+                guestArgs.add(primaryApp)
             }
+            val extraFlags = QemuCommandBuilder.tokenizeCustomFlags(vm.customCliFlags)
+                .filterNot { it.equals("--snapvm-force-userspace-x86", ignoreCase = true) }
+            guestArgs.addAll(extraFlags)
+
+            if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+                val (userspaceArgs, hostEnv) = WineUserspaceTranslatorPipeline.buildBundledUserspaceInvocation(
+                    translatorBinary = resolved.binary,
+                    nativeLibraryDir = nativeLibraryDir,
+                    filesDir = context.filesDir,
+                    sysrootDir = sysrootDir,
+                    wineRootfs = wineRootfs,
+                    prefixDir = prefixDir,
+                    guestBinary = wineBin,
+                    guestArgs = guestArgs,
+                    baseEnv = env,
+                    wineConfig = wineConfig
+                )
+                hostEnv["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
+                hostEnv["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
+                return EngineLaunchPlan(
+                    engineId = engineId,
+                    binaryPath = binaryPath,
+                    commandArgs = userspaceArgs,
+                    environmentVars = hostEnv
+                )
+            }
+
             val sysTmp = File(sysrootDir, "tmp").apply { mkdirs() }
             val sysHome = File(sysrootDir, "home").apply { mkdirs() }
-            val wineBin = File(wineRootfs, "bin/wine64").takeIf { it.exists() } ?: File(wineRootfs, "bin/wine")
-            args.add(wineBin.absolutePath)
-            if (primaryImagePath.isNotBlank() && Box64WineRootfsHelper.isWindowsBinary(primaryImagePath)) {
-                args.add(primaryImagePath)
-            } else {
-                args.add("explorer")
-                args.add("/desktop=SnapVM,${vm.displayResolution.ifBlank { "1280x720" }}")
-            }
+            val args = mutableListOf(binaryPath, wineBin.absolutePath)
+            args.addAll(guestArgs)
             env["DISPLAY"] = "127.0.0.1:0"
             env["WINEPREFIX"] = prefixDir.absolutePath
             env["WINESERVER"] = File(wineRootfs, "bin/wineserver").absolutePath
@@ -1257,25 +1319,66 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             env["TEMP"] = sysTmp.absolutePath
             env["XDG_RUNTIME_DIR"] = sysTmp.absolutePath
             env["HOME"] = sysHome.absolutePath
+            env["WINEDEBUG"] = "err+all,fixme-all"
+            env["WINEESYNC"] = "0"
+            env["WINEFSYNC"] = "0"
             env["WINEDLLPATH"] = "${wineRootfs.absolutePath}/lib/wine:${wineRootfs.absolutePath}/lib64/wine"
             env["BOX64_LD_LIBRARY_PATH"] = listOfNotNull(
-                File(sysrootDir, "usr/lib/x86_64-linux-gnu").takeIf { it.isDirectory }?.absolutePath,
-                File(sysrootDir, "lib/x86_64-linux-gnu").takeIf { it.isDirectory }?.absolutePath,
-                File(sysrootDir, "lib64").takeIf { it.isDirectory }?.absolutePath,
-                File(wineRootfs, "lib").takeIf { it.isDirectory }?.absolutePath
+                File(wineRootfs, "lib").takeIf { it.isDirectory }?.absolutePath,
+                File(wineRootfs, "lib/wine/x86_64-unix").takeIf { it.isDirectory }?.absolutePath,
+                File(wineRootfs, "lib64/wine/x86_64-unix").takeIf { it.isDirectory }?.absolutePath
             ).joinToString(":")
+            env["BOX64_CPUNAME"] = "SnapVM Virtual x86_64 CPU"
+            env["BOX64_PREFER_WRAPPED"] = "1"
+            env["BOX64_PREFER_EMULATED"] = "0"
+            val fontsConfFile = File(context.filesDir, "bionic_arm64_sysroot/etc/fonts/fonts.conf")
+            if (fontsConfFile.exists()) {
+                env["FONTCONFIG_FILE"] = fontsConfFile.absolutePath
+            }
+
+            // 1-line native dlopen pre-check
+            val sysrootLibDir = File(context.filesDir, "bionic_arm64_sysroot/usr/lib")
+            val dlopenNotes = mutableListOf<String>()
+            listOf("libpng16.so.16", "libfreetype.so.6", "libfontconfig.so.1", "libX11.so.6", "libuuid.so", "libz.so").forEach { soname ->
+                val soFile = File(sysrootLibDir, soname)
+                if (soFile.exists()) {
+                    runCatching {
+                        System.load(soFile.absolutePath)
+                        dlopenNotes.add("$soname=OK")
+                    }.onFailure { err ->
+                        dlopenNotes.add("$soname=${err.message?.take(60)}")
+                    }
+                } else {
+                    dlopenNotes.add("$soname=MISSING")
+                }
+            }
+            env["SNAPVM_DLOPEN_PRECHECK"] = dlopenNotes.joinToString(", ")
+
             env["FEX_ROOTFS"] = sysrootDir.absolutePath
+            env["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
+            env["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
             val tunedWineEnv = wineConfig.buildRuntimeEnvironment(
                 baseEnv = env,
                 cacheDir = context.cacheDir,
                 nativeLibraryDir = nativeLibraryDir
             )
             env.putAll(tunedWineEnv)
-        } else if (primaryImagePath.isNotBlank()) {
+            return EngineLaunchPlan(
+                engineId = engineId,
+                binaryPath = binaryPath,
+                commandArgs = args,
+                environmentVars = env
+            )
+        }
+
+        val args = mutableListOf(binaryPath)
+        if (primaryImagePath.isNotBlank()) {
             args.add(primaryImagePath)
         }
-        args.addAll(QemuCommandBuilder.tokenizeCustomFlags(vm.customCliFlags))
-
+        args.addAll(
+            QemuCommandBuilder.tokenizeCustomFlags(vm.customCliFlags)
+                .filterNot { it.equals("--snapvm-force-userspace-x86", ignoreCase = true) }
+        )
         return EngineLaunchPlan(
             engineId = engineId,
             binaryPath = binaryPath,

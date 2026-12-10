@@ -444,72 +444,44 @@ object MicrodroidEl2RootfsBridge {
      */
     fun generateSnapVmWineThemeReg(themeId: String = "SNAPVM_CYBER"): String = buildString {
         val normalized = themeId.uppercase()
-        val activeTitle = when (normalized) {
-            "SNAPVM_EMERALD_PRO" -> "13 148 136"
-            "SNAPVM_ARENA_GAMING" -> "56 189 248"
-            else -> "0 184 212"
-        }
-        val gradActiveTitle = when (normalized) {
-            "SNAPVM_EMERALD_PRO" -> "6 78 59"
-            "SNAPVM_ARENA_GAMING" -> "124 58 237"
-            else -> "16 185 129"
-        }
-        val highlight = when (normalized) {
-            "SNAPVM_EMERALD_PRO" -> "16 185 129"
-            "SNAPVM_ARENA_GAMING" -> "56 189 248"
-            else -> "0 229 255"
-        }
-        val bgRgb = when (normalized) {
-            "SNAPVM_EMERALD_PRO" -> "12 18 26"
-            "SNAPVM_ARENA_GAMING" -> "8 10 16"
-            else -> "10 14 23"
-        }
-        val windowRgb = when (normalized) {
-            "SNAPVM_EMERALD_PRO" -> "18 25 36"
-            "SNAPVM_ARENA_GAMING" -> "12 15 24"
-            else -> "15 21 34"
-        }
-        val buttonFaceRgb = when (normalized) {
-            "SNAPVM_EMERALD_PRO" -> "24 34 48"
-            "SNAPVM_ARENA_GAMING" -> "18 22 36"
-            else -> "20 28 44"
-        }
+        val palette = WineDesktopThemeOption.resolvePalette(themeId)
+        val lightThemeDword = if (palette.isLight) "dword:00000001" else "dword:00000000"
 
         appendLine("REGEDIT4")
         appendLine("")
-        appendLine("; SnapVM Studio — Branded Wine Container Theme ($normalized) & App-Icon Wallpaper")
+        appendLine("; SnapVM Studio — Authentic Windows & Branded Theme ($normalized)")
         appendLine("[HKEY_CURRENT_USER\\Control Panel\\Colors]")
         appendLine("\"ActiveBorder\"=\"22 34 52\"")
-        appendLine("\"ActiveTitle\"=\"$activeTitle\"")
-        appendLine("\"AppWorkSpace\"=\"$bgRgb\"")
-        appendLine("\"Background\"=\"$bgRgb\"")
+        appendLine("\"ActiveTitle\"=\"${palette.activeTitle}\"")
+        appendLine("\"AppWorkSpace\"=\"${palette.background}\"")
+        appendLine("\"Background\"=\"${palette.background}\"")
         appendLine("\"ButtonAlternateFace\"=\"26 36 54\"")
         appendLine("\"ButtonDkShadow\"=\"6 9 15\"")
-        appendLine("\"ButtonFace\"=\"$buttonFaceRgb\"")
-        appendLine("\"ButtonHilight\"=\"$highlight\"")
+        appendLine("\"ButtonFace\"=\"${palette.buttonFace}\"")
+        appendLine("\"ButtonHilight\"=\"${palette.highlight}\"")
         appendLine("\"ButtonLight\"=\"34 48 70\"")
         appendLine("\"ButtonShadow\"=\"10 14 23\"")
-        appendLine("\"ButtonText\"=\"236 244 252\"")
-        appendLine("\"GradientActiveTitle\"=\"$gradActiveTitle\"")
+        appendLine("\"ButtonText\"=\"${palette.buttonText}\"")
+        appendLine("\"GradientActiveTitle\"=\"${palette.gradientActiveTitle}\"")
         appendLine("\"GradientInactiveTitle\"=\"26 36 54\"")
         appendLine("\"GrayText\"=\"116 136 164\"")
-        appendLine("\"Hilight\"=\"$highlight\"")
-        appendLine("\"HilightText\"=\"8 12 20\"")
-        appendLine("\"HotTrackingColor\"=\"$highlight\"")
+        appendLine("\"Hilight\"=\"${palette.highlight}\"")
+        appendLine("\"HilightText\"=\"${palette.highlightText}\"")
+        appendLine("\"HotTrackingColor\"=\"${palette.highlight}\"")
         appendLine("\"InactiveBorder\"=\"18 26 40\"")
-        appendLine("\"InactiveTitle\"=\"20 28 44\"")
+        appendLine("\"InactiveTitle\"=\"${palette.inactiveTitle}\"")
         appendLine("\"InactiveTitleText\"=\"152 172 198\"")
         appendLine("\"InfoText\"=\"236 244 252\"")
         appendLine("\"InfoWindow\"=\"16 24 38\"")
-        appendLine("\"Menu\"=\"16 23 36\"")
-        appendLine("\"MenuBar\"=\"14 20 32\"")
-        appendLine("\"MenuHilight\"=\"$activeTitle\"")
-        appendLine("\"MenuText\"=\"236 244 252\"")
-        appendLine("\"Scrollbar\"=\"18 26 40\"")
+        appendLine("\"Menu\"=\"${palette.menu}\"")
+        appendLine("\"MenuBar\"=\"${palette.menu}\"")
+        appendLine("\"MenuHilight\"=\"${palette.activeTitle}\"")
+        appendLine("\"MenuText\"=\"${palette.menuText}\"")
+        appendLine("\"Scrollbar\"=\"${palette.buttonFace}\"")
         appendLine("\"TitleText\"=\"255 255 255\"")
-        appendLine("\"Window\"=\"$windowRgb\"")
-        appendLine("\"WindowFrame\"=\"$activeTitle\"")
-        appendLine("\"WindowText\"=\"236 244 252\"")
+        appendLine("\"Window\"=\"${palette.window}\"")
+        appendLine("\"WindowFrame\"=\"${palette.windowFrame}\"")
+        appendLine("\"WindowText\"=\"${palette.windowText}\"")
         appendLine("")
         appendLine("[HKEY_CURRENT_USER\\Control Panel\\Desktop]")
         appendLine("\"Wallpaper\"=\"$WALLPAPER_WIN_PATH\"")
@@ -523,18 +495,22 @@ object MicrodroidEl2RootfsBridge {
         appendLine("")
         appendLine("[HKEY_CURRENT_USER\\Control Panel\\Desktop\\WindowMetrics]")
         appendLine("\"BorderWidth\"=\"-15\"")
-        appendLine("\"CaptionHeight\"=\"-360\"")
-        appendLine("\"CaptionWidth\"=\"-360\"")
+        appendLine("\"CaptionHeight\"=\"${palette.captionHeight}\"")
+        appendLine("\"CaptionWidth\"=\"${palette.captionHeight}\"")
         appendLine("\"MenuHeight\"=\"-300\"")
         appendLine("\"ScrollWidth\"=\"-240\"")
         appendLine("\"ScrollHeight\"=\"-240\"")
         appendLine("\"MinAnimate\"=\"0\"")
         appendLine("")
         appendLine("[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize]")
-        appendLine("\"AppsUseLightTheme\"=dword:00000000")
-        appendLine("\"SystemUsesLightTheme\"=dword:00000000")
+        appendLine("\"AppsUseLightTheme\"=$lightThemeDword")
+        appendLine("\"SystemUsesLightTheme\"=$lightThemeDword")
         appendLine("\"EnableTransparency\"=dword:00000001")
         appendLine("\"ColorPrevalence\"=dword:00000001")
+        appendLine("")
+        appendLine("[HKEY_CURRENT_USER\\Software\\Wine]")
+        appendLine("\"Version\"=\"${palette.spoofVersion}\"")
+        appendLine("\"SnapVmTheme\"=\"$normalized\"")
         appendLine("")
         appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]")
         appendLine("\"MS Shell Dlg\"=\"Liberation Sans\"")
@@ -548,7 +524,7 @@ object MicrodroidEl2RootfsBridge {
         appendLine("[HKEY_CURRENT_USER\\Environment]")
         appendLine("\"PATH\"=\"C:\\\\windows\\\\system32;C:\\\\windows;C:\\\\SnapVM_Software;C:\\\\users\\\\root\\\\Downloads\"")
         appendLine("\"SNAPVM_THEME\"=\"$normalized\"")
-        appendLine("\"SNAPVM_EDITION\"=\"SnapVM Studio Wine Environment\"")
+        appendLine("\"SNAPVM_EDITION\"=\"SnapVM Studio Windows Environment\"")
     }
 
     /**
@@ -600,25 +576,69 @@ object MicrodroidEl2RootfsBridge {
     fun generateBrandedWineWallpaperBmp(
         context: android.content.Context?,
         width: Int = 1280,
-        height: Int = 720
+        height: Int = 720,
+        ownerName: String = "Bradley Callison"
     ): ByteArray {
+        val safeOwner = ownerName.trim().ifBlank { "Bradley Callison" }
         if (context != null) {
             val encoded = runCatching {
-                val decoded = android.graphics.BitmapFactory.decodeResource(
+                val targetW = width.coerceIn(640, 1920)
+                val targetH = height.coerceIn(360, 1080)
+                val composite = android.graphics.Bitmap.createBitmap(targetW, targetH, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(composite)
+
+                // 1. Draw base wallpaper background (or cyber gradient fallback)
+                val baseWallpaper = android.graphics.BitmapFactory.decodeResource(
                     context.resources,
                     com.ruralerides.snapvm.R.drawable.img_wine_wallpaper
-                ) ?: return@runCatching null
-                val targetW = width.coerceIn(320, 1920)
-                val targetH = height.coerceIn(180, 1080)
-                val scaled = if (decoded.width != targetW || decoded.height != targetH) {
-                    android.graphics.Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
-                        if (it !== decoded) decoded.recycle()
-                    }
+                )
+                if (baseWallpaper != null) {
+                    canvas.drawBitmap(baseWallpaper, null, android.graphics.Rect(0, 0, targetW, targetH), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                    baseWallpaper.recycle()
                 } else {
-                    decoded
+                    canvas.drawColor(android.graphics.Color.rgb(8, 14, 26))
                 }
-                val bytes = encodeBitmapTo24BitBmp(scaled)
-                scaled.recycle()
+
+                // 2. Overlay centered SnapVM Studio holographic app icon
+                val appIcon = android.graphics.BitmapFactory.decodeResource(
+                    context.resources,
+                    com.ruralerides.snapvm.R.drawable.img_app_icon_fg
+                )
+                if (appIcon != null) {
+                    val iconSize = (targetH * 0.28f).toInt().coerceIn(90, 240)
+                    val ix = (targetW - iconSize) / 2
+                    val iy = (targetH * 0.20f).toInt()
+                    canvas.drawBitmap(appIcon, null, android.graphics.Rect(ix, iy, ix + iconSize, iy + iconSize), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                    appIcon.recycle()
+                }
+
+                // 3. Draw branded Bradley Callison typography & cyber badge
+                val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    textSize = (targetH * 0.055f).coerceIn(24f, 52f)
+                    isFakeBoldText = true
+                    setShadowLayer(10f, 0f, 2f, android.graphics.Color.argb(200, 0, 229, 255))
+                }
+                val namePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(52, 211, 153) // emerald
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    textSize = (targetH * 0.042f).coerceIn(18f, 38f)
+                    isFakeBoldText = true
+                    setShadowLayer(8f, 0f, 2f, android.graphics.Color.argb(180, 16, 185, 129))
+                }
+                val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(148, 163, 184)
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    textSize = (targetH * 0.026f).coerceIn(12f, 22f)
+                }
+
+                canvas.drawText("SnapVM Studio", targetW / 2f, targetH * 0.56f, titlePaint)
+                canvas.drawText(safeOwner, targetW / 2f, targetH * 0.63f, namePaint)
+                canvas.drawText("Wine 9.21 WoW64 Desktop • $safeOwner Edition", targetW / 2f, targetH * 0.69f, subPaint)
+
+                val bytes = encodeBitmapTo24BitBmp(composite)
+                composite.recycle()
                 bytes
             }.getOrNull()
             if (encoded != null && encoded.size > 54) return encoded
@@ -765,6 +785,17 @@ object MicrodroidEl2RootfsBridge {
         val themeRegFile = File(softwareHubDir, "snapvm_cyber_theme.reg")
         runCatching {
             themeRegFile.writeText(themeRegContent)
+            File(softwareHubDir, "snapvm_active_theme.reg").writeText(themeRegContent)
+
+            // Generate authentic Windows 95 to 11 theme files for fast in-container and live GUI switching
+            WineDesktopThemeOption.entries.forEach { themeOpt ->
+                val optRegContent = generateSnapVmWineThemeReg(themeOpt.id)
+                val optRegFile = File(softwareHubDir, "theme_${themeOpt.id.lowercase()}.reg")
+                optRegFile.writeText(optRegContent)
+
+                val optBatFile = File(softwareHubDir, "Theme_${themeOpt.id}.bat")
+                optBatFile.writeText("@echo off\r\ntitle SnapVM Studio — Switch to ${themeOpt.label}\r\nregedit /S C:\\SnapVM_Software\\theme_${themeOpt.id.lowercase()}.reg\r\necho Theme applied: ${themeOpt.label}\r\n")
+            }
         }
         runCatching {
             val effectiveCfg = wineConfig ?: WineContainerConfig.presetFor(
@@ -866,18 +897,121 @@ object MicrodroidEl2RootfsBridge {
         val controlFile = File(softwareHubDir, "SnapVM_Theme_And_Control.bat")
         val steamFile = File(softwareHubDir, "Launch_Steam_Fixed.bat")
         val prodFile = File(softwareHubDir, "Install_Productivity_Pack.bat")
+        val explorerBatFile = File(softwareHubDir, "File_Explorer.bat")
+        val notepadBatFile = File(softwareHubDir, "Notepad.bat")
+        val cmdBatFile = File(softwareHubDir, "Command_Prompt.bat")
+        val wineMineBatFile = File(softwareHubDir, "Wine_Mine.bat")
+        val mediaAudioBatFile = File(softwareHubDir, "Audio_And_Codecs.bat")
+        val storeBatFile = File(softwareHubDir, "Windows_Store_And_Apps.bat")
+        val xboxHubBatFile = File(softwareHubDir, "Xbox_Gaming_Hub.bat")
+        val legacyWizardBatFile = File(softwareHubDir, "Legacy_App_Compatibility.bat")
+        val taskMgrBatFile = File(softwareHubDir, "Task_Manager.bat")
+        val regeditBatFile = File(softwareHubDir, "Registry_Editor.bat")
+        val wordpadBatFile = File(softwareHubDir, "Wordpad.bat")
+        val calcBatFile = File(softwareHubDir, "Calculator.bat")
+        val dxdiagBatFile = File(softwareHubDir, "DirectX_Diagnostics.bat")
+        val webBrowserBatFile = File(softwareHubDir, "Web_Browser.bat")
+        val joyCplBatFile = File(softwareHubDir, "Game_Controllers.bat")
+        val audioPropBatFile = File(softwareHubDir, "Audio_Properties.bat")
+        val dispPropBatFile = File(softwareHubDir, "Display_Properties.bat")
+        val sysdmBatFile = File(softwareHubDir, "System_Properties.bat")
+        val appwizBatFile = File(softwareHubDir, "Add_Remove_Programs.bat")
+        val mouseBatFile = File(softwareHubDir, "Mouse_Properties.bat")
+        val clockBatFile = File(softwareHubDir, "Windows_Clock.bat")
+        val ipconfigBatFile = File(softwareHubDir, "IP_Configuration.bat")
+
+        val storeBatContent = buildString {
+            append("@echo off\r\n")
+            append("title SnapVM Studio — Windows 10/11 Store & App Hub\r\n")
+            append("color 0B\r\n")
+            append("echo ==================================================================\r\n")
+            append("echo   SNAPVM STUDIO — WINDOWS STORE & MODERN APP HUB\r\n")
+            append("echo   Supports: MSIX, AppX, Winget Packages, GitHub Releases\r\n")
+            append("echo ==================================================================\r\n")
+            append("echo.\r\n")
+            append("echo Ready-to-use Windows 10/11 Apps & Runtimes:\r\n")
+            append("echo   [1] Open Software Hub (C:\\SnapVM_Software)\r\n")
+            append("echo   [2] Open Downloads Folder (Install MSI/EXE)\r\n")
+            append("echo.\r\n")
+            append("start explorer.exe C:\\SnapVM_Software\r\n")
+            append("start winefile C:\\users\\root\\Downloads\r\n")
+        }
+
+        val xboxHubContent = buildString {
+            append("@echo off\r\n")
+            append("title SnapVM Studio — Xbox App & Cloud Gaming Hub\r\n")
+            append("color 0A\r\n")
+            append("echo ==================================================================\r\n")
+            append("echo   SNAPVM STUDIO — XBOX APP & CLOUD GAMING HUB\r\n")
+            append("echo   GamerTag: Bradley Callison  ^|  XInput Controller: Active\r\n")
+            append("echo   DirectX 12 / Vulkan (VKD3D-Proton): Enabled\r\n")
+            append("echo ==================================================================\r\n")
+            append("echo.\r\n")
+            append("echo [1] Checking DirectX Diagnostics (dxdiag)...\r\n")
+            append("start dxdiag.exe\r\n")
+            append("echo [2] Opening Game Controller Calibration (joy.cpl)...\r\n")
+            append("start control.exe joy.cpl\r\n")
+            append("echo [3] Launching Xbox Cloud Gaming Portal...\r\n")
+            append("start iexplore.exe https://www.xbox.com/play\r\n")
+        }
+
+        val legacyWizardContent = buildString {
+            append("@echo off\r\n")
+            append("title SnapVM Studio — Legacy Program Compatibility Wizard\r\n")
+            append("color 0E\r\n")
+            append("echo ==================================================================\r\n")
+            append("echo   SNAPVM STUDIO — LEGACY PROGRAM COMPATIBILITY WIZARD\r\n")
+            append("echo   Supports: Windows 95, 98 SE, 2000, XP SP3, Vista, Windows 7\r\n")
+            append("echo ==================================================================\r\n")
+            append("echo.\r\n")
+            append("echo [1] Opening Wine Configuration (winecfg) for OS Version Override...\r\n")
+            append("echo     In winecfg, tap 'Applications' -^> 'Add application...' -^>\r\n")
+            append("echo     Select your legacy EXE -^> Pick Windows XP, 98, or 7!\r\n")
+            append("start winecfg\r\n")
+            append("echo.\r\n")
+            append("echo [2] Opening Control Panel...\r\n")
+            append("start control.exe\r\n")
+        }
+
         runCatching {
             hubFile.writeText(softwareHubBat)
             sysInfoFile.writeText(sysInfoBat)
             controlFile.writeText(controlBat)
-            provisionedFiles.add(hubFile.name)
-            provisionedFiles.add(sysInfoFile.name)
-            provisionedFiles.add(controlFile.name)
+            explorerBatFile.writeText("@echo off\r\nstart explorer.exe C:\\\r\n")
+            notepadBatFile.writeText("@echo off\r\nstart notepad.exe\r\n")
+            cmdBatFile.writeText("@echo off\r\ntitle SnapVM Studio Command Prompt\r\ncolor 0A\r\ncmd.exe\r\n")
+            wineMineBatFile.writeText("@echo off\r\nstart winemine.exe\r\n")
+            mediaAudioBatFile.writeText("@echo off\r\ntitle SnapVM Audio & Codecs Diagnostics\r\ncolor 0E\r\necho Wine PulseAudio & ALSA Driver Check...\r\nstart control.exe mmsys.cpl\r\n")
+            storeBatFile.writeText(storeBatContent)
+            xboxHubBatFile.writeText(xboxHubContent)
+            legacyWizardBatFile.writeText(legacyWizardContent)
+            taskMgrBatFile.writeText("@echo off\r\ntitle SnapVM Studio Task Manager\r\nstart taskmgr.exe\r\n")
+            regeditBatFile.writeText("@echo off\r\ntitle SnapVM Studio Registry Editor\r\nstart regedit.exe\r\n")
+            wordpadBatFile.writeText("@echo off\r\ntitle SnapVM Studio Wordpad\r\nstart write.exe\r\n")
+            calcBatFile.writeText("@echo off\r\ntitle SnapVM Studio Calculator\r\nstart winecalc.exe 2>nul || start calc.exe\r\n")
+            dxdiagBatFile.writeText("@echo off\r\ntitle SnapVM Studio DirectX Diagnostics\r\nstart dxdiag.exe\r\n")
+            webBrowserBatFile.writeText("@echo off\r\ntitle SnapVM Studio Web Browser\r\nstart iexplore.exe\r\n")
+            joyCplBatFile.writeText("@echo off\r\ntitle Game Controllers & XInput Setup\r\nstart control.exe joy.cpl\r\n")
+            audioPropBatFile.writeText("@echo off\r\ntitle Sound & Audio Devices\r\nstart control.exe mmsys.cpl\r\n")
+            dispPropBatFile.writeText("@echo off\r\ntitle Display Properties & Resolutions\r\nstart control.exe desk.cpl\r\n")
+            sysdmBatFile.writeText("@echo off\r\ntitle System Properties & Device Manager\r\nstart control.exe sysdm.cpl\r\n")
+            appwizBatFile.writeText("@echo off\r\ntitle Add or Remove Programs\r\nstart control.exe appwiz.cpl\r\n")
+            mouseBatFile.writeText("@echo off\r\ntitle Mouse & Pointer Properties\r\nstart control.exe main.cpl\r\n")
+            clockBatFile.writeText("@echo off\r\ntitle Windows Clock\r\nstart clock.exe 2>nul || start control.exe timedate.cpl\r\n")
+            ipconfigBatFile.writeText("@echo off\r\ntitle IP Configuration & Network Status\r\ncolor 0A\r\nipconfig.exe /all\r\necho.\r\npause\r\n")
 
-            hubFile.copyTo(File(desktopDir, hubFile.name), overwrite = true)
-            sysInfoFile.copyTo(File(desktopDir, sysInfoFile.name), overwrite = true)
-            controlFile.copyTo(File(desktopDir, controlFile.name), overwrite = true)
-            hubFile.copyTo(File(publicDesktopDir, hubFile.name), overwrite = true)
+            listOf(
+                hubFile, sysInfoFile, controlFile, explorerBatFile, notepadBatFile,
+                cmdBatFile, wineMineBatFile, mediaAudioBatFile, storeBatFile,
+                xboxHubBatFile, legacyWizardBatFile, taskMgrBatFile,
+                regeditBatFile, wordpadBatFile, calcBatFile, dxdiagBatFile, webBrowserBatFile,
+                joyCplBatFile, audioPropBatFile, dispPropBatFile, sysdmBatFile, appwizBatFile,
+                mouseBatFile, clockBatFile, ipconfigBatFile
+            ).forEach { file ->
+                provisionedFiles.add(file.name)
+                file.copyTo(File(desktopDir, file.name), overwrite = true)
+                file.copyTo(File(publicDesktopDir, file.name), overwrite = true)
+            }
 
             if (isGamingContainer || (wineConfig?.steamGamingFixesEnabled == true)) {
                 steamFile.writeText(steamLauncherBat)

@@ -133,13 +133,28 @@ class UsbOtgHelper(private val context: Context) {
             }
         }
         val filter = IntentFilter(ACTION_USB_PERMISSION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(receiver, filter)
+        val registered = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(receiver, filter)
+            }
+            true
+        }.getOrDefault(false)
+        if (!registered) {
+            onResult(false)
+            return false
         }
-        mgr.requestPermission(target, pi)
+        val requested = runCatching {
+            mgr.requestPermission(target, pi)
+            true
+        }.getOrDefault(false)
+        if (!requested) {
+            runCatching { context.unregisterReceiver(receiver) }
+            onResult(false)
+            return false
+        }
         return true
     }
 

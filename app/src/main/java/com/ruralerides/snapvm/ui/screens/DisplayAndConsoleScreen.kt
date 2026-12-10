@@ -773,8 +773,14 @@ fun DisplayAndConsoleScreen(
                     avfFallbackHint.isNotEmpty() -> "QEMU TCG (Software) • $avfFallbackHint"
                     else -> "QEMU TCG (Software)"
                 }
+                val currentWineFrame = wineX11Frame
+                val isWineContainerVm = activeVm?.let {
+                    com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
+                        it.engineType == com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK
+                } == true
                 val statusSummary = when {
-                    wineX11Frame != null -> "${wineX11Frame!!.width}×${wineX11Frame!!.height} • Winlator X11 :0"
+                    currentWineFrame != null -> "${currentWineFrame.width}×${currentWineFrame.height} • Winlator X11 :0"
+                    isWineContainerVm -> "Wine WoW64 X11 :0 • ${processState.name}"
                     vncConnectionState is VncConnectionState.Connected -> "${vncConnectionState.width}×${vncConnectionState.height} • $vncCurrentFps FPS"
                     vncConnectionState is VncConnectionState.Connecting -> "Connecting :$displayPort..."
                     vncConnectionState is VncConnectionState.Error -> vncConnectionState.message
@@ -1041,12 +1047,9 @@ fun DisplayAndConsoleScreen(
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             if (!latestSoftKeyboardActive) {
-                                surfaceFocusRequester.requestFocus()
+                                runCatching { surfaceFocusRequester.requestFocus() }
                             } else {
-                                try {
-                                    imeFocusRequester.requestFocus()
-                                } catch (_: Exception) {
-                                }
+                                runCatching { imeFocusRequester.requestFocus() }
                             }
 
                             val activeWineImg = latestWineFrame
@@ -1506,22 +1509,34 @@ fun DisplayAndConsoleScreen(
                             tint = if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(36.dp)
                         )
+                        val isWineOverlayVm = activeVm?.let {
+                            com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
+                                it.engineType == com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK
+                        } == true
                         Text(
-                            text = activeVm?.let { "${it.name} • ${it.bootloaderMode}" } ?: "$displayBackend Display ($displayPort)",
+                            text = when {
+                                activeVm != null && isWineOverlayVm -> "${activeVm.name} • Wine WoW64 X11 :0 (Zero QEMU)"
+                                activeVm != null -> "${activeVm.name} • ${activeVm.bootloaderMode}"
+                                else -> "$displayBackend Display ($displayPort)"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
-                        val vncDiagText = when (vncConnectionState) {
-                            is VncConnectionState.Connecting -> "Waiting for QEMU framebuffer on 127.0.0.1:$displayPort..."
-                            is VncConnectionState.Connected -> "Connected (${vncConnectionState.width}x${vncConnectionState.height}), awaiting first frame..."
-                            is VncConnectionState.Error -> vncConnectionState.message
-                            is VncConnectionState.Disconnected -> "Process: ${processState.name} • GPU: ${activeVm?.gpuAccelMode ?: "VIRTIO_2D"}"
+                        val vncDiagText = if (isWineOverlayVm) {
+                            "Wine X11 :0 • Process: ${processState.name} • Driver: ${activeVm?.adrenoDriverMode?.ifBlank { "TURNIP_ADRENO" } ?: "TURNIP_ADRENO"}"
+                        } else {
+                            when (vncConnectionState) {
+                                is VncConnectionState.Connecting -> "Waiting for QEMU framebuffer on 127.0.0.1:$displayPort..."
+                                is VncConnectionState.Connected -> "Connected (${vncConnectionState.width}x${vncConnectionState.height}), awaiting first frame..."
+                                is VncConnectionState.Error -> vncConnectionState.message
+                                is VncConnectionState.Disconnected -> "Process: ${processState.name} • GPU: ${activeVm?.gpuAccelMode ?: "VIRTIO_2D"}"
+                            }
                         }
                         Text(
                             text = vncDiagText,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (vncConnectionState is VncConnectionState.Error || processState == QemuProcessState.ERROR) {
+                            color = if ((!isWineOverlayVm && vncConnectionState is VncConnectionState.Error) || processState == QemuProcessState.ERROR) {
                                 MaterialTheme.colorScheme.error
                             } else {
                                 MaterialTheme.colorScheme.secondary
@@ -1605,19 +1620,27 @@ fun DisplayAndConsoleScreen(
                             }
                         }
 
+                        val isWineActionVm = activeVm?.let {
+                            com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
+                                it.engineType == com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK
+                        } == true
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { onConnectVnc(displayPort) },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Reconnect VNC", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            if (!isWineActionVm) {
+                                OutlinedButton(
+                                    onClick = { onConnectVnc(displayPort) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("reconnect_vnc_button")
+                                ) {
+                                    Text("Reconnect VNC", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                }
                             }
                             OutlinedButton(
                                 onClick = {
                                     onToggleFullscreen(false)
                                     showDisplayView = false
                                 },
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("open_full_logcat_button")
                             ) {
                                 Text("Full Logcat", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +51,11 @@ import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -90,14 +96,23 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
 import android.util.Rational
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.layout.ContentScale
 import com.ruralerides.snapvm.engine.AppUpdateUiState
 import com.ruralerides.snapvm.engine.ExternalDisplayHelper
 import com.ruralerides.snapvm.engine.QemuProcessState
+import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmExternalDisplayPresentation
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.ui.screens.DisksAndSnapshotsScreen
 import com.ruralerides.snapvm.ui.screens.IsolatedVmDisplayCanvas
 import com.ruralerides.snapvm.ui.screens.VmDriversBottomSheet
@@ -108,6 +123,8 @@ import com.ruralerides.snapvm.ui.screens.SafPickerTarget
 import com.ruralerides.snapvm.ui.screens.TelemetryDashboardScreen
 import com.ruralerides.snapvm.ui.screens.ToolsAndSettingsScreen
 import com.ruralerides.snapvm.ui.screens.WelcomeScreen
+import com.ruralerides.snapvm.ui.screens.WineContainerViewerScreen
+import com.ruralerides.snapvm.ui.screens.WineWorkspaceScreen
 import com.ruralerides.snapvm.ui.screens.snapcore.SnapUefiStudioSheet
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.HorizontalDivider
@@ -120,7 +137,9 @@ import com.ruralerides.snapvm.ui.theme.SnapVmWindowHeaderStrip
 import com.ruralerides.snapvm.ui.theme.nestedPanelShape
 import com.ruralerides.snapvm.viewmodel.AppTab
 import com.ruralerides.snapvm.viewmodel.PickedSafFile
+import com.ruralerides.snapvm.viewmodel.SnapVmWorkspaceMode
 import com.ruralerides.snapvm.viewmodel.VmManagerViewModel
+import com.ruralerides.snapvm.viewmodel.WineWorkspaceTab
 
 class MainActivity : FragmentActivity() {
     companion object {
@@ -221,7 +240,11 @@ class MainActivity : FragmentActivity() {
         runCatching {
             val state = vmViewModel.processState.value
             val active = state == QemuProcessState.RUNNING || state == QemuProcessState.STARTING
-            if (active && vmViewModel.selectedTab.value == AppTab.DISPLAY_CONSOLE) {
+            val onVmDisplay = vmViewModel.workspaceMode.value == SnapVmWorkspaceMode.VIRTUAL_MACHINES &&
+                vmViewModel.selectedTab.value == AppTab.DISPLAY_CONSOLE
+            val onWineViewer = vmViewModel.workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS &&
+                vmViewModel.wineTab.value == WineWorkspaceTab.VIEWER
+            if (active && (onVmDisplay || onWineViewer)) {
                 enterVmPictureInPictureMode()
             }
         }
@@ -251,6 +274,71 @@ fun SnapVmStudioApp(
     onAuthenticateBiometric: (String, () -> Unit) -> Unit = { _, ok -> ok() }
 ) {
     val context = LocalContext.current
+    var pendingCrashReport by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        pendingCrashReport = CrashRecoveryStore.peekLastCrashReport(context)
+    }
+    pendingCrashReport?.let { crashText ->
+        AlertDialog(
+            onDismissRequest = {
+                CrashRecoveryStore.clearLastCrashReport(context)
+                pendingCrashReport = null
+            },
+            title = {
+                Text(
+                    text = "Recovered From Unexpected Stop",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = "SnapVM Studio detected an unexpected crash during your last session and saved this diagnostic trace:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = crashText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Crash Report", crashText))
+                        }
+                        CrashRecoveryStore.clearLastCrashReport(context)
+                        pendingCrashReport = null
+                    },
+                    modifier = Modifier.testTag("crash_recovery_copy_btn")
+                ) {
+                    Text("Copy Report")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        CrashRecoveryStore.clearLastCrashReport(context)
+                        pendingCrashReport = null
+                    },
+                    modifier = Modifier.testTag("crash_recovery_dismiss_btn")
+                ) {
+                    Text("Dismiss")
+                }
+            }
+        )
+    }
     val virtualMachines by vmViewModel.virtualMachines.collectAsStateWithLifecycle()
     val snapshots by vmViewModel.snapshots.collectAsStateWithLifecycle()
     val createdLocalDisks by vmViewModel.createdLocalDisks.collectAsStateWithLifecycle()
@@ -367,27 +455,71 @@ fun SnapVmStudioApp(
     val appUpdateAutoCheckEnabled by vmViewModel.appUpdateAutoCheckEnabled.collectAsStateWithLifecycle()
     val dismissedUpdateBannerTag by vmViewModel.dismissedUpdateBannerTag.collectAsStateWithLifecycle()
     val showSnapCoreStudio by vmViewModel.showSnapCoreStudio.collectAsStateWithLifecycle()
+    val workspaceMode by vmViewModel.workspaceMode.collectAsStateWithLifecycle()
+    val wineTab by vmViewModel.wineTab.collectAsStateWithLifecycle()
+    val selectedWineVmId by vmViewModel.selectedWineVmId.collectAsStateWithLifecycle()
+    val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
+    val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
+    val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
+    val hostActivity = remember(context) { context as? Activity }
+    var isLandscapeWidescreen by remember {
+        mutableStateOf(hostActivity?.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)
+    }
+
+    val wineContainers = remember(virtualMachines) {
+        virtualMachines.filter { vm ->
+            WineContainerConfigStore.isWineEnvironment(vm) ||
+                vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                vm.engineType == VirtualizationEngineType.BOX64_FEX
+        }
+    }
+    val vmOnlyList = remember(virtualMachines) {
+        virtualMachines.filterNot { vm ->
+            WineContainerConfigStore.isWineEnvironment(vm) ||
+                vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                vm.engineType == VirtualizationEngineType.BOX64_FEX
+        }
+    }
 
     if (isInPipMode) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
         ) {
-            IsolatedVmDisplayCanvas(
-                useNativeSurfaceRenderer = useNativeSurfaceRenderer,
-                vncClient = vmViewModel.displayVncClient,
-                vncTargetFps = vncTargetFps,
-                renderScale = renderScale,
-                scalingMode = scalingMode,
-                cursorMode = cursorMode,
-                trackpadX = 0f,
-                trackpadY = 0f,
-                trackpadDraggingButton = false,
-                vncActiveButtonMask = vncActiveButtonMask,
-                displayShaderFilter = displayShaderFilter,
-                arrSyncEnabled = arrSyncEnabled
-            )
+            val activeEntityInPip = virtualMachines.firstOrNull { it.id == activeVmId }
+            val activeIsWineInPip = workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS ||
+                (activeEntityInPip != null && (
+                    WineContainerConfigStore.isWineEnvironment(activeEntityInPip) ||
+                        activeEntityInPip.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                        activeEntityInPip.engineType == VirtualizationEngineType.BOX64_FEX
+                    ))
+            if (activeIsWineInPip && wineX11Framebuffer != null) {
+                wineX11Framebuffer?.let { frame ->
+                    Image(
+                        bitmap = frame,
+                        contentDescription = "Wine Desktop Picture-in-Picture",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                IsolatedVmDisplayCanvas(
+                    useNativeSurfaceRenderer = useNativeSurfaceRenderer,
+                    vncClient = vmViewModel.displayVncClient,
+                    vncTargetFps = vncTargetFps,
+                    renderScale = renderScale,
+                    scalingMode = scalingMode,
+                    cursorMode = cursorMode,
+                    trackpadX = 0f,
+                    trackpadY = 0f,
+                    trackpadDraggingButton = false,
+                    vncActiveButtonMask = vncActiveButtonMask,
+                    displayShaderFilter = displayShaderFilter,
+                    arrSyncEnabled = arrSyncEnabled
+                )
+            }
         }
         return
     }
@@ -552,6 +684,17 @@ fun SnapVmStudioApp(
     var pendingInitrdFile by remember { mutableStateOf<PickedSafFile?>(null) }
     var pendingDtbFile by remember { mutableStateOf<PickedSafFile?>(null) }
     var pendingSharedFolder by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingWineTranslatorEngineId by remember { mutableStateOf<String?>(null) }
+
+    val wineTranslatorBinaryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val engineId = pendingWineTranslatorEngineId
+        pendingWineTranslatorEngineId = null
+        if (uri != null && engineId != null) {
+            vmViewModel.importWineTranslatorBinary(engineId, uri)
+        }
+    }
 
     val safPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -755,7 +898,12 @@ fun SnapVmStudioApp(
             driversSheetVmId != null -> driversSheetVmId = null
             softwareSheetVmId != null -> softwareSheetVmId = null
             isImmersiveFullscreen -> vmViewModel.setImmersiveFullscreen(false)
-            selectedTab != AppTab.MACHINES -> vmViewModel.selectTab(AppTab.MACHINES)
+            workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS && wineTab != WineWorkspaceTab.CONTAINERS -> {
+                vmViewModel.selectWineTab(WineWorkspaceTab.CONTAINERS)
+            }
+            workspaceMode == SnapVmWorkspaceMode.VIRTUAL_MACHINES && selectedTab != AppTab.MACHINES -> {
+                vmViewModel.selectTab(AppTab.MACHINES)
+            }
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressAtMs <= 2000L) {
@@ -768,7 +916,11 @@ fun SnapVmStudioApp(
                 } else {
                     lastBackPressAtMs = now
                     val msg = if (vmActiveInBackground) {
-                        "VM running — press Back again to minimize"
+                        if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                            "Wine running — press Back again to minimize"
+                        } else {
+                            "VM running — press Back again to minimize"
+                        }
                     } else {
                         "Press Back again to exit SnapVM Studio"
                     }
@@ -780,7 +932,13 @@ fun SnapVmStudioApp(
         }
     }
 
-    val activeVm = virtualMachines.firstOrNull { it.id == activeVmId } ?: virtualMachines.firstOrNull()
+    val activeRunningEntity = virtualMachines.firstOrNull { it.id == activeVmId }
+    val activeRunningIsWine = activeRunningEntity != null && (
+        WineContainerConfigStore.isWineEnvironment(activeRunningEntity) ||
+            activeRunningEntity.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            activeRunningEntity.engineType == VirtualizationEngineType.BOX64_FEX
+        )
+    val activeVm = vmOnlyList.firstOrNull { it.id == activeVmId } ?: vmOnlyList.firstOrNull()
 
     val autoLinkedArm64Uefi = remember(managedAssets) {
         vmViewModel.getVerifiedAssetAsPickedFile(VmAssetId.ARM64_UEFI_FIRMWARE)
@@ -808,7 +966,26 @@ fun SnapVmStudioApp(
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 if (!isImmersiveFullscreen) {
+                    val jumpToLive: (() -> Unit)? = when {
+                        activeRunningIsWine && (workspaceMode != SnapVmWorkspaceMode.WINE_CONTAINERS || wineTab != WineWorkspaceTab.VIEWER) -> {
+                            {
+                                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS)
+                                vmViewModel.selectWineTab(WineWorkspaceTab.VIEWER)
+                            }
+                        }
+                        !activeRunningIsWine && (workspaceMode != SnapVmWorkspaceMode.VIRTUAL_MACHINES || selectedTab != AppTab.DISPLAY_CONSOLE) -> {
+                            {
+                                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                                vmViewModel.selectTab(AppTab.DISPLAY_CONSOLE)
+                            }
+                        }
+                        else -> null
+                    }
                     SnapVmTopAppBar(
+                        workspaceMode = workspaceMode,
+                        vmCount = vmOnlyList.size,
+                        wineCount = wineContainers.size,
+                        onSelectWorkspaceMode = { mode -> vmViewModel.setWorkspaceMode(mode) },
                         processState = processState,
                         activeEngineId = activeEngineId,
                         activePid = activePid,
@@ -816,9 +993,7 @@ fun SnapVmStudioApp(
                         bannerMessage = bannerMessage,
                         onDismissBanner = { vmViewModel.clearBanner() },
                         onOpenSettings = { vmViewModel.openSettingsDirectly() },
-                        onJumpToLiveDisplay = if (selectedTab != AppTab.DISPLAY_CONSOLE) {
-                            { vmViewModel.selectTab(AppTab.DISPLAY_CONSOLE) }
-                        } else null,
+                        onJumpToLiveDisplay = jumpToLive,
                         appUpdateState = appUpdateState,
                         showUpdateBanner = appUpdateState.updateAvailable &&
                             dismissedUpdateBannerTag != (appUpdateState.latestTag ?: "__dismissed__"),
@@ -828,10 +1003,17 @@ fun SnapVmStudioApp(
             },
             bottomBar = {
                 if (!isExpandedScreen && !isImmersiveFullscreen) {
-                    SnapVmBottomNavigation(
-                        selectedTab = selectedTab,
-                        onSelectTab = { vmViewModel.selectTab(it) }
-                    )
+                    if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                        SnapVmWineBottomNavigation(
+                            selectedTab = wineTab,
+                            onSelectTab = { vmViewModel.selectWineTab(it) }
+                        )
+                    } else {
+                        SnapVmBottomNavigation(
+                            selectedTab = selectedTab,
+                            onSelectTab = { vmViewModel.selectTab(it) }
+                        )
+                    }
                 }
             }
         ) { innerPadding ->
@@ -841,17 +1023,111 @@ fun SnapVmStudioApp(
                     .padding(innerPadding)
             ) {
                 if (isExpandedScreen && !isImmersiveFullscreen) {
-                    SnapVmNavigationRail(
-                        selectedTab = selectedTab,
-                        onSelectTab = { vmViewModel.selectTab(it) }
-                    )
+                    if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                        SnapVmWineNavigationRail(
+                            selectedTab = wineTab,
+                            onSelectTab = { vmViewModel.selectWineTab(it) }
+                        )
+                    } else {
+                        SnapVmNavigationRail(
+                            selectedTab = selectedTab,
+                            onSelectTab = { vmViewModel.selectTab(it) }
+                        )
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
+                    if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                        WineWorkspaceScreen(
+                            selectedTab = wineTab,
+                            wineContainers = wineContainers,
+                            selectedWineVmId = selectedWineVmId,
+                            activeVmId = activeVmId,
+                            processState = processState,
+                            activePid = activePid,
+                            activeAccelStatus = activeAccelStatus,
+                            lastError = lastError,
+                            consoleLogs = consoleLogs,
+                            wineX11Frame = wineX11Framebuffer,
+                            nativeLibraryDir = preFlightStatus.nativeLibraryDir,
+                            hostSpecs = hostSpecs,
+                            managedAssets = managedAssets,
+                            vmSoftwareStates = vmSoftwareStates,
+                            isImmersiveFullscreen = isImmersiveFullscreen,
+                            scalingMode = scalingMode,
+                            cursorMode = cursorMode,
+                            pointerSpeedScale = pointerSpeedScale,
+                            hostGpuProbe = hostGpuProbe,
+                            installedTurnipDrivers = installedTurnipDrivers,
+                            activeTurnipDriverId = activeTurnipDriverId,
+                            turnipTuDebugSysmem = turnipTuDebugSysmem,
+                            turnipAutoInstallBusy = turnipAutoInstallBusy,
+                            onSelectWineTab = { vmViewModel.selectWineTab(it) },
+                            onSelectWineContainer = { vmViewModel.selectWineContainer(it) },
+                            onLaunchWine = { vmViewModel.launchVm(it) },
+                            onStopWine = { vmViewModel.stopActiveVm() },
+                            onDeleteWine = { vmViewModel.deleteVm(it) },
+                            onCreateWineEnvironment = { cfg, entity, launchNow ->
+                                vmViewModel.createWineEnvironment(cfg, entity, launchNow)
+                            },
+                            onUpdateWineEnvironment = { vmViewModel.updateVm(it) },
+                            onDownloadAsset = { id -> vmViewModel.downloadVmAsset(id) },
+                            onCancelAssetDownload = { id -> vmViewModel.cancelVmAssetDownload(id) },
+                            onDeleteAsset = { id -> vmViewModel.deleteVmAsset(id) },
+                            onDownloadAndAutoConfigureWine = { envType ->
+                                vmViewModel.downloadAndAutoConfigureWine(envType, launchWhenReady = false)
+                            },
+                            onImportTranslatorBinary = { engineId ->
+                                pendingWineTranslatorEngineId = engineId
+                                wineTranslatorBinaryLauncher.launch(arrayOf("*/*"))
+                            },
+                            onOpenSoftwareCatalog = { target -> softwareSheetVmId = target.id },
+                            onRefreshSoftwareForVm = { vmId -> vmViewModel.refreshSoftwareForVm(vmId) },
+                            onDownloadWineSoftware = { targetVm, pkg ->
+                                vmViewModel.downloadAndAutoPackageVmSoftware(targetVm, pkg)
+                            },
+                            onDownloadWineStarterPack = { targetVm, envType ->
+                                vmViewModel.downloadOnDemandWineSoftwarePack(targetVm, envType)
+                            },
+                            onToggleFullscreen = { vmViewModel.setImmersiveFullscreen(!isImmersiveFullscreen) },
+                            onCycleScalingMode = { vmViewModel.cycleScalingMode() },
+                            onToggleCursorMode = { vmViewModel.toggleCursorMode() },
+                            onSetScalingMode = { mode -> vmViewModel.setDefaultScalingMode(mode) },
+                            onSetCursorMode = { mode -> vmViewModel.setDefaultCursorMode(mode) },
+                            onSetPointerSpeedScale = { speed -> vmViewModel.setPointerSpeedScale(speed) },
+                            onCheckTurnipUpdates = { vmViewModel.checkForTurnipUpdates() },
+                            onImportCustomTurnip = { customTurnipPickerLauncher.launch(arrayOf("*/*")) },
+                            onSelectVulkanDriver = { id -> vmViewModel.selectVulkanDriver(id) },
+                            onDeleteVulkanDriver = { id -> vmViewModel.deleteVulkanDriver(id) },
+                            onSetTuDebugSysmem = { enabled -> vmViewModel.setTuDebugSysmem(enabled) },
+                            onSendPointer = { mask, x, y -> vmViewModel.sendVncPointer(mask, x, y) },
+                            onSendKey = { keysym, down -> vmViewModel.sendVncKey(keysym, down) },
+                            onSendKeyWithModifiers = { keysym, ctrl, alt, shift, superWin ->
+                                vmViewModel.sendVncKeyWithModifiers(keysym, ctrl, alt, shift, superWin)
+                            },
+                            onTypeTextToWine = { text -> vmViewModel.sendVncText(text) },
+                            onClearLogs = { vmViewModel.clearConsoleLogs() },
+                            onEnterPipMode = onEnterPipMode,
+                            onLaunchWindowsApp = { appPath ->
+                                val targetVm = wineContainers.firstOrNull { it.id == activeVmId }
+                                    ?: wineContainers.firstOrNull { it.id == selectedWineVmId }
+                                    ?: wineContainers.firstOrNull()
+                                if (targetVm != null) {
+                                    vmViewModel.launchWindowsProgramInWine(targetVm, appPath)
+                                }
+                            },
+                            isLandscapeWidescreen = isLandscapeWidescreen,
+                            onToggleOrientation = {
+                                val next = !isLandscapeWidescreen
+                                isLandscapeWidescreen = next
+                                hostActivity?.requestedOrientation = if (next) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            }
+                        )
+                    } else {
                     when (selectedTab) {
                         AppTab.MACHINES -> {
                             MachinesScreen(
-                                virtualMachines = virtualMachines,
+                                virtualMachines = vmOnlyList,
                                 preFlightStatus = preFlightStatus,
                                 hostSpecs = hostSpecs,
                                 processState = processState,
@@ -1172,7 +1448,7 @@ fun SnapVmStudioApp(
 
                         AppTab.DISKS_SNAPSHOTS -> {
                             DisksAndSnapshotsScreen(
-                                virtualMachines = virtualMachines,
+                                virtualMachines = vmOnlyList,
                                 snapshots = snapshots,
                                 createdLocalDisks = createdLocalDisks,
                                 inspectedSafDisks = inspectedSafDisks,
@@ -1316,6 +1592,7 @@ fun SnapVmStudioApp(
                                 }
                             )
                         }
+                    }
                     }
                 }
             }
@@ -1871,6 +2148,10 @@ private fun SnapVmToolsTabHost(
 
 @Composable
 private fun SnapVmTopAppBar(
+    workspaceMode: SnapVmWorkspaceMode,
+    vmCount: Int,
+    wineCount: Int,
+    onSelectWorkspaceMode: (SnapVmWorkspaceMode) -> Unit,
     processState: QemuProcessState,
     activeEngineId: String,
     activePid: Int?,
@@ -2061,6 +2342,94 @@ private fun SnapVmTopAppBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+
+            // Dedicated 2-Mode Switcher: Virtual Machines (QEMU/AVF) vs Wine (Standalone X11 Containers)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.6f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val vmSelected = workspaceMode == SnapVmWorkspaceMode.VIRTUAL_MACHINES
+                    val wineSelected = workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS
+
+                    Surface(
+                        onClick = { onSelectWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES) },
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (vmSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        contentColor = if (vmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("mode_switch_vm")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Computer,
+                                contentDescription = "Virtual Machines Mode",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (vmCount > 0) "Virtual Machines ($vmCount)" else "Virtual Machines",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (vmSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { onSelectWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS) },
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (wineSelected) MaterialTheme.colorScheme.secondary else Color.Transparent,
+                        contentColor = if (wineSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("mode_switch_wine")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = "Wine Containers Mode",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (wineCount > 0) "Wine ($wineCount)" else "Wine",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (wineSelected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
 
             AnimatedVisibility(visible = bannerMessage != null) {
                 bannerMessage?.let { msg ->
@@ -2321,6 +2690,155 @@ private fun SnapVmNavigationRail(
             label = { Text("Tools", maxLines = 1, softWrap = false) },
             colors = railColors,
             modifier = Modifier.testTag("rail_tab_setup_assets")
+        )
+    }
+}
+
+@Composable
+private fun SnapVmWineBottomNavigation(
+    selectedTab: WineWorkspaceTab,
+    onSelectTab: (WineWorkspaceTab) -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    val navBg = when (tokens.theme) {
+        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC112035)
+        else -> tokens.surfaceColor
+    }
+    val itemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = if (tokens.hasWin95Bevel) tokens.chipSelectedLabelColor else MaterialTheme.colorScheme.secondary,
+        selectedTextColor = MaterialTheme.colorScheme.secondary,
+        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+        unselectedIconColor = tokens.textSecondary,
+        unselectedTextColor = tokens.textSecondary
+    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(
+            thickness = if (tokens.hasWin95Bevel) 2.dp else 1.dp,
+            color = if (tokens.hasWin95Bevel) tokens.bevelLightColor else tokens.borderColor.copy(alpha = 0.65f)
+        )
+        NavigationBar(
+            containerColor = navBg,
+            tonalElevation = if (tokens.hasWin95Bevel) 0.dp else 6.dp
+        ) {
+            NavigationBarItem(
+                selected = selectedTab == WineWorkspaceTab.CONTAINERS,
+                onClick = { onSelectTab(WineWorkspaceTab.CONTAINERS) },
+                icon = { Icon(Icons.Default.Apps, contentDescription = "Wine Containers") },
+                label = {
+                    Text(
+                        "Containers",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = itemColors,
+                modifier = Modifier.testTag("wine_nav_tab_containers")
+            )
+
+            NavigationBarItem(
+                selected = selectedTab == WineWorkspaceTab.VIEWER,
+                onClick = { onSelectTab(WineWorkspaceTab.VIEWER) },
+                icon = { Icon(Icons.Default.DesktopWindows, contentDescription = "Wine X11 Viewer") },
+                label = {
+                    Text(
+                        "Viewer",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = itemColors,
+                modifier = Modifier.testTag("wine_nav_tab_viewer")
+            )
+
+            NavigationBarItem(
+                selected = selectedTab == WineWorkspaceTab.BINARIES,
+                onClick = { onSelectTab(WineWorkspaceTab.BINARIES) },
+                icon = { Icon(Icons.Default.Download, contentDescription = "Wine Binaries & Translators") },
+                label = {
+                    Text(
+                        "Binaries",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = itemColors,
+                modifier = Modifier.testTag("wine_nav_tab_binaries")
+            )
+
+            NavigationBarItem(
+                selected = selectedTab == WineWorkspaceTab.SETTINGS,
+                onClick = { onSelectTab(WineWorkspaceTab.SETTINGS) },
+                icon = { Icon(Icons.Default.Settings, contentDescription = "Wine Settings & GPU Drivers") },
+                label = {
+                    Text(
+                        "Settings",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = itemColors,
+                modifier = Modifier.testTag("wine_nav_tab_settings")
+            )
+        }
+    }
+}
+
+@Composable
+private fun SnapVmWineNavigationRail(
+    selectedTab: WineWorkspaceTab,
+    onSelectTab: (WineWorkspaceTab) -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    val railColors = androidx.compose.material3.NavigationRailItemDefaults.colors(
+        selectedIconColor = if (tokens.hasWin95Bevel) tokens.chipSelectedLabelColor else MaterialTheme.colorScheme.secondary,
+        selectedTextColor = MaterialTheme.colorScheme.secondary,
+        indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+        unselectedIconColor = tokens.textSecondary,
+        unselectedTextColor = tokens.textSecondary
+    )
+    NavigationRail(
+        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC112035) else tokens.surfaceColor,
+        modifier = Modifier.fillMaxHeight()
+    ) {
+        NavigationRailItem(
+            selected = selectedTab == WineWorkspaceTab.CONTAINERS,
+            onClick = { onSelectTab(WineWorkspaceTab.CONTAINERS) },
+            icon = { Icon(Icons.Default.Apps, contentDescription = "Wine Containers") },
+            label = { Text("Containers", maxLines = 1, softWrap = false) },
+            colors = railColors,
+            modifier = Modifier.testTag("wine_rail_tab_containers")
+        )
+        NavigationRailItem(
+            selected = selectedTab == WineWorkspaceTab.VIEWER,
+            onClick = { onSelectTab(WineWorkspaceTab.VIEWER) },
+            icon = { Icon(Icons.Default.DesktopWindows, contentDescription = "Wine X11 Viewer") },
+            label = { Text("Viewer", maxLines = 1, softWrap = false) },
+            colors = railColors,
+            modifier = Modifier.testTag("wine_rail_tab_viewer")
+        )
+        NavigationRailItem(
+            selected = selectedTab == WineWorkspaceTab.BINARIES,
+            onClick = { onSelectTab(WineWorkspaceTab.BINARIES) },
+            icon = { Icon(Icons.Default.Download, contentDescription = "Wine Binaries") },
+            label = { Text("Binaries", maxLines = 1, softWrap = false) },
+            colors = railColors,
+            modifier = Modifier.testTag("wine_rail_tab_binaries")
+        )
+        NavigationRailItem(
+            selected = selectedTab == WineWorkspaceTab.SETTINGS,
+            onClick = { onSelectTab(WineWorkspaceTab.SETTINGS) },
+            icon = { Icon(Icons.Default.Settings, contentDescription = "Wine Settings") },
+            label = { Text("Settings", maxLines = 1, softWrap = false) },
+            colors = railColors,
+            modifier = Modifier.testTag("wine_rail_tab_settings")
         )
     }
 }

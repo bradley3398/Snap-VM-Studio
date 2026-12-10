@@ -146,15 +146,33 @@ enum class WineTranslatorOption(
     val label: String,
     val subtitle: String
 ) {
-    AUTO("AUTO", "Auto (FEX-Emu → Box64)", "Automatically picks the fastest installed ARM64 translator (non-QEMU)"),
-    BOX64("BOX64", "Box64 Dynarec (Winlator / Mobox)", "ptitSeb Box64 x86_64 dynamic recompiler with granular Dynarec presets"),
-    FEX_EMU("FEX_EMU", "FEX-Emu / FEXCore (ARM64EC)", "FEXCore x86_64 JIT with TSO & multiblock optimization");
+    AUTO(
+        "AUTO",
+        "Auto (Verified Box64 / FEX → Bundled Userspace)",
+        "Verifies Bionic Box64/FEX via live probe, then uses the bundled W^X-safe Userspace x86_64 Translator with -L sysroot"
+    ),
+    USERSPACE_X86_64(
+        "USERSPACE_X86_64",
+        "Bundled Userspace x86_64 (W^X Safe)",
+        "Pre-bundled 16 KB-aligned Linux userspace x86_64 syscall translator with automatic -L glibc sysroot redirection"
+    ),
+    BOX64(
+        "BOX64",
+        "Box64 Dynarec (Winlator / Mobox)",
+        "ptitSeb Box64 x86_64 dynamic recompiler (auto-falls back to Bundled Userspace if binary is glibc-only)"
+    ),
+    FEX_EMU(
+        "FEX_EMU",
+        "FEX-Emu / FEXCore (ARM64EC)",
+        "FEXCore x86_64 JIT (auto-falls back to Bundled Userspace if package only contains WoW64 DLLs)"
+    );
 
     companion object {
         fun fromId(raw: String?): WineTranslatorOption = when (raw?.uppercase()) {
             "BOX64" -> BOX64
             "FEX_EMU" -> FEX_EMU
-            "QEMU_USER", "AUTO", null -> AUTO
+            "USERSPACE_X86_64", "QEMU_USER" -> USERSPACE_X86_64
+            "AUTO", null -> AUTO
             else -> entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: AUTO
         }
     }
@@ -342,6 +360,46 @@ enum class WineDesktopThemeOption(
     val label: String,
     val subtitle: String
 ) {
+    WIN_95(
+        id = "WIN_95",
+        label = "Windows 95 Classic",
+        subtitle = "Authentic 1995 Teal desktop + 3D grey beveled window chrome & navy titlebars"
+    ),
+    WIN_98(
+        id = "WIN_98",
+        label = "Windows 98 SE",
+        subtitle = "Classic dual-color gradient titlebars + classic grey chrome & 98 desktop"
+    ),
+    WIN_2000(
+        id = "WIN_2000",
+        label = "Windows 2000 Pro",
+        subtitle = "Windows 2000 Cobalt Blue + clean executive grey workstation bevels"
+    ),
+    WIN_XP(
+        id = "WIN_XP",
+        label = "Windows XP Luna",
+        subtitle = "Iconic Royal Blue Luna titlebars + Bliss green hills & classic XP styling"
+    ),
+    WIN_7(
+        id = "WIN_7",
+        label = "Windows 7 Aero Glass",
+        subtitle = "Translucent slate/cyan Aero Glass window frames & Segoe UI typography"
+    ),
+    WIN_8(
+        id = "WIN_8",
+        label = "Windows 8.1 Metro",
+        subtitle = "Vibrant flat Metro modern tile chrome + clean purple & blue accents"
+    ),
+    WIN_10(
+        id = "WIN_10",
+        label = "Windows 10 Fluent Dark",
+        subtitle = "Fluent acrylic dark chrome + Windows 10 electric blue highlight"
+    ),
+    WIN_11(
+        id = "WIN_11",
+        label = "Windows 11 Mica & Bloom",
+        subtitle = "Modern Windows 11 Mica dark backdrop + rounded metrics & cyan bloom"
+    ),
     SNAPVM_CYBER(
         id = "SNAPVM_CYBER",
         label = "SnapVM Cyber Obsidian",
@@ -358,11 +416,248 @@ enum class WineDesktopThemeOption(
         subtitle = "Holographic app-icon wallpaper + ultra-dark carbon chrome & neon cyan/violet accents"
     );
 
+    fun palette(): WineThemePalette = when (this) {
+        WIN_95 -> WineThemePalette(
+            activeTitle = "0 0 128",
+            gradientActiveTitle = "0 0 128",
+            inactiveTitle = "128 128 128",
+            buttonFace = "192 192 192",
+            buttonText = "0 0 0",
+            highlight = "0 0 128",
+            highlightText = "255 255 255",
+            background = "0 128 128",
+            window = "255 255 255",
+            windowText = "0 0 0",
+            windowFrame = "0 0 0",
+            menu = "192 192 192",
+            menuText = "0 0 0",
+            isLight = true,
+            spoofVersion = "win95",
+            captionHeight = -270
+        )
+        WIN_98 -> WineThemePalette(
+            activeTitle = "0 0 128",
+            gradientActiveTitle = "16 132 208",
+            inactiveTitle = "128 128 128",
+            buttonFace = "192 192 192",
+            buttonText = "0 0 0",
+            highlight = "0 0 128",
+            highlightText = "255 255 255",
+            background = "0 128 128",
+            window = "255 255 255",
+            windowText = "0 0 0",
+            windowFrame = "0 0 0",
+            menu = "192 192 192",
+            menuText = "0 0 0",
+            isLight = true,
+            spoofVersion = "win98",
+            captionHeight = -270
+        )
+        WIN_2000 -> WineThemePalette(
+            activeTitle = "10 36 106",
+            gradientActiveTitle = "166 202 240",
+            inactiveTitle = "128 128 128",
+            buttonFace = "212 208 200",
+            buttonText = "0 0 0",
+            highlight = "10 36 106",
+            highlightText = "255 255 255",
+            background = "58 110 165",
+            window = "255 255 255",
+            windowText = "0 0 0",
+            windowFrame = "0 0 0",
+            menu = "212 208 200",
+            menuText = "0 0 0",
+            isLight = true,
+            spoofVersion = "win2000",
+            captionHeight = -300
+        )
+        WIN_XP -> WineThemePalette(
+            activeTitle = "0 85 234",
+            gradientActiveTitle = "57 128 244",
+            inactiveTitle = "122 150 223",
+            buttonFace = "236 233 216",
+            buttonText = "0 0 0",
+            highlight = "49 106 197",
+            highlightText = "255 255 255",
+            background = "90 126 220",
+            window = "255 255 255",
+            windowText = "0 0 0",
+            windowFrame = "0 85 234",
+            menu = "255 255 255",
+            menuText = "0 0 0",
+            isLight = true,
+            spoofVersion = "winxp",
+            captionHeight = -360
+        )
+        WIN_7 -> WineThemePalette(
+            activeTitle = "74 112 139",
+            gradientActiveTitle = "30 58 90",
+            inactiveTitle = "100 120 140",
+            buttonFace = "217 228 241",
+            buttonText = "20 30 45",
+            highlight = "51 153 255",
+            highlightText = "255 255 255",
+            background = "24 55 95",
+            window = "255 255 255",
+            windowText = "0 0 0",
+            windowFrame = "74 112 139",
+            menu = "240 240 240",
+            menuText = "0 0 0",
+            isLight = true,
+            spoofVersion = "win7",
+            captionHeight = -360
+        )
+        WIN_8 -> WineThemePalette(
+            activeTitle = "0 120 215",
+            gradientActiveTitle = "0 120 215",
+            inactiveTitle = "200 200 200",
+            buttonFace = "240 240 240",
+            buttonText = "0 0 0",
+            highlight = "0 120 215",
+            highlightText = "255 255 255",
+            background = "104 33 122",
+            window = "255 255 255",
+            windowText = "0 0 0",
+            windowFrame = "0 120 215",
+            menu = "245 245 245",
+            menuText = "0 0 0",
+            isLight = true,
+            spoofVersion = "win81",
+            captionHeight = -360
+        )
+        WIN_10 -> WineThemePalette(
+            activeTitle = "0 120 212",
+            gradientActiveTitle = "31 31 31",
+            inactiveTitle = "43 43 43",
+            buttonFace = "43 43 43",
+            buttonText = "255 255 255",
+            highlight = "0 120 212",
+            highlightText = "255 255 255",
+            background = "0 0 0",
+            window = "32 32 32",
+            windowText = "255 255 255",
+            windowFrame = "0 120 212",
+            menu = "36 36 36",
+            menuText = "255 255 255",
+            isLight = false,
+            spoofVersion = "win10",
+            captionHeight = -360
+        )
+        WIN_11 -> WineThemePalette(
+            activeTitle = "96 205 255",
+            gradientActiveTitle = "32 32 32",
+            inactiveTitle = "44 44 44",
+            buttonFace = "44 44 44",
+            buttonText = "245 245 245",
+            highlight = "96 205 255",
+            highlightText = "0 0 0",
+            background = "15 17 23",
+            window = "30 30 30",
+            windowText = "245 245 245",
+            windowFrame = "96 205 255",
+            menu = "34 34 34",
+            menuText = "245 245 245",
+            isLight = false,
+            spoofVersion = "win11",
+            captionHeight = -380
+        )
+        SNAPVM_CYBER -> WineThemePalette(
+            activeTitle = "0 184 212",
+            gradientActiveTitle = "16 185 129",
+            inactiveTitle = "20 28 44",
+            buttonFace = "20 28 44",
+            buttonText = "236 244 252",
+            highlight = "0 229 255",
+            highlightText = "8 12 20",
+            background = "10 14 23",
+            window = "15 21 34",
+            windowText = "236 244 252",
+            windowFrame = "0 184 212",
+            menu = "16 23 36",
+            menuText = "236 244 252",
+            isLight = false,
+            spoofVersion = "win10"
+        )
+        SNAPVM_EMERALD_PRO -> WineThemePalette(
+            activeTitle = "13 148 136",
+            gradientActiveTitle = "6 78 59",
+            inactiveTitle = "20 28 44",
+            buttonFace = "24 34 48",
+            buttonText = "236 244 252",
+            highlight = "16 185 129",
+            highlightText = "8 12 20",
+            background = "12 18 26",
+            window = "18 25 36",
+            windowText = "236 244 252",
+            windowFrame = "13 148 136",
+            menu = "16 23 36",
+            menuText = "236 244 252",
+            isLight = false,
+            spoofVersion = "win10"
+        )
+        SNAPVM_ARENA_GAMING -> WineThemePalette(
+            activeTitle = "56 189 248",
+            gradientActiveTitle = "124 58 237",
+            inactiveTitle = "20 28 44",
+            buttonFace = "18 22 36",
+            buttonText = "236 244 252",
+            highlight = "56 189 248",
+            highlightText = "8 12 20",
+            background = "8 10 16",
+            window = "12 15 24",
+            windowText = "236 244 252",
+            windowFrame = "56 189 248",
+            menu = "16 23 36",
+            menuText = "236 244 252",
+            isLight = false,
+            spoofVersion = "win10"
+        )
+    }
+
     companion object {
         fun fromId(raw: String?): WineDesktopThemeOption =
             entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: SNAPVM_CYBER
+
+        fun resolvePalette(raw: String?): WineThemePalette {
+            val key = raw?.trim()?.uppercase() ?: ""
+            return when {
+                key.contains("95") -> WIN_95.palette()
+                key.contains("98") -> WIN_98.palette()
+                key.contains("2000") || key.contains("WIN2K") -> WIN_2000.palette()
+                key.contains("XP") -> WIN_XP.palette()
+                key.contains("WIN_7") || key.contains("WIN7") || key.contains("AERO") -> WIN_7.palette()
+                key.contains("WIN_8") || key.contains("WIN8") || key.contains("METRO") -> WIN_8.palette()
+                key.contains("WIN_11") || key.contains("WIN11") || key.contains("MICA") -> WIN_11.palette()
+                key.contains("EMERALD") -> SNAPVM_EMERALD_PRO.palette()
+                key.contains("ARENA") || key.contains("GAMING") -> SNAPVM_ARENA_GAMING.palette()
+                key.contains("WIN_10") || key.contains("WIN10") -> WIN_10.palette()
+                else -> fromId(raw).palette()
+            }
+        }
     }
 }
+
+/**
+ * Authentic Windows theme colors & metrics for Wine registry injection.
+ */
+data class WineThemePalette(
+    val activeTitle: String,
+    val gradientActiveTitle: String,
+    val inactiveTitle: String,
+    val buttonFace: String,
+    val buttonText: String,
+    val highlight: String,
+    val highlightText: String,
+    val background: String,
+    val window: String,
+    val windowText: String,
+    val windowFrame: String,
+    val menu: String,
+    val menuText: String,
+    val isLight: Boolean,
+    val spoofVersion: String,
+    val captionHeight: Int = -360
+)
 
 /**
  * 6 Distinct Real Game Controller Hardware & Driver Emulation Profiles for Wine Game Mode.
@@ -591,11 +886,12 @@ data class WineContainerConfig(
         )
 
         val WINDOWS_VERSION_OPTIONS = listOf(
-            "win11" to "Windows 11",
-            "win10" to "Windows 10",
+            "win11" to "Windows 11 (Modern / Store / Xbox)",
+            "win10" to "Windows 10 (Enterprise / DX12)",
             "win81" to "Windows 8.1",
-            "win7" to "Windows 7",
-            "winxp" to "Windows XP"
+            "win7" to "Windows 7 (Legacy Aero)",
+            "winxp" to "Windows XP SP3 (Legacy Win32)",
+            "win98" to "Windows 98 SE (Retro Win16/32)"
         )
 
         val DPI_OPTIONS = listOf(
@@ -861,7 +1157,8 @@ data class WineContainerConfig(
                     customEnvVars = linkedMapOf(
                         "WINEDEBUG" to "-all",
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
-                        "STAGING_SHARED_MEMORY" to "1"
+                        "STAGING_SHARED_MEMORY" to "1",
+                        "MESA_EXTENSION_MAX_YEAR" to "2003"
                     )
                 )
 
@@ -955,7 +1252,6 @@ data class WineContainerConfig(
                     winComponents = defaultWinComponents(WineEnvironmentType.SOFTWARE),
                     drives = defaultDrives(),
                     customEnvVars = linkedMapOf(
-                        "WINEDEBUG" to "-all",
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
                         "STAGING_SHARED_MEMORY" to "1"
                     )
@@ -979,8 +1275,11 @@ data class WineContainerConfig(
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
 
-        // 1. Box64 Dynarec Preset (Winlator Box64PresetManager)
+        // 1. Box64 Dynarec Preset (Winlator Box64PresetManager + WoW64 32-bit mmap stability)
         env.putAll(box64Preset.envVars)
+        env["BOX64_DYNAREC"] = "1"
+        env["BOX64_MMAP32"] = "1"
+        env["BOX64_UNITYPLAYER"] = "1"
         env["BOX64_NOBANNER"] = "1"
         env["BOX64_DYNACACHE"] = "1"
         env["BOX64_DYNACACHE_PATH"] = File(cacheDir, "box64_cache").apply { mkdirs() }.absolutePath
@@ -995,7 +1294,9 @@ data class WineContainerConfig(
         env["FEX_MAXINST"] = fexMaxInst.coerceIn(500, 10000).toString()
         env["FEX_X87REDUCEDPRECISION"] = if (fexX87ReducedPrecision) "1" else "0"
 
-        // 3. Synchronization Primitive
+        // 3. Synchronization Primitive & WoW64 Unified Architecture
+        env["WINEARCH"] = "win64"
+        env["WINEBOOT_DISABLE_WINEGECKO"] = "1"
         env["WINEESYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.ESYNC) "1" else "0"
         env["WINEFSYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.FSYNC) "1" else "0"
         env["WINENTSYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.NTSYNC) "1" else "0"
@@ -1341,7 +1642,8 @@ object WineContainerConfigStore {
         filesDir: File,
         prefixDir: File,
         config: WineContainerConfig,
-        context: Context? = null
+        context: Context? = null,
+        virtualDesktopEnabled: Boolean = true
     ) {
         prefixDir.mkdirs()
         val driveCDir = File(prefixDir, "drive_c").apply { mkdirs() }
@@ -1481,14 +1783,52 @@ object WineContainerConfigStore {
 
             if (config.productivityCompatFixesEnabled) {
                 appendLine()
-                appendLine("; Productivity All-Apps Compatibility Fixes (TLS 1.2/1.3, Win10 19045, Font Replacements, Direct2D)")
+                val isWin11 = config.windowsVersion.equals("win11", ignoreCase = true)
+                val isWin7 = config.windowsVersion.equals("win7", ignoreCase = true)
+                val isWinXp = config.windowsVersion.equals("winxp", ignoreCase = true)
+                val (prodName, buildNum, majorVer, minorVer, dispVer) = when {
+                    isWin11 -> listOf("Windows 11 Pro", "22631", "0000000a", "00000000", "23H2")
+                    isWin7 -> listOf("Windows 7 Professional", "7601", "00000006", "00000001", "SP1")
+                    isWinXp -> listOf("Microsoft Windows XP", "2600", "00000005", "00000001", "SP3")
+                    else -> listOf("Windows 10 Pro", "19045", "0000000a", "00000000", "22H2")
+                }
+                appendLine("; Windows OS Version Identification & Windows 10/11 / Store / Xbox Environment")
                 appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion]")
-                appendLine("\"CurrentVersion\"=\"6.3\"")
-                appendLine("\"CurrentMajorVersionNumber\"=dword:0000000a")
-                appendLine("\"CurrentMinorVersionNumber\"=dword:00000000")
-                appendLine("\"CurrentBuild\"=\"19045\"")
-                appendLine("\"CurrentBuildNumber\"=\"19045\"")
-                appendLine("\"ProductName\"=\"Windows 10 Pro\"")
+                appendLine("\"CurrentVersion\"=\"${if (isWinXp) "5.1" else if (isWin7) "6.1" else "6.3"}\"")
+                appendLine("\"CurrentMajorVersionNumber\"=dword:$majorVer")
+                appendLine("\"CurrentMinorVersionNumber\"=dword:$minorVer")
+                appendLine("\"CurrentBuild\"=\"$buildNum\"")
+                appendLine("\"CurrentBuildNumber\"=\"$buildNum\"")
+                appendLine("\"ProductName\"=\"$prodName\"")
+                appendLine("\"DisplayVersion\"=\"$dispVer\"")
+                appendLine("\"EditionID\"=\"Professional\"")
+                appendLine("\"InstallationType\"=\"Client\"")
+                appendLine("\"ReleaseId\"=\"2009\"")
+                appendLine()
+                appendLine("; Windows Store & MSIX / AppX Package Sideloading")
+                appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModelRuntime]")
+                appendLine("\"DeveloperUnlock\"=dword:00000001")
+                appendLine("\"AllowAllTrustedApps\"=dword:00000001")
+                appendLine()
+                appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Appx]")
+                appendLine("\"AllowAllTrustedApps\"=dword:00000001")
+                appendLine("\"PackageDeploymentMode\"=dword:00000001")
+                appendLine()
+                appendLine("; Xbox App, Gaming Services & DirectX 12 Identity")
+                appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\DirectX]")
+                appendLine("\"Version\"=\"4.09.00.0904\"")
+                appendLine()
+                appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\GamingServices]")
+                appendLine("\"Version\"=\"19.86.3001.0\"")
+                appendLine("\"PackageFamilyName\"=\"Microsoft.GamingServices_8wekyb3d8bbwe\"")
+                appendLine("\"DisplayName\"=\"Gaming Services\"")
+                appendLine()
+                appendLine("[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\XboxLive]")
+                appendLine("\"AppId\"=\"Microsoft.XboxApp_8wekyb3d8bbwe\"")
+                appendLine("\"Sandbox\"=\"RETAIL\"")
+                appendLine()
+                appendLine("[HKEY_CURRENT_USER\\Software\\Microsoft\\XboxLive]")
+                appendLine("\"GamerTag\"=\"${config.wallpaperOwnerName.ifBlank { "Bradley Callison" }}\"")
                 appendLine()
                 appendLine("[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\SCHANNEL\\Protocols\\TLS 1.2\\Client]")
                 appendLine("\"Enabled\"=dword:00000001")
@@ -1521,7 +1861,7 @@ object WineContainerConfigStore {
 
         // 3b. Automatically write/merge Branded Wallpaper, Theme, Dark Mode, Controller & Workstation keys
         //     directly into Wine's live native `user.reg` so they are active immediately on first boot!
-        upsertWineUserReg(prefixDir, config)
+        upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled)
 
         // 4. Write container.json copy alongside prefix for easy inspection/export
         save(filesDir, config)
@@ -1533,39 +1873,20 @@ object WineContainerConfigStore {
      * ClearType fonts, selected 6-controller profile, productivity tools, and Steam CEF fixes are
      * automatically active the instant Wine boots — without needing manual `regedit` imports.
      */
-    fun upsertWineUserReg(prefixDir: File, config: WineContainerConfig): File {
+    fun upsertWineUserReg(
+        prefixDir: File,
+        config: WineContainerConfig,
+        virtualDesktopEnabled: Boolean = true
+    ): File {
         prefixDir.mkdirs()
         val userRegFile = File(prefixDir, "user.reg")
         val normalizedTheme = config.wineDesktopTheme.uppercase()
-        val activeTitle = when (normalizedTheme) {
-            "SNAPVM_EMERALD_PRO" -> "13 148 136"
-            "SNAPVM_ARENA_GAMING" -> "56 189 248"
-            else -> "0 184 212"
-        }
-        val gradActiveTitle = when (normalizedTheme) {
-            "SNAPVM_EMERALD_PRO" -> "6 78 59"
-            "SNAPVM_ARENA_GAMING" -> "124 58 237"
-            else -> "16 185 129"
-        }
-        val highlight = when (normalizedTheme) {
-            "SNAPVM_EMERALD_PRO" -> "16 185 129"
-            "SNAPVM_ARENA_GAMING" -> "56 189 248"
-            else -> "0 229 255"
-        }
-        val bgRgb = when (normalizedTheme) {
-            "SNAPVM_EMERALD_PRO" -> "12 18 26"
-            "SNAPVM_ARENA_GAMING" -> "8 10 16"
-            else -> "10 14 23"
-        }
-        val windowRgb = when (normalizedTheme) {
-            "SNAPVM_EMERALD_PRO" -> "18 25 36"
-            "SNAPVM_ARENA_GAMING" -> "12 15 24"
-            else -> "15 21 34"
-        }
-        val buttonFaceRgb = when (normalizedTheme) {
-            "SNAPVM_EMERALD_PRO" -> "24 34 48"
-            "SNAPVM_ARENA_GAMING" -> "18 22 36"
-            else -> "20 28 44"
+        val palette = WineDesktopThemeOption.resolvePalette(config.wineDesktopTheme)
+        val lightThemeDword = if (palette.isLight) "dword:00000001" else "dword:00000000"
+        val effectiveWinVersion = if (config.windowsVersion.isNotBlank() && config.windowsVersion != "win10") {
+            config.windowsVersion
+        } else {
+            palette.spoofVersion
         }
 
         val card = config.gpuSpoofCard()
@@ -1573,22 +1894,22 @@ object WineContainerConfigStore {
         val sections = linkedMapOf<String, LinkedHashMap<String, String>>(
             "Control Panel\\\\Colors" to linkedMapOf(
                 "ActiveBorder" to "\"22 34 52\"",
-                "ActiveTitle" to "\"$activeTitle\"",
-                "AppWorkSpace" to "\"$bgRgb\"",
-                "Background" to "\"$bgRgb\"",
-                "ButtonFace" to "\"$buttonFaceRgb\"",
-                "ButtonHilight" to "\"$highlight\"",
-                "ButtonText" to "\"236 244 252\"",
-                "GradientActiveTitle" to "\"$gradActiveTitle\"",
-                "Hilight" to "\"$highlight\"",
-                "HilightText" to "\"8 12 20\"",
-                "Menu" to "\"16 23 36\"",
-                "MenuHilight" to "\"$activeTitle\"",
-                "MenuText" to "\"236 244 252\"",
+                "ActiveTitle" to "\"${palette.activeTitle}\"",
+                "AppWorkSpace" to "\"${palette.background}\"",
+                "Background" to "\"${palette.background}\"",
+                "ButtonFace" to "\"${palette.buttonFace}\"",
+                "ButtonHilight" to "\"${palette.highlight}\"",
+                "ButtonText" to "\"${palette.buttonText}\"",
+                "GradientActiveTitle" to "\"${palette.gradientActiveTitle}\"",
+                "Hilight" to "\"${palette.highlight}\"",
+                "HilightText" to "\"${palette.highlightText}\"",
+                "Menu" to "\"${palette.menu}\"",
+                "MenuHilight" to "\"${palette.activeTitle}\"",
+                "MenuText" to "\"${palette.menuText}\"",
                 "TitleText" to "\"255 255 255\"",
-                "Window" to "\"$windowRgb\"",
-                "WindowFrame" to "\"$activeTitle\"",
-                "WindowText" to "\"236 244 252\""
+                "Window" to "\"${palette.window}\"",
+                "WindowFrame" to "\"${palette.windowFrame}\"",
+                "WindowText" to "\"${palette.windowText}\""
             ),
             "Control Panel\\\\Desktop" to linkedMapOf(
                 "Wallpaper" to "\"${MicrodroidEl2RootfsBridge.WALLPAPER_WIN_PATH}\"",
@@ -1600,12 +1921,21 @@ object WineContainerConfigStore {
                 "FontSmoothingOrientation" to "dword:00000001",
                 "DragFullWindows" to "\"1\""
             ),
+            "Control Panel\\\\Desktop\\\\WindowMetrics" to linkedMapOf(
+                "BorderWidth" to "\"-15\"",
+                "CaptionHeight" to "\"${palette.captionHeight}\"",
+                "CaptionWidth" to "\"${palette.captionHeight}\"",
+                "MenuHeight" to "\"-300\"",
+                "ScrollWidth" to "\"-240\"",
+                "ScrollHeight" to "\"-240\"",
+                "MinAnimate" to "\"0\""
+            ),
             "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Themes\\\\Personalize" to linkedMapOf(
-                "AppsUseLightTheme" to "dword:00000000",
-                "SystemUsesLightTheme" to "dword:00000000"
+                "AppsUseLightTheme" to lightThemeDword,
+                "SystemUsesLightTheme" to lightThemeDword
             ),
             "Software\\\\Wine" to linkedMapOf(
-                "Version" to "\"${config.windowsVersion}\"",
+                "Version" to "\"$effectiveWinVersion\"",
                 "SnapVmTheme" to "\"$normalizedTheme\"",
                 "SnapVmBrand" to "\"SnapVM Studio • By Lord Bradley Callison\""
             ),
@@ -1630,6 +1960,10 @@ object WineContainerConfigStore {
                 "Decorated" to "\"Y\"",
                 "Managed" to "\"Y\"",
                 "GrabFullscreen" to "\"${if (config.steamGamingFixesEnabled) "Y" else "N"}\"",
+                "ClientSideGraphics" to "\"Y\"",
+                "ClientSideWithRender" to "\"N\"",
+                "UseXRandR" to "\"N\"",
+                "UseXVidMode" to "\"N\"",
                 "WindowManagerMode" to "\"${config.windowManagerMode.id}\""
             ),
             "Software\\\\Wine\\\\Fonts\\\\Replacements" to linkedMapOf(
@@ -1656,8 +1990,23 @@ object WineContainerConfigStore {
             )
         }
 
+        if (virtualDesktopEnabled) {
+            val desktopRes = config.screenSize.ifBlank { "1280x720" }
+            sections["Software\\\\Wine\\\\Explorer"] = linkedMapOf(
+                "Desktop" to "\"Default\""
+            )
+            sections["Software\\\\Wine\\\\Explorer\\\\Desktops"] = linkedMapOf(
+                "Default" to "\"$desktopRes\""
+            )
+        }
+
         // Preserve any unrelated existing sections in user.reg while replacing our managed sections cleanly
-        val managedLowerKeys = sections.keys.map { it.lowercase() }.toSet()
+        val managedLowerKeys = (
+            sections.keys + listOf(
+                "Software\\\\Wine\\\\Explorer",
+                "Software\\\\Wine\\\\Explorer\\\\Desktops"
+            )
+            ).map { it.lowercase() }.toSet()
         val preservedLines = mutableListOf<String>()
         if (userRegFile.exists() && userRegFile.length() > 0L) {
             val existingLines = runCatching { userRegFile.readLines() }.getOrDefault(emptyList())
@@ -1665,7 +2014,8 @@ object WineContainerConfigStore {
             for (line in existingLines) {
                 val trimmed = line.trim()
                 if (trimmed.startsWith("WINE REGISTRY Version", ignoreCase = true) ||
-                    trimmed.startsWith(";; SnapVM Studio Auto-Applied", ignoreCase = true)
+                    trimmed.startsWith(";; SnapVM Studio Auto-Applied", ignoreCase = true) ||
+                    trimmed.startsWith("#arch=", ignoreCase = true)
                 ) {
                     continue
                 }
@@ -1683,6 +2033,8 @@ object WineContainerConfigStore {
         val output = buildString {
             appendLine("WINE REGISTRY Version 2")
             appendLine(";; SnapVM Studio Auto-Applied Branded Theme, Wallpaper & Controller Config")
+            appendLine()
+            appendLine("#arch=win64")
             appendLine()
             val trimmedPreserved = preservedLines.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }
             if (trimmedPreserved.isNotEmpty()) {
@@ -1878,6 +2230,12 @@ object WineContainerConfigStore {
             name = config.name.ifBlank { vm.name },
             osFamily = "Windows",
             engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+            bootloaderMode = "WINE_USER_SPACE",
+            gpuAccelMode = when (config.graphicsDriver) {
+                WineGraphicsDriverOption.LLVMPIPE_CPU -> "WINE_LLVMPIPE_CPU"
+                WineGraphicsDriverOption.VIRGL_OPENGL -> "WINE_VIRGL_GL"
+                else -> "TURNIP_ZINK_DXVK"
+            },
             wineEnvironmentType = config.environmentType.id,
             displayResolution = config.screenSize,
             dxvkHudEnabled = config.showFpsOverlay,
@@ -1897,7 +2255,7 @@ object WineContainerConfigStore {
                 WineGraphicsDriverOption.MALI_PANVK_ZINK
             ),
             primaryImageUri = config.launchExecutablePath.trim().ifBlank { vm.primaryImageUri },
-            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Wine 9.0 Environment" },
+            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Wine 9.21 WoW64 Environment" },
             primaryImageFormat = "ROOTFS",
             vmFolderTag = "Wine Containers"
         )
