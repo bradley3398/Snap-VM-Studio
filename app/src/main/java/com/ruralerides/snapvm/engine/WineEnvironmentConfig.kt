@@ -213,11 +213,12 @@ enum class WinlatorBox64Preset(
             "BOX64_DYNAREC_FASTNAN" to "0",
             "BOX64_DYNAREC_FASTROUND" to "0",
             "BOX64_DYNAREC_X87DOUBLE" to "1",
-            "BOX64_DYNAREC_BIGBLOCK" to "1",
-            "BOX64_DYNAREC_STRONGMEM" to "1",
+            "BOX64_DYNAREC_BIGBLOCK" to "0",
+            "BOX64_DYNAREC_STRONGMEM" to "2",
             "BOX64_DYNAREC_FORWARD" to "128",
             "BOX64_DYNAREC_CALLRET" to "0",
-            "BOX64_DYNAREC_WEAKBARRIER" to "1",
+            "BOX64_DYNAREC_WEAKBARRIER" to "0",
+            "BOX64_DYNAREC_BLEEDING_EDGE" to "0",
             "BOX64_DYNAREC_WAIT" to "1"
         )
     ),
@@ -849,7 +850,7 @@ data class WineContainerConfig(
     val fexMultiblock: Boolean = true,
     val fexMaxInst: Int = 2500,
     val fexX87ReducedPrecision: Boolean = true,
-    val syncPrimitive: WineSyncPrimitiveOption = WineSyncPrimitiveOption.ESYNC,
+    val syncPrimitive: WineSyncPrimitiveOption = WineSyncPrimitiveOption.SERVER,
     val cpuAffinityMask: Int = 0xFF, // bitmask for cores 0..7
     val wow64CpuAffinityMask: Int = 0xF0, // upper perf cores for 32-bit WoW64
     // Audio, WinComponents & Drives
@@ -919,7 +920,8 @@ data class WineContainerConfig(
             "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
             "TU_DEBUG" to "noconform",
             "DXVK_FRAME_RATE" to "60",
-            "STAGING_SHARED_MEMORY" to "1",
+            "STAGING_SHARED_MEMORY" to "0",
+            "XMODIFIERS" to "@im=none",
             "BOX64_LOG" to "1",
             "PROTON_ENABLE_NVAPI" to "0"
         )
@@ -1008,10 +1010,9 @@ data class WineContainerConfig(
                     winComponents = defaultWinComponents(WineEnvironmentType.GAMING),
                     drives = defaultDrives(),
                     customEnvVars = linkedMapOf(
-                        "WINEDEBUG" to "-all",
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
                         "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
-                        "STAGING_SHARED_MEMORY" to "1"
+                        "STAGING_SHARED_MEMORY" to "0"
                     )
                 )
 
@@ -1057,10 +1058,9 @@ data class WineContainerConfig(
                     winComponents = defaultWinComponents(WineEnvironmentType.CREATIVE_STUDIO),
                     drives = defaultDrives(),
                     customEnvVars = linkedMapOf(
-                        "WINEDEBUG" to "-all",
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
                         "MESA_GL_VERSION_OVERRIDE" to "4.6",
-                        "STAGING_SHARED_MEMORY" to "1"
+                        "STAGING_SHARED_MEMORY" to "0"
                     )
                 )
 
@@ -1106,10 +1106,9 @@ data class WineContainerConfig(
                     winComponents = defaultWinComponents(WineEnvironmentType.DEVELOPER_WORKSTATION),
                     drives = defaultDrives(),
                     customEnvVars = linkedMapOf(
-                        "WINEDEBUG" to "-all",
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
                         "ELECTRON_DISABLE_GPU" to "1",
-                        "STAGING_SHARED_MEMORY" to "1"
+                        "STAGING_SHARED_MEMORY" to "0"
                     )
                 )
 
@@ -1147,7 +1146,7 @@ data class WineContainerConfig(
                     fexMultiblock = true,
                     fexMaxInst = 2000,
                     fexX87ReducedPrecision = false,
-                    syncPrimitive = WineSyncPrimitiveOption.ESYNC,
+                    syncPrimitive = WineSyncPrimitiveOption.SERVER,
                     cpuAffinityMask = auto.cpuAffinityMask,
                     wow64CpuAffinityMask = auto.wow64CpuAffinityMask,
                     audioDriver = WineAudioDriverOption.PULSE_AAUDIO,
@@ -1155,9 +1154,8 @@ data class WineContainerConfig(
                     winComponents = defaultWinComponents(WineEnvironmentType.RETRO_CLASSIC),
                     drives = defaultDrives(),
                     customEnvVars = linkedMapOf(
-                        "WINEDEBUG" to "-all",
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
-                        "STAGING_SHARED_MEMORY" to "1",
+                        "STAGING_SHARED_MEMORY" to "0",
                         "MESA_EXTENSION_MAX_YEAR" to "2003"
                     )
                 )
@@ -1204,9 +1202,8 @@ data class WineContainerConfig(
                     winComponents = defaultWinComponents(WineEnvironmentType.ULTRA_LITE_STABLE),
                     drives = defaultDrives(),
                     customEnvVars = linkedMapOf(
-                        "WINEDEBUG" to "-all",
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
-                        "LIBGL_ALWAYS_SOFTWARE" to "1"
+                        "STAGING_SHARED_MEMORY" to "0"
                     )
                 )
 
@@ -1214,9 +1211,9 @@ data class WineContainerConfig(
                     containerId = containerId,
                     name = name.ifBlank { envType.presetTitle },
                     environmentType = WineEnvironmentType.SOFTWARE,
-                    screenSize = "1920x1080",
+                    screenSize = "1280x720",
                     windowsVersion = "win10",
-                    dpiScale = 120,
+                    dpiScale = 96,
                     wineDesktopTheme = WineDesktopThemeOption.SNAPVM_EMERALD_PRO.id,
                     brandedAppIconWallpaperEnabled = true,
                     productivityCompatFixesEnabled = true,
@@ -1253,7 +1250,7 @@ data class WineContainerConfig(
                     drives = defaultDrives(),
                     customEnvVars = linkedMapOf(
                         "WINE_LARGE_ADDRESS_AWARE" to "1",
-                        "STAGING_SHARED_MEMORY" to "1"
+                        "STAGING_SHARED_MEMORY" to "0"
                     )
                 )
             }
@@ -1275,14 +1272,11 @@ data class WineContainerConfig(
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
 
-        // 1. Box64 Dynarec Preset (Winlator Box64PresetManager + WoW64 32-bit mmap stability)
+        // 1. Box64 Dynarec Preset (Android Bionic safe — avoid BOX64_DYNACACHE=1 & global MMAP32 hangs)
         env.putAll(box64Preset.envVars)
         env["BOX64_DYNAREC"] = "1"
-        env["BOX64_MMAP32"] = "1"
-        env["BOX64_UNITYPLAYER"] = "1"
-        env["BOX64_NOBANNER"] = "1"
-        env["BOX64_DYNACACHE"] = "1"
-        env["BOX64_DYNACACHE_PATH"] = File(cacheDir, "box64_cache").apply { mkdirs() }.absolutePath
+        env["BOX64_DYNACACHE"] = "0"
+        env["BOX64_NOBANNER"] = "0"
 
         // 2. FEX-Emu / FEXCore Tuning
         env["FEX_TSOENABLED"] = when (fexTsoMode.uppercase()) {
@@ -1356,7 +1350,7 @@ data class WineContainerConfig(
             }
             WineGraphicsDriverOption.LLVMPIPE_CPU -> {
                 env["GALLIUM_DRIVER"] = "llvmpipe"
-                env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                // LIBGL_ALWAYS_SOFTWARE is gated dynamically by WineLaunchSpecBuilder only if libGL.so.1 exists
             }
         }
         if (mesaShaderCacheEnabled) {
@@ -1372,9 +1366,6 @@ data class WineContainerConfig(
         overrideParts.add(dxWrapper.dllOverrides)
         if (startupSelection != WineStartupSelectionOption.NORMAL) {
             overrideParts.add("winemenubuilder.exe=d")
-        }
-        if (startupSelection == WineStartupSelectionOption.AGGRESSIVE) {
-            overrideParts.add("services.exe=d")
         }
         winComponents.forEach { (comp, mode) ->
             val dlls = when (comp) {
@@ -1399,7 +1390,7 @@ data class WineContainerConfig(
         }
         if (productivityCompatFixesEnabled) {
             overrideParts.add("msvcp140,vcruntime140,vcruntime140_1,ucrtbase,concrt140,vcomp140=n,b")
-            overrideParts.add("mscoree,mshtml=b")
+            overrideParts.add("mscoree,mshtml=")
         }
         if (steamGamingFixesEnabled) {
             overrideParts.add("xinput1_3,xinput1_4,dinput8=b,n")
@@ -1435,9 +1426,10 @@ data class WineContainerConfig(
             }
         }
 
-        // Core Wine stability hardening (32-bit LAA, shared memory, crash suppression)
+        // Core Wine stability hardening (32-bit LAA; disable /dev/shm STAGING_SHARED_MEMORY on Android)
         env["WINE_LARGE_ADDRESS_AWARE"] = "1"
-        env["STAGING_SHARED_MEMORY"] = "1"
+        env["STAGING_SHARED_MEMORY"] = "0"
+        env["XMODIFIERS"] = "@im=none"
 
         // 5b. Productivity All-Apps Compatibility Suite (Office, Electron, Qt, .NET, Python, MSI)
         if (productivityCompatFixesEnabled) {
@@ -1497,11 +1489,24 @@ data class WineContainerConfig(
         env["SNAPVM_WINE_BG_STYLE"] = customBackgroundStyle
         env["SNAPVM_WINE_BRAND"] = "SnapVM Studio • By ${wallpaperOwnerName.trim().ifBlank { "Lord Bradley Callison" }}"
 
-        // 8. Custom User Env Vars (highest precedence — overrides defaults just like Winlator)
+        // 8. Custom User Env Vars (highest precedence for user tuning)
         customEnvVars.forEach { (k, v) ->
             val key = k.trim()
             if (key.isNotEmpty()) env[key] = v.trim()
         }
+
+        // 9. Single Source of Truth Android Bionic invariants (DISPLAY=127.0.0.1:0, SERVER sync,
+        //    winegstreamer=d when libGL.so.1 absent, strip XAUTHORITY/WAYLAND_DISPLAY/glibc paths)
+        val resolvedFilesDir = cacheDir.parentFile ?: cacheDir
+        WineLaunchSpecBuilder.applySharedWineBionicEnv(
+            env = env,
+            filesDir = resolvedFilesDir,
+            nativeLibraryDir = nativeLibraryDir,
+            isWinebootInit = false,
+            disableWineVulkan = (graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU ||
+                dxWrapper == WineDxWrapperOption.WINED3D_OPENGL),
+            isSwLlvmPipe = (graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU)
+        )
         return env
     }
 
@@ -1760,6 +1765,7 @@ object WineContainerConfigStore {
             appendLine("\"UseClipboard\"=\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"")
             appendLine("\"Decorated\"=\"Y\"")
             appendLine("\"Managed\"=\"${if (config.windowManagerMode == WineWindowManagerMode.SEAMLESS_WINDOWS) "Y" else "Y"}\"")
+            appendLine("\"UseXRandR\"=\"N\"")
             appendLine("\"GrabFullscreen\"=\"${if (config.steamGamingFixesEnabled) "Y" else "N"}\"")
             appendLine()
             appendLine("; Game Controller Hardware Profile (${ctrl.label} • ${ctrl.vendorIdHex}:${ctrl.productIdHex})")
@@ -1889,6 +1895,9 @@ object WineContainerConfigStore {
             palette.spoofVersion
         }
 
+        val hasInitializedSystemReg = File(prefixDir, "system.reg").let { it.isFile && it.length() > 32_768L }
+        val writeVirtualDesktopKeys = virtualDesktopEnabled && hasInitializedSystemReg
+
         val card = config.gpuSpoofCard()
         val ctrl = config.gameControllerProfile
         val sections = linkedMapOf<String, LinkedHashMap<String, String>>(
@@ -1954,11 +1963,16 @@ object WineContainerConfigStore {
                 "DeadzonePercent" to "dword:${config.controllerDeadzonePercent.coerceIn(0, 25).toString(16).padStart(8, '0')}",
                 "ForceFeedback" to "dword:${if (config.controllerRumbleEnabled) "00000001" else "00000000"}"
             ),
+            "Software\\\\Wine\\\\Drivers" to linkedMapOf(
+                "Graphics" to "\"x11\"",
+                "Audio" to "\"\""
+            ),
             "Software\\\\Wine\\\\X11 Driver" to linkedMapOf(
                 "UseTakeFocus" to "\"N\"",
+                "UseXIM" to "\"N\"",
                 "UseClipboard" to "\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"",
-                "Decorated" to "\"Y\"",
-                "Managed" to "\"Y\"",
+                "Decorated" to "\"${if (writeVirtualDesktopKeys) "N" else "Y"}\"",
+                "Managed" to "\"${if (writeVirtualDesktopKeys) "N" else "Y"}\"",
                 "GrabFullscreen" to "\"${if (config.steamGamingFixesEnabled) "Y" else "N"}\"",
                 "ClientSideGraphics" to "\"Y\"",
                 "ClientSideWithRender" to "\"N\"",
@@ -1990,13 +2004,13 @@ object WineContainerConfigStore {
             )
         }
 
-        if (virtualDesktopEnabled) {
+        if (writeVirtualDesktopKeys) {
             val desktopRes = config.screenSize.ifBlank { "1280x720" }
             sections["Software\\\\Wine\\\\Explorer"] = linkedMapOf(
-                "Desktop" to "\"Default\""
+                "Desktop" to "\"SnapVM\""
             )
             sections["Software\\\\Wine\\\\Explorer\\\\Desktops"] = linkedMapOf(
-                "Default" to "\"$desktopRes\""
+                "SnapVM" to "\"$desktopRes\""
             )
         }
 
@@ -2210,7 +2224,7 @@ object WineContainerConfigStore {
             fexMultiblock = obj.optBoolean("fexMultiblock", true),
             fexMaxInst = obj.optInt("fexMaxInst", 2500),
             fexX87ReducedPrecision = obj.optBoolean("fexX87ReducedPrecision", true),
-            syncPrimitive = WineSyncPrimitiveOption.fromId(obj.optString("syncPrimitive", "ESYNC")),
+            syncPrimitive = WineSyncPrimitiveOption.fromId(obj.optString("syncPrimitive", "SERVER")),
             cpuAffinityMask = obj.optInt("cpuAffinityMask", 0xFF),
             wow64CpuAffinityMask = obj.optInt("wow64CpuAffinityMask", 0xF0),
             audioDriver = WineAudioDriverOption.fromId(obj.optString("audioDriver", "PULSE_AAUDIO")),
@@ -2255,7 +2269,7 @@ object WineContainerConfigStore {
                 WineGraphicsDriverOption.MALI_PANVK_ZINK
             ),
             primaryImageUri = config.launchExecutablePath.trim().ifBlank { vm.primaryImageUri },
-            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Wine 9.21 WoW64 Environment" },
+            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Android Bionic Proton 9.0 (x86_64)" },
             primaryImageFormat = "ROOTFS",
             vmFolderTag = "Wine Containers"
         )
@@ -2404,11 +2418,7 @@ object WineDeviceAutoDetector {
             else -> 0
         }
 
-        val sync = if (envType == WineEnvironmentType.ULTRA_LITE_STABLE) {
-            WineSyncPrimitiveOption.SERVER
-        } else {
-            WineSyncPrimitiveOption.ESYNC
-        }
+        val sync = WineSyncPrimitiveOption.SERVER
         val tuDebugSysmem = gpu == HostGpuFamily.ADRENO_8XX || envType == WineEnvironmentType.ULTRA_LITE_STABLE
 
         val ramGb = profile?.let { ((it.totalRamMb + 512) / 1024).coerceAtLeast(2) } ?: 8

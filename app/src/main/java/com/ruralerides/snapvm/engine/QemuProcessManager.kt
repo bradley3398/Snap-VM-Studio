@@ -118,6 +118,9 @@ class QemuProcessManager(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _lastExitCode = MutableStateFlow<Int?>(null)
+    val lastExitCode: StateFlow<Int?> = _lastExitCode.asStateFlow()
+
     private val _vmRuntimeErrors = MutableStateFlow<Map<Int, List<ConsoleLogLine>>>(emptyMap())
     val vmRuntimeErrors: StateFlow<Map<Int, List<ConsoleLogLine>>> = _vmRuntimeErrors.asStateFlow()
 
@@ -175,8 +178,19 @@ class QemuProcessManager(
     private var activeAvfSession: AvfVirtualMachineSession? = null
     private var activeWinlatorXServer: WinlatorXServer? = null
     private var activeWineServerProcess: Process? = null
+    @Volatile
+    private var activeWineTranslatorPath: String? = null
+    @Volatile
+    private var activeWineRootfsDir: File? = null
+    @Volatile
+    private var activeWinePrefixDir: File? = null
+    @Volatile
+    private var activeWineEnvSnapshot: Map<String, String> = emptyMap()
     private val _wineX11Framebuffer = MutableStateFlow<ImageBitmap?>(null)
     val wineX11Framebuffer: StateFlow<ImageBitmap?> = _wineX11Framebuffer.asStateFlow()
+    private val _wineMappedWindowCount = MutableStateFlow(0)
+    val wineMappedWindowCount: StateFlow<Int> = _wineMappedWindowCount.asStateFlow()
+    private var wineMappedWindowObserverJob: Job? = null
     private val _activeH264DisplayBridge = MutableStateFlow<HardwareH264DisplayBridge?>(null)
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
     private var virglServerProcess: Process? = null
@@ -629,7 +643,7 @@ class QemuProcessManager(
             ) {
                 val wineRootfs = Box64WineRootfsHelper.findWineRootfs(context)
                 if (wineRootfs == null || !Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)) {
-                    val errMsg = "Wine Runtime Pack Required: Kron4ek Wine 9.21 WoW64 ELF binaries are not installed yet. Open Wine -> Binaries to download Wine 9.21 WoW64, Box64/FEX, & Winlator Sysroot."
+                    val errMsg = "Wine Runtime Pack Required: Android Bionic Proton 9.0 (x86_64) ELF binaries are not installed yet. Open Wine -> Binaries to download Proton 9.0, Box64, & Bionic ARM64 Sysroot."
                     appendLog("ERROR", errMsg)
                     _lastError.value = errMsg
                     _processState.value = QemuProcessState.ERROR
@@ -1039,7 +1053,12 @@ class QemuProcessManager(
 
             val cmdString = plan.commandArgs.joinToString(" ")
             _activeCommandLine.value = cmdString
-            appendLog("CMD", "[${engine.engineId}] $cmdString")
+            if (recoveryAttemptCount == 0) {
+                _lastExitCode.value = null
+            }
+            if (!isWineSession) {
+                appendLog("CMD", "[${engine.engineId}] $cmdString")
+            }
             plan.generatedConfigFile?.let { cfg ->
                 appendLog("SYSTEM", "Generated ${engine.engineId} config: ${cfg.absolutePath}")
             }
@@ -1157,9 +1176,11 @@ class QemuProcessManager(
                 }
 
                 var wineSysrootDir: File? = null
+                val recentExplorerX11Lines = java.util.Collections.synchronizedList(mutableListOf<String>())
                 if (isWineSession) {
                     val prefixDir = File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}").apply { mkdirs() }
                     val isWineDirectSafe = effectiveVm.customCliFlags.contains("--snapvm-wine-direct-safe")
+                    val isSystemRegInitialized = File(prefixDir, "system.reg").let { it.isFile && it.length() > 32_768L }
                     val wineCfg = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
                     runCatching {
                         WineContainerConfigStore.applyConfigToPrefix(
@@ -1167,35 +1188,60 @@ class QemuProcessManager(
                             prefixDir = prefixDir,
                             config = wineCfg,
                             context = context,
-                            virtualDesktopEnabled = !isWineDirectSafe
+                            virtualDesktopEnabled = !isWineDirectSafe && isSystemRegInitialized
                         )
                     }
-                    wineSysrootDir = WinlatorXServer.findGlibcSysroot(context.filesDir)
-                        ?: File(context.filesDir, "winlator_sysroot_amd64").apply { mkdirs() }
-                    val wineServerSocketDir = WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(wineSysrootDir, prefixDir)
+                    // Delete any legacy glibc sysroot so Bionic Box64 never loads glibc .so files
+                    runCatching { File(context.filesDir, "winlator_sysroot_amd64").deleteRecursively() }
+                    wineSysrootDir = File(context.filesDir, "bionic_arm64_sysroot")
+                    if (WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, preFlight.nativeLibraryDir)) {
+                        appendLog("SYSTEM", "[WINE-BIONIC] Synced native 16KB Bionic .so aliases (libexpat, libfontconfig, X11 extensions, GnuTLS, Pulse/ALSA, DRM)")
+                    }
                     val readyWineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
                     readyWineRootfs?.let { rootfs ->
                         WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(rootfs)
                         WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(rootfs, prefixDir)
-                        File(rootfs, "bin/wineserver").takeIf { it.exists() }?.let { ws ->
-                            WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(ws)
-                        }
                     }
 
-                    // Auto-provision live Debian 12 Bookworm amd64 X11, FreeType, Fontconfig, DejaVu TTF,
-                    // Vulkan/GL, PulseAudio, and GnuTLS libs into the sysroot so winex11.so & win32u.so work immediately.
-                    if (WinlatorSysrootProvisioner.isGlibcLoaderReady(wineSysrootDir) &&
-                        !WinlatorSysrootProvisioner.areWineX11LibsInstalled(wineSysrootDir)
-                    ) {
-                        appendLog("SYSTEM", "[WINE-SYSROOT] Provisioning official Debian amd64 X11, FreeType, Fonts, Audio & TLS libraries into sysroot (~9 MB)...")
-                        val provResult = WinlatorSysrootProvisioner.ensureWineX11LibsProvisioned(wineSysrootDir) { progressMsg ->
-                            appendLog("SYSTEM", "[WINE-SYSROOT] $progressMsg")
+                    // Complete pre-launch .so / .dll / .exe runtime file audit (+ auto-fetch missing Bionic .so packages like libgcrypt)
+                    var fileAudit = WinlatorSysrootProvisioner.auditWineRuntimeFiles(
+                        filesDir = context.filesDir,
+                        wineRootfs = readyWineRootfs,
+                        prefixDir = prefixDir
+                    )
+                    if (fileAudit.missingTermuxPackages.isNotEmpty()) {
+                        appendLog(
+                            "SYSTEM",
+                            "[WINE-AUTO-REPAIR] Fetching ${fileAudit.missingTermuxPackages.size} missing ARM64 Bionic .so package(s): ${fileAudit.missingTermuxPackages.joinToString(", ")}..."
+                        )
+                        WinlatorSysrootProvisioner.ensureSpecificTermuxBionicPackages(
+                            filesDir = context.filesDir,
+                            packages = fileAudit.missingTermuxPackages,
+                            onProgress = { msg -> appendLog("SYSTEM", "[WINE-AUTO-REPAIR] $msg") }
+                        ).onFailure { err ->
+                            appendLog("STDERR", "[WINE-AUTO-REPAIR] Termux package fetch warning: ${err.message}")
                         }
-                        provResult.onSuccess { count ->
-                            appendLog("SYSTEM", "[WINE-SYSROOT] Installed $count verified amd64 X11/Font/Audio/TLS library files into ${wineSysrootDir.name}.")
-                        }.onFailure { err ->
-                            appendLog("STDERR", "[WINE-SYSROOT] X11 library provisioning warning: ${err.message ?: err.javaClass.simpleName}")
+                        WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, preFlight.nativeLibraryDir)
+                        fileAudit = WinlatorSysrootProvisioner.auditWineRuntimeFiles(
+                            filesDir = context.filesDir,
+                            wineRootfs = readyWineRootfs,
+                            prefixDir = prefixDir
+                        )
+                    }
+                    val regState = if (File(prefixDir, "system.reg").length() >= 32_768L) "initialized" else "first-boot-wineboot"
+                    appendLog(
+                        "SYSTEM",
+                        "[WINE-FILES-AUDIT] .so: ${fileAudit.bionicSoCount} Bionic ARM64 + ${fileAudit.wineUnixSoCount} Wine Unix | .dll/.drv: ${fileAudit.sys32DllCount} (x64) + ${fileAudit.syswow64DllCount} (x86) | .exe: ${fileAudit.sys32ExeCount} | missing=${fileAudit.totalMissing} | registry=$regState"
+                    )
+                    if (fileAudit.totalMissing > 0) {
+                        val parts = buildList {
+                            if (fileAudit.missingSo.isNotEmpty()) add(".so(${fileAudit.missingSo.joinToString(", ")})")
+                            if (fileAudit.missingDll.isNotEmpty()) add(".dll(${fileAudit.missingDll.joinToString(", ")})")
+                            if (fileAudit.missingExe.isNotEmpty()) add(".exe(${fileAudit.missingExe.joinToString(", ")})")
                         }
+                        val missingMsg = "[WINE-DIAG-ERROR] Missing runtime files (${fileAudit.totalMissing}): ${parts.joinToString(" | ")}"
+                        appendLog("STDERR", missingMsg)
+                        _lastError.value = missingMsg
                     }
 
                     plan.environmentVars["SNAPVM_WINE_PROBE_NOTES"]?.takeIf { it.isNotBlank() }?.let { notes ->
@@ -1203,7 +1249,10 @@ class QemuProcessManager(
                     }
 
                     activeWinlatorXServer?.stop()
-                    val (winW, winH) = QemuCommandBuilder.parseResolution(effectiveVm.displayResolution)
+                    val effectiveWineRes = wineCfg.screenSize.ifBlank {
+                        effectiveVm.displayResolution.ifBlank { "1280x720" }
+                    }
+                    val (winW, winH) = QemuCommandBuilder.parseResolution(effectiveWineRes)
                     val wallpaperBmp = File(prefixDir, "drive_c/windows/web/wallpaper/snapvm_cyber_wallpaper.bmp")
                         .takeIf { it.exists() && it.length() > 54L }
                     val xServer = WinlatorXServer(
@@ -1213,7 +1262,32 @@ class QemuProcessManager(
                         containerName = effectiveVm.name,
                         wallpaperBmpFile = wallpaperBmp,
                         ownerName = wineCfg.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" },
-                        onLog = { stream, msg -> appendLog(stream, msg) }
+                        onLog = { stream, msg -> appendLog(stream, msg) },
+                        onClientConnected = { clientId ->
+                            if (currentProcess != null && _processState.value == QemuProcessState.STARTING) {
+                                _processState.value = QemuProcessState.RUNNING
+                                appendLog(
+                                    "SYSTEM",
+                                    "[WINLATOR-X11] Client #$clientId connected — Wine desktop status switched to RUNNING"
+                                )
+                            }
+                        },
+                        onZeroMappedWindowsWarning = { clientId, elapsedSec ->
+                            val diagSnap = synchronized(recentExplorerX11Lines) {
+                                recentExplorerX11Lines.takeLast(25)
+                            }
+                            if (diagSnap.isNotEmpty()) {
+                                appendLog(
+                                    "STDERR",
+                                    "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] Last ${diagSnap.size} explorer/x11drv trace(s):\n" + diagSnap.joinToString("\n")
+                                )
+                            } else {
+                                appendLog(
+                                    "STDERR",
+                                    "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] No explorer/x11drv trace lines captured before stall."
+                                )
+                            }
+                        }
                     )
                     xServer.addFrameListener { bmp, _, _ ->
                         runCatching {
@@ -1223,15 +1297,25 @@ class QemuProcessManager(
                         }
                     }
                     val xStarted = runCatching { xServer.start() }.getOrDefault(false)
-                    if (!xStarted) {
-                        val err = "Winlator X11 Server failed to bind display :0 (TCP 6000 / abstract Unix). Close conflicting X11 sessions and retry."
+                    if (!xStarted || !xServer.isTcpListening()) {
+                        val err = "Winlator X11 Server failed to bind loopback TCP 127.0.0.1:${xServer.tcpPort} (DISPLAY=127.0.0.1:${xServer.displayNumber}). Close conflicting X11 sessions and retry."
                         appendLog("STDERR", "[WINE-X11] $err")
+                        runCatching { xServer.stop() }
                         _lastError.value = err
                         _processState.value = QemuProcessState.ERROR
                         releaseOpenStorageTargets()
                         return@launch
                     }
                     activeWinlatorXServer = xServer
+                    _wineMappedWindowCount.value = xServer.mappedWindowCount()
+                    wineMappedWindowObserverJob?.cancel()
+                    wineMappedWindowObserverJob = scope.launch(Dispatchers.IO) {
+                        xServer.mappedWindowCountFlow.collect { mapped ->
+                            if (activeWinlatorXServer === xServer) {
+                                _wineMappedWindowCount.value = mapped
+                            }
+                        }
+                    }
 
                     // Pre-start managed wineserver -f -p daemon when running under bundled libqemu-x86_64.so
                     // so wine64 connects directly to the Unix socket without needing Linux binfmt_misc!
@@ -1328,7 +1412,7 @@ class QemuProcessManager(
                                         }
                                     }
                                 }
-                                val expectedSocket = wineServerSocketDir?.let { File(it, "socket") }
+                                val expectedSocket: File? = null
                                 var waitedMs = 0L
                                 var foundSocketFile: File? = null
                                 while (waitedMs < 3000L && wsProc.isAlive) {
@@ -1368,18 +1452,17 @@ class QemuProcessManager(
                 }
 
                 val pb = ProcessBuilder(plan.commandArgs)
-                pb.directory(
-                    if (isWineSession) {
-                        File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}").apply { mkdirs() }
-                    } else {
-                        context.filesDir
-                    }
-                )
+                val winePrefixDir = if (isWineSession) {
+                    File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}").apply { mkdirs() }
+                } else {
+                    null
+                }
+                pb.directory(winePrefixDir ?: context.filesDir)
 
                 // Apply environment vars (including LD_LIBRARY_PATH, VIRGL_RENDER_SERVER_PATH, Vulkan ICD, Zink/Turnip, EGL)
                 val env = pb.environment()
                 if (isWineSession) {
-                    // Strip Android Zygote Bionic ARM64 preload/classpath variables so they never leak into x86_64 guest ld-linux-x86-64.so.2
+                    // Strip Android Zygote Bionic ARM64 preload/classpath variables so they never leak into Box64/Wine
                     env.remove("LD_PRELOAD")
                     env.remove("LD_CONFIG_FILE")
                     env.remove("CLASSPATH")
@@ -1395,20 +1478,205 @@ class QemuProcessManager(
                     virglRenderServerFile.setExecutable(true)
                 }
                 if (isWineSession) {
-                    val bionicArmLib = File(context.filesDir, "bionic_arm64_sysroot/usr/lib")
-                    env["LD_LIBRARY_PATH"] = buildList {
-                        if (bionicArmLib.isDirectory) add(bionicArmLib.absolutePath)
-                        if (preFlight.nativeLibraryDir.isNotBlank()) add(preFlight.nativeLibraryDir)
-                        add(File(context.filesDir, "engines").absolutePath)
-                        add(File(context.filesDir, "bin").absolutePath)
-                        add("/system/lib64")
-                        add("/system/lib")
-                        add("/apex/com.android.runtime/lib64")
-                        add("/apex/com.android.art/lib64")
-                        add("/vendor/lib64")
-                    }.distinct().joinToString(":")
-                    appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]}")
+                    val readyWineRootfsForEnv = Box64WineRootfsHelper.findReadyWineRootfs(context)
+                    WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
+                    WineRuntimeDoctor.ensureMachineId(context.filesDir)
+                    WineLaunchSpecBuilder.applySharedWineBionicEnv(
+                        env = env,
+                        filesDir = context.filesDir,
+                        wineRootfs = readyWineRootfsForEnv,
+                        nativeLibraryDir = preFlight.nativeLibraryDir,
+                        prefixDir = winePrefixDir,
+                        isWinebootInit = false
+                    )
+                    val xTcpPort = activeWinlatorXServer?.tcpPort ?: 6000
+                    val doctorReport = WineRuntimeDoctor.runPreFlightSelfHeal(
+                        filesDir = context.filesDir,
+                        env = env,
+                        wineRootfs = readyWineRootfsForEnv,
+                        tcpPort = xTcpPort,
+                        checkTcp = true
+                    )
+                    appendLog(if (doctorReport.passed) "SYSTEM" else "STDERR", doctorReport.logLine)
+                    if (!doctorReport.tcpReachable) {
+                        _lastError.value = doctorReport.logLine
+                        _processState.value = QemuProcessState.ERROR
+                        activeWinlatorXServer?.stop()
+                        releaseOpenStorageTargets()
+                        return@launch
+                    }
+
+                    val activeRuntimeOption = Box64WineRootfsHelper.getSelectedBionicRuntime(context)
+                    activeWineTranslatorPath = plan.binaryPath
+                    activeWineRootfsDir = readyWineRootfsForEnv
+                    activeWinePrefixDir = winePrefixDir
+                    activeWineEnvSnapshot = LinkedHashMap(env)
+
+                    // Merge stderr into stdout so every Box64 & Wine line streams live in order
+                    pb.redirectErrorStream(true)
+
+                    val translatorKindName = plan.environmentVars["SNAPVM_WINE_TRANSLATOR_KIND"]
+                    val translatorSummary = when (translatorKindName) {
+                        WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64.name ->
+                            "Userspace x86_64 (${File(plan.binaryPath).name} • W^X Safe)"
+                        WineUserspaceTranslatorPipeline.TranslatorKind.BOX64.name ->
+                            "Box64 (${File(plan.binaryPath).name})"
+                        WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU.name ->
+                            "FEX-Emu (${File(plan.binaryPath).name})"
+                        else -> File(plan.binaryPath).name
+                    }
+                    _activeAccelStatus.value = "Wine WoW64 X11 • $translatorSummary"
+                    val runtimePath = readyWineRootfsForEnv?.absolutePath ?: "(none)"
+                    val runtimeLabel = when {
+                        runtimePath.contains(BionicWineRuntimeOption.VANILLA_WINE.dirName, ignoreCase = true) ->
+                            "Full Android Bionic Vanilla Wine (x86_64)"
+                        runtimePath.contains(BionicWineRuntimeOption.PROTON_9_0.dirName, ignoreCase = true) ->
+                            BionicWineRuntimeOption.PROTON_9_0.label
+                        else -> activeRuntimeOption.label
+                    }
+                    appendLog("SYSTEM", "[WINE-RUNTIME-SELECT] Active runtime=$runtimeLabel path=$runtimePath")
+                    appendLog("CMD", "[${engine.engineId}] $cmdString")
                     appendLog("CMD", "LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]}")
+                    appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]}")
+                    appendLog("CMD", "FONTCONFIG_FILE=${env["FONTCONFIG_FILE"] ?: "(not set)"}")
+                    appendLog("CMD", "DISPLAY=${env["DISPLAY"]}")
+                    appendLog(
+                        "SYSTEM",
+                        "[WINE-X11] Translator=$translatorSummary | Binary=${plan.binaryPath} (exec=${binaryFile.canExecute()}) | WINEARCH=${env["WINEARCH"] ?: "win64"} | ESYNC=${env["WINEESYNC"] ?: "0"} | Driver=${effectiveVm.adrenoDriverMode}"
+                    )
+                    env["SNAPVM_ESYNC_AUTO_GUARD"]?.let { guardNote ->
+                        appendLog("SYSTEM", "[WINE-STABILITY] Auto-guarded ESync ($guardNote) -> using rock-solid SERVER sync")
+                    }
+
+                    // First-boot Proton 9.0 registry initialization: finish wineboot --init cleanly BEFORE
+                    // writing Desktop=SnapVM or launching explorer.exe so wineboot builds >32 KB system.reg cleanly!
+                    val systemRegFile = winePrefixDir?.let { File(it, "system.reg") }
+                    val isBundledQemuTranslator = translatorKindName ==
+                        WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64.name
+                    if (!isBundledQemuTranslator && winePrefixDir != null && (systemRegFile == null || systemRegFile.length() < 32_768L) && plan.commandArgs.size >= 2) {
+                        val wineLoaderArg = plan.commandArgs[1]
+                        if (wineLoaderArg.endsWith("/wine") || wineLoaderArg.endsWith("/wine64")) {
+                            appendLog("SYSTEM", "[WINE-INIT] First-boot Proton 9.0 prefix setup (wineboot --init on DISPLAY=${WineLaunchSpecBuilder.WINE_DISPLAY}) — building Windows 10 registry...")
+                            runCatching {
+                                val initPb = ProcessBuilder(plan.binaryPath, wineLoaderArg, "wineboot", "--init")
+                                initPb.directory(winePrefixDir)
+                                initPb.redirectErrorStream(true)
+                                val initEnv = initPb.environment()
+                                initEnv.clear()
+                                initEnv.putAll(
+                                    WineLaunchSpecBuilder.buildWineProcessEnv(
+                                        baseEnv = env,
+                                        filesDir = context.filesDir,
+                                        wineRootfs = readyWineRootfsForEnv,
+                                        nativeLibraryDir = preFlight.nativeLibraryDir,
+                                        prefixDir = winePrefixDir,
+                                        isWinebootInit = true
+                                    )
+                                )
+                                val initProc = initPb.start()
+                                val initReaderJob = launch(Dispatchers.IO) {
+                                    runCatching {
+                                        BufferedReader(InputStreamReader(initProc.inputStream, Charsets.UTF_8)).use { br ->
+                                            var l: String?
+                                            while (br.readLine().also { l = it } != null) {
+                                                val txt = stripAnsiControlSequences(l ?: "").trim()
+                                                if (txt.isNotEmpty() && !isBox64DynarecNoise(txt)) {
+                                                    val lowInit = txt.lowercase()
+                                                    val stream = if (!isBenignWineDiagnosticLine(txt) &&
+                                                        (lowInit.contains("err:") || lowInit.contains("dlopen") || lowInit.contains("failed"))
+                                                    ) {
+                                                        "STDERR"
+                                                    } else {
+                                                        "SYSTEM"
+                                                    }
+                                                    appendLog(stream, "[WINE-INIT] $txt")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                var finished = false
+                                var finishedEarlyFromStableReg = false
+                                var waitedSec = 0
+                                var lastRegSize = -1L
+                                var stableSec = 0
+                                val initRegFile = File(winePrefixDir, "system.reg")
+                                while (waitedSec < 90) {
+                                    if (initProc.waitFor(1L, java.util.concurrent.TimeUnit.SECONDS)) {
+                                        finished = true
+                                        break
+                                    }
+                                    waitedSec += 1
+                                    val regSizeNow = initRegFile.length()
+                                    if (regSizeNow > 512L * 1024L) {
+                                        if (regSizeNow == lastRegSize) {
+                                            stableSec += 1
+                                        } else {
+                                            lastRegSize = regSizeNow
+                                            stableSec = 0
+                                        }
+                                        if (stableSec >= 5) {
+                                            finishedEarlyFromStableReg = true
+                                            finished = true
+                                            appendLog(
+                                                "SYSTEM",
+                                                "[WINE-INIT] system.reg reached ${regSizeNow / 1024L} KB and stabilized for ${stableSec}s — finishing wineboot --init early at ${waitedSec}s"
+                                            )
+                                            break
+                                        }
+                                    } else {
+                                        lastRegSize = regSizeNow
+                                        stableSec = 0
+                                    }
+                                    if (waitedSec % 10 == 0) {
+                                        appendLog("SYSTEM", "[WINE-INIT] Building Windows 10 prefix registry... (${waitedSec}s elapsed, system.reg=${regSizeNow / 1024L} KB)")
+                                    }
+                                }
+                                if (!finished || finishedEarlyFromStableReg) {
+                                    runCatching { initProc.destroyForcibly() }
+                                }
+                                initReaderJob.cancel()
+                                // Always run `wineserver -k` through libbox64.so (never bare x86_64 wineserver)
+                                // and sweep any surviving orphan wineboot/wineserver/explorer/rundll32 processes
+                                // before writing user.reg and spawning the Wine desktop.
+                                killWinePrefixProcesses(
+                                    translatorPath = plan.binaryPath,
+                                    wineRootfs = readyWineRootfsForEnv,
+                                    prefixDir = winePrefixDir,
+                                    env = initEnv,
+                                    reason = when {
+                                        finishedEarlyFromStableReg -> "wineboot-early-stabilized"
+                                        finished -> "wineboot-finished"
+                                        else -> "wineboot-timeout"
+                                    }
+                                )
+                                val finalRegKb = (File(winePrefixDir, "system.reg").length() / 1024L)
+                                // Re-apply SnapVM user.reg (Graphics=x11, Desktop=SnapVM, UseXIM=N) so wineboot never overrides our X11 driver!
+                                val cfgNow = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
+                                WineContainerConfigStore.applyConfigToPrefix(
+                                    filesDir = context.filesDir,
+                                    prefixDir = winePrefixDir,
+                                    config = cfgNow,
+                                    context = context,
+                                    virtualDesktopEnabled = !effectiveVm.customCliFlags.contains("--snapvm-wine-direct-safe")
+                                )
+                                val initOutcomeLabel = when {
+                                    finishedEarlyFromStableReg -> "completed early (registry stabilized)"
+                                    finished -> "completed"
+                                    else -> "timed out (continuing)"
+                                }
+                                appendLog(
+                                    "SYSTEM",
+                                    "[WINE-INIT] Prefix initialization $initOutcomeLabel (system.reg=${finalRegKb} KB, Graphics=x11 applied) — launching Wine desktop..."
+                                )
+                            }.onFailure { initErr ->
+                                appendLog("STDERR", "[WINE-INIT] Pre-init warning: ${initErr.message}")
+                            }
+                        }
+                    }
+                    // Capture explicit trace+explorer,trace+x11drv lines into the 40-line ring buffer
+                    // while suppressing trace: lines from normal UI logs.
+                    env["WINEDEBUG"] = "err+all,warn+x11drv,trace+explorer,trace+x11drv,fixme-all"
                 } else {
                     val baseLd = plan.environmentVars["LD_LIBRARY_PATH"] ?: preFlight.nativeLibraryDir
                     env["LD_LIBRARY_PATH"] = buildList {
@@ -1422,33 +1690,7 @@ class QemuProcessManager(
                         add("/apex/com.android.art/lib64")
                         add("/vendor/lib64")
                     }.distinct().joinToString(":")
-                }
-                env["VIRGL_RENDER_SERVER_PATH"] = virglRenderServerFile.absolutePath
-                if (isWineSession) {
-                    val sysTmpFallback = File(wineSysrootDir ?: context.filesDir, "tmp").apply { mkdirs() }.absolutePath
-                    val sysHomeFallback = File(wineSysrootDir ?: context.filesDir, "root").apply { mkdirs() }.absolutePath
-                    env["TMPDIR"] = plan.environmentVars["TMPDIR"] ?: sysTmpFallback
-                    env["HOME"] = plan.environmentVars["HOME"] ?: sysHomeFallback
-                    env.putIfAbsent("DISPLAY", "127.0.0.1:0")
-                    val translatorKindName = plan.environmentVars["SNAPVM_WINE_TRANSLATOR_KIND"]
-                    val translatorSummary = when (translatorKindName) {
-                        WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64.name ->
-                            "Userspace x86_64 (${File(plan.binaryPath).name} • W^X Safe)"
-                        WineUserspaceTranslatorPipeline.TranslatorKind.BOX64.name ->
-                            "Box64 (${File(plan.binaryPath).name})"
-                        WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU.name ->
-                            "FEX-Emu (${File(plan.binaryPath).name})"
-                        else -> File(plan.binaryPath).name
-                    }
-                    _activeAccelStatus.value = "Wine WoW64 X11 • $translatorSummary"
-                    appendLog(
-                        "SYSTEM",
-                        "[WINE-X11] Translator=$translatorSummary | WINEARCH=${env["WINEARCH"] ?: "win64"} | ESYNC=${env["WINEESYNC"] ?: "0"} | DISPLAY=${env["DISPLAY"]} | Driver=${effectiveVm.adrenoDriverMode}"
-                    )
-                    env["SNAPVM_ESYNC_AUTO_GUARD"]?.let { guardNote ->
-                        appendLog("SYSTEM", "[WINE-STABILITY] Auto-guarded ESync ($guardNote) -> using rock-solid SERVER sync")
-                    }
-                } else {
+                    env["VIRGL_RENDER_SERVER_PATH"] = virglRenderServerFile.absolutePath
                     env["TMPDIR"] = context.cacheDir.absolutePath
                     env["HOME"] = context.filesDir.absolutePath
                     appendLog(
@@ -1482,7 +1724,27 @@ class QemuProcessManager(
                     }
                 }
 
-                val process = pb.start()
+                val process = try {
+                    pb.start()
+                } catch (startErr: Throwable) {
+                    val wxHint = if (isWineSession &&
+                        plan.binaryPath.contains("/files/engines/") &&
+                        (startErr.message.orEmpty().contains("Permission denied", ignoreCase = true) ||
+                            startErr.message.orEmpty().contains("error=13", ignoreCase = true))
+                    ) {
+                        " [Android SELinux W^X blocked execve from app_data_file: ${plan.binaryPath}]"
+                    } else {
+                        ""
+                    }
+                    val execMsg = "[EXEC-ERR] ProcessBuilder.start() failed for ${plan.binaryPath}: ${startErr.javaClass.simpleName}: ${startErr.message}$wxHint"
+                    appendLog("STDERR", execMsg)
+                    appendLog("SYSTEM", "[EXIT] Wine/Box64 exited with code -1")
+                    _lastExitCode.value = -1
+                    _lastError.value = execMsg
+                    _processState.value = QemuProcessState.STOPPED
+                    cleanupAfterExit()
+                    return@launch
+                }
                 currentProcess = process
                 processLaunchedAtMs = System.currentTimeMillis()
 
@@ -1539,17 +1801,73 @@ class QemuProcessManager(
                     else -> "QEMU TCG (Software)"
                 }
                 _activeAccelStatus.value = baseAccelLabel
-                _processState.value = QemuProcessState.RUNNING
+                if (isWineSession) {
+                    // Stay in STARTING until WINLATOR-X11 accepts client #0 (switches to RUNNING) or process exits (STOPPED)
+                    if (activeWinlatorXServer?.connectedClientCount ?: 0 > 0) {
+                        _processState.value = QemuProcessState.RUNNING
+                    } else {
+                        _processState.value = QemuProcessState.STARTING
+                    }
+                } else {
+                    _processState.value = QemuProcessState.RUNNING
+                }
                 QemuForegroundService.startOrUpdate(context, "${vm.name} (${engine.engineId})", pid, isPaused = false)
                 val startupChime = VmStartupChime.fromId(effectiveVm.startupChimeId)
                 if (startupChime != VmStartupChime.NONE) {
                     VmStartupChimePlayer.playAsync(startupChime.id)
                 }
                 if (isWineSession) {
+                    val activeXRes = activeWinlatorXServer?.let { "${it.screenWidth}x${it.screenHeight}" }
+                        ?: effectiveVm.displayResolution
                     appendLog(
                         "SYSTEM",
-                        "[WINE-RUNTIME] ${effectiveVm.name} started (PID=${pid ?: "unknown"}, Translator=$baseAccelLabel, Display=Winlator X11 :0 127.0.0.1:6000, Resolution=${effectiveVm.displayResolution})"
+                        "[WINE-RUNTIME] ${effectiveVm.name} spawned (PID=${pid ?: "unknown"}, Translator=$baseAccelLabel, Display=Winlator X11 :0, Resolution=$activeXRes) — waiting for X11 client #0..."
                     )
+                    launch(Dispatchers.IO) {
+                        kotlinx.coroutines.delay(8_000L)
+                        if (currentProcess === process && process.isAlive && activeWinlatorXServer?.hasMappedWindow() == false) {
+                            runCatching {
+                                val myUid = android.os.Process.myUid()
+                                val procDir = File("/proc")
+                                val entries = procDir.listFiles { f -> f.isDirectory && f.name.all { it.isDigit() } }.orEmpty()
+                                val summaryLines = mutableListOf<String>()
+                                for (pDir in entries) {
+                                    if (summaryLines.size >= 8) break
+                                    val statusTxt = runCatching { File(pDir, "status").readText() }.getOrNull() ?: continue
+                                    val uidLine = statusTxt.lineSequence().firstOrNull { it.startsWith("Uid:") } ?: continue
+                                    val realUid = uidLine.substringAfter("Uid:").trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
+                                    if (realUid != myUid) continue
+                                    val cmd = runCatching {
+                                        File(pDir, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ').trim()
+                                    }.getOrDefault("")
+                                    val lowCmd = cmd.lowercase()
+                                    if (!lowCmd.contains("box64") && !lowCmd.contains("wine") && !lowCmd.contains("explorer") && !lowCmd.contains("services")) continue
+                                    val state = statusTxt.lineSequence().firstOrNull { it.startsWith("State:") }?.substringAfter("State:")?.trim().orEmpty()
+                                    val threads = statusTxt.lineSequence().firstOrNull { it.startsWith("Threads:") }?.substringAfter("Threads:")?.trim().orEmpty()
+                                    val wchan = runCatching { File(pDir, "wchan").readText().trim() }.getOrDefault("?")
+                                    val taskWchans = runCatching {
+                                        File(pDir, "task").listFiles()?.take(6)?.mapNotNull { t ->
+                                            val tw = runCatching { File(t, "wchan").readText().trim() }.getOrNull()
+                                            if (!tw.isNullOrBlank()) "${t.name}:$tw" else null
+                                        }?.joinToString(",")
+                                    }.getOrNull().orEmpty()
+                                    summaryLines += "pid=${pDir.name} state=[$state] thr=$threads wchan=$wchan tasks=[$taskWchans] cmd=${cmd.take(80)}"
+                                }
+                                if (summaryLines.isNotEmpty()) {
+                                    appendLog("SYSTEM", "[WINE-STALL-PROBE @8s] 0 mapped windows; live Wine/Box64 procs:\n" + summaryLines.joinToString("\n"))
+                                }
+                            }
+                        }
+                        kotlinx.coroutines.delay(4_000L)
+                        if (currentProcess === process && process.isAlive) {
+                            val clientsNow = activeWinlatorXServer?.connectedClientCount ?: 0
+                            if (clientsNow == 0) {
+                                val stuckMsg = "[WINE-DIAG-ERROR] Wine process has been running 12s with 0 X11 clients — check WINEDEBUG/Box64 errors above (prefix init or wineserver stall)."
+                                appendLog("STDERR", stuckMsg)
+                                _lastError.value = stuckMsg
+                            }
+                        }
+                    }
                 } else {
                     appendLog(
                         "SYSTEM",
@@ -1608,9 +1926,58 @@ class QemuProcessManager(
 
                 val stderrBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
 
-                // Stream stdout / -serial stdio (ttyAMA0) non-blocking by chunks so partial prompts
-                // like "debian login: " or "root@debian:~# " appear immediately without waiting for '\n'
+                // Stream combined Wine/Box64 stdout+stderr immediately line-by-line (redirectErrorStream=true),
+                // or stream QEMU stdout / -serial stdio non-blocking by chunks for VM Mode.
                 val stdoutJob = launch(Dispatchers.IO) {
+                    if (isWineSession) {
+                        val reportedDiagCategories = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+                        try {
+                            BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
+                                var line: String?
+                                while (reader.readLine().also { line = it } != null) {
+                                    val clean = stripAnsiControlSequences(line ?: "").trimEnd()
+                                    if (clean.isNotEmpty() && !isBox64DynarecNoise(clean)) {
+                                        val low = clean.lowercase()
+                                        val classification = classifyWineDiagnosticLine(clean)
+                                        if (!classification.isBenign) {
+                                            stderrBuffer.add(clean)
+                                        }
+                                        val diagAlert = classification.diagAlert
+                                        val isErrorLine = classification.isErrorLine
+                                        val isDiagTraceMatch = low.contains(":explorer:") ||
+                                            low.contains(":x11drv:") ||
+                                            low.contains("trace:explorer") ||
+                                            low.contains("trace:x11drv") ||
+                                            low.contains(":wgl:") ||
+                                            low.contains("wineserver") ||
+                                            low.contains("llvmpipe")
+                                        if (isDiagTraceMatch) {
+                                            synchronized(recentExplorerX11Lines) {
+                                                if (recentExplorerX11Lines.size >= 40) {
+                                                    recentExplorerX11Lines.removeAt(0)
+                                                }
+                                                recentExplorerX11Lines.add(clean.take(240))
+                                            }
+                                        }
+                                        // Suppress all trace: lines from _consoleLogs during normal execution while keeping
+                                        // explorer/x11drv trace lines buffered for the @10s / @25s 0-mapped-window stall dump.
+                                        val isTraceLine = low.contains(":trace:") || low.startsWith("trace:")
+                                        val suppressStartupTrace = isTraceLine && !isErrorLine
+                                        if (!suppressStartupTrace) {
+                                            appendLog(if (isErrorLine) "STDERR" else "STDOUT", clean)
+                                        }
+                                        if (diagAlert != null && reportedDiagCategories.add(diagAlert.first)) {
+                                            appendLog("STDERR", diagAlert.second)
+                                            _lastError.value = diagAlert.second
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (ioErr: Throwable) {
+                            appendLog("STDERR", "[WINE-IO] Output stream reader ended: ${ioErr.javaClass.simpleName}: ${ioErr.message}")
+                        }
+                        return@launch
+                    }
                     try {
                         java.io.InputStreamReader(process.inputStream, Charsets.UTF_8).use { reader ->
                             val buf = CharArray(1024)
@@ -1728,7 +2095,9 @@ class QemuProcessManager(
                 }
 
                 // Stream stderr and surface any EGL / VirGL / Vulkan 3D init diagnostics directly in Full Log
+                // (Wine sessions merge stderr into stdout via redirectErrorStream(true), handled above)
                 val stderrJob = launch(Dispatchers.IO) {
+                    if (isWineSession) return@launch
                     var suppressedRefcountLines = 0
                     var loggedRefcountNotice = false
                     try {
@@ -1850,9 +2219,46 @@ class QemuProcessManager(
                         wsWatchdogJob?.cancel()
                     }
                     // Give stdout and stderr readers a brief moment to finish draining buffers
-                    kotlinx.coroutines.withTimeoutOrNull(650L) {
+                    kotlinx.coroutines.withTimeoutOrNull(850L) {
                         stdoutJob.join()
                         stderrJob.join()
+                    }
+                    _lastExitCode.value = exitCode
+                    if (isWineSession) {
+                        appendLog("SYSTEM", "[EXIT] Wine/Box64 exited with code $exitCode")
+                        if (exitCode == 0 &&
+                            activeWinlatorXServer?.isRunning() == true &&
+                            (activeWinlatorXServer?.connectedClientCount ?: 0) > 0
+                        ) {
+                            appendLog(
+                                "SYSTEM",
+                                "[WINE-SESSION] Initial Wine launcher exited cleanly (code 0); keeping Winlator X11 desktop alive while ${activeWinlatorXServer?.connectedClientCount ?: 0} X11 client(s) remain connected."
+                            )
+                            if (_processState.value == QemuProcessState.STARTING) {
+                                _processState.value = QemuProcessState.RUNNING
+                            }
+                            while (activeWinlatorXServer?.isRunning() == true &&
+                                (activeWinlatorXServer?.connectedClientCount ?: 0) > 0 &&
+                                currentProcess === process &&
+                                (_processState.value == QemuProcessState.RUNNING ||
+                                    _processState.value == QemuProcessState.STARTING ||
+                                    _processState.value == QemuProcessState.PAUSED)
+                            ) {
+                                kotlinx.coroutines.delay(400L)
+                            }
+                            appendLog("SYSTEM", "[WINE-SESSION] All Wine X11 desktop clients disconnected — closing session.")
+                        }
+                        val stderrTail = stderrBuffer.filter { it.isNotBlank() }.takeLast(3).joinToString(" | ")
+                        if (exitCode != 0) {
+                            _lastError.value = if (stderrTail.isNotBlank()) {
+                                "Wine/Box64 exited (code $exitCode): $stderrTail"
+                            } else {
+                                "Wine/Box64 exited with code $exitCode"
+                            }
+                        }
+                        _processState.value = QemuProcessState.STOPPED
+                        cleanupAfterExit()
+                        return@launch
                     }
                     appendLog("SYSTEM", "${engine.engineId} process exited with code $exitCode")
                     val elapsedMs = System.currentTimeMillis() - processLaunchedAtMs
@@ -2199,6 +2605,7 @@ class QemuProcessManager(
                                             put("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX512F,-AVX2,-AVX,-ERMS,-FSRM")
                                             put("WINEPREFIX", diagPrefix.absolutePath)
                                             put("HOME", File(diagSysroot, "root").absolutePath)
+                                            put("BOX64_CPUNAME", WineLaunchSpecBuilder.BOX64_CPU_NAME)
                                         }
                                         verPb.redirectErrorStream(true)
                                         val verP = verPb.start()
@@ -2298,12 +2705,18 @@ class QemuProcessManager(
                     }
                     cleanupAfterExit()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 releaseOpenStorageTargets()
-                val err = "ProcessBuilder failed to start ${engine.engineId}: ${e.message ?: e.javaClass.simpleName}"
+                val err = "ProcessBuilder failed to start ${engine.engineId} (${plan.binaryPath}): ${e.javaClass.simpleName}: ${e.message}"
                 appendLog("STDERR", err)
+                if (isWineSession) {
+                    appendLog("SYSTEM", "[EXIT] Wine/Box64 exited with code -1")
+                    _lastExitCode.value = -1
+                    _processState.value = QemuProcessState.STOPPED
+                } else {
+                    _processState.value = QemuProcessState.ERROR
+                }
                 _lastError.value = err
-                _processState.value = QemuProcessState.ERROR
                 _activePid.value = null
                 QemuForegroundService.stopService(context)
             }
@@ -2529,45 +2942,66 @@ class QemuProcessManager(
 
     fun launchWineExecutableInActiveSession(guestExecutable: String): Boolean {
         val vm = _lastLaunchedVm.value ?: return false
-        if (_processState.value != QemuProcessState.RUNNING) return false
+        if (_processState.value != QemuProcessState.RUNNING && _processState.value != QemuProcessState.STARTING) return false
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
         if (!prefixDir.isDirectory) return false
         val readyWineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context) ?: return false
-        val wineSysrootDir = WinlatorXServer.findGlibcSysroot(context.filesDir) ?: return false
-        val wineBin = listOf(File(readyWineRootfs, "bin/wine64"), File(readyWineRootfs, "bin/wine"))
+        val wineBin = listOf(File(readyWineRootfs, "bin/wine"), File(readyWineRootfs, "bin/wine64"))
             .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
-            ?: File(readyWineRootfs, "bin/wine64").takeIf { it.exists() }
-            ?: File(readyWineRootfs, "bin/wine")
+            ?: File(readyWineRootfs, "bin/wine").takeIf { it.exists() }
+            ?: File(readyWineRootfs, "bin/wine64")
         val preFlight = fastPreFlightForLaunch()
-        val translatorBin = ExternalEngineBinaryLocator.resolveBundledUserspaceX86Translator(preFlight.nativeLibraryDir)
-            ?: File(preFlight.nativeLibraryDir, "libqemu-x86_64.so")
         val wineCfg = WineContainerConfigStore.loadOrCreate(context, vm)
-        val guestArgs = listOf(guestExecutable)
+        val resolved = WineUserspaceTranslatorPipeline.resolveTranslator(
+            nativeLibraryDir = preFlight.nativeLibraryDir,
+            filesDir = context.filesDir,
+            preference = wineCfg.translatorEngine
+        ) ?: return false
+        WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, preFlight.nativeLibraryDir)
+        val execTokens = QemuCommandBuilder.tokenizeCustomFlags(guestExecutable.trim())
+            .ifEmpty { listOf(guestExecutable.trim()) }
+        val cmd = buildList {
+            add(resolved.binary.absolutePath)
+            add(wineBin.absolutePath)
+            addAll(execTokens)
+        }
+        val wineserverWrapper = listOf(
+            File(readyWineRootfs, "bin/snapvm_translator_wineserver.sh"),
+            File(context.filesDir, "bin/snapvm_translator_wineserver.sh")
+        ).firstOrNull { it.exists() } ?: File(readyWineRootfs, "bin/snapvm_translator_wineserver.sh")
+        val wineDllPaths = listOf(
+            File(readyWineRootfs, "lib/wine/x86_64-unix"),
+            File(readyWineRootfs, "lib/wine/x86_64-windows"),
+            File(readyWineRootfs, "lib/wine/i386-windows")
+        ).filter { it.isDirectory }.joinToString(":") { it.absolutePath }
         return runCatching {
-            val (cmd, hostEnv) = WineUserspaceTranslatorPipeline.buildBundledUserspaceInvocation(
-                translatorBinary = translatorBin,
-                nativeLibraryDir = preFlight.nativeLibraryDir,
-                filesDir = context.filesDir,
-                sysrootDir = wineSysrootDir,
-                wineRootfs = readyWineRootfs,
-                prefixDir = prefixDir,
-                guestBinary = wineBin,
-                guestArgs = guestArgs,
-                baseEnv = emptyMap(),
-                wineConfig = wineCfg,
-                extraQemuEnv = emptyMap()
-            )
             val pb = ProcessBuilder(cmd)
             pb.directory(prefixDir)
+            val builtEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = emptyMap(),
+                filesDir = context.filesDir,
+                wineRootfs = readyWineRootfs,
+                nativeLibraryDir = preFlight.nativeLibraryDir,
+                prefixDir = prefixDir,
+                isWinebootInit = false
+            )
+            builtEnv["WINELOADER"] = wineBin.absolutePath
+            if (wineserverWrapper.exists()) builtEnv["WINESERVER"] = wineserverWrapper.absolutePath
+            if (wineDllPaths.isNotBlank()) builtEnv["WINEDLLPATH"] = wineDllPaths
+            builtEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+            builtEnv["BOX64_DYNAREC_BIGBLOCK"] = "1"
+            builtEnv["BOX64_DYNAREC_SAFEFLAGS"] = "1"
+            val doctor = WineRuntimeDoctor.runPreFlightSelfHeal(
+                filesDir = context.filesDir,
+                env = builtEnv,
+                wineRootfs = readyWineRootfs,
+                tcpPort = activeWinlatorXServer?.tcpPort ?: 6000,
+                checkTcp = activeWinlatorXServer != null
+            )
+            appendLog(if (doctor.passed) "SYSTEM" else "STDERR", doctor.logLine)
             pb.environment().apply {
-                remove("LD_PRELOAD")
-                remove("LD_CONFIG_FILE")
-                remove("CLASSPATH")
-                remove("BOOTCLASSPATH")
-                remove("DEX2OATBOOTCLASSPATH")
-                remove("SYSTEMSERVERCLASSPATH")
-                putAll(hostEnv)
-                put("DISPLAY", "127.0.0.1:0")
+                clear()
+                putAll(builtEnv)
             }
             pb.redirectErrorStream(true)
             val proc = pb.start()
@@ -2576,13 +3010,19 @@ class QemuProcessManager(
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     proc.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach { line -> appendLog("STDOUT", "[$guestExecutable] $line") }
+                        lines.forEach { line ->
+                            if (!isBox64DynarecNoise(line)) {
+                                appendLog("STDOUT", "[${execTokens.first()}] $line")
+                            }
+                        }
                     }
+                    val code = proc.waitFor()
+                    appendLog("SYSTEM", "[WINE-EXEC] $guestExecutable exited with code $code")
                 }
             }
             true
         }.getOrElse { err ->
-            appendLog("STDERR", "[WINE-EXEC] Failed to launch $guestExecutable: ${err.message}")
+            appendLog("STDERR", "[WINE-EXEC] Failed to launch $guestExecutable: ${err.javaClass.simpleName}: ${err.message}")
             false
         }
     }
@@ -3093,6 +3533,15 @@ class QemuProcessManager(
             activeAvfSession = null
             runCatching { session.stop() }
         }
+        val wineTranslator = activeWineTranslatorPath
+        val wineRootfs = activeWineRootfsDir
+        val winePrefix = activeWinePrefixDir
+        val wineEnv = activeWineEnvSnapshot
+        activeWineTranslatorPath = null
+        activeWineRootfsDir = null
+        activeWinePrefixDir = null
+        activeWineEnvSnapshot = emptyMap()
+
         activeWineServerProcess?.let { wsProc ->
             activeWineServerProcess = null
             runCatching {
@@ -3100,10 +3549,29 @@ class QemuProcessManager(
                 if (wsProc.isAlive) wsProc.destroyForcibly()
             }
         }
+        if (winePrefix != null) {
+            val runCleanup = {
+                killWinePrefixProcesses(
+                    translatorPath = wineTranslator,
+                    wineRootfs = wineRootfs,
+                    prefixDir = winePrefix,
+                    env = wineEnv,
+                    reason = if (preserveActiveStateForRecovery) "session-recovery" else "session-stop"
+                )
+            }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                scope.launch(Dispatchers.IO) { runCleanup() }
+            } else {
+                runCleanup()
+            }
+        }
+        wineMappedWindowObserverJob?.cancel()
+        wineMappedWindowObserverJob = null
         activeWinlatorXServer?.let { xServer ->
             activeWinlatorXServer = null
             runCatching { xServer.stop() }
         }
+        _wineMappedWindowCount.value = 0
         _wineX11Framebuffer.value = null
         currentProcess = null
         _activePid.value = null
@@ -3364,6 +3832,7 @@ class QemuProcessManager(
     }
 
     fun appendLog(stream: String, text: String) {
+        if (isBox64DynarecNoise(text)) return
         val entry = ConsoleLogLine(
             timestamp = timeFormat.format(Date()),
             stream = stream,
@@ -3405,7 +3874,7 @@ class QemuProcessManager(
     }
 
     private fun isRuntimeErrorOrWarning(stream: String, text: String): Boolean {
-        if (isBenignStderrWarning(text)) return false
+        if (isBenignStderrWarning(text) || isBenignWineDiagnosticLine(text)) return false
         if (stream == "STDERR" || stream == "EGL_ERR" || stream == "VNC_ERR") return true
         val low = text.lowercase()
         if (stream == "SYSTEM" && (
@@ -3460,6 +3929,59 @@ class QemuProcessManager(
         cleanupAfterExit()
     }
 
+    private fun killWinePrefixProcesses(
+        translatorPath: String?,
+        wineRootfs: File?,
+        prefixDir: File,
+        env: Map<String, String>,
+        reason: String
+    ) {
+        var killCmdRan = false
+        val translatorFile = translatorPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (translatorFile != null && wineRootfs != null) {
+            val killCmd = WineLaunchSpecBuilder.buildBox64WineserverKillCommand(translatorFile, wineRootfs)
+            if (killCmd != null) {
+                killCmdRan = true
+                runCatching {
+                    val killEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                        baseEnv = env,
+                        filesDir = context.filesDir,
+                        wineRootfs = wineRootfs,
+                        nativeLibraryDir = _preFlightStatus.value.nativeLibraryDir,
+                        prefixDir = prefixDir,
+                        isWinebootInit = false
+                    )
+                    val wsKill = ProcessBuilder(killCmd).apply {
+                        directory(prefixDir)
+                        redirectErrorStream(true)
+                        environment().clear()
+                        environment().putAll(killEnv)
+                    }.start()
+                    if (!wsKill.waitFor(2L, java.util.concurrent.TimeUnit.SECONDS)) {
+                        runCatching { wsKill.destroyForcibly() }
+                    }
+                }
+            }
+        }
+        val killedOrphans = sweepOrphanWinePrefixProcesses(prefixDir)
+        runCatching {
+            val uid = AndroidProcess.myUid()
+            val wineUidDir = File(File(prefixDir, "tmp"), ".wine-$uid")
+            if (wineUidDir.isDirectory) {
+                wineUidDir.listFiles()?.forEach { serverDir ->
+                    if (serverDir.isDirectory && serverDir.name.startsWith("server-")) {
+                        File(serverDir, "socket").delete()
+                        File(serverDir, "lock").delete()
+                    }
+                }
+            }
+        }
+        appendLog(
+            "SYSTEM",
+            "[WINE-CLEANUP] Box64 wineserver -k=${if (killCmdRan) "ran" else "skipped"} ($reason) | orphanPidsKilled=$killedOrphans | prefix=${prefixDir.name}"
+        )
+    }
+
     fun shutdown() {
         monitorJob?.cancel()
         forceKillProcessInternal()
@@ -3467,9 +3989,141 @@ class QemuProcessManager(
 
     companion object {
         private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?=<>]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
+        private val ORPHAN_WINE_PROC_TOKENS = listOf(
+            "wineserver",
+            "wineboot.exe",
+            "explorer.exe",
+            "rundll32.exe",
+            "services.exe",
+            "winedevice.exe",
+            "rpcss.exe",
+            "plugplay.exe",
+            "svchost.exe",
+            "wine64",
+            "/bin/wine",
+            "libbox64.so"
+        )
+
+        internal fun sweepOrphanWinePrefixProcesses(
+            prefixDir: File,
+            procRoot: File = File("/proc"),
+            selfPid: Int = AndroidProcess.myPid(),
+            killer: (Int) -> Unit = { pid -> AndroidProcess.killProcess(pid) }
+        ): Int {
+            if (!procRoot.isDirectory) return 0
+            val prefixPath = prefixDir.absolutePath
+            val pidDirs = procRoot.listFiles() ?: return 0
+            var killed = 0
+            for (pidDir in pidDirs) {
+                if (!pidDir.isDirectory) continue
+                val pid = pidDir.name.toIntOrNull() ?: continue
+                if (pid <= 1 || pid == selfPid) continue
+                val cmdRaw = runCatching {
+                    File(pidDir, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
+                }.getOrNull().orEmpty()
+                val envRaw = runCatching {
+                    File(pidDir, "environ").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
+                }.getOrNull().orEmpty()
+                if (cmdRaw.isBlank() && envRaw.isBlank()) continue
+                val matchesPrefix = cmdRaw.contains(prefixPath) || envRaw.contains(prefixPath)
+                if (!matchesPrefix) continue
+                val cmdLow = cmdRaw.lowercase()
+                if (ORPHAN_WINE_PROC_TOKENS.any { cmdLow.contains(it) }) {
+                    runCatching {
+                        killer(pid)
+                        killed++
+                    }
+                }
+            }
+            return killed
+        }
 
         fun stripAnsiControlSequences(raw: String): String =
             raw.replace(ANSI_CSI_OSC_REGEX, "")
+
+        fun isBox64DynarecNoise(text: String): Boolean =
+            text.contains("Special unaligned case fixed", ignoreCase = true) ||
+                text.contains("Marked db ", ignoreCase = true) ||
+                text.contains("program break not found", ignoreCase = true)
+
+        data class WineStdoutClassification(
+            val diagAlert: Pair<String, String>?,
+            val isErrorLine: Boolean,
+            val isBenign: Boolean
+        )
+
+        fun isBenignWineDiagnosticLine(text: String): Boolean {
+            val low = text.lowercase()
+            if (low.contains("err:virtual:map_fixed_area")) return true
+            if (low.contains("read access denied for device") &&
+                (low.contains("\\??\\z:") || low.contains("\\\\??\\\\z:"))
+            ) {
+                return true
+            }
+            return false
+        }
+
+        fun classifyWineDiagnosticLine(clean: String): WineStdoutClassification {
+            val low = clean.lowercase()
+            if (isBenignWineDiagnosticLine(clean)) {
+                return WineStdoutClassification(
+                    diagAlert = null,
+                    isErrorLine = false,
+                    isBenign = true
+                )
+            }
+            val diagAlert: Pair<String, String>? = when {
+                low.contains("cannot locate symbol") ||
+                    low.contains("dlopen failed") ||
+                    low.contains("error loading needed lib") ||
+                    low.contains("error initializing native") ->
+                    "linker" to "[WINE-DIAG-ERROR] Native Bionic/Box64 linker failure: $clean"
+                low.contains("nodrv_createwindow") ||
+                    low.contains("cannot open display") ||
+                    low.contains("failed to create desktop") ||
+                    low.contains("err:x11drv:") ||
+                    low.contains("err:explorer:") ->
+                    "x11drv" to "[WINE-DIAG-ERROR] Wine X11/Desktop driver failure: $clean"
+                low.contains("err:module:") ||
+                    low.contains("import_dll library") ||
+                    low.contains("could not load") ||
+                    low.contains("bad exe format") ->
+                    "module" to "[WINE-DIAG-ERROR] Missing or mismatched Windows DLL/PE module: $clean"
+                low.contains("unhandled page fault") ||
+                    low.contains("segmentation fault") ||
+                    low.contains("sigsegv") ||
+                    low.contains("sigill") ||
+                    low.contains("sigabrt") ||
+                    low.contains("bus error") ||
+                    low.contains("exception 0xc0000") ->
+                    "crash" to "[WINE-DIAG-ERROR] Wine/Box64 crash detected: $clean"
+                low.contains("fontconfig error") ||
+                    low.contains("err:font:") ||
+                    low.contains("cannot find any font") ->
+                    "font" to "[WINE-DIAG-ERROR] Font subsystem error: $clean"
+                low.contains("err:winediag:") ||
+                    low.contains("err:ntdll:") ||
+                    low.contains("err:win32u:") ||
+                    low.contains("err:process:") ||
+                    low.contains("err:virtual:") ->
+                    "wine_core" to "[WINE-DIAG-ERROR] Wine core runtime error: $clean"
+                (low.contains("permission denied") || low.contains("exec format error") || low.contains("cannot execute binary")) &&
+                    !low.contains("machine-id") ->
+                    "exec" to "[WINE-DIAG-ERROR] Binary execution error: $clean"
+                else -> null
+            }
+            val isErrorLine = diagAlert != null ||
+                low.contains("err:") ||
+                low.contains("error:") ||
+                low.contains("fatal") ||
+                low.contains("fault") ||
+                low.contains("cannot ")
+            return WineStdoutClassification(
+                diagAlert = diagAlert,
+                isErrorLine = isErrorLine,
+                isBenign = false
+            )
+        }
 
         fun isUefiCdBootPrompt(text: String): Boolean {
             val low = text.lowercase()

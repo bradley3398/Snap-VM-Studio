@@ -371,9 +371,12 @@ object WineUserspaceTranslatorPipeline {
         inheritedGuestEnv["WINEESYNC"] = "0"
         inheritedGuestEnv["WINEFSYNC"] = "0"
         inheritedGuestEnv["WINENTSYNC"] = "0"
+        inheritedGuestEnv["PROTON_NO_ESYNC"] = "1"
+        inheritedGuestEnv["PROTON_NO_FSYNC"] = "1"
         inheritedGuestEnv["WINEDEBUG"] = wineConfig.customEnvVars["WINEDEBUG"] ?: "err+all,fixme-all"
         inheritedGuestEnv["WINE_LARGE_ADDRESS_AWARE"] = "1"
-        inheritedGuestEnv["STAGING_SHARED_MEMORY"] = "1"
+        inheritedGuestEnv["STAGING_SHARED_MEMORY"] = "0"
+        inheritedGuestEnv["XMODIFIERS"] = "@im=none"
         inheritedGuestEnv["MESA_GLTHREAD"] = "true"
         inheritedGuestEnv["__GL_THREADED_OPTIMIZATIONS"] = "1"
         inheritedGuestEnv["GLIBC_TUNABLES"] = "glibc.cpu.hwcaps=-AVX512F,-AVX2,-AVX,-ERMS,-FSRM"
@@ -386,7 +389,9 @@ object WineUserspaceTranslatorPipeline {
         inheritedGuestEnv["XDG_RUNTIME_DIR"] = sysTmpDir.absolutePath
         inheritedGuestEnv["LC_ALL"] = "C.UTF-8"
         inheritedGuestEnv["LANG"] = "C.UTF-8"
-        inheritedGuestEnv["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        if (WineLaunchSpecBuilder.hasBionicLibGl(filesDir)) {
+            inheritedGuestEnv["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        }
         inheritedGuestEnv["MESA_GL_VERSION_OVERRIDE"] = "3.3"
         inheritedGuestEnv["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
         val fontsConf = File(sysrootDir, "etc/fonts/fonts.conf")
@@ -557,6 +562,8 @@ object WineUserspaceTranslatorPipeline {
         hostEnv.putAll(inheritedGuestEnv)
         hostEnv.remove("LD_PRELOAD")
         hostEnv.remove("LD_CONFIG_FILE")
+        hostEnv.remove("XAUTHORITY")
+        hostEnv.remove("WAYLAND_DISPLAY")
         hostEnv["LD_LIBRARY_PATH"] = nativeLibraryDir
         hostEnv["QEMU_LD_PREFIX"] = sysrootDir.absolutePath
         hostEnv["QEMU_UNAME"] = "5.15.0"
@@ -618,12 +625,12 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             if (fexEmuInstalled) add(fexEmu.name)
             if (bundledUserspace != null) add("${bundledUserspace.name} (Bundled W^X Userspace)")
             if (wineRootfs != null) add("Wine RootFS (${wineRootfs.name})")
-            if (sysrootReady) add("Winlator x86_64 Sysroot")
+            if (sysrootReady) add("Android Bionic ARM64 Sysroot")
         }
         val missing = buildList {
             if (!hasTranslator) add("Userspace x86_64 translator (libqemu-x86_64.so / libbox64.so)")
-            if (!wineElfReady) add("Kron4ek Wine 9.21 WoW64 Runtime")
-            if (!sysrootReady) add("Winlator glibc amd64 Sysroot")
+            if (!wineElfReady) add("Android Bionic Vanilla Wine / Proton Runtime")
+            if (!sysrootReady) add("Android Bionic ARM64 Sysroot")
         }
 
         val activeBinary = when {
@@ -650,9 +657,9 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
                 hasTranslator && wineElfReady && sysrootReady ->
                     "Wine WoW64 X11 Ready (${activeBinary.name} + Winlator XServer :0)"
                 !wineElfReady ->
-                    "Download Kron4ek Wine 9.21 WoW64 Runtime in Wine -> Binaries"
+                    "Download Android Bionic Vanilla Wine / Proton in Wine -> Binaries"
                 !sysrootReady ->
-                    "Download Winlator glibc amd64 Sysroot in Wine -> Binaries"
+                    "Download Android Bionic ARM64 Sysroot in Wine -> Binaries"
                 else ->
                     "Install an ARM64 userspace x86_64 translator in Wine -> Binaries"
             },
@@ -748,26 +755,35 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
 
         val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
             ?: throw IllegalStateException(
-                "Kron4ek Wine 9.21 WoW64 Runtime Pack is not installed yet. Download Wine in Wine -> Binaries."
+                "Android Bionic Wine / Proton runtime pack is not installed yet. Download or import it in Wine -> Binaries."
             )
+        WineRuntimeElfValidator.inspectWinePackCompatibility(wineRootfs).getOrThrow()
         val configuredExe = wineConfig.launchExecutablePath.trim()
         val effectiveTargetPath = configuredExe.ifBlank { primaryImagePath }
         val isExeTarget = Box64WineRootfsHelper.isWindowsBinary(effectiveTargetPath)
         val env = buildGamingEnvironment(context, vm, nativeLibraryDir, wineConfig)
 
-        val sysrootDir = (WinlatorXServer.findGlibcSysroot(context.filesDir)
-            ?: File(context.filesDir, "winlator_sysroot_amd64")).apply { mkdirs() }
+        val bionicSysrootDir = File(context.filesDir, "bionic_arm64_sysroot")
+        val bionicArmLibDir = File(bionicSysrootDir, "usr/lib")
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+        val sysrootDir = if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+            (WinlatorXServer.findGlibcSysroot(context.filesDir)
+                ?: File(context.filesDir, "winlator_sysroot_amd64")).apply { mkdirs() }
+        } else {
+            bionicSysrootDir
+        }
 
-        WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysrootDir, prefixDir)
+        if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+            WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysrootDir, prefixDir)
+        }
         WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
         WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
 
-        // Kron4ek WoW64 builds ship unified 64-bit `bin/wine` (and/or `bin/wine64`); prefer valid ELF binary
-        val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
+        // Android Bionic Proton ships bin/wine and/or bin/wine64; prefer valid ELF binary
+        val wineBin = listOf(File(wineRootfs, "bin/wine"), File(wineRootfs, "bin/wine64"))
             .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
-            ?: File(wineRootfs, "bin/wine64").takeIf { it.exists() }
-            ?: File(wineRootfs, "bin/wine")
+            ?: File(wineRootfs, "bin/wine").takeIf { it.exists() }
+            ?: File(wineRootfs, "bin/wine64")
         val wineServerBin = File(wineRootfs, "bin/wineserver.elf").takeIf { it.exists() }
             ?: File(wineRootfs, "bin/wineserver")
         runCatching { wineBin.setExecutable(true, false) }
@@ -790,15 +806,16 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
                 it.equals("--snapvm-wine-direct-safe", ignoreCase = true)
         }
 
+        val isSystemRegInitialized = File(prefixDir, "system.reg").let { it.isFile && it.length() > 32_768L }
         WineContainerConfigStore.applyConfigToPrefix(
             filesDir = context.filesDir,
             prefixDir = prefixDir,
             config = wineConfig,
             context = context,
-            virtualDesktopEnabled = !isWineDirectSafe
+            virtualDesktopEnabled = !isWineDirectSafe && isSystemRegInitialized
         )
 
-        val res = vm.displayResolution.ifBlank { "1024x600" }
+        val res = wineConfig.screenSize.ifBlank { vm.displayResolution.ifBlank { "1280x720" } }
         val guestWineArgs = mutableListOf<String>()
         if (isWineDirectSafe) {
             guestWineArgs.add(effectiveTargetPath.ifBlank { "C:\\windows\\system32\\winefile.exe" })
@@ -838,68 +855,168 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
         }
 
         val activeTranslator = resolved.binary
-        val sysTmp = File(sysrootDir, "tmp").apply { mkdirs() }
-        val sysHome = File(sysrootDir, "home").apply { mkdirs() }
-        env["DISPLAY"] = "127.0.0.1:0"
-        env["WINEPREFIX"] = prefixDir.absolutePath
-        env["WINEARCH"] = "win64"
-        env["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
-        env["TMPDIR"] = sysTmp.absolutePath
-        env["TMP"] = sysTmp.absolutePath
-        env["TEMP"] = sysTmp.absolutePath
-        env["XDG_RUNTIME_DIR"] = sysTmp.absolutePath
-        env["HOME"] = sysHome.absolutePath
-        env["LC_ALL"] = "C.UTF-8"
-        env["LANG"] = "C.UTF-8"
-        env["WINEDEBUG"] = "err+all"
-        env["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
-        env["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
-
-        // Guard ESync against Android's RLIMIT_NOFILE cap & missing /dev/shm
+        val disableWineVulkanForSw = wineConfig.graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU ||
+            wineConfig.dxWrapper == WineDxWrapperOption.WINED3D_OPENGL
+        // Prevent Android emulator / non-Adreno AOSP /system/lib64/libvulkan.so (which ignores VK_ICD_FILENAMES!)
+        // from hanging inside winex11.drv / Box64 wrapped libvulkan during display init!
+        if (wineConfig.graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU) {
+            env["VK_ICD_FILENAMES"] = "/dev/null"
+            env["PROTON_USE_WINED3D"] = "1"
+            env["PROTON_NO_FSHACK"] = "1"
+            env["WINE_FULLSCREEN_FSR"] = "0"
+            val prevEmulated = env["BOX64_EMULATED_LIBS"].orEmpty()
+            env["BOX64_EMULATED_LIBS"] = listOf(prevEmulated, "libvulkan.so.1:libvulkan.so")
+                .filter { it.isNotBlank() }
+                .joinToString(":")
+            env.remove("MESA_LOADER_DRIVER_OVERRIDE")
+            env.remove("TU_DEBUG")
+            env.remove("ZINK_DESCRIPTORS")
+            if (WineLaunchSpecBuilder.hasBionicLibGl(context.filesDir)) {
+                env["GALLIUM_DRIVER"] = "llvmpipe"
+                env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+            } else {
+                env.remove("GALLIUM_DRIVER")
+                env.remove("LIBGL_ALWAYS_SOFTWARE")
+            }
+        }
         val softNoFile = readProcessMaxOpenFilesSoftLimit()
         val hasHostDevShm = File("/dev/shm").let { it.isDirectory && it.canWrite() }
-        if (env["WINEESYNC"] == "1" && (softNoFile < 4096L || !hasHostDevShm)) {
-            env["WINEESYNC"] = "0"
-            env["WINEFSYNC"] = "0"
-            env["SNAPVM_ESYNC_AUTO_GUARD"] = if (!hasHostDevShm) "no_host_dev_shm" else "fallback_server_sync_nofile_$softNoFile"
-        }
+        env["SNAPVM_ESYNC_AUTO_GUARD"] = if (!hasHostDevShm) "android_bionic_server_sync" else "fallback_server_sync_nofile_$softNoFile"
+        env["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
+        env["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
+        WineLaunchSpecBuilder.applySharedWineBionicEnv(
+            env = env,
+            filesDir = context.filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = nativeLibraryDir,
+            prefixDir = prefixDir,
+            isWinebootInit = false,
+            disableWineVulkan = disableWineVulkanForSw,
+            isSwLlvmPipe = (wineConfig.graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU)
+        )
+        val prefixTmp = File(prefixDir, "tmp").apply { mkdirs() }
+        val prefixHome = File(prefixDir, "home").apply { mkdirs() }
 
-        val fontsConf = File(sysrootDir, "etc/fonts/fonts.conf")
+        // Curated lightweight Fontconfig directory: scanning all 250+ /system/fonts (incl. 36MB NotoSansCJK.ttc
+        // & 10MB NotoColorEmoji.ttf) under Box64 stalls win32u load_fontconfig_fonts() for minutes before CreateWindow!
+        val fontsConf = File(bionicSysrootDir, "etc/fonts/fonts.conf")
+        if (bionicSysrootDir.isDirectory) {
+            runCatching {
+                val curatedFontDir = File(bionicSysrootDir, "usr/share/fonts/snapvm_core").apply { mkdirs() }
+                val wineFontsDir = File(wineRootfs, "share/wine/fonts")
+                val preferredSystemFonts = listOf(
+                    "Roboto-Regular.ttf",
+                    "Roboto-Bold.ttf",
+                    "Roboto-Italic.ttf",
+                    "Roboto-BoldItalic.ttf",
+                    "RobotoStatic-Regular.ttf",
+                    "DroidSans.ttf",
+                    "DroidSans-Bold.ttf",
+                    "DroidSansMono.ttf",
+                    "NotoSerif-Regular.ttf",
+                    "NotoSerif-Bold.ttf",
+                    "CutiveMono.ttf"
+                )
+                val sysFontsDir = File("/system/fonts")
+                var linkedCount = 0
+                if (sysFontsDir.isDirectory) {
+                    for (name in preferredSystemFonts) {
+                        val src = File(sysFontsDir, name)
+                        if (src.isFile && src.length() in 1024L..1_500_000L) {
+                            val dst = File(curatedFontDir, name)
+                            if (!dst.exists()) {
+                                runCatching { android.system.Os.symlink(src.absolutePath, dst.absolutePath) }
+                                    .onFailure { runCatching { src.copyTo(dst, overwrite = true) } }
+                            }
+                            linkedCount++
+                        }
+                    }
+                    if (linkedCount == 0) {
+                        sysFontsDir.listFiles()
+                            ?.filter { f ->
+                                val n = f.name.lowercase()
+                                f.isFile && n.endsWith(".ttf") &&
+                                    !n.contains("cjk") && !n.contains("emoji") && !n.contains("color") &&
+                                    f.length() in 4096L..800_000L
+                            }
+                            ?.take(8)
+                            ?.forEach { src ->
+                                val dst = File(curatedFontDir, src.name)
+                                if (!dst.exists()) {
+                                    runCatching { android.system.Os.symlink(src.absolutePath, dst.absolutePath) }
+                                        .onFailure { runCatching { src.copyTo(dst, overwrite = true) } }
+                                }
+                                linkedCount++
+                            }
+                    }
+                }
+                val cacheDir = File(bionicSysrootDir, "var/cache/fontconfig").apply { mkdirs() }
+                val existingConf = if (fontsConf.exists()) runCatching { fontsConf.readText() }.getOrDefault("") else ""
+                val needsRewrite = !fontsConf.exists() || existingConf.contains("<dir>/system/fonts</dir>")
+                if (needsRewrite) {
+                    // Wipe slow/stale /system/fonts cache files so Fontconfig builds a tiny <10-font cache instantly
+                    cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
+                    fontsConf.parentFile?.mkdirs()
+                    fontsConf.writeText(
+                        buildString {
+                            appendLine("""<?xml version="1.0"?>""")
+                            appendLine("""<!DOCTYPE fontconfig SYSTEM "fonts.dtd">""")
+                            appendLine("""<fontconfig>""")
+                            if (wineFontsDir.isDirectory) {
+                                appendLine("""    <dir>${wineFontsDir.absolutePath}</dir>""")
+                            }
+                            appendLine("""    <dir>${curatedFontDir.absolutePath}</dir>""")
+                            appendLine("""    <cachedir>${cacheDir.absolutePath}</cachedir>""")
+                            appendLine("""</fontconfig>""")
+                        }
+                    )
+                }
+            }
+        }
         if (fontsConf.exists()) {
             env["FONTCONFIG_FILE"] = fontsConf.absolutePath
         }
-        val caCerts = File(sysrootDir, "etc/ssl/certs/ca-certificates.crt")
+        val caCerts = File(bionicSysrootDir, "etc/ssl/certs/ca-certificates.crt")
         if (caCerts.exists()) {
             env["SSL_CERT_FILE"] = caCerts.absolutePath
         }
 
         val wineBinDir = File(wineRootfs, "bin")
-        val guestLdPath = WineUserspaceTranslatorPipeline.buildGuestLibraryPath(wineRootfs, sysrootDir)
-        env["BOX64_PATH"] = "${wineBinDir.absolutePath}:/usr/local/bin:/usr/bin:/bin"
-        env["BOX64_LD_LIBRARY_PATH"] = guestLdPath
-        env["BOX64_DYNAREC"] = "1"
-        env["BOX64_DYNAREC_FASTNAN"] = "1"
-        env["BOX64_DYNAREC_FASTROUND"] = "1"
-        env["BOX64_DYNAREC_SAFEFLAGS"] = "1"
-        env["BOX64_DYNAREC_CALLRET"] = "1"
-        env["BOX64_DYNAREC_BIGBLOCK"] = "1"
-        env["BOX64_DYNAREC_STRONGMEM"] = "1"
-        env["BOX64_BOGOMIPS"] = "100"
-        env["BOX64_PREFER_WRAPPED"] = "1"
-        env["BOX64_ALLOW_SEGV"] = "1"
-        env["BOX64_NOBANNER"] = "1"
-        env["BOX64_SHOWSEGV"] = "1"
-        env["BOX64_LOG"] = "1"
-        env["WINELOADERNOEXEC"] = "1"
+        // Respect selected Box64 preset (Compatibility/Stability/etc.) then enforce single-source invariants
+        wineConfig.box64Preset.envVars.forEach { (k, v) -> env[k] = v }
+        env.putIfAbsent("BOX64_DYNAREC_SAFEFLAGS", "2")
+        env.putIfAbsent("BOX64_DYNAREC_FASTNAN", "0")
+        env.putIfAbsent("BOX64_DYNAREC_FASTROUND", "0")
+        env.putIfAbsent("BOX64_DYNAREC_X87DOUBLE", "1")
+        env.putIfAbsent("BOX64_DYNAREC_CALLRET", "0")
+        env.putIfAbsent("BOX64_DYNAREC_BIGBLOCK", "0")
+        env.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "2")
+        env.putIfAbsent("BOX64_DYNAREC_BLEEDING_EDGE", "0")
+        if (!wineConfig.steamGamingFixesEnabled) {
+            env.remove("BOX64_MMAP32")
+            env.remove("BOX64_UNITYPLAYER")
+        }
+        WineRuntimeDoctor.ensureMachineId(context.filesDir)
+        WineLaunchSpecBuilder.applySharedWineBionicEnv(
+            env = env,
+            filesDir = context.filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = nativeLibraryDir,
+            prefixDir = prefixDir,
+            isWinebootInit = false,
+            disableWineVulkan = disableWineVulkanForSw,
+            isSwLlvmPipe = (wineConfig.graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU)
+        )
+        env["WINELOADER"] = wineBin.absolutePath
 
         if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU) {
-            env["FEX_ROOTFS"] = sysrootDir.absolutePath
+            env["FEX_ROOTFS"] = bionicSysrootDir.absolutePath
             env["FEX_TSO_ENABLED"] = "1"
             env["FEX_MULTIBLOCK"] = "1"
         }
 
         // Clean stale .wine-* Unix domain sockets left over from previous stopped or crashed runs
-        for (tmpCandidate in listOf(File(prefixDir, "tmp"), File(sysrootDir, "tmp"), File(context.filesDir, "tmp"))) {
+        for (tmpCandidate in listOf(prefixTmp, File(context.filesDir, "tmp"))) {
             if (tmpCandidate.isDirectory) {
                 runCatching {
                     tmpCandidate.listFiles()?.forEach { f ->
@@ -924,14 +1041,44 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             ?: File(wineRootfs, "lib64/wine").takeIf { it.exists() }
 
         fun qQuote(v: String): String = "'" + v.replace("'", "'\"'\"'") + "'"
+        val hostLdForShim = WineLaunchSpecBuilder.buildHostLdLibraryPath(
+            filesDir = context.filesDir,
+            nativeLibraryDir = nativeLibraryDir,
+            isSwLlvmPipe = (wineConfig.graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU)
+        )
 
         if (wineServerElf.exists()) {
             val shimText = buildString {
                 appendLine("#!/system/bin/sh")
                 appendLine("cd ${qQuote(prefixDir.absolutePath)}")
-                appendLine("export LD_LIBRARY_PATH=${qQuote(nativeLibraryDir)}")
+                WineLaunchSpecBuilder.STRIPPED_ENV_KEYS.forEach { k ->
+                    appendLine("unset $k")
+                }
+                appendLine("export LD_LIBRARY_PATH=${qQuote(hostLdForShim)}")
+                appendLine("export WINEPREFIX=${qQuote(prefixDir.absolutePath)}")
+                appendLine("export WINEARCH='win64'")
+                appendLine("export TMPDIR=${qQuote(prefixTmp.absolutePath)}")
+                appendLine("export TMP=${qQuote(prefixTmp.absolutePath)}")
+                appendLine("export TEMP=${qQuote(prefixTmp.absolutePath)}")
+                appendLine("export XDG_RUNTIME_DIR=${qQuote(prefixTmp.absolutePath)}")
+                appendLine("export HOME=${qQuote(prefixHome.absolutePath)}")
+                appendLine("export XMODIFIERS='@im=none'")
+                appendLine("export STAGING_SHARED_MEMORY='0'")
+                appendLine("export BOX64_CPUNAME=${qQuote(WineLaunchSpecBuilder.BOX64_CPU_NAME)}")
                 env.forEach { (k, v) ->
-                    if (k.startsWith("BOX64_") || k.startsWith("FEX_")) {
+                    if (k.startsWith("BOX64_") ||
+                        k.startsWith("FEX_") ||
+                        k.startsWith("WINEESYNC") ||
+                        k.startsWith("WINEFSYNC") ||
+                        k.startsWith("WINENTSYNC") ||
+                        k.startsWith("PROTON_") ||
+                        k == "WINEDEBUG" ||
+                        k == "VK_ICD_FILENAMES" ||
+                        k == "WINEDLLOVERRIDES" ||
+                        k == "FONTCONFIG_FILE" ||
+                        k == "DBUS_MACHINE_ID_FILE" ||
+                        k == "DISPLAY"
+                    ) {
                         appendLine("export $k=${qQuote(v)}")
                     }
                 }

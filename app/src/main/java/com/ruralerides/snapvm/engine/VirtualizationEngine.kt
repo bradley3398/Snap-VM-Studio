@@ -62,12 +62,40 @@ object VirtualizationEngineType {
     }
 }
 
+enum class BionicWineRuntimeOption(
+    val id: String,
+    val label: String,
+    val dirName: String
+) {
+    VANILLA_WINE(
+        id = "VANILLA_WINE",
+        label = "Android Bionic Vanilla Wine (x86_64)",
+        dirName = "bionic_vanilla_wine_x86_64"
+    ),
+    PROTON_9_0(
+        id = "PROTON_9_0",
+        label = "Android Bionic Proton 9.0 (x86_64)",
+        dirName = "bionic_proton_x86_64"
+    );
+
+    companion object {
+        fun fromId(raw: String?): BionicWineRuntimeOption? =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
 /**
  * Validates genuine Wine and Box64 userspace rootfs environments on Android storage.
- * Ensures direct Windows application (.exe / .msi) execution never uses stubbed or fake paths.
+ * Ensures direct Windows application (.exe / .msi) execution never uses stubbed or fake paths
+ * and rejects desktop Linux glibc Wine packs (`/lib64/ld-linux-x86-64.so.2`).
  */
 object Box64WineRootfsHelper {
+    private const val PREFS_NAME = "snapvm_asset_downloads"
+    private const val KEY_SELECTED_BIONIC_RUNTIME = "selected_bionic_wine_runtime"
+    private const val KEY_SELECTED_BIONIC_RUNTIME_EXPLICIT = "selected_bionic_wine_runtime_explicit"
+
     private val CANDIDATE_ROOTFS_DIRS = listOf(
+        "wine_rootfs/bionic_vanilla_wine_x86_64",
         "wine_rootfs/bionic_proton_x86_64",
         "wine_rootfs",
         "rootfs/wine",
@@ -75,33 +103,96 @@ object Box64WineRootfsHelper {
         "wine"
     )
 
-    fun findWineRootfs(context: Context): File? {
-        val filesDir = context.filesDir ?: return null
-        return findWineRootfsIn(filesDir)
+    fun runtimeDir(filesDir: File, option: BionicWineRuntimeOption): File =
+        File(File(filesDir, "wine_rootfs"), option.dirName)
+
+    fun isRuntimeInstalled(filesDir: File, option: BionicWineRuntimeOption): Boolean {
+        val dir = runtimeDir(filesDir, option)
+        if (!dir.isDirectory) return false
+        if (hasRealWineElfBinaries(dir) && WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(dir) == null) {
+            return true
+        }
+        return dir.listFiles()?.any { child ->
+            child.isDirectory &&
+                hasRealWineElfBinaries(child) &&
+                WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(child) == null
+        } == true
     }
 
-    fun findWineRootfsIn(filesDir: File): File? {
+    fun deleteInstalledRuntime(filesDir: File, option: BionicWineRuntimeOption) {
+        runCatching { runtimeDir(filesDir, option).deleteRecursively() }
+    }
+
+    fun getSelectedBionicRuntime(context: Context): BionicWineRuntimeOption {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = BionicWineRuntimeOption.fromId(prefs.getString(KEY_SELECTED_BIONIC_RUNTIME, null))
+        val explicit = prefs.getBoolean(KEY_SELECTED_BIONIC_RUNTIME_EXPLICIT, false)
+        val filesDir = context.filesDir
+        val vanillaInstalled = isRuntimeInstalled(filesDir, BionicWineRuntimeOption.VANILLA_WINE)
+        val protonInstalled = isRuntimeInstalled(filesDir, BionicWineRuntimeOption.PROTON_9_0)
+
+        // Only route to Proton 9.0 when the user explicitly chose Proton in Wine -> Binaries
+        // and Proton is installed; otherwise strictly prioritize Full Android Bionic Vanilla Wine.
+        if (explicit && saved == BionicWineRuntimeOption.PROTON_9_0 && protonInstalled) {
+            return BionicWineRuntimeOption.PROTON_9_0
+        }
+        if (vanillaInstalled) {
+            return BionicWineRuntimeOption.VANILLA_WINE
+        }
+        if (protonInstalled) {
+            return BionicWineRuntimeOption.PROTON_9_0
+        }
+        return saved ?: BionicWineRuntimeOption.VANILLA_WINE
+    }
+
+    fun setSelectedBionicRuntime(
+        context: Context,
+        option: BionicWineRuntimeOption,
+        explicitUserChoice: Boolean = true
+    ) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SELECTED_BIONIC_RUNTIME, option.id)
+            .putBoolean(KEY_SELECTED_BIONIC_RUNTIME_EXPLICIT, explicitUserChoice)
+            .apply()
+    }
+
+    fun findWineRootfs(context: Context): File? {
+        val filesDir = context.filesDir ?: return null
+        return findWineRootfsIn(filesDir, getSelectedBionicRuntime(context))
+    }
+
+    fun findWineRootfsIn(
+        filesDir: File,
+        preferredRuntime: BionicWineRuntimeOption? = BionicWineRuntimeOption.VANILLA_WINE
+    ): File? {
         val wineBase = File(filesDir, "wine_rootfs")
         val oldKron = File(wineBase, "wine-9.21-amd64-wow64")
         if (oldKron.exists()) {
             runCatching { oldKron.deleteRecursively() }
         }
+        val effectivePreferred = preferredRuntime ?: BionicWineRuntimeOption.VANILLA_WINE
         val realElfMatches = mutableListOf<File>()
+        fun maybeAdd(candidate: File) {
+            if (hasRealWineElfBinaries(candidate) &&
+                WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(candidate) == null
+            ) {
+                realElfMatches += candidate
+            }
+        }
         for (relPath in CANDIDATE_ROOTFS_DIRS) {
             val dir = File(filesDir, relPath)
             if (!dir.exists() || !dir.isDirectory) continue
-            if (hasRealWineElfBinaries(dir)) {
-                realElfMatches += dir
-            }
+            maybeAdd(dir)
             dir.listFiles()?.forEach { child ->
                 if (child.isDirectory) {
                     if (hasRealWineElfBinaries(child)) {
-                        realElfMatches += child
+                        maybeAdd(child)
                     } else {
                         // Support 2-level nested archives
                         child.listFiles()?.forEach { grandChild ->
-                            if (grandChild.isDirectory && hasRealWineElfBinaries(grandChild)) {
-                                realElfMatches += grandChild
+                            if (grandChild.isDirectory) {
+                                maybeAdd(grandChild)
                             }
                         }
                     }
@@ -109,11 +200,23 @@ object Box64WineRootfsHelper {
             }
         }
         return realElfMatches.maxByOrNull { candidate ->
+            val pathLow = candidate.absolutePath.lowercase()
             val n = candidate.name.lowercase()
-            val protonBonus = if (n.contains("proton") || n.contains("bionic")) 2000L else 0L
+            val isVanillaMatch = pathLow.contains(BionicWineRuntimeOption.VANILLA_WINE.dirName) ||
+                n.contains("vanilla") ||
+                (n.contains("wine") && !n.contains("proton") && !pathLow.contains(BionicWineRuntimeOption.PROTON_9_0.dirName))
+            val isProtonMatch = pathLow.contains(BionicWineRuntimeOption.PROTON_9_0.dirName) || n.contains("proton")
+            val preferredBonus = when (effectivePreferred) {
+                BionicWineRuntimeOption.VANILLA_WINE ->
+                    if (isVanillaMatch) 200_000L else 0L
+                BionicWineRuntimeOption.PROTON_9_0 ->
+                    if (isProtonMatch) 200_000L else if (isVanillaMatch) 10_000L else 0L
+            }
+            val vanillaPriorityBonus = if (isVanillaMatch) 5_000L else 0L
+            val bionicBonus = if (pathLow.contains("bionic") || n.contains("proton") || n.contains("bionic")) 2000L else 0L
             val wow64Bonus = if (n.contains("wow64")) 1000L else 0L
             val v921Bonus = if (n.contains("9.21") || n.contains("9.22") || n.contains("9.0") || n.contains("10.")) 500L else 0L
-            protonBonus + wow64Bonus + v921Bonus + (candidate.lastModified() / 1000L)
+            preferredBonus + vanillaPriorityBonus + bionicBonus + wow64Bonus + v921Bonus + (candidate.lastModified() / 1000L)
         }
     }
 
@@ -138,7 +241,10 @@ object Box64WineRootfsHelper {
     }
 
     fun findReadyWineRootfs(context: Context): File? =
-        findWineRootfs(context)?.takeIf { hasRealWineElfBinaries(it) }
+        findWineRootfs(context)?.takeIf {
+            hasRealWineElfBinaries(it) &&
+                WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(it) == null
+        }
 
     fun isWineRuntimeReady(context: Context): Boolean =
         findReadyWineRootfs(context) != null
@@ -1180,14 +1286,18 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         env["BOX64_DYNAREC"] = "1"
         env["BOX64_MMAP32"] = "1"
         env["BOX64_DYNAREC_BIGBLOCK"] = "2"
-        env["BOX64_DYNAREC_STRONGMEM"] = "1"
+        env["BOX64_DYNAREC_STRONGMEM"] = "0"
         env["BOX64_DYNAREC_FASTNAN"] = "1"
         env["BOX64_DYNAREC_FASTROUND"] = "1"
         env["BOX64_DYNAREC_SAFEFLAGS"] = "1"
         env["BOX64_DYNAREC_FORWARD"] = "512"
         env["BOX64_DYNAREC_CALLRET"] = "1"
         env["BOX64_DYNAREC_ALIGNED_ATOMICS"] = "0"
-        env["BOX64_LOG"] = "1"
+        env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
+        env["BOX64_BOGOMIPS"] = "100"
+        env["BOX64_LOG"] = "0"
+        env["BOX64_DYNAREC_LOG"] = "0"
+        env["BOX64_SHOWSEGV"] = "0"
         env["BOX64_NOBANNER"] = "0"
 
         val mesaCacheDir = File(cacheDir, "mesa_shaders").apply { mkdirs() }
@@ -1248,8 +1358,12 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         val isWineWorkload = WineContainerConfigStore.isWineEnvironment(vm) ||
             primaryImagePath.isBlank() ||
             Box64WineRootfsHelper.isWindowsBinary(primaryImagePath)
-        val sysrootDir = WinlatorXServer.findGlibcSysroot(context.filesDir)
-            ?: File(context.filesDir, "winlator_sysroot_amd64").apply { mkdirs() }
+        val sysrootDir = if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+            WinlatorXServer.findGlibcSysroot(context.filesDir)
+                ?: File(context.filesDir, "winlator_sysroot_amd64").apply { mkdirs() }
+        } else {
+            File(context.filesDir, "bionic_arm64_sysroot")
+        }
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
         val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
 
@@ -1261,7 +1375,9 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         ).toMutableMap()
 
         if (isWineWorkload && wineRootfs != null) {
-            WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysrootDir, prefixDir)
+            if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+                WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysrootDir, prefixDir)
+            }
             WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
             WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
             val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
@@ -1307,34 +1423,10 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 )
             }
 
-            val sysTmp = File(sysrootDir, "tmp").apply { mkdirs() }
-            val sysHome = File(sysrootDir, "home").apply { mkdirs() }
             val args = mutableListOf(binaryPath, wineBin.absolutePath)
             args.addAll(guestArgs)
-            env["DISPLAY"] = "127.0.0.1:0"
-            env["WINEPREFIX"] = prefixDir.absolutePath
             env["WINESERVER"] = File(wineRootfs, "bin/wineserver").absolutePath
-            env["TMPDIR"] = sysTmp.absolutePath
-            env["TMP"] = sysTmp.absolutePath
-            env["TEMP"] = sysTmp.absolutePath
-            env["XDG_RUNTIME_DIR"] = sysTmp.absolutePath
-            env["HOME"] = sysHome.absolutePath
-            env["WINEDEBUG"] = "err+all,fixme-all"
-            env["WINEESYNC"] = "0"
-            env["WINEFSYNC"] = "0"
             env["WINEDLLPATH"] = "${wineRootfs.absolutePath}/lib/wine:${wineRootfs.absolutePath}/lib64/wine"
-            env["BOX64_LD_LIBRARY_PATH"] = listOfNotNull(
-                File(wineRootfs, "lib").takeIf { it.isDirectory }?.absolutePath,
-                File(wineRootfs, "lib/wine/x86_64-unix").takeIf { it.isDirectory }?.absolutePath,
-                File(wineRootfs, "lib64/wine/x86_64-unix").takeIf { it.isDirectory }?.absolutePath
-            ).joinToString(":")
-            env["BOX64_CPUNAME"] = "SnapVM Virtual x86_64 CPU"
-            env["BOX64_PREFER_WRAPPED"] = "1"
-            env["BOX64_PREFER_EMULATED"] = "0"
-            val fontsConfFile = File(context.filesDir, "bionic_arm64_sysroot/etc/fonts/fonts.conf")
-            if (fontsConfFile.exists()) {
-                env["FONTCONFIG_FILE"] = fontsConfFile.absolutePath
-            }
 
             // 1-line native dlopen pre-check
             val sysrootLibDir = File(context.filesDir, "bionic_arm64_sysroot/usr/lib")
@@ -1363,6 +1455,14 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 nativeLibraryDir = nativeLibraryDir
             )
             env.putAll(tunedWineEnv)
+            WineLaunchSpecBuilder.applySharedWineBionicEnv(
+                env = env,
+                filesDir = context.filesDir,
+                wineRootfs = wineRootfs,
+                nativeLibraryDir = nativeLibraryDir,
+                prefixDir = prefixDir,
+                isWinebootInit = false
+            )
             return EngineLaunchPlan(
                 engineId = engineId,
                 binaryPath = binaryPath,

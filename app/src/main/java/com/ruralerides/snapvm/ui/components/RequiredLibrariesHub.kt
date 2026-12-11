@@ -127,35 +127,29 @@ fun RequiredLibrariesHub(
         if (isProvisioningWine) return
         isProvisioningWine = true
         provisionError = null
-        provisionStatus = "Checking Winlator x86_64 glibc loader & runtime packs..."
+        provisionStatus = "Provisioning Android Bionic ARM64 X11/Font sysroot..."
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 val filesDir = context.filesDir
-                val assetsDir = File(filesDir, "assets")
-                val sysrootDir = WinlatorXServer.findGlibcSysroot(filesDir)
-                    ?: File(filesDir, "winlator_sysroot_amd64")
-
-                if (forceReverify) {
-                    runCatching { File(sysrootDir, ".wine_full_libs_v2_ok").delete() }
+                if (forceReverify || !WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(filesDir)) {
+                    WinlatorSysrootProvisioner.ensureBionicArm64SysrootProvisioned(
+                        filesDir = filesDir,
+                        onProgress = { msg -> provisionStatus = msg }
+                    )
+                } else {
+                    Result.success(0)
+                }.also {
+                    WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
+                        filesDir = filesDir,
+                        nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+                    )
                 }
-
-                WinlatorSysrootProvisioner.repairAndVerifyGlibcSysroot(
-                    filesDir = filesDir,
-                    assetsDir = assetsDir,
-                    sysrootDir = sysrootDir,
-                    onStatus = { msg -> provisionStatus = msg }
-                )
-
-                WinlatorSysrootProvisioner.ensureWineX11LibsProvisioned(
-                    sysrootDir = sysrootDir,
-                    onProgress = { msg -> provisionStatus = msg }
-                )
             }
             result.onSuccess { count ->
                 provisionStatus = if (count > 0) {
-                    "Verified & installed $count Wine x86_64 library files into runtime sysroot."
+                    "Verified & installed $count Android Bionic ARM64 library files."
                 } else {
-                    "All Wine x86_64 sysroot libraries verified ready."
+                    "Android Bionic ARM64 X11 & Font sysroot verified ready."
                 }
             }.onFailure { err ->
                 provisionError = err.message ?: "Failed to download Wine sysroot packs."

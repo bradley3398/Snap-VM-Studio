@@ -1,0 +1,701 @@
+package com.ruralerides.snapvm.engine
+
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.util.UUID
+
+/**
+ * Validates Wine runtime ELF headers (`PT_INTERP`) so Linux glibc Wine archives
+ * (`/lib64/ld-linux-x86-64.so.2`, `ld-linux-*.so.*`) are rejected cleanly with a clear error
+ * before extraction completion or Box64 execution (preventing `__libc_start_main` / exit 134 crashes).
+ */
+object WineRuntimeElfValidator {
+
+    private const val PT_INTERP = 3
+
+    fun readElfInterpreter(file: File): String? {
+        if (!file.isFile || !file.canRead() || file.length() < 64L) return null
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val ident = ByteArray(16)
+                raf.readFully(ident)
+                if (ident[0] != 0x7F.toByte() ||
+                    ident[1] != 'E'.code.toByte() ||
+                    ident[2] != 'L'.code.toByte() ||
+                    ident[3] != 'F'.code.toByte()
+                ) {
+                    return@use null
+                }
+                val eiClass = ident[4].toInt() and 0xFF // 1=ELF32, 2=ELF64
+                val order = if ((ident[5].toInt() and 0xFF) == 2) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN
+
+                val ePhOff: Long
+                val ePhEntSize: Int
+                val ePhNum: Int
+                if (eiClass == 2) {
+                    val hdr = ByteArray(48)
+                    raf.readFully(hdr)
+                    val bb = ByteBuffer.wrap(hdr).order(order)
+                    ePhOff = bb.getLong(16)
+                    ePhEntSize = bb.getShort(38).toInt() and 0xFFFF
+                    ePhNum = bb.getShort(40).toInt() and 0xFFFF
+                } else if (eiClass == 1) {
+                    val hdr = ByteArray(36)
+                    raf.readFully(hdr)
+                    val bb = ByteBuffer.wrap(hdr).order(order)
+                    ePhOff = bb.getInt(12).toLong() and 0xFFFFFFFFL
+                    ePhEntSize = bb.getShort(26).toInt() and 0xFFFF
+                    ePhNum = bb.getShort(28).toInt() and 0xFFFF
+                } else {
+                    return@use null
+                }
+
+                if (ePhOff <= 0L || ePhEntSize < 32 || ePhNum <= 0 || ePhNum > 256) {
+                    return@use null
+                }
+
+                val phBuf = ByteArray(ePhEntSize)
+                for (i in 0 until ePhNum) {
+                    val offset = ePhOff + i.toLong() * ePhEntSize.toLong()
+                    if (offset + ePhEntSize > file.length()) break
+                    raf.seek(offset)
+                    raf.readFully(phBuf)
+                    val pbb = ByteBuffer.wrap(phBuf).order(order)
+                    val pType = pbb.getInt(0)
+                    if (pType != PT_INTERP) continue
+                    val pOffset: Long
+                    val pFileSz: Long
+                    if (eiClass == 2) {
+                        pOffset = pbb.getLong(8)
+                        pFileSz = pbb.getLong(32)
+                    } else {
+                        pOffset = pbb.getInt(4).toLong() and 0xFFFFFFFFL
+                        pFileSz = pbb.getInt(16).toLong() and 0xFFFFFFFFL
+                    }
+                    if (pOffset <= 0L || pFileSz <= 1L || pFileSz > 512L || pOffset + pFileSz > file.length()) {
+                        continue
+                    }
+                    val interpBytes = ByteArray(pFileSz.toInt())
+                    raf.seek(pOffset)
+                    raf.readFully(interpBytes)
+                    val nulIdx = interpBytes.indexOf(0.toByte())
+                    val cleanLen = if (nulIdx >= 0) nulIdx else interpBytes.size
+                    val str = String(interpBytes, 0, cleanLen, Charsets.UTF_8).trim()
+                    if (str.isNotEmpty()) return@use str
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun isIncompatibleGlibcInterpreter(interp: String?): Boolean {
+        if (interp.isNullOrBlank()) return false
+        val low = interp.lowercase()
+        return low.contains("ld-linux-x86-64.so") ||
+            low.contains("ld-linux-aarch64.so") ||
+            low.contains("ld-linux-armhf.so") ||
+            low.contains("ld-linux.so") ||
+            low.contains("/lib64/ld-linux") ||
+            low.contains("/lib/ld-linux") ||
+            low.contains("ld-musl-")
+    }
+
+    fun detectIncompatibleGlibcInterpreter(wineRootfsDir: File): String? {
+        if (!wineRootfsDir.isDirectory) return null
+        val candidates = buildList {
+            add(File(wineRootfsDir, "bin/wine"))
+            add(File(wineRootfsDir, "bin/wine64"))
+            add(File(wineRootfsDir, "bin/wineserver"))
+            add(File(wineRootfsDir, "bin/wineserver.elf"))
+            listOf(
+                File(wineRootfsDir, "lib/wine/x86_64-unix"),
+                File(wineRootfsDir, "lib64/wine/x86_64-unix")
+            ).forEach { dir ->
+                dir.listFiles()
+                    ?.filter { it.isFile && it.name.endsWith(".so") }
+                    ?.take(6)
+                    ?.let { addAll(it) }
+            }
+        }
+        val visited = mutableSetOf<String>()
+        for (candidate in candidates) {
+            if (!candidate.isFile) continue
+            val canon = runCatching { candidate.canonicalPath }.getOrDefault(candidate.absolutePath)
+            if (!visited.add(canon)) continue
+            val interp = readElfInterpreter(candidate)
+            if (isIncompatibleGlibcInterpreter(interp)) {
+                return "${candidate.name} (PT_INTERP=$interp)"
+            }
+        }
+        return null
+    }
+
+    fun inspectWinePackCompatibility(wineRootfsDir: File): Result<Unit> {
+        val badGlibc = detectIncompatibleGlibcInterpreter(wineRootfsDir)
+        if (badGlibc != null) {
+            return Result.failure(
+                IllegalStateException(
+                    "Incompatible Linux glibc Wine pack detected ($badGlibc). " +
+                        "Android Bionic Box64 requires an Android Bionic Wine/Proton .wcp build (not desktop glibc /lib64/ld-linux-x86-64.so.2)."
+                )
+            )
+        }
+        return Result.success(Unit)
+    }
+}
+
+/**
+ * Single Source of Truth for Android Bionic Proton 9.0 / Vanilla Wine + Box64 / FEX-Emu process environments.
+ *
+ * Prevents regressions across `wineboot --init`, main desktop launches, `launchWineExecutableInActiveSession`,
+ * `WineContainerConfig.buildRuntimeEnvironment`, and `FexWineDxvkGamingEngine.prepareLaunchPlan`:
+ * - Enforces `DISPLAY="127.0.0.1:0"` and removes `XAUTHORITY` / `WAYLAND_DISPLAY` so Termux ARM64
+ *   `libxcb`/`libX11` connects to `WinlatorXServer` over loopback TCP `127.0.0.1:6000` (never Termux's
+ *   nonexistent `/data/data/com.termux/files/usr/tmp/.X11-unix/X0` socket, preventing `nodrv_CreateWindow`).
+ * - Forces `winegstreamer=d` during `wineboot --init` and whenever `libGL.so.1` is absent in
+ *   `bionic_arm64_sysroot/usr/lib/`, preventing `libgstgl-1.0.so` / `GLib` `g_once_init_leave_pointer` deadlocks.
+ * - Never forces `LIBGL_ALWAYS_SOFTWARE=1` when `libGL.so.1` is missing in `bionic_arm64_sysroot/usr/lib/`.
+ * - Forces `WINEESYNC=0`, `WINEFSYNC=0`, `WINENTSYNC=0`, `PROTON_NO_ESYNC=1`, `PROTON_NO_FSYNC=1`, and
+ *   `STAGING_SHARED_MEMORY=0` (Android lacks `/dev/shm` and caps `RLIMIT_NOFILE`).
+ * - Strips legacy `winlator_sysroot_amd64` / `x86_64-linux-gnu` paths and Android Zygote variables.
+ */
+object WineLaunchSpecBuilder {
+
+    const val WINE_DISPLAY = "127.0.0.1:0"
+    const val WINE_DEBUG_DEFAULT = "err+all,warn+x11drv,fixme-all"
+    const val BOX64_CPU_NAME = "SnapVM Virtual x86_64 CPU"
+
+    val STRIPPED_ENV_KEYS: List<String> = listOf(
+        "LD_PRELOAD",
+        "LD_CONFIG_FILE",
+        "CLASSPATH",
+        "BOOTCLASSPATH",
+        "DEX2OATBOOTCLASSPATH",
+        "SYSTEMSERVERCLASSPATH",
+        "BOX64_PREFER_EMULATED",
+        "XAUTHORITY",
+        "WAYLAND_DISPLAY",
+        "WINELOADERNOEXEC",
+        "BOX64_DYNACACHE_PATH"
+    )
+
+    private val LEGACY_QEMU_USERSPACE_TOKENS = listOf(
+        "libqemu_x86_64.so",
+        "libqemu-x86_64.so",
+        "qemu-x86_64"
+    )
+
+    fun bionicSysrootDir(filesDir: File): File =
+        File(filesDir, "bionic_arm64_sysroot")
+
+    fun bionicArmLibDir(filesDir: File): File =
+        File(bionicSysrootDir(filesDir), "usr/lib")
+
+    fun bionicMachineIdFile(filesDir: File): File =
+        File(bionicSysrootDir(filesDir), "etc/machine-id")
+
+    fun hasBionicLibGl(filesDir: File): Boolean {
+        val libGl = File(bionicArmLibDir(filesDir), "libGL.so.1")
+        return libGl.exists() && libGl.length() > 0L
+    }
+
+    fun isLegacyGlibcPath(path: String): Boolean {
+        val low = path.lowercase()
+        return low.contains("winlator_sysroot_amd64") || low.contains("x86_64-linux-gnu")
+    }
+
+    fun sanitizeBox64LdLibraryPath(rawPath: String?, wineRootfs: File?): String {
+        val filtered = rawPath.orEmpty()
+            .split(':')
+            .map { it.trim() }
+            .filter { p -> p.isNotEmpty() && !isLegacyGlibcPath(p) }
+            .distinct()
+        if (filtered.isNotEmpty()) {
+            return filtered.joinToString(":")
+        }
+        if (wineRootfs == null) return ""
+        return listOf(
+            File(wineRootfs, "lib").absolutePath,
+            File(wineRootfs, "lib/wine/x86_64-unix").absolutePath
+        ).distinct().joinToString(":")
+    }
+
+    fun buildHostLdLibraryPath(
+        filesDir: File,
+        nativeLibraryDir: String,
+        isSwLlvmPipe: Boolean
+    ): String {
+        val bionicLib = bionicArmLibDir(filesDir)
+        return buildList {
+            if (bionicLib.isDirectory) add(bionicLib.absolutePath)
+            if (nativeLibraryDir.isNotBlank()) add(nativeLibraryDir)
+            add("/system/lib64")
+            if (!isSwLlvmPipe) add("/vendor/lib64")
+        }.distinct().joinToString(":")
+    }
+
+    fun buildWineDllOverrides(
+        existingOverrides: String?,
+        isWinebootInit: Boolean,
+        hasLibGl: Boolean,
+        disableWineVulkan: Boolean = false
+    ): String {
+        if (isWinebootInit) {
+            return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
+        }
+        val tokens = existingOverrides.orEmpty()
+            .split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+
+        if (!hasLibGl) {
+            // Never allow winegstreamer to initialize libgstgl-1.0.so when libGL.so.1 is missing
+            tokens.removeAll { token ->
+                val key = token.substringBefore('=').trim()
+                key.equals("winegstreamer", ignoreCase = true) ||
+                    key.equals("winegstreamer.dll", ignoreCase = true)
+            }
+            tokens.add("winegstreamer=d")
+        }
+
+        // Never disable services.exe or explorer.exe during normal desktop launches
+        tokens.removeAll { token ->
+            val key = token.substringBefore('=').trim()
+            val mode = token.substringAfter('=', "").trim()
+            (key.equals("services.exe", ignoreCase = true) ||
+                key.equals("services", ignoreCase = true) ||
+                key.equals("explorer.exe", ignoreCase = true) ||
+                key.equals("explorer", ignoreCase = true)) &&
+                mode.equals("d", ignoreCase = true)
+        }
+
+        val hasWinemenubuilder = tokens.any {
+            it.substringBefore('=').trim().equals("winemenubuilder.exe", ignoreCase = true)
+        }
+        if (!hasWinemenubuilder) {
+            tokens.add("winemenubuilder.exe=d")
+        }
+
+        val hasMscoreeOrMshtml = tokens.any { token ->
+            val key = token.substringBefore('=').lowercase()
+            key.contains("mscoree") || key.contains("mshtml")
+        }
+        if (!hasMscoreeOrMshtml) {
+            tokens.add("mscoree,mshtml=")
+        }
+
+        if (disableWineVulkan) {
+            val hasWineVulkan = tokens.any {
+                it.substringBefore('=').trim().equals("winevulkan", ignoreCase = true)
+            }
+            if (!hasWineVulkan) {
+                tokens.add("winevulkan=d")
+            }
+        }
+        return tokens.distinct().joinToString(";")
+    }
+
+    /**
+     * Applies all mandatory Android Bionic Proton 9.0 + Box64 invariants onto [env].
+     */
+    fun applySharedWineBionicEnv(
+        env: MutableMap<String, String>,
+        filesDir: File,
+        wineRootfs: File? = null,
+        nativeLibraryDir: String = "",
+        prefixDir: File? = null,
+        isWinebootInit: Boolean = false,
+        disableWineVulkan: Boolean = false,
+        isSwLlvmPipe: Boolean? = null,
+        wineDebug: String = WINE_DEBUG_DEFAULT
+    ): MutableMap<String, String> {
+        STRIPPED_ENV_KEYS.forEach { env.remove(it) }
+
+        // Mandatory X11 TCP loopback + Wine server sync + Box64 defaults
+        env["DISPLAY"] = WINE_DISPLAY
+        env["XMODIFIERS"] = "@im=none"
+        env["STAGING_SHARED_MEMORY"] = "0"
+        env["WINEARCH"] = "win64"
+        env["WINEBOOT_DISABLE_WINEGECKO"] = "1"
+        env["WINEESYNC"] = "0"
+        env["WINEFSYNC"] = "0"
+        env["WINENTSYNC"] = "0"
+        env["PROTON_NO_ESYNC"] = "1"
+        env["PROTON_NO_FSYNC"] = "1"
+        env["WINEDEBUG"] = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
+
+        env["BOX64_CPUNAME"] = BOX64_CPU_NAME
+        env["BOX64_BOGOMIPS"] = "100"
+        env["BOX64_PREFER_WRAPPED"] = "1"
+        env["BOX64_DYNAREC"] = "1"
+        env["BOX64_DYNACACHE"] = "0"
+        env["BOX64_ALLOW_SEGV"] = "1"
+        env["BOX64_LOG"] = "0"
+        env["BOX64_DYNAREC_LOG"] = "0"
+        env["BOX64_SHOWSEGV"] = "0"
+        env["BOX64_SHOWBT"] = "0"
+        env["BOX64_NOBANNER"] = "0"
+        env.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "2")
+
+        val sanitizedBox64Ld = sanitizeBox64LdLibraryPath(env["BOX64_LD_LIBRARY_PATH"], wineRootfs)
+        if (sanitizedBox64Ld.isNotBlank()) {
+            env["BOX64_LD_LIBRARY_PATH"] = sanitizedBox64Ld
+        } else {
+            env.remove("BOX64_LD_LIBRARY_PATH")
+        }
+
+        val hasLibGl = hasBionicLibGl(filesDir)
+        val swLlvm = isSwLlvmPipe
+            ?: (env["GALLIUM_DRIVER"] == "llvmpipe" || env["VK_ICD_FILENAMES"] == "/dev/null")
+        if (!hasLibGl) {
+            // Never force LIBGL_ALWAYS_SOFTWARE=1 when libGL.so.1 is missing; allow 2D software X11 rendering.
+            env.remove("LIBGL_ALWAYS_SOFTWARE")
+            if (env["GALLIUM_DRIVER"] == "llvmpipe") {
+                env.remove("GALLIUM_DRIVER")
+            }
+        } else if (swLlvm) {
+            env["LIBGL_ALWAYS_SOFTWARE"] = "1"
+        }
+        if (nativeLibraryDir.isNotBlank()) {
+            env["LD_LIBRARY_PATH"] = buildHostLdLibraryPath(filesDir, nativeLibraryDir, swLlvm)
+        }
+
+        env["WINEDLLOVERRIDES"] = buildWineDllOverrides(
+            existingOverrides = env["WINEDLLOVERRIDES"],
+            isWinebootInit = isWinebootInit,
+            hasLibGl = hasLibGl,
+            disableWineVulkan = disableWineVulkan || swLlvm
+        )
+
+        if (prefixDir != null) {
+            val prefixTmp = File(prefixDir, "tmp").apply { mkdirs() }
+            val prefixHome = File(prefixDir, "home").apply { mkdirs() }
+            val existingTmp = env["TMPDIR"]?.takeIf { !isLegacyGlibcPath(it) }
+            val resolvedTmp = existingTmp ?: prefixTmp.absolutePath
+            val existingHome = env["HOME"]?.takeIf { !isLegacyGlibcPath(it) }
+            val resolvedHome = existingHome ?: prefixHome.absolutePath
+            env["WINEPREFIX"] = prefixDir.absolutePath
+            env["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
+            env["TMPDIR"] = resolvedTmp
+            env["TMP"] = resolvedTmp
+            env["TEMP"] = resolvedTmp
+            env["XDG_RUNTIME_DIR"] = resolvedTmp
+            env["HOME"] = resolvedHome
+        }
+        env["LC_ALL"] = "C.UTF-8"
+        env["LANG"] = "C.UTF-8"
+
+        val sysrootBase = bionicSysrootDir(filesDir)
+        val fontsConf = File(sysrootBase, "etc/fonts/fonts.conf")
+        if (fontsConf.exists()) {
+            env["FONTCONFIG_FILE"] = fontsConf.absolutePath
+        }
+        val caCerts = File(sysrootBase, "etc/ssl/certs/ca-certificates.crt")
+        if (caCerts.exists()) {
+            env["SSL_CERT_FILE"] = caCerts.absolutePath
+        }
+        val machineIdFile = bionicMachineIdFile(filesDir)
+        if (machineIdFile.exists()) {
+            env["DBUS_MACHINE_ID_FILE"] = machineIdFile.absolutePath
+        }
+
+        if (wineRootfs != null) {
+            val wineBinDir = File(wineRootfs, "bin")
+            if (wineBinDir.isDirectory) {
+                env["BOX64_PATH"] = "${wineBinDir.absolutePath}:/usr/local/bin:/usr/bin:/bin"
+                val curPath = env["PATH"].orEmpty()
+                if (!curPath.startsWith(wineBinDir.absolutePath)) {
+                    env["PATH"] = listOf(wineBinDir.absolutePath, curPath)
+                        .filter { it.isNotBlank() }
+                        .joinToString(":")
+                }
+            }
+            if (env["WINEDLLPATH"].isNullOrBlank()) {
+                val dllPath = listOf(
+                    File(wineRootfs, "lib/wine"),
+                    File(wineRootfs, "lib64/wine")
+                ).firstOrNull { it.isDirectory }?.absolutePath
+                if (!dllPath.isNullOrBlank()) {
+                    env["WINEDLLPATH"] = dllPath
+                }
+            }
+        }
+        return env
+    }
+
+    /**
+     * Convenience builder returning a fresh environment map for `wineboot --init`, main desktop
+     * execution, or `launchWineExecutableInActiveSession`.
+     */
+    fun buildWineProcessEnv(
+        baseEnv: Map<String, String> = emptyMap(),
+        filesDir: File,
+        wineRootfs: File?,
+        nativeLibraryDir: String,
+        prefixDir: File,
+        isWinebootInit: Boolean = false,
+        disableWineVulkan: Boolean = false,
+        wineDebug: String = WINE_DEBUG_DEFAULT
+    ): MutableMap<String, String> {
+        val env = LinkedHashMap<String, String>(baseEnv)
+        return applySharedWineBionicEnv(
+            env = env,
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = nativeLibraryDir,
+            prefixDir = prefixDir,
+            isWinebootInit = isWinebootInit,
+            disableWineVulkan = disableWineVulkan,
+            wineDebug = wineDebug
+        )
+    }
+
+    fun invokesLegacyQemuUserspace(commandArgs: List<String>): Boolean =
+        commandArgs.any { arg ->
+            val low = arg.lowercase()
+            LEGACY_QEMU_USERSPACE_TOKENS.any { token -> low.contains(token) }
+        }
+
+    /**
+     * Builds `[<translator>, <wineRootfs>/bin/wineserver(.elf), -k]` so `wineserver -k`
+     * ALWAYS runs through `libbox64.so` / translator instead of directly executing an x86_64 ELF.
+     */
+    fun buildBox64WineserverKillCommand(
+        translatorBinary: File,
+        wineRootfs: File
+    ): List<String>? {
+        if (!translatorBinary.exists() || !wineRootfs.isDirectory) return null
+        val wineServerElf = File(wineRootfs, "bin/wineserver.elf")
+            .takeIf { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
+            ?: File(wineRootfs, "bin/wineserver").takeIf { it.isFile }
+            ?: return null
+        return listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-k")
+    }
+}
+
+/**
+ * Pre-flight self-healing diagnostic engine executed right before spawning Box64 / Wine.
+ */
+object WineRuntimeDoctor {
+
+    data class WineDoctorReport(
+        val passed: Boolean,
+        val tcpReachable: Boolean,
+        val tcpPort: Int,
+        val quarantinedGstGlFiles: List<String>,
+        val hasLibGl: Boolean,
+        val machineIdFile: File,
+        val machineIdValid: Boolean,
+        val failureReasons: List<String>,
+        val logLine: String
+    )
+
+    private val MACHINE_ID_HEX_REGEX = Regex("^[0-9a-f]{32}$")
+
+    /**
+     * Recursively quarantines/deletes `libgstgl-1.0.so*` across `bionic_arm64_sysroot/`,
+     * `wine_rootfs/`, and `wine_codecs_amd64/` whenever `libGL.so.1` is absent, preventing
+     * GStreamer `g_once_init_leave_pointer` deadlocks.
+     */
+    fun quarantineGstGlIfNoLibGl(filesDir: File): List<String> {
+        if (WineLaunchSpecBuilder.hasBionicLibGl(filesDir)) {
+            return emptyList()
+        }
+        val sysrootBase = WineLaunchSpecBuilder.bionicSysrootDir(filesDir)
+        val quarantineDir = File(sysrootBase, ".quarantine")
+        val quarantinePrefix = quarantineDir.absolutePath
+        val quarantined = mutableListOf<String>()
+        val scanDirs = listOf(
+            sysrootBase,
+            File(filesDir, "wine_rootfs"),
+            File(filesDir, "wine_codecs_amd64")
+        )
+        for (scanRoot in scanDirs) {
+            if (!scanRoot.exists()) continue
+            val isSysroot = scanRoot == sysrootBase
+            val entries = scanRoot.walkTopDown()
+                .maxDepth(10)
+                .onEnter { dir -> dir != quarantineDir }
+                .toList()
+            entries.forEach { entry ->
+                if (entry.absolutePath.startsWith(quarantinePrefix)) return@forEach
+                if (!entry.name.startsWith("libgstgl-1.0.so", ignoreCase = true)) return@forEach
+                val path = entry.toPath()
+                val isSymlink = Files.isSymbolicLink(path)
+                if (isSymlink || !isSysroot) {
+                    if (runCatching { Files.deleteIfExists(path) }.getOrDefault(false)) {
+                        quarantined += entry.name
+                    }
+                } else if (entry.isFile) {
+                    quarantineDir.mkdirs()
+                    val target = File(quarantineDir, entry.name)
+                    runCatching { Files.deleteIfExists(target.toPath()) }
+                    val moved = entry.renameTo(target)
+                    if (!moved) {
+                        val copiedAndDeleted = runCatching {
+                            entry.copyTo(target, overwrite = true)
+                            entry.delete()
+                        }.getOrDefault(false)
+                        if (!copiedAndDeleted) {
+                            runCatching { Files.deleteIfExists(path) }
+                        }
+                    }
+                    quarantined += entry.name
+                }
+            }
+        }
+        return quarantined
+    }
+
+    /**
+     * Quarantines/deletes `libgstgl-1.0.so*` inside an arbitrary pack directory (such as a codec
+     * or sysroot directory) when `libGL.so.1` is absent.
+     */
+    fun quarantineGstGlInDirectory(targetDir: File): List<String> {
+        if (!targetDir.exists()) return emptyList()
+        val hasLocalLibGl = targetDir.walkTopDown().maxDepth(5).any {
+            it.isFile && it.name == "libGL.so.1" && it.length() > 0L
+        }
+        if (hasLocalLibGl) return emptyList()
+        val quarantined = mutableListOf<String>()
+        targetDir.walkTopDown().maxDepth(6).toList().forEach { entry ->
+            if (!entry.name.startsWith("libgstgl-1.0.so", ignoreCase = true)) return@forEach
+            if (runCatching { Files.deleteIfExists(entry.toPath()) }.getOrDefault(false)) {
+                quarantined += entry.name
+            }
+        }
+        return quarantined
+    }
+
+    /**
+     * Ensures `bionic_arm64_sysroot/etc/machine-id` (and `var/lib/dbus/machine-id`) exists with
+     * a valid 32-character lowercase hex ID for DBus/GLib callers.
+     */
+    fun ensureMachineId(filesDir: File): File {
+        val sysrootBase = WineLaunchSpecBuilder.bionicSysrootDir(filesDir)
+        val etcMachineId = WineLaunchSpecBuilder.bionicMachineIdFile(filesDir)
+        etcMachineId.parentFile?.mkdirs()
+        val existingHex = if (etcMachineId.isFile) {
+            runCatching { etcMachineId.readText().trim().lowercase() }.getOrDefault("")
+        } else {
+            ""
+        }
+        val validHex = if (MACHINE_ID_HEX_REGEX.matches(existingHex)) {
+            existingHex
+        } else {
+            val generated = UUID.randomUUID().toString().replace("-", "").lowercase()
+            etcMachineId.writeText("$generated\n")
+            runCatching { etcMachineId.setReadable(true, false) }
+            generated
+        }
+        val dbusVarMachineId = File(sysrootBase, "var/lib/dbus/machine-id")
+        dbusVarMachineId.parentFile?.mkdirs()
+        val currentDbusHex = if (dbusVarMachineId.isFile) {
+            runCatching { dbusVarMachineId.readText().trim().lowercase() }.getOrDefault("")
+        } else {
+            ""
+        }
+        if (currentDbusHex != validHex) {
+            runCatching {
+                dbusVarMachineId.writeText("$validHex\n")
+                dbusVarMachineId.setReadable(true, false)
+            }
+        }
+        return etcMachineId
+    }
+
+    fun probeLoopbackTcp(
+        host: String = "127.0.0.1",
+        port: Int = 6000,
+        timeoutMs: Int = 500
+    ): Boolean = runCatching {
+        Socket().use { sock ->
+            sock.soTimeout = timeoutMs
+            sock.connect(InetSocketAddress(host, port), timeoutMs)
+            true
+        }
+    }.getOrDefault(false)
+
+    fun runPreFlightSelfHeal(
+        filesDir: File,
+        env: MutableMap<String, String>,
+        wineRootfs: File? = null,
+        tcpPort: Int = 6000,
+        checkTcp: Boolean = true
+    ): WineDoctorReport {
+        val quarantined = quarantineGstGlIfNoLibGl(filesDir)
+        val machineIdFile = ensureMachineId(filesDir)
+        val machineIdText = runCatching { machineIdFile.readText().trim().lowercase() }.getOrDefault("")
+        val machineIdValid = MACHINE_ID_HEX_REGEX.matches(machineIdText)
+        env["DBUS_MACHINE_ID_FILE"] = machineIdFile.absolutePath
+
+        val hasLibGl = WineLaunchSpecBuilder.hasBionicLibGl(filesDir)
+        val tcpOk = if (checkTcp) probeLoopbackTcp("127.0.0.1", tcpPort) else true
+
+        val failures = mutableListOf<String>()
+        if (checkTcp && !tcpOk) {
+            failures += "TCP 127.0.0.1:$tcpPort unreachable"
+        }
+        if (env["DISPLAY"] != WineLaunchSpecBuilder.WINE_DISPLAY) {
+            failures += "DISPLAY=${env["DISPLAY"] ?: "unset"} (expected ${WineLaunchSpecBuilder.WINE_DISPLAY})"
+        }
+        if (env.containsKey("XAUTHORITY") || env.containsKey("WAYLAND_DISPLAY")) {
+            failures += "XAUTHORITY/WAYLAND_DISPLAY leaked into env"
+        }
+        if (!machineIdValid) {
+            failures += "invalid machine-id"
+        }
+        val box64Ld = env["BOX64_LD_LIBRARY_PATH"].orEmpty()
+        if (WineLaunchSpecBuilder.isLegacyGlibcPath(box64Ld)) {
+            failures += "BOX64_LD_LIBRARY_PATH contains legacy glibc path"
+        }
+        if (!hasLibGl && !env["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d", ignoreCase = true)) {
+            failures += "winegstreamer not disabled without libGL.so.1"
+        }
+        if (wineRootfs != null) {
+            if (!wineRootfs.isDirectory) {
+                failures += "wineRootfs missing (${wineRootfs.absolutePath})"
+            } else {
+                WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(wineRootfs)?.let { badGlibc ->
+                    failures += "Incompatible Linux glibc Wine pack ($badGlibc; Android Bionic Wine required)"
+                }
+            }
+        }
+
+        val passed = failures.isEmpty()
+        val gstTag = if (hasLibGl) {
+            "libGL=present"
+        } else if (quarantined.isEmpty()) {
+            "gstgl=clean"
+        } else {
+            "gstgl_quarantined=${quarantined.size}"
+        }
+        val tcpTag = if (checkTcp) {
+            if (tcpOk) "tcp=127.0.0.1:$tcpPort OK" else "tcp=127.0.0.1:$tcpPort FAIL"
+        } else {
+            "tcp=skipped"
+        }
+        val logLine = if (passed) {
+            "[WINE-DOCTOR] PASS ($tcpTag, $gstTag, machine_id=OK, display=${env["DISPLAY"]}, esync=${env["WINEESYNC"]})"
+        } else {
+            "[WINE-DOCTOR] FAIL (${failures.joinToString("; ")})"
+        }
+        return WineDoctorReport(
+            passed = passed,
+            tcpReachable = tcpOk,
+            tcpPort = tcpPort,
+            quarantinedGstGlFiles = quarantined,
+            hasLibGl = hasLibGl,
+            machineIdFile = machineIdFile,
+            machineIdValid = machineIdValid,
+            failureReasons = failures,
+            logLine = logLine
+        )
+    }
+}

@@ -352,6 +352,7 @@ fun SnapVmStudioApp(
     val activePid by vmViewModel.activePid.collectAsStateWithLifecycle()
     val activeCommandLine by vmViewModel.activeCommandLine.collectAsStateWithLifecycle()
     val lastError by vmViewModel.lastError.collectAsStateWithLifecycle()
+    val lastExitCode by vmViewModel.lastExitCode.collectAsStateWithLifecycle()
     val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
     val vmRuntimeErrors by vmViewModel.vmRuntimeErrors.collectAsStateWithLifecycle()
     val serialConsoleText by vmViewModel.serialConsoleText.collectAsStateWithLifecycle()
@@ -458,7 +459,9 @@ fun SnapVmStudioApp(
     val workspaceMode by vmViewModel.workspaceMode.collectAsStateWithLifecycle()
     val wineTab by vmViewModel.wineTab.collectAsStateWithLifecycle()
     val selectedWineVmId by vmViewModel.selectedWineVmId.collectAsStateWithLifecycle()
+    val selectedBionicWineRuntime by vmViewModel.selectedBionicWineRuntime.collectAsStateWithLifecycle()
     val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
+    val wineMappedWindowCount by vmViewModel.wineMappedWindowCount.collectAsStateWithLifecycle()
     val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context as? Activity }
@@ -685,6 +688,9 @@ fun SnapVmStudioApp(
     var pendingDtbFile by remember { mutableStateOf<PickedSafFile?>(null) }
     var pendingSharedFolder by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingWineTranslatorEngineId by remember { mutableStateOf<String?>(null) }
+    var pendingWineWcpRuntime by remember {
+        mutableStateOf(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE)
+    }
 
     val wineTranslatorBinaryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -693,6 +699,15 @@ fun SnapVmStudioApp(
         pendingWineTranslatorEngineId = null
         if (uri != null && engineId != null) {
             vmViewModel.importWineTranslatorBinary(engineId, uri)
+        }
+    }
+
+    val wineWcpArchiveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val runtime = pendingWineWcpRuntime
+        if (uri != null) {
+            vmViewModel.importLocalWineWcpFromUri(uri, runtime)
         }
     }
 
@@ -1047,8 +1062,10 @@ fun SnapVmStudioApp(
                             activePid = activePid,
                             activeAccelStatus = activeAccelStatus,
                             lastError = lastError,
+                            lastExitCode = lastExitCode,
                             consoleLogs = consoleLogs,
                             wineX11Frame = wineX11Framebuffer,
+                            wineMappedWindowCount = wineMappedWindowCount,
                             nativeLibraryDir = preFlightStatus.nativeLibraryDir,
                             hostSpecs = hostSpecs,
                             managedAssets = managedAssets,
@@ -1080,6 +1097,12 @@ fun SnapVmStudioApp(
                             onImportTranslatorBinary = { engineId ->
                                 pendingWineTranslatorEngineId = engineId
                                 wineTranslatorBinaryLauncher.launch(arrayOf("*/*"))
+                            },
+                            selectedBionicRuntime = selectedBionicWineRuntime,
+                            onSelectBionicRuntime = { opt -> vmViewModel.selectBionicWineRuntime(opt) },
+                            onImportLocalWineWcp = { opt ->
+                                pendingWineWcpRuntime = opt
+                                wineWcpArchiveLauncher.launch(arrayOf("*/*"))
                             },
                             onOpenSoftwareCatalog = { target -> softwareSheetVmId = target.id },
                             onRefreshSoftwareForVm = { vmId -> vmViewModel.refreshSoftwareForVm(vmId) },

@@ -1748,7 +1748,18 @@ class AvfAndEnginesUnitTest {
         assertEquals("WINE_USER_SPACE", normalized.bootloaderMode)
         assertEquals("TURNIP_ZINK_DXVK", normalized.gpuAccelMode)
         assertEquals("ROOTFS", normalized.primaryImageFormat)
-        assertTrue(normalized.primaryImageName.contains("9.21"))
+        assertTrue(normalized.primaryImageName.contains("Proton 9.0"))
+        assertEquals(
+            com.ruralerides.snapvm.engine.WineSyncPrimitiveOption.SERVER,
+            com.ruralerides.snapvm.engine.WineContainerConfig(containerId = 99).syncPrimitive
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.WineSyncPrimitiveOption.SERVER,
+            com.ruralerides.snapvm.engine.WineDeviceAutoDetector.detectOptimalProfile(
+                null,
+                com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
+            ).syncPrimitive
+        )
 
         val tempCache = File(System.getProperty("java.io.tmpdir"), "snapvm_wine_env_test").apply { mkdirs() }
         val env = cfg.buildRuntimeEnvironment(
@@ -1758,10 +1769,16 @@ class AvfAndEnginesUnitTest {
         )
         assertEquals("win64", env["WINEARCH"])
         assertEquals("1", env["BOX64_DYNAREC"])
-        assertEquals("1", env["BOX64_MMAP32"])
-        assertEquals("1", env["BOX64_UNITYPLAYER"])
+        assertEquals("0", env["BOX64_DYNACACHE"])
+        assertEquals("0", env["STAGING_SHARED_MEMORY"])
+        assertEquals("@im=none", env["XMODIFIERS"])
         assertEquals("1", env["WINEBOOT_DISABLE_WINEGECKO"])
-        assertEquals("1", env["WINEESYNC"])
+        assertEquals("127.0.0.1:0", env["DISPLAY"])
+        assertEquals("0", env["WINEESYNC"])
+        assertEquals("0", env["WINEFSYNC"])
+        assertEquals("0", env["WINENTSYNC"])
+        assertEquals("1", env["PROTON_NO_ESYNC"])
+        assertEquals("1", env["PROTON_NO_FSYNC"])
 
         val retroCfg = com.ruralerides.snapvm.engine.WineContainerConfig.presetFor(
             containerId = 43,
@@ -2406,6 +2423,13 @@ class AvfAndEnginesUnitTest {
             baseDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `isBox64DynarecNoise filters high frequency box64 spam while preserving real errors`() {
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Special unaligned case fixed @0x123456"))
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Marked db 0x7f80001000 as dirty"))
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Warning: program break not found in elf"))
+        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Box64 with Dynarec v0.3.2 built on Dec 2025"))
+        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("0024:err:x11drv:process_attach failed to connect"))
+    }
 }
-
-

@@ -1,0 +1,825 @@
+package com.ruralerides.snapvm
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.Box64FexTranslationEngine
+import com.ruralerides.snapvm.engine.FexWineDxvkGamingEngine
+import com.ruralerides.snapvm.engine.QemuCapabilities
+import com.ruralerides.snapvm.engine.VirtualizationEngineType
+import com.ruralerides.snapvm.engine.WineContainerConfig
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineLaunchSpecBuilder
+import com.ruralerides.snapvm.engine.WineRuntimeDoctor
+import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
+import com.ruralerides.snapvm.engine.WinlatorBox64Preset
+import com.ruralerides.snapvm.engine.WinlatorXServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class WineRegressionGuardTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun createMockWineFilesDir(): Triple<File, File, File> {
+        val filesDir = tempFolder.newFolder("files")
+        val wineRootfs = File(filesDir, "bionic_proton_x86_64").apply { mkdirs() }
+        File(wineRootfs, "bin").mkdirs()
+        File(wineRootfs, "lib/wine/x86_64-unix").mkdirs()
+        File(wineRootfs, "lib/wine/x86_64-windows").mkdirs()
+        val wineBin = File(wineRootfs, "bin/wine")
+        wineBin.writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+        val prefixDir = File(filesDir, "wine_prefix_vm_1").apply { mkdirs() }
+        return Triple(filesDir, wineRootfs, prefixDir)
+    }
+
+    @Test
+    fun `WineLaunchSpecBuilder enforces DISPLAY 127_0_0_1 colon 0 and strips XAUTHORITY WAYLAND_DISPLAY across all launch modes`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val taintedBase = mapOf(
+            "DISPLAY" to ":0",
+            "XAUTHORITY" to "/data/user/0/app/.Xauthority",
+            "WAYLAND_DISPLAY" to "wayland-0",
+            "LD_PRELOAD" to "/system/lib64/libsigchain.so",
+            "LD_CONFIG_FILE" to "/apex/com.android.runtime/etc/ld.config.txt",
+            "CLASSPATH" to "/system/framework/core-oj.jar",
+            "BOOTCLASSPATH" to "/apex/boot.jar",
+            "DEX2OATBOOTCLASSPATH" to "/apex/dex.jar",
+            "SYSTEMSERVERCLASSPATH" to "/system/ss.jar",
+            "BOX64_PREFER_EMULATED" to "1",
+            "WINELOADERNOEXEC" to "1",
+            "BOX64_DYNACACHE_PATH" to "/tmp/bad"
+        )
+
+        val initEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+            baseEnv = taintedBase,
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = true
+        )
+        val normalEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+            baseEnv = taintedBase,
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = false
+        )
+
+        listOf(initEnv, normalEnv).forEach { env ->
+            assertEquals("127.0.0.1:0", env["DISPLAY"])
+            WineLaunchSpecBuilder.STRIPPED_ENV_KEYS.forEach { forbidden ->
+                assertFalse("Key $forbidden must be stripped", env.containsKey(forbidden))
+            }
+            assertEquals("SnapVM Virtual x86_64 CPU", env["BOX64_CPUNAME"])
+            assertEquals("1", env["BOX64_PREFER_WRAPPED"])
+            assertEquals("0", env["BOX64_DYNACACHE"])
+            assertEquals("0", env["BOX64_LOG"])
+            assertEquals("0", env["BOX64_DYNAREC_LOG"])
+            assertEquals("0", env["BOX64_SHOWSEGV"])
+            assertEquals("0", env["BOX64_SHOWBT"])
+            assertEquals("0", env["BOX64_NOBANNER"])
+            assertEquals("0", env["STAGING_SHARED_MEMORY"])
+            assertEquals("@im=none", env["XMODIFIERS"])
+            assertEquals("err+all,warn+x11drv,fixme-all", env["WINEDEBUG"])
+        }
+    }
+
+    @Test
+    fun `WineLaunchSpecBuilder forces server sync and winegstreamer disabled when libGL is missing`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val cfg = WineContainerConfig(
+            containerId = 77,
+            name = "Sync & GStreamer Guard",
+            box64Preset = WinlatorBox64Preset.PERFORMANCE,
+            syncPrimitive = WineSyncPrimitiveOption.ESYNC,
+            customEnvVars = mapOf(
+                "DISPLAY" to ":0",
+                "WINEESYNC" to "1",
+                "WINEFSYNC" to "1",
+                "WINENTSYNC" to "1",
+                "XAUTHORITY" to "/tmp/.Xauth",
+                "WINEDLLOVERRIDES" to "winegstreamer=b,n"
+            )
+        )
+        val cacheDir = File(filesDir, "cache").apply { mkdirs() }
+        val cfgEnv = cfg.buildRuntimeEnvironment(
+            baseEnv = linkedMapOf("DISPLAY" to ":0", "XAUTHORITY" to "/tmp/foo"),
+            cacheDir = cacheDir,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64"
+        )
+
+        assertEquals("127.0.0.1:0", cfgEnv["DISPLAY"])
+        assertFalse(cfgEnv.containsKey("XAUTHORITY"))
+        assertFalse(cfgEnv.containsKey("WAYLAND_DISPLAY"))
+        assertEquals("0", cfgEnv["WINEESYNC"])
+        assertEquals("0", cfgEnv["WINEFSYNC"])
+        assertEquals("0", cfgEnv["WINENTSYNC"])
+        assertEquals("1", cfgEnv["PROTON_NO_ESYNC"])
+        assertEquals("1", cfgEnv["PROTON_NO_FSYNC"])
+        assertEquals("0", cfgEnv["STAGING_SHARED_MEMORY"])
+        assertEquals("err+all,warn+x11drv,fixme-all", cfgEnv["WINEDEBUG"])
+        assertTrue(
+            "winegstreamer must be disabled when libGL.so.1 is absent",
+            cfgEnv["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d")
+        )
+
+        val initEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+            baseEnv = mapOf("WINEDLLOVERRIDES" to "winegstreamer=b"),
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = true
+        )
+        assertTrue(initEnv["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d"))
+        assertEquals("err+all,warn+x11drv,fixme-all", initEnv["WINEDEBUG"])
+    }
+
+    @Test
+    fun `BOX64_LD_LIBRARY_PATH strips legacy winlator_sysroot_amd64 and x86_64-linux-gnu paths`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val dirtyPath = "/data/user/0/com.ruralerides.snapvm/files/winlator_sysroot_amd64/lib/x86_64-linux-gnu:/tmp/x86_64-linux-gnu"
+        val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+            baseEnv = mapOf("BOX64_LD_LIBRARY_PATH" to dirtyPath),
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = false
+        )
+        val sanitized = env["BOX64_LD_LIBRARY_PATH"].orEmpty()
+        assertFalse(sanitized.contains("winlator_sysroot_amd64"))
+        assertFalse(sanitized.contains("x86_64-linux-gnu"))
+        assertTrue(sanitized.contains("bionic_proton_x86_64/lib"))
+        assertTrue(sanitized.contains("bionic_proton_x86_64/lib/wine/x86_64-unix"))
+    }
+
+    @Test
+    fun `WineRuntimeDoctor quarantines libgstgl when libGL absent and creates valid machine-id`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val sysLib = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+        val gstFile = File(sysLib, "libgstgl-1.0.so").apply { writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
+        val gstSymlink = File(sysLib, "libgstgl-1.0.so.0")
+        Files.createSymbolicLink(gstSymlink.toPath(), gstFile.toPath())
+
+        val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = false
+        )
+        val report = WineRuntimeDoctor.runPreFlightSelfHeal(
+            filesDir = filesDir,
+            env = env,
+            wineRootfs = wineRootfs,
+            checkTcp = false
+        )
+
+        assertTrue("Expected doctor pass, got: ${report.logLine}", report.passed)
+        assertTrue(report.logLine.startsWith("[WINE-DOCTOR] PASS"))
+        assertFalse("libgstgl-1.0.so must be quarantined without libGL", gstFile.exists())
+        assertFalse("libgstgl-1.0.so.0 symlink must be removed without libGL", Files.exists(gstSymlink.toPath()))
+        assertTrue(report.quarantinedGstGlFiles.isNotEmpty())
+        assertTrue(report.machineIdValid)
+        val etcMachineId = File(filesDir, "bionic_arm64_sysroot/etc/machine-id")
+        val dbusMachineId = File(filesDir, "bionic_arm64_sysroot/var/lib/dbus/machine-id")
+        assertTrue(etcMachineId.isFile)
+        assertTrue(dbusMachineId.isFile)
+        val hex = etcMachineId.readText().trim()
+        assertTrue(Regex("^[0-9a-f]{32}$").matches(hex))
+        assertEquals(hex, dbusMachineId.readText().trim())
+        assertEquals(etcMachineId.absolutePath, env["DBUS_MACHINE_ID_FILE"])
+
+        // When TCP check is enabled on a closed loopback port, doctor must fail loudly
+        val unusedPort = ServerSocket(0).use { it.localPort }
+        val failReport = WineRuntimeDoctor.runPreFlightSelfHeal(
+            filesDir = filesDir,
+            env = env,
+            wineRootfs = wineRootfs,
+            tcpPort = unusedPort,
+            checkTcp = true
+        )
+        assertFalse(failReport.passed)
+        assertTrue(failReport.logLine.startsWith("[WINE-DOCTOR] FAIL"))
+        assertTrue(failReport.logLine.contains("unreachable"))
+    }
+
+    @Test
+    fun `user_reg defers Virtual Desktop keys until system_reg exceeds 32 KB`() {
+        val prefixDir = tempFolder.newFolder("prefix_desktop_gate")
+        val cfg = WineContainerConfig(containerId = 88, name = "Desktop Gate Test", screenSize = "1280x720")
+
+        // 1. Fresh prefix (no system.reg) -> must NOT write Software\Wine\Explorer
+        val regBefore = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
+        val beforeText = regBefore.readText()
+        assertFalse(beforeText.contains("Software\\\\Wine\\\\Explorer"))
+        assertFalse(beforeText.contains("\"Desktop\"=\"SnapVM\""))
+
+        // 2. Small/incomplete system.reg (<= 32 KB) -> still deferred & strips any stale section
+        File(prefixDir, "system.reg").writeBytes(ByteArray(4096) { 'A'.code.toByte() })
+        val regSmall = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
+        assertFalse(regSmall.readText().contains("Software\\\\Wine\\\\Explorer"))
+
+        // 3. Initialized system.reg (> 32 KB) -> virtual desktop enabled immediately
+        File(prefixDir, "system.reg").writeBytes(ByteArray(40_960) { 'B'.code.toByte() })
+        val regAfter = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
+        val afterText = regAfter.readText()
+        assertTrue(afterText.contains("[Software\\\\Wine\\\\Explorer]"))
+        assertTrue(afterText.contains("\"Desktop\"=\"SnapVM\""))
+        assertTrue(afterText.contains("[Software\\\\Wine\\\\Explorer\\\\Desktops]"))
+        assertTrue(afterText.contains("\"SnapVM\"=\"1280x720\""))
+    }
+
+    @Test
+    fun `Wine launchers and engines enforce loopback X11 and never invoke legacy qemu-x86_64 userspace`() {
+        assertTrue(WineLaunchSpecBuilder.invokesLegacyQemuUserspace(listOf("/lib/arm64/libqemu_x86_64.so", "wine")))
+        assertTrue(WineLaunchSpecBuilder.invokesLegacyQemuUserspace(listOf("/lib/arm64/libqemu-x86_64.so", "wine")))
+        assertTrue(WineLaunchSpecBuilder.invokesLegacyQemuUserspace(listOf("qemu-x86_64", "wine")))
+        assertFalse(WineLaunchSpecBuilder.invokesLegacyQemuUserspace(listOf("/data/app/lib/arm64/libbox64.so", "bin/wine", "explorer.exe")))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val nativeLibDir = tempFolder.newFolder("native_libs")
+        val vm = VirtualMachineEntity(
+            id = 505,
+            name = "Proton Guard",
+            osFamily = "Windows",
+            engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+            architecture = "x86_64",
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = File(context.filesDir, "bionic_proton_x86_64").absolutePath,
+            primaryImageName = "Android Bionic Proton 9.0 (x86_64)",
+            primaryImageFormat = "ROOTFS",
+            primaryImageSizeBytes = 0L,
+            bootloaderMode = "WINE_USER_SPACE"
+        )
+        val gamingEnv = FexWineDxvkGamingEngine().buildGamingEnvironment(
+            context = context,
+            vm = vm,
+            nativeLibraryDir = nativeLibDir.absolutePath
+        )
+        assertEquals("127.0.0.1:0", gamingEnv["DISPLAY"])
+        assertFalse(gamingEnv.containsKey("XAUTHORITY"))
+        assertFalse(gamingEnv.containsKey("WAYLAND_DISPLAY"))
+        assertEquals("0", gamingEnv["WINEESYNC"])
+        assertEquals("0", gamingEnv["WINEFSYNC"])
+        assertEquals("0", gamingEnv["WINENTSYNC"])
+        assertEquals("1", gamingEnv["PROTON_NO_ESYNC"])
+        assertEquals("1", gamingEnv["PROTON_NO_FSYNC"])
+        assertTrue(gamingEnv["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d"))
+
+        val box64BaseEnv = Box64FexTranslationEngine().buildTurnipZinkBox64Env(
+            nativeLibraryDir = nativeLibDir.absolutePath,
+            cacheDir = context.cacheDir,
+            filesDir = context.filesDir,
+            enableTurnipZink = false
+        ).toMutableMap()
+        WineLaunchSpecBuilder.applySharedWineBionicEnv(
+            env = box64BaseEnv,
+            filesDir = context.filesDir,
+            nativeLibraryDir = nativeLibDir.absolutePath,
+            isWinebootInit = false
+        )
+        assertEquals("127.0.0.1:0", box64BaseEnv["DISPLAY"])
+        assertFalse(box64BaseEnv.containsKey("XAUTHORITY"))
+        assertFalse(box64BaseEnv.containsKey("WAYLAND_DISPLAY"))
+        assertEquals("SnapVM Virtual x86_64 CPU", box64BaseEnv["BOX64_CPUNAME"])
+
+        // Confirm real jniLibs libbox64.so is present and a runnable ARM64 Bionic executable
+        val jniBox64 = listOf(
+            File("src/main/jniLibs/arm64-v8a/libbox64.so"),
+            File("app/src/main/jniLibs/arm64-v8a/libbox64.so")
+        ).firstOrNull { it.isFile }
+        if (jniBox64 != null) {
+            val insp = com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator.inspectArm64Executable(jniBox64)
+            assertTrue("libbox64.so must be ARM64 Bionic executable: ${insp.diagnosticReason}", insp.isRunnableOnAndroid)
+        }
+    }
+
+    @Test
+    fun `WinlatorXServer accepts TCP loopback 127_0_0_1 connection with zero Xauth rejection and logs client`() {
+        // Choose an open high display offset (6000 + offset) to avoid colliding with host services
+        val displayOffset = ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p > 6000) p - 6000 else 55
+        }
+        val logs = CopyOnWriteArrayList<String>()
+        val xServer = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = displayOffset,
+            containerName = "Regression X11 Test",
+            onLog = { tag, msg -> logs += "[$tag] $msg" }
+        )
+        try {
+            val started = xServer.start()
+            assertTrue("WinlatorXServer failed to bind port ${xServer.tcpPort}", started)
+            assertTrue(xServer.isTcpListening())
+            assertTrue(WineRuntimeDoctor.probeLoopbackTcp("127.0.0.1", xServer.tcpPort))
+
+            // Perform real X11 client setup handshake with empty Xauth over 127.0.0.1:tcpPort
+            Socket("127.0.0.1", xServer.tcpPort).use { clientSock ->
+                clientSock.soTimeout = 2000
+                val setupPacket = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+                setupPacket.put('l'.code.toByte()) // Little endian
+                setupPacket.put(0.toByte())
+                setupPacket.putShort(11) // protocol major 11
+                setupPacket.putShort(0) // protocol minor 0
+                setupPacket.putShort(0) // auth name len = 0
+                setupPacket.putShort(0) // auth data len = 0
+                setupPacket.putShort(0)
+                clientSock.getOutputStream().write(setupPacket.array())
+                clientSock.getOutputStream().flush()
+
+                val replyHeader = ByteArray(8)
+                val readBytes = clientSock.getInputStream().read(replyHeader)
+                assertEquals(8, readBytes)
+                assertEquals("Expected X11 Setup Success (1)", 1, replyHeader[0].toInt() and 0xFF)
+            }
+
+            // Wait briefly for server coroutine log flush
+            Thread.sleep(100)
+            assertTrue(
+                "Expected TCP client accept log, got: $logs",
+                logs.any { it.contains("Accepted X11 client") && it.contains("TCP 127.0.0.1:${xServer.tcpPort}") }
+            )
+            assertNotNull(xServer.displayEnvValue)
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    private fun writeSyntheticElf64(target: File, interpreter: String?): File {
+        target.parentFile?.mkdirs()
+        val interpBytes = interpreter?.toByteArray(Charsets.UTF_8)?.plus(0.toByte())
+        val ehdrSize = 64
+        val phEntSize = 56
+        val phNum = if (interpBytes != null) 1 else 0
+        val phOff = ehdrSize.toLong()
+        val interpOffset = ehdrSize + phNum * phEntSize
+        val totalSize = interpOffset + (interpBytes?.size ?: 0)
+        val buf = ByteBuffer.allocate(totalSize.coerceAtLeast(128)).order(ByteOrder.LITTLE_ENDIAN)
+
+        // e_ident[0..15]
+        buf.put(0, 0x7F.toByte())
+        buf.put(1, 'E'.code.toByte())
+        buf.put(2, 'L'.code.toByte())
+        buf.put(3, 'F'.code.toByte())
+        buf.put(4, 2.toByte()) // ELF64
+        buf.put(5, 1.toByte()) // Little endian
+        buf.put(6, 1.toByte()) // EV_CURRENT
+
+        // Elf64_Ehdr fields
+        buf.putShort(16, 3.toShort()) // ET_DYN
+        buf.putShort(18, 62.toShort()) // EM_X86_64
+        buf.putInt(20, 1) // EV_CURRENT
+        buf.putLong(32, phOff) // e_phoff
+        buf.putShort(52, ehdrSize.toShort()) // e_ehsize
+        buf.putShort(54, phEntSize.toShort()) // e_phentsize
+        buf.putShort(56, phNum.toShort()) // e_phnum
+
+        if (interpBytes != null) {
+            val phPos = ehdrSize
+            buf.putInt(phPos + 0, 3) // PT_INTERP
+            buf.putInt(phPos + 4, 4) // PF_R
+            buf.putLong(phPos + 8, interpOffset.toLong()) // p_offset
+            buf.putLong(phPos + 16, interpOffset.toLong()) // p_vaddr
+            buf.putLong(phPos + 24, interpOffset.toLong()) // p_paddr
+            buf.putLong(phPos + 32, interpBytes.size.toLong()) // p_filesz
+            buf.putLong(phPos + 40, interpBytes.size.toLong()) // p_memsz
+            buf.putLong(phPos + 48, 1L) // p_align
+            for (i in interpBytes.indices) {
+                buf.put(interpOffset + i, interpBytes[i])
+            }
+        }
+        target.writeBytes(buf.array())
+        return target
+    }
+
+    @Test
+    fun `WineRuntimeElfValidator rejects glibc PT_INTERP and accepts Android Bionic PT_INTERP`() {
+        val glibcRootfs = tempFolder.newFolder("glibc_wine_pack")
+        File(glibcRootfs, "lib/wine/x86_64-unix").mkdirs()
+        writeSyntheticElf64(File(glibcRootfs, "bin/wine"), "/lib64/ld-linux-x86-64.so.2")
+
+        assertEquals(
+            "/lib64/ld-linux-x86-64.so.2",
+            com.ruralerides.snapvm.engine.WineRuntimeElfValidator.readElfInterpreter(File(glibcRootfs, "bin/wine"))
+        )
+        val badReason = com.ruralerides.snapvm.engine.WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(glibcRootfs)
+        assertNotNull("Expected glibc PT_INTERP rejection", badReason)
+        assertTrue(badReason!!.contains("/lib64/ld-linux-x86-64.so.2"))
+        val compatResult = com.ruralerides.snapvm.engine.WineRuntimeElfValidator.inspectWinePackCompatibility(glibcRootfs)
+        assertTrue(compatResult.isFailure)
+
+        val bionicRootfs = tempFolder.newFolder("bionic_wine_pack")
+        File(bionicRootfs, "lib/wine/x86_64-unix").mkdirs()
+        writeSyntheticElf64(File(bionicRootfs, "bin/wine"), "/system/bin/linker64")
+
+        assertEquals(
+            "/system/bin/linker64",
+            com.ruralerides.snapvm.engine.WineRuntimeElfValidator.readElfInterpreter(File(bionicRootfs, "bin/wine"))
+        )
+        assertEquals(
+            null,
+            com.ruralerides.snapvm.engine.WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(bionicRootfs)
+        )
+        assertTrue(com.ruralerides.snapvm.engine.WineRuntimeElfValidator.inspectWinePackCompatibility(bionicRootfs).isSuccess)
+    }
+
+    @Test
+    fun `Box64WineRootfsHelper switches active Bionic runtime and skips glibc Wine rootfs`() {
+        val filesDir = tempFolder.newFolder("runtime_switch_files")
+        val vanillaDir = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.runtimeDir(
+            filesDir,
+            com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE
+        )
+        val protonDir = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.runtimeDir(
+            filesDir,
+            com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_9_0
+        )
+        File(vanillaDir, "lib/wine/x86_64-unix").mkdirs()
+        writeSyntheticElf64(File(vanillaDir, "bin/wine"), "/system/bin/linker64")
+        File(protonDir, "lib/wine/x86_64-unix").mkdirs()
+        writeSyntheticElf64(File(protonDir, "bin/wine"), "/system/bin/linker64")
+
+        val pickedVanilla = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfsIn(
+            filesDir,
+            com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE
+        )
+        assertEquals(vanillaDir.absolutePath, pickedVanilla?.absolutePath)
+
+        val pickedProton = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfsIn(
+            filesDir,
+            com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_9_0
+        )
+        assertEquals(protonDir.absolutePath, pickedProton?.absolutePath)
+
+        // If Vanilla dir actually holds an incompatible desktop glibc ELF, selection skips it and uses Bionic Proton
+        writeSyntheticElf64(File(vanillaDir, "bin/wine"), "/lib64/ld-linux-x86-64.so.2")
+        assertFalse(
+            com.ruralerides.snapvm.engine.Box64WineRootfsHelper.isRuntimeInstalled(
+                filesDir,
+                com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE
+            )
+        )
+        val fallbackPicked = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfsIn(
+            filesDir,
+            com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE
+        )
+        assertEquals(protonDir.absolutePath, fallbackPicked?.absolutePath)
+    }
+
+    @Test
+    fun `WineRuntimeDoctor quarantines libgstgl from both bionic sysroot and wine_codecs_amd64`() {
+        val (filesDir, _, _) = createMockWineFilesDir()
+        val sysLib = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+        val codecGstLibDir = File(filesDir, "wine_codecs_amd64/usr/lib/x86_64-linux-gnu").apply { mkdirs() }
+        val sysGst = File(sysLib, "libgstgl-1.0.so.0").apply { writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
+        val codecGst = File(codecGstLibDir, "libgstgl-1.0.so.0.2200.0").apply { writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
+
+        val quarantined = WineRuntimeDoctor.quarantineGstGlIfNoLibGl(filesDir)
+        assertFalse("bionic sysroot libgstgl must be removed", sysGst.exists())
+        assertFalse("wine_codecs_amd64 libgstgl must be removed", codecGst.exists())
+        assertTrue(quarantined.contains("libgstgl-1.0.so.0"))
+        assertTrue(quarantined.contains("libgstgl-1.0.so.0.2200.0"))
+    }
+
+    @Test
+    fun `LIBGL_ALWAYS_SOFTWARE is stripped when libGL_so_1 is absent and preserved only when libGL_so_1 exists`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val cacheDir = File(filesDir, "cache").apply { mkdirs() }
+
+        // 1. ULTRA_LITE_STABLE & LLVMPIPE_CPU without libGL.so.1 -> must NOT force LIBGL_ALWAYS_SOFTWARE=1
+        val ultraLiteCfg = WineContainerConfig.presetFor(
+            containerId = 91,
+            name = "Ultra Lite No LibGL",
+            envType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.ULTRA_LITE_STABLE
+        ).copy(graphicsDriver = com.ruralerides.snapvm.engine.WineGraphicsDriverOption.LLVMPIPE_CPU)
+        val envWithoutLibGl = ultraLiteCfg.buildRuntimeEnvironment(
+            baseEnv = linkedMapOf("LIBGL_ALWAYS_SOFTWARE" to "1"),
+            cacheDir = cacheDir,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64"
+        )
+        assertFalse(
+            "LIBGL_ALWAYS_SOFTWARE must be stripped when libGL.so.1 is missing",
+            envWithoutLibGl.containsKey("LIBGL_ALWAYS_SOFTWARE")
+        )
+        assertFalse(
+            "GALLIUM_DRIVER=llvmpipe must be cleared when libGL.so.1 is missing",
+            envWithoutLibGl["GALLIUM_DRIVER"] == "llvmpipe"
+        )
+
+        val directNoGl = WineLaunchSpecBuilder.buildWineProcessEnv(
+            baseEnv = mapOf("LIBGL_ALWAYS_SOFTWARE" to "1", "GALLIUM_DRIVER" to "llvmpipe"),
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = false
+        )
+        assertFalse(directNoGl.containsKey("LIBGL_ALWAYS_SOFTWARE"))
+
+        // 2. When libGL.so.1 is present and isSwLlvmPipe=true -> LIBGL_ALWAYS_SOFTWARE=1 is preserved
+        val sysLib = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+        File(sysLib, "libGL.so.1").writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+        val envWithLibGl = ultraLiteCfg.buildRuntimeEnvironment(
+            baseEnv = linkedMapOf(),
+            cacheDir = cacheDir,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64"
+        )
+        assertEquals("1", envWithLibGl["LIBGL_ALWAYS_SOFTWARE"])
+        assertEquals("llvmpipe", envWithLibGl["GALLIUM_DRIVER"])
+    }
+
+    @Test
+    fun `QemuProcessManager treats err_virtual_map_fixed_area and Z_drive access denied as benign STDOUT`() {
+        val mapFixedLine = "0124:err:virtual:map_fixed_area out of memory for 0x7ffffe000000"
+        val zDriveLine = """00d8:err:file:Read access denied for device L"\??\Z:\""""
+        val realVirtualError = "00c4:err:virtual:virtual_alloc_first_fit failed to reserve 1048576 bytes"
+        val realModuleError = "00c4:err:module:import_dll Library d3d11.dll not found"
+
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(mapFixedLine))
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(zDriveLine))
+        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(realVirtualError))
+
+        val mapFixedCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(mapFixedLine)
+        assertTrue(mapFixedCls.isBenign)
+        assertFalse(mapFixedCls.isErrorLine)
+        assertEquals(null, mapFixedCls.diagAlert)
+
+        val zDriveCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(zDriveLine)
+        assertTrue(zDriveCls.isBenign)
+        assertFalse(zDriveCls.isErrorLine)
+        assertEquals(null, zDriveCls.diagAlert)
+
+        val realVirtualCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(realVirtualError)
+        assertFalse(realVirtualCls.isBenign)
+        assertTrue(realVirtualCls.isErrorLine)
+        assertNotNull(realVirtualCls.diagAlert)
+        assertEquals("wine_core", realVirtualCls.diagAlert?.first)
+
+        val realModuleCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(realModuleError)
+        assertFalse(realModuleCls.isBenign)
+        assertTrue(realModuleCls.isErrorLine)
+        assertEquals("module", realModuleCls.diagAlert?.first)
+    }
+
+    @Test
+    fun `WinlatorXServer mappedWindowCountFlow starts at zero and increments on MapWindow`() {
+        val displayOffset = ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p > 6000) p - 6000 else 65
+        }
+        val xServer = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = displayOffset,
+            containerName = "MappedWindowFlow Test"
+        )
+        assertEquals(0, xServer.mappedWindowCountFlow.value)
+        try {
+            assertTrue(xServer.start())
+            assertEquals(0, xServer.mappedWindowCountFlow.value)
+
+            Socket("127.0.0.1", xServer.tcpPort).use { clientSock ->
+                clientSock.soTimeout = 2000
+                val out = clientSock.getOutputStream()
+                val inp = clientSock.getInputStream()
+
+                // X11 Connection Setup
+                val setupPacket = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+                setupPacket.put('l'.code.toByte())
+                setupPacket.put(0.toByte())
+                setupPacket.putShort(11)
+                setupPacket.putShort(0)
+                setupPacket.putShort(0)
+                setupPacket.putShort(0)
+                setupPacket.putShort(0)
+                out.write(setupPacket.array())
+                out.flush()
+
+                val replyHeader = ByteArray(8)
+                assertEquals(8, inp.read(replyHeader))
+                assertEquals(1, replyHeader[0].toInt() and 0xFF)
+                val extraBytes = ByteBuffer.wrap(replyHeader, 6, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() * 4
+                val setupRest = ByteArray(extraBytes)
+                var readTotal = 0
+                while (readTotal < extraBytes) {
+                    val r = inp.read(setupRest, readTotal, extraBytes - readTotal)
+                    if (r <= 0) break
+                    readTotal += r
+                }
+                val setupBb = ByteBuffer.wrap(setupRest).order(ByteOrder.LITTLE_ENDIAN)
+                val resourceIdBase = setupBb.getInt(4) // resource-id-base
+                val rootWid = 0x20
+
+                // CreateWindow (opcode 1, len = 8 words = 32 bytes)
+                val wid = resourceIdBase or 1
+                val createWin = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+                createWin.put(0, 1) // opcode 1 = CreateWindow
+                createWin.put(1, 24) // depth
+                createWin.putShort(2, 8) // length in 4-byte units
+                createWin.putInt(4, wid)
+                createWin.putInt(8, rootWid)
+                createWin.putShort(12, 10)
+                createWin.putShort(14, 10)
+                createWin.putShort(16, 320)
+                createWin.putShort(18, 240)
+                createWin.putShort(20, 0) // border
+                createWin.putShort(22, 1) // InputOutput
+                createWin.putInt(24, 0) // CopyFromParent visual
+                createWin.putInt(28, 0) // value-mask = 0
+                out.write(createWin.array())
+
+                // MapWindow (opcode 8, len = 2 words = 8 bytes)
+                val mapWin = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                mapWin.put(0, 8) // opcode 8 = MapWindow
+                mapWin.put(1, 0)
+                mapWin.putShort(2, 2) // length = 2 words
+                mapWin.putInt(4, wid)
+                out.write(mapWin.array())
+                out.flush()
+
+                val deadline = System.currentTimeMillis() + 2000L
+                while (xServer.mappedWindowCountFlow.value == 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(25)
+                }
+                assertEquals(1, xServer.mappedWindowCountFlow.value)
+            }
+        } finally {
+            xServer.stop()
+        }
+        assertEquals(0, xServer.mappedWindowCountFlow.value)
+    }
+
+    @Test
+    fun `Vanilla Wine strictly takes priority over Proton unless explicitly chosen by user`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val filesDir = context.filesDir
+        val vanillaDir = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.runtimeDir(
+            filesDir,
+            com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE
+        )
+        val protonDir = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.runtimeDir(
+            filesDir,
+            com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_9_0
+        )
+        try {
+            File(vanillaDir, "lib/wine/x86_64-unix").mkdirs()
+            writeSyntheticElf64(File(vanillaDir, "bin/wine"), "/system/bin/linker64")
+            File(protonDir, "lib/wine/x86_64-unix").mkdirs()
+            writeSyntheticElf64(File(protonDir, "bin/wine"), "/system/bin/linker64")
+
+            // Default findWineRootfsIn(filesDir) with no explicit arg must pick Vanilla Wine
+            assertEquals(
+                vanillaDir.absolutePath,
+                com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findWineRootfsIn(filesDir)?.absolutePath
+            )
+
+            // Non-explicit Proton save (e.g. from earlier Proton install) must NOT beat Vanilla Wine
+            com.ruralerides.snapvm.engine.Box64WineRootfsHelper.setSelectedBionicRuntime(
+                context,
+                com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_9_0,
+                explicitUserChoice = false
+            )
+            assertEquals(
+                com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE,
+                com.ruralerides.snapvm.engine.Box64WineRootfsHelper.getSelectedBionicRuntime(context)
+            )
+            assertEquals(
+                vanillaDir.absolutePath,
+                com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findReadyWineRootfs(context)?.absolutePath
+            )
+
+            // Explicit user selection of Proton 9.0 in Wine -> Binaries must be respected
+            com.ruralerides.snapvm.engine.Box64WineRootfsHelper.setSelectedBionicRuntime(
+                context,
+                com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_9_0,
+                explicitUserChoice = true
+            )
+            assertEquals(
+                com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_9_0,
+                com.ruralerides.snapvm.engine.Box64WineRootfsHelper.getSelectedBionicRuntime(context)
+            )
+            assertEquals(
+                protonDir.absolutePath,
+                com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findReadyWineRootfs(context)?.absolutePath
+            )
+        } finally {
+            vanillaDir.deleteRecursively()
+            protonDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `wineserver -k runs through libbox64_so and orphan prefix sweep targets only matching Wine PIDs`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val box64Bin = File(filesDir, "engines/libbox64.so").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+        }
+        val wineserverBin = File(wineRootfs, "bin/wineserver").apply {
+            writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()))
+        }
+
+        val killCmd = WineLaunchSpecBuilder.buildBox64WineserverKillCommand(box64Bin, wineRootfs)
+        assertNotNull(killCmd)
+        assertEquals(listOf(box64Bin.absolutePath, wineserverBin.absolutePath, "-k"), killCmd)
+        assertEquals("libbox64.so must be arg[0] (never bare wineserver)", box64Bin.absolutePath, killCmd!!.first())
+
+        // Verify orphan process sweep over synthetic /proc entries
+        val fakeProc = tempFolder.newFolder("fake_proc")
+        fun writeProc(pid: Int, cmdline: String, environ: String) {
+            val d = File(fakeProc, pid.toString()).apply { mkdirs() }
+            File(d, "cmdline").writeBytes(cmdline.toByteArray(Charsets.UTF_8))
+            File(d, "environ").writeBytes(environ.toByteArray(Charsets.UTF_8))
+        }
+        writeProc(2001, "${wineserverBin.absolutePath}\u0000-p", "WINEPREFIX=${prefixDir.absolutePath}\u0000DISPLAY=127.0.0.1:0")
+        writeProc(2002, "${box64Bin.absolutePath}\u0000wineboot.exe\u0000--init", "WINEPREFIX=${prefixDir.absolutePath}")
+        writeProc(2003, "/system/bin/app_process64\u0000com.ruralerides.snapvm", "HOME=/data/user/0/com.ruralerides.snapvm")
+        writeProc(2004, "${wineserverBin.absolutePath}\u0000-p", "WINEPREFIX=/tmp/other_prefix_vm_99")
+
+        val killedPids = mutableListOf<Int>()
+        val count = com.ruralerides.snapvm.engine.QemuProcessManager.sweepOrphanWinePrefixProcesses(
+            prefixDir = prefixDir,
+            procRoot = fakeProc,
+            selfPid = 9999,
+            killer = { pid -> killedPids += pid }
+        )
+        assertEquals(2, count)
+        assertTrue(killedPids.contains(2001))
+        assertTrue(killedPids.contains(2002))
+        assertFalse(killedPids.contains(2003))
+        assertFalse(killedPids.contains(2004))
+    }
+
+    @Test
+    fun `recursive gstgl quarantine covers bionic_arm64_sysroot and wine_rootfs and BOX64_CPUNAME is always set`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val nestedSysrootGst = File(filesDir, "bionic_arm64_sysroot/usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstgl-1.0.so.0")
+            .apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
+        val nestedWineRootfsGst = File(filesDir, "wine_rootfs/bionic_vanilla_wine_x86_64/lib/gstreamer-1.0/libgstgl-1.0.so")
+            .apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
+        val codecGst = File(filesDir, "wine_codecs_amd64/usr/lib/libgstgl-1.0.so.0")
+            .apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46)) }
+
+        val quarantined = WineRuntimeDoctor.quarantineGstGlIfNoLibGl(filesDir)
+        assertFalse("nested bionic_arm64_sysroot libgstgl must be quarantined", nestedSysrootGst.exists())
+        assertFalse("nested wine_rootfs libgstgl must be removed", nestedWineRootfsGst.exists())
+        assertFalse("wine_codecs_amd64 libgstgl must be removed", codecGst.exists())
+        assertTrue(quarantined.size >= 3)
+
+        val initEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = true
+        )
+        val desktopEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = false
+        )
+        listOf(initEnv, desktopEnv).forEach { env ->
+            assertEquals("SnapVM Virtual x86_64 CPU", env["BOX64_CPUNAME"])
+            assertEquals("100", env["BOX64_BOGOMIPS"])
+            assertTrue(env["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d"))
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val box64StandaloneEnv = Box64FexTranslationEngine().buildTurnipZinkBox64Env(
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            cacheDir = context.cacheDir,
+            filesDir = filesDir,
+            enableTurnipZink = false
+        )
+        assertEquals("SnapVM Virtual x86_64 CPU", box64StandaloneEnv["BOX64_CPUNAME"])
+        assertEquals("100", box64StandaloneEnv["BOX64_BOGOMIPS"])
+    }
+}

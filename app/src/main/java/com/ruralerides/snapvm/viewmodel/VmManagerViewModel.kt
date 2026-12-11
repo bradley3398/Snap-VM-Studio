@@ -99,6 +99,7 @@ import com.ruralerides.snapvm.engine.VirtualizationEngineRegistry
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmAssetCategory
 import com.ruralerides.snapvm.engine.VmAssetDownloadManager
+import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
 import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
 import com.ruralerides.snapvm.engine.DeviceHardwareProfiler
 import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
@@ -193,6 +194,7 @@ import com.ruralerides.snapvm.engine.SnapWin11ReadinessChecker
 import com.ruralerides.snapvm.engine.VirtualFatFileEntry
 import com.ruralerides.snapvm.engine.VirtualFatFileInput
 import com.ruralerides.snapvm.engine.Win11ReadinessReport
+import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 
 enum class SnapVmWorkspaceMode(val label: String) {
     VIRTUAL_MACHINES("Virtual Machines"),
@@ -445,6 +447,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedWineVmId = MutableStateFlow<Int?>(null)
     val selectedWineVmId: StateFlow<Int?> = _selectedWineVmId.asStateFlow()
 
+    private val _selectedBionicWineRuntime = MutableStateFlow(
+        Box64WineRootfsHelper.getSelectedBionicRuntime(application)
+    )
+    val selectedBionicWineRuntime: StateFlow<BionicWineRuntimeOption> = _selectedBionicWineRuntime.asStateFlow()
+
     private val _snapGpuDriverState = MutableStateFlow(SnapGpuLoadedDriverState())
     val snapGpuDriverState: StateFlow<SnapGpuLoadedDriverState> = _snapGpuDriverState.asStateFlow()
 
@@ -459,6 +466,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val activePid: StateFlow<Int?> = processManager.activePid
     val activeCommandLine: StateFlow<String> = processManager.activeCommandLine
     val lastError: StateFlow<String?> = processManager.lastError
+    val lastExitCode: StateFlow<Int?> = processManager.lastExitCode
     val consoleLogs: StateFlow<List<ConsoleLogLine>> = processManager.consoleLogs
     val vmRuntimeErrors: StateFlow<Map<Int, List<ConsoleLogLine>>> = processManager.vmRuntimeErrors
 
@@ -502,6 +510,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val secondaryVncConnectionState: StateFlow<VncConnectionState> = secondaryVncClient.connectionState
     val vncFramebuffer: StateFlow<ImageBitmap?> = vncClient.framebuffer
     val wineX11Framebuffer: StateFlow<ImageBitmap?> = processManager.wineX11Framebuffer
+    val wineMappedWindowCount: StateFlow<Int> = processManager.wineMappedWindowCount
     val secondaryVncFramebuffer: StateFlow<ImageBitmap?> = secondaryVncClient.framebuffer
     @Volatile
     private var wineButtonMask: Int = 0
@@ -1335,6 +1344,44 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectWineContainer(vmId: Int?) {
         _selectedWineVmId.value = vmId
+    }
+
+    fun selectBionicWineRuntime(option: BionicWineRuntimeOption) {
+        val app = getApplication<Application>()
+        Box64WineRootfsHelper.setSelectedBionicRuntime(app, option, explicitUserChoice = true)
+        _selectedBionicWineRuntime.value = option
+        refreshPreFlight()
+        val installed = Box64WineRootfsHelper.isRuntimeInstalled(app.filesDir, option)
+        _statusBanner.value = if (installed) {
+            "Active Wine runtime switched to ${option.label}"
+        } else {
+            "Preferred Wine runtime set to ${option.label} (download or import it in Wine -> Binaries)"
+        }
+    }
+
+    fun importLocalWineWcpFromUri(
+        uri: Uri,
+        targetRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.VANILLA_WINE
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            _statusBanner.value = "Importing local ${targetRuntime.label} archive..."
+            val result = assetDownloadManager.importLocalWineWcpArchive(uri, targetRuntime)
+            result.fold(
+                onSuccess = { installedDir ->
+                    _selectedBionicWineRuntime.value = Box64WineRootfsHelper.getSelectedBionicRuntime(app)
+                    refreshPreFlight()
+                    val msg = "Imported ${targetRuntime.label} at ${installedDir.name} — ready for Wine!"
+                    processManager.appendLog("SYSTEM", msg)
+                    _statusBanner.value = msg
+                },
+                onFailure = { err ->
+                    val msg = "Wine .wcp import failed: ${err.message ?: "Invalid or incompatible Wine archive"}"
+                    processManager.appendLog("STDERR", msg)
+                    _statusBanner.value = msg
+                }
+            )
+        }
     }
 
     fun importWineTranslatorBinary(engineId: String, uri: Uri) {
@@ -2188,22 +2235,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         )
         assetNotifJobs[assetId] = viewModelScope.launch(Dispatchers.IO) {
             var lastPct = -1
+            var lastStatusMsg: String? = null
             managedAssets.collect { map ->
                 val st = map[assetId] ?: return@collect
                 when (st.phase) {
                     AssetDownloadPhase.DOWNLOADING, AssetDownloadPhase.VERIFYING_SHA256 -> {
                         val pct = (st.progressFraction * 100f).toInt().coerceIn(0, 100)
-                        if (pct != lastPct) {
+                        if (pct != lastPct || st.statusMessage != lastStatusMsg) {
                             lastPct = pct
-                            val detail = if (st.phase == AssetDownloadPhase.VERIFYING_SHA256) {
-                                "Verifying SHA-256..."
-                            } else {
-                                "$pct% (${st.downloadedBytes / (1024 * 1024)} MB)"
-                            }
+                            lastStatusMsg = st.statusMessage
+                            val detail = st.statusMessage?.takeIf { it.isNotBlank() }
+                                ?: if (st.phase == AssetDownloadPhase.VERIFYING_SHA256) {
+                                    "Verifying SHA-256..."
+                                } else {
+                                    "$pct% (${st.downloadedBytes / (1024 * 1024)} MB)"
+                                }
                             LiveUpdateProgressNotificationManager.postProgress(
                                 context = app,
                                 taskId = taskId,
-                                title = "Downloading ${assetId.fileName}",
+                                title = "Downloading ${assetId.title}",
                                 detail = detail,
                                 progressPercent = pct
                             )
@@ -2239,6 +2289,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         assetDownloadManager.downloadAsset(assetId) { result ->
             if (result.isReadyForVm) {
                 if (assetId.isWineAsset) {
+                    _selectedBionicWineRuntime.value = Box64WineRootfsHelper.getSelectedBionicRuntime(app)
                     refreshPreFlight()
                     val msg = "Installed ${assetId.title} — verified and ready for Wine!"
                     processManager.appendLog("SYSTEM", msg)
@@ -2267,8 +2318,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteVmAsset(assetId: VmAssetId) {
+        val app = getApplication<Application>()
         assetDownloadManager.deleteDownloadedAsset(assetId)
         if (assetId.isWineAsset) {
+            _selectedBionicWineRuntime.value = Box64WineRootfsHelper.getSelectedBionicRuntime(app)
             refreshPreFlight()
             _statusBanner.value = "Removed ${assetId.title} from Wine runtime storage"
         } else {
@@ -3045,18 +3098,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         val isWineLaunchTarget = WineContainerConfigStore.isWineEnvironment(normalizedVm) ||
             normalizedVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
             normalizedVm.engineType == VirtualizationEngineType.BOX64_FEX
-        if (isWineLaunchTarget && !skipAutoDownloadCheck) {
+        if (isWineLaunchTarget) {
             val app = getApplication<Application>()
-            val isWineReady = Box64WineRootfsHelper.isWineRuntimeReady(app)
-            if (!isWineReady) {
-                autoProvisionMissingWineFilesAndLaunch(
-                    vm = normalizedVm,
-                    isWineReady = isWineReady,
-                    bypassWarmBoot = bypassWarmBoot,
-                    sandboxSnapshotMode = sandboxSnapshotMode,
-                    luksPassphrase = luksPassphrase
-                )
+            val isBionicSysrootReady = WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(app.filesDir)
+            if (!isBionicSysrootReady) {
+                _statusBanner.value = "Android Bionic ARM64 Sysroot is required before launching Wine. Install it in Wine → Binaries."
                 return
+            }
+            if (!skipAutoDownloadCheck) {
+                val isWineReady = Box64WineRootfsHelper.isWineRuntimeReady(app)
+                if (!isWineReady) {
+                    autoProvisionMissingWineFilesAndLaunch(
+                        vm = normalizedVm,
+                        isWineReady = isWineReady,
+                        bypassWarmBoot = bypassWarmBoot,
+                        sandboxSnapshotMode = sandboxSnapshotMode,
+                        luksPassphrase = luksPassphrase
+                    )
+                    return
+                }
             }
         }
         val tier = VmPerformanceTier.fromVm(normalizedVm)
@@ -4186,7 +4246,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
 
-            if (assetId == VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) {
+            if (assetId == VmAssetId.WINE_BOX64_MINIMAL_ROOTFS || assetId == VmAssetId.WINE_VANILLA_BIONIC_ROOTFS) {
                 val profile = DeviceHardwareProfiler.getOrProbeProfile(app)
                 val baseTemplate = VirtualMachineEntity(
                     name = "Wine: Software & Productivity",
@@ -4551,7 +4611,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                             ramLimitMb = 4096,
                             primaryImageUri = "",
-                            primaryImageName = "Wine 9.21 WoW64 Runtime Container",
+                            primaryImageName = "Android Bionic Proton 9.0 (x86_64)",
                             primaryImageFormat = "ROOTFS",
                             primaryImageSizeBytes = 0L,
                             vmFolderTag = "Wine Containers"
@@ -4564,7 +4624,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     if (launchWhenReady) launchVm(insertedVm)
                 }
             } else {
-                _statusBanner.value = "Downloading official Kron4ek Wine 9.21 WoW64 (~54 MB) and auto-configuring environment..."
+                _statusBanner.value = "Downloading Android Bionic Proton 9.0 (x86_64) and auto-configuring environment..."
                 assetDownloadManager.downloadAsset(
                     assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
                     resumeIfPossible = true,
@@ -4592,7 +4652,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                                             ramLimitMb = 4096,
                                             primaryImageUri = "",
-                                            primaryImageName = "Wine 9.21 WoW64 Runtime Container",
+                                            primaryImageName = "Android Bionic Proton 9.0 (x86_64)",
                                             primaryImageFormat = "ROOTFS",
                                             primaryImageSizeBytes = 0L,
                                             vmFolderTag = "Wine Containers"
@@ -4605,7 +4665,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                                 if (launchWhenReady) launchVm(finalVm)
                             } else {
-                                _statusBanner.value = "Wine 9.21 WoW64 download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
+                                _statusBanner.value = "Android Bionic Proton 9.0 (x86_64) download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
                             }
                         }
                     }
@@ -4719,16 +4779,16 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val res = vm.displayResolution.ifBlank { "1280x720" }
             return@runCatching when {
                 translatorPath != null && wineRootfs != null -> {
-                    val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
+                    val wineBin = listOf(File(wineRootfs, "bin/wine"), File(wineRootfs, "bin/wine64"))
                         .firstOrNull { it.exists() }?.absolutePath ?: "${wineRootfs.absolutePath}/bin/wine"
-                    "DISPLAY=127.0.0.1:0 WINEARCH=win64 $translatorPath $wineBin explorer.exe /desktop=SnapVM,$res"
+                    "DISPLAY=${com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.WINE_DISPLAY} WINEARCH=win64 $translatorPath $wineBin explorer.exe /desktop=SnapVM,$res winefile.exe"
                 }
                 translatorPath == null && wineRootfs == null ->
-                    "# Wine 9.21 WoW64 (Zero QEMU) • Install Box64/FEX & Wine Runtime Pack in Tools → Required Libraries"
+                    "# Android Bionic Proton 9.0 (Zero QEMU) • Install Box64/FEX & Proton 9.0 Runtime Pack in Wine → Binaries"
                 translatorPath == null ->
-                    "# Wine 9.21 WoW64 (Zero QEMU) • Wine installed; import libbox64.so or libFEXInterpreter.so to launch"
+                    "# Android Bionic Proton 9.0 (Zero QEMU) • Proton 9.0 installed; import libbox64.so or libFEXInterpreter.so to launch"
                 else ->
-                    "# Wine 9.21 WoW64 (Zero QEMU) • Translator ready; download Kron4ek Wine 9.21 WoW64 Pack in Tools → Required Libraries"
+                    "# Android Bionic Proton 9.0 (Zero QEMU) • Translator ready; download Proton 9.0 Runtime Pack in Wine → Binaries"
             }
         }
 

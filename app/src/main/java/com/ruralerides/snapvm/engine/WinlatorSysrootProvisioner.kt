@@ -411,100 +411,107 @@ object WinlatorSysrootProvisioner {
             )
         )
 
-        // ── 2. Wine Sysroot & Runtime Packs ─────────────────────────────────────────────────────
-        val wineRootfs = Box64WineRootfsHelper.findWineRootfs(context)
+        // ── 2. Wine Runtime, Box64 Dynarec & Android Bionic ARM64 Sysroot ───────────────────────
+        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
         val hasWineElf = wineRootfs != null && Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)
-        val sysrootDir = WinlatorXServer.findGlibcSysroot(filesDir) ?: File(filesDir, "winlator_sysroot_amd64")
-        val hasLoader = isGlibcLoaderReady(sysrootDir)
+        val box64File = File(File(filesDir, "engines"), "libbox64.so")
+        val hasBox64 = box64File.exists() && box64File.length() > 64_000L && QemuVirtualizationEngine.isValidElfBinary(box64File)
+        val bionicSysrootDir = File(filesDir, "bionic_arm64_sysroot")
+        val bionicLibDir = File(bionicSysrootDir, "usr/lib")
+        val bionicFontsConf = File(bionicSysrootDir, "etc/fonts/fonts.conf")
 
-        val hasX11Wayland = hasSysrootLib(sysrootDir, "libX11.so.6") &&
-            hasSysrootLib(sysrootDir, "libxcb.so.1") &&
-            hasSysrootLib(sysrootDir, "libwayland-client.so.0")
-        val hasFontsFreetype = hasSysrootLib(sysrootDir, "libfreetype.so.6") &&
-            hasSysrootLib(sysrootDir, "libfontconfig.so.1") &&
-            hasSysrootFont(sysrootDir)
-        val hasTlsOpenSsl = hasSysrootLib(sysrootDir, "libgnutls.so.30") &&
-            (hasSysrootLib(sysrootDir, "libssl.so.3") || hasSysrootLib(sysrootDir, "libcrypto.so.3") || File(sysrootDir, "etc/ssl/certs").exists())
-        val hasAudioStack = hasSysrootLib(sysrootDir, "libpulse.so.0") &&
-            hasSysrootLib(sysrootDir, "libasound.so.2")
-        val hasDxvkVulkan = hasSysrootLib(sysrootDir, "libvulkan.so.1") &&
-            hasSysrootLib(sysrootDir, "libGL.so.1") &&
-            hasSysrootLib(sysrootDir, "libEGL.so.1")
+        fun hasBionicLib(name: String): Boolean {
+            val f = File(bionicLibDir, name)
+            return f.exists() || Files.isSymbolicLink(f.toPath())
+        }
+
+        val hasBionicX11 = hasBionicLib("libX11.so.6") &&
+            hasBionicLib("libXext.so.6") &&
+            hasBionicLib("libXrender.so.1") &&
+            hasBionicLib("libxcb.so.1")
+        val hasBionicFonts = hasBionicLib("libfreetype.so.6") &&
+            hasBionicLib("libfontconfig.so.1") &&
+            hasBionicLib("libpng16.so.16") &&
+            hasBionicLib("libexpat.so.1") &&
+            bionicFontsConf.exists()
+        val hasMonoGecko = File(filesDir, "wine_rootfs/share/wine/mono").let { it.isDirectory && (it.listFiles()?.isNotEmpty() == true) } ||
+            File(filesDir, "wine_rootfs/share/wine/gecko").let { it.isDirectory && (it.listFiles()?.isNotEmpty() == true) }
+        val hasDxvkVkd3d = File(filesDir, "wine_extras/dxvk").let { it.isDirectory && (it.listFiles()?.isNotEmpty() == true) } ||
+            File(filesDir, "wine_extras/vkd3d").let { it.isDirectory && (it.listFiles()?.isNotEmpty() == true) }
 
         val wineItems = listOf(
             RequiredLibraryStatus(
-                id = "wine_kron4ek_elf",
+                id = "wine_bionic_proton",
                 stack = "WINE",
-                title = "Kron4ek Wine 9.21 WoW64 ELF + glibc Sysroot Loader",
-                detail = if (hasWineElf && hasLoader) {
-                    "Installed (${wineRootfs?.name ?: "wine"}/bin/wine64 + /lib64/ld-linux-x86-64.so.2)"
-                } else if (!hasWineElf) {
-                    "Missing Wine 9.21 WoW64 runtime — tap Install / Restore Pack (~55 MB)"
+                title = "Android Bionic Proton 9.0 (x86_64)",
+                detail = if (hasWineElf) {
+                    "Installed (${wineRootfs?.name ?: "bionic_proton_x86_64"}/bin/wine + x86_64-unix/winex11.so)"
                 } else {
-                    "Missing /lib64/ld-linux-x86-64.so.2 — tap Install / Restore Pack (~29 MB)"
+                    "Missing Android Bionic Proton 9.0 — install in Wine → Binaries"
                 },
-                installed = hasWineElf && hasLoader,
-                assetId = if (!hasWineElf) VmAssetId.WINE_BOX64_MINIMAL_ROOTFS else VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64
+                installed = hasWineElf,
+                assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+            ),
+            RequiredLibraryStatus(
+                id = "wine_box64_arm64",
+                stack = "WINE",
+                title = "Box64 ARM64 Dynarec Translator (libbox64.so)",
+                detail = if (hasBox64) {
+                    val mb = String.format(java.util.Locale.US, "%.1f MB", box64File.length() / (1024.0 * 1024.0))
+                    "Installed ($mb native Bionic ARM64 ELF with Dynarec)"
+                } else {
+                    "Missing libbox64.so — install in Wine → Binaries for full-speed x86_64 translation"
+                },
+                installed = hasBox64,
+                assetId = VmAssetId.BOX64_ARM64_BINARY
             ),
             RequiredLibraryStatus(
                 id = "wine_x11_wayland",
                 stack = "WINE",
-                title = "X11 & Wayland Display Libraries",
-                detail = if (hasX11Wayland) {
-                    "Installed (libX11.so.6, libxcb.so.1, libwayland-client.so.0)"
+                title = "Android Bionic ARM64 X11 Display Libraries",
+                detail = if (hasBionicX11) {
+                    "Installed in bionic_arm64_sysroot/usr/lib (libX11.so.6, libXext.so.6, libXrender.so.1, libxcb.so.1)"
                 } else {
-                    "Missing — on-demand Debian amd64 pack for Winlator X11/Wayland GUI"
+                    "Missing — tap Install / Verify Wine Sysroot to fetch native Bionic ARM64 X11 libraries"
                 },
-                installed = hasX11Wayland,
+                installed = hasBionicX11,
                 requiresWineDebProvision = true
             ),
             RequiredLibraryStatus(
                 id = "wine_fonts_freetype",
                 stack = "WINE",
-                title = "Fonts & FreeType / Fontconfig Pack",
-                detail = if (hasFontsFreetype) {
-                    "Installed (libfreetype.so.6, libfontconfig.so.1, DejaVu TTF)"
+                title = "Android Bionic FreeType, Fontconfig & libexpat",
+                detail = if (hasBionicFonts) {
+                    "Installed (libfreetype.so.6, libfontconfig.so.1, libpng16.so.16, libexpat.so.1 + fonts.conf)"
                 } else {
-                    "Missing — required for crisp GDI/DirectWrite text in Wine apps"
+                    "Missing — required for crisp Windows GDI/DirectWrite text & window creation"
                 },
-                installed = hasFontsFreetype,
+                installed = hasBionicFonts,
                 requiresWineDebProvision = true
             ),
             RequiredLibraryStatus(
-                id = "wine_tls_openssl",
+                id = "wine_mono_gecko",
                 stack = "WINE",
-                title = "TLS / OpenSSL / GnuTLS & CA Certificates",
-                detail = if (hasTlsOpenSsl) {
-                    "Installed (libgnutls.so.30, libssl.so.3, CA trust store)"
+                title = "Wine Mono (.NET) & Gecko (HTML) Packs",
+                detail = if (hasMonoGecko) {
+                    "Installed in wine_rootfs/share/wine/ (optional .NET & browser runtimes)"
                 } else {
-                    "Missing — required for HTTPS installers, Steam/Epic & Wine winhttp"
+                    "Optional — install in Wine → Binaries for .NET and embedded HTML apps"
                 },
-                installed = hasTlsOpenSsl,
-                requiresWineDebProvision = true
-            ),
-            RequiredLibraryStatus(
-                id = "wine_audio_pulse_aaudio",
-                stack = "WINE",
-                title = "AAudio / PulseAudio / ALSA Audio Pack",
-                detail = if (hasAudioStack) {
-                    "Installed (libpulse.so.0, libasound.so.2 + Android AAudio output)"
-                } else {
-                    "Missing — required for Wine DirectSound / WASAPI audio playback"
-                },
-                installed = hasAudioStack,
-                requiresWineDebProvision = true
+                installed = hasMonoGecko,
+                assetId = VmAssetId.WINE_MONO_PACKAGE
             ),
             RequiredLibraryStatus(
                 id = "wine_dxvk_vkd3d_vulkan",
                 stack = "WINE",
-                title = "DXVK / VKD3D Vulkan & OpenGL/EGL Pack",
-                detail = if (hasDxvkVulkan) {
-                    "Installed (libvulkan.so.1, libGL.so.1, libEGL.so.1 • DX9–12 translation)"
+                title = "DXVK / VKD3D DirectX 9–12 Vulkan Wrappers",
+                detail = if (hasDxvkVkd3d) {
+                    "Installed in wine_extras/ (DirectX 8–12 -> Vulkan translation)"
                 } else {
-                    "Missing — required for Vulkan/DXVK/VKD3D 3D graphics acceleration"
+                    "Optional — install DXVK / VKD3D in Wine → Binaries for 3D DirectX games"
                 },
-                installed = hasDxvkVulkan,
-                requiresWineDebProvision = true
+                installed = hasDxvkVkd3d,
+                assetId = VmAssetId.DXVK_VULKAN_D3D_PACK
             )
         )
 
@@ -710,6 +717,12 @@ object WinlatorSysrootProvisioner {
      */
     fun ensureWineRootfsRelativeTmpPaths(wineRootfs: File): Boolean {
         if (!wineRootfs.isDirectory) return false
+        // Android Bionic Wine/Proton natively honors TMPDIR and does not use Kron4ek glibc/QEMU binary patches
+        if (wineRootfs.name.contains("bionic", ignoreCase = true) ||
+            wineRootfs.absolutePath.lowercase().contains("bionic_")
+        ) {
+            return true
+        }
         val targets = listOf(
             File(wineRootfs, "bin/wineserver.elf"),
             File(wineRootfs, "bin/wineserver"),
@@ -895,7 +908,19 @@ object WinlatorSysrootProvisioner {
         if (!elfFile.isFile || !elfFile.canRead()) return false
         return runCatching {
             val bytes = elfFile.readBytes()
+            // Strictly restrict glibc 2.36 symbol patching to x86_64 (EM_X86_64 = 62) ELFs;
+            // NEVER patch Android Bionic ARM64 (EM_AARCH64 = 183) libraries!
+            if (bytes.size < 20 || bytes[0] != 0x7F.toByte() || bytes[1] != 'E'.code.toByte() ||
+                bytes[2] != 'L'.code.toByte() || bytes[3] != 'F'.code.toByte()
+            ) {
+                return@runCatching false
+            }
+            val eMachine = (bytes[18].toInt() and 0xFF) or ((bytes[19].toInt() and 0xFF) shl 8)
+            if (eMachine == 183 || eMachine == 40 || (eMachine != 62 && eMachine != 3 && eMachine != 0)) {
+                return@runCatching false
+            }
             val glibc236Str = "GLIBC_2.36\u0000".toByteArray(Charsets.US_ASCII)
+            if (indexOfSubarray(bytes, glibc236Str) < 0) return@runCatching false
             val glibc225Str = "GLIBC_2.25\u0000".toByteArray(Charsets.US_ASCII)
             val arc4BufStr = "arc4random_buf\u0000".toByteArray(Charsets.US_ASCII)
             val getentropyStr = "getentropy\u0000\u0000\u0000\u0000\u0000".toByteArray(Charsets.US_ASCII)
@@ -1511,8 +1536,11 @@ object WinlatorSysrootProvisioner {
      */
     fun populatePrefixSystem32FromWineRootfs(wineRootfs: File, prefixDir: File): Int {
         if (!wineRootfs.isDirectory) return 0
-        // Always ensure relative tmp//.wine- patch is applied to both wineserver and ntdll.so
-        ensureWineRootfsRelativeTmpPaths(wineRootfs)
+        val isBionicProton = wineRootfs.name.contains("bionic_proton", ignoreCase = true)
+        if (!isBionicProton) {
+            // Only apply Kron4ek QEMU-user relative tmp//.wine- patch to non-Bionic Wine builds
+            ensureWineRootfsRelativeTmpPaths(wineRootfs)
+        }
 
         val driveC = File(prefixDir, "drive_c").apply { mkdirs() }
         val winDir = File(driveC, "windows").apply { mkdirs() }
@@ -1520,20 +1548,39 @@ object WinlatorSysrootProvisioner {
         val syswow64Dir = File(winDir, "syswow64").apply { mkdirs() }
         val fontsDir = File(winDir, "Fonts").apply { mkdirs() }
 
-        // Write "disable" to .update-timestamp (supported directly by Wine's update_timestamp() in wineboot.c:134)
-        // so wineboot.exe --init never blocks for 90s running rundll32.exe setupapi,InstallHinfSection on wine.inf!
-        val updateTimestampFile = File(prefixDir, ".update-timestamp")
-        if (!updateTimestampFile.exists() || !runCatching { updateTimestampFile.readText().startsWith("disable") }.getOrDefault(false)) {
-            runCatching { updateTimestampFile.writeText("disable\n") }
-        }
-
-        val stampFile = File(prefixDir, ".snapvm_pe_links_v5_ok")
+        val legacyStampV5 = File(prefixDir, ".snapvm_pe_links_v5_ok")
+        val legacyStampV6 = File(prefixDir, ".snapvm_pe_links_v6_${wineRootfs.name.replace(Regex("[^A-Za-z0-9_.-]"), "_")}_ok")
+        val safeRootfsKey = wineRootfs.name.replace(Regex("[^A-Za-z0-9_.-]"), "_")
+        val stampFile = File(prefixDir, ".snapvm_pe_links_v7_${safeRootfsKey}_ok")
         val explorerInSys32 = File(sys32Dir, "explorer.exe")
         val winebootInSys32 = File(sys32Dir, "wineboot.exe")
         val ntdllInSys32 = File(sys32Dir, "ntdll.dll")
         val vulkanInSys32 = File(sys32Dir, "vulkan-1.dll")
         val wineVulkanInSys32 = File(sys32Dir, "winevulkan.dll")
         val wineX11InSys32 = File(sys32Dir, "winex11.drv")
+
+        val updateTimestampFile = File(prefixDir, ".update-timestamp")
+        val systemRegFile = File(prefixDir, "system.reg")
+        if (isBionicProton) {
+            // For Bionic Proton 9.0, NEVER block wineboot --init with a fake 20-line stub system.reg!
+            // If system.reg is a tiny stub (< 32 KB) or left over from Kron4ek Wine 9.21, remove it
+            // and clear forced "disable" timestamp so Proton initializes a complete Windows 10 registry once.
+            val isTinyStubReg = systemRegFile.exists() && systemRegFile.length() < 32_768L
+            val isForcedDisable = updateTimestampFile.exists() &&
+                runCatching { updateTimestampFile.readText().trim() == "disable" }.getOrDefault(false)
+            if (isTinyStubReg || (!stampFile.exists() && legacyStampV5.exists())) {
+                runCatching { systemRegFile.delete() }
+                runCatching { File(prefixDir, "userdef.reg").delete() }
+                runCatching { updateTimestampFile.delete() }
+            } else if (isForcedDisable && (!systemRegFile.exists() || systemRegFile.length() < 32_768L)) {
+                runCatching { updateTimestampFile.delete() }
+            }
+        } else {
+            // Non-Bionic QEMU-user fallback keeps fast-boot disable timestamp
+            if (!updateTimestampFile.exists() || !runCatching { updateTimestampFile.readText().startsWith("disable") }.getOrDefault(false)) {
+                runCatching { updateTimestampFile.writeText("disable\n") }
+            }
+        }
 
         val x64WinSrc = listOf(
             File(wineRootfs, "lib/wine/x86_64-windows"),
@@ -1545,7 +1592,7 @@ object WinlatorSysrootProvisioner {
             File(wineRootfs, "lib/i386-windows")
         ).firstOrNull { it.isDirectory } ?: x64WinSrc
 
-        // Fast-path ONLY if stamp exists AND all critical EXEs and DLLs are present, real regular files (> 0 bytes, not symlinks)
+        // Fast-path ONLY if version-matched stamp exists AND all critical EXEs/DLLs match this exact Wine build
         val allCriticalOk = stampFile.exists() &&
             explorerInSys32.isFile && explorerInSys32.length() > 0L && !Files.isSymbolicLink(explorerInSys32.toPath()) &&
             winebootInSys32.isFile && winebootInSys32.length() > 0L && !Files.isSymbolicLink(winebootInSys32.toPath()) &&
@@ -1560,6 +1607,8 @@ object WinlatorSysrootProvisioner {
         if (allCriticalOk) {
             return 0
         }
+        runCatching { legacyStampV5.delete() }
+        runCatching { legacyStampV6.delete() }
 
         // Critical system & graphics DLLs that MUST be copied as real regular files (not symlinks)
         // so QEMU user-mode (which can struggle with cross-directory symlink traversal) reads them natively!
@@ -1655,45 +1704,136 @@ object WinlatorSysrootProvisioner {
             populateDir(i386WinSrc, syswow64Dir, is64Bit = false)
         }
 
+        // Copy ALL Wine NLS tables (share/wine/nls/*.nls), Wine built-in fonts (share/wine/fonts/*),
+        // and wine.inf so every locale codepage, system font, and registry template is present in C:\windows.
+        val wineNlsDir = File(wineRootfs, "share/wine/nls")
+        if (wineNlsDir.isDirectory) {
+            wineNlsDir.listFiles()?.filter { it.isFile }?.forEach { nls ->
+                for (dstDir in listOf(sys32Dir, syswow64Dir)) {
+                    val dst = File(dstDir, nls.name)
+                    if (!dst.isFile || dst.length() != nls.length()) {
+                        runCatching {
+                            if (Files.isSymbolicLink(dst.toPath())) Files.deleteIfExists(dst.toPath())
+                            nls.copyTo(dst, overwrite = true)
+                            linkedOrCopied++
+                        }
+                    }
+                }
+            }
+        }
+        val wineFontsDir = File(wineRootfs, "share/wine/fonts")
+        if (wineFontsDir.isDirectory) {
+            wineFontsDir.listFiles()?.filter { it.isFile }?.forEach { font ->
+                val dst = File(fontsDir, font.name)
+                if (!dst.isFile || dst.length() != font.length()) {
+                    runCatching {
+                        if (Files.isSymbolicLink(dst.toPath())) Files.deleteIfExists(dst.toPath())
+                        font.copyTo(dst, overwrite = true)
+                        linkedOrCopied++
+                    }
+                }
+            }
+        }
+        val wineInfFile = File(wineRootfs, "share/wine/wine.inf")
+        if (wineInfFile.isFile) {
+            val infDir = File(winDir, "inf").apply { mkdirs() }
+            val dstInf = File(infDir, "wine.inf")
+            if (!dstInf.isFile || dstInf.length() != wineInfFile.length()) {
+                runCatching {
+                    wineInfFile.copyTo(dstInf, overwrite = true)
+                    linkedOrCopied++
+                }
+            }
+        }
+
         // Apply any installed DXVK DirectX 8/9/10/11->Vulkan DLLs into this Wine prefix automatically
-        val dxvkBaseDir = prefixDir.parentFile?.let { File(it, "winlator_sysroot_amd64/dxvk") }
+        val dxvkBaseDir = prefixDir.parentFile?.let { base ->
+            File(base, "wine_extras/dxvk").takeIf { it.isDirectory }
+                ?: File(base, "winlator_sysroot_amd64/dxvk").takeIf { it.isDirectory }
+        }
         if (dxvkBaseDir != null && dxvkBaseDir.isDirectory) {
-            val dxvkX64 = File(dxvkBaseDir, "x64")
-            if (dxvkX64.isDirectory) {
+            val dxvkX64 = dxvkBaseDir.walkTopDown().maxDepth(3).firstOrNull { it.isDirectory && it.name == "x64" }
+            if (dxvkX64 != null) {
                 dxvkX64.listFiles()?.filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }?.forEach { dll ->
                     runCatching { dll.copyTo(File(sys32Dir, dll.name), overwrite = true) }
                 }
             }
-            val dxvkX32 = File(dxvkBaseDir, "x32")
-            if (dxvkX32.isDirectory) {
+            val dxvkX32 = dxvkBaseDir.walkTopDown().maxDepth(3).firstOrNull { it.isDirectory && it.name == "x32" }
+            if (dxvkX32 != null) {
                 dxvkX32.listFiles()?.filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }?.forEach { dll ->
                     runCatching { dll.copyTo(File(syswow64Dir, dll.name), overwrite = true) }
                 }
             }
         }
 
-        // Link Wine's share/wine/fonts into C:\windows\Fonts so GDI/win32u always has fallback fonts
+        // Apply any installed VKD3D DirectX 12->Vulkan DLLs into this Wine prefix automatically
+        val vkd3dBaseDir = prefixDir.parentFile?.let { base ->
+            File(base, "wine_extras/vkd3d").takeIf { it.isDirectory }
+        }
+        if (vkd3dBaseDir != null && vkd3dBaseDir.isDirectory) {
+            val vkd3dX64 = vkd3dBaseDir.walkTopDown().maxDepth(3).firstOrNull { it.isDirectory && it.name == "x64" }
+            if (vkd3dX64 != null) {
+                vkd3dX64.listFiles()?.filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }?.forEach { dll ->
+                    runCatching { dll.copyTo(File(sys32Dir, dll.name), overwrite = true) }
+                }
+            }
+            val vkd3dX86 = vkd3dBaseDir.walkTopDown().maxDepth(3).firstOrNull { it.isDirectory && (it.name == "x86" || it.name == "x32") }
+            if (vkd3dX86 != null) {
+                vkd3dX86.listFiles()?.filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }?.forEach { dll ->
+                    runCatching { dll.copyTo(File(syswow64Dir, dll.name), overwrite = true) }
+                }
+            }
+        }
+
+        // Ensure Wine dosdevices drive links (c: -> ../drive_c, z: -> /) exist before first boot
+        val dosDevicesDir = File(prefixDir, "dosdevices").apply { mkdirs() }
+        val driveCLink = File(dosDevicesDir, "c:")
+        if (!driveCLink.exists() && !Files.isSymbolicLink(driveCLink.toPath())) {
+            runCatching { Os.symlink("../drive_c", driveCLink.absolutePath) }
+        }
+        val driveZLink = File(dosDevicesDir, "z:")
+        if (!driveZLink.exists() && !Files.isSymbolicLink(driveZLink.toPath())) {
+            runCatching { Os.symlink("/", driveZLink.absolutePath) }
+        }
+
+        // Link Wine's share/wine/fonts AND Android TrueType system fonts into C:\windows\Fonts
         val wineShareFonts = File(wineRootfs, "share/wine/fonts")
         if (wineShareFonts.isDirectory) {
             wineShareFonts.listFiles()?.forEach { fontFile ->
                 if (fontFile.isFile) {
                     val dst = File(fontsDir, fontFile.name)
-                    if (!dst.exists()) {
+                    if (!dst.exists() && !Files.isSymbolicLink(dst.toPath())) {
                         runCatching { Os.symlink(fontFile.absolutePath, dst.absolutePath) }
                     }
                 }
             }
         }
+        val androidSystemFontsDir = File("/system/fonts")
+        if (androidSystemFontsDir.isDirectory) {
+            for (ttfName in listOf(
+                "Roboto-Regular.ttf", "Roboto-Bold.ttf", "DroidSans.ttf",
+                "DroidSansMono.ttf", "NotoSans-Regular.ttf", "NotoSerif-Regular.ttf"
+            )) {
+                val srcFont = File(androidSystemFontsDir, ttfName)
+                if (srcFont.isFile && srcFont.length() > 1024L) {
+                    val dstFont = File(fontsDir, ttfName)
+                    if (!dstFont.exists() && !Files.isSymbolicLink(dstFont.toPath())) {
+                        runCatching { Os.symlink(srcFont.absolutePath, dstFont.absolutePath) }
+                    }
+                }
+            }
+        }
 
-        // Seed baseline system.reg & userdef.reg if missing so Wine registry queries work immediately
+        // Only write minimal stub system.reg for non-Bionic QEMU-user fallback;
+        // Android Bionic Proton runs real wineboot --init (wine.inf) to build a complete Windows 10 registry!
         val systemReg = File(prefixDir, "system.reg")
-        if (!systemReg.exists() || systemReg.length() == 0L) {
+        if (!isBionicProton && (!systemReg.exists() || systemReg.length() == 0L)) {
             val epochSec = System.currentTimeMillis() / 1000L
             runCatching {
                 systemReg.writeText(
                     buildString {
                         appendLine("WINE REGISTRY Version 2")
-                        appendLine(";; SnapVM Studio Pre-Seeded Wine 9.21 WoW64 System Registry")
+                        appendLine(";; SnapVM Studio Pre-Seeded Wine System Registry")
                         appendLine()
                         appendLine("#arch=win64")
                         appendLine()
@@ -1724,7 +1864,7 @@ object WinlatorSysrootProvisioner {
             }
         }
         val userDefReg = File(prefixDir, "userdef.reg")
-        if (!userDefReg.exists() || userDefReg.length() == 0L) {
+        if (!isBionicProton && (!userDefReg.exists() || userDefReg.length() == 0L)) {
             runCatching {
                 userDefReg.writeText("WINE REGISTRY Version 2\n#arch=win64\n\n")
             }
@@ -1886,6 +2026,7 @@ object WinlatorSysrootProvisioner {
                 )
             }
             runCatching { File(sysrootDir, FULL_LIBS_STAMP).writeText("ok:$unpackedCount:$repairedLinks") }
+            WineRuntimeDoctor.quarantineGstGlInDirectory(sysrootDir)
             unpackedCount
         }
     }
@@ -1934,6 +2075,12 @@ object WinlatorSysrootProvisioner {
             }
             val repairedLinks = repairVersionedSonameSymlinks(sysrootDir)
             ensureQuickSysrootLoaderAndTmp(sysrootDir)
+            WineRuntimeDoctor.quarantineGstGlInDirectory(sysrootDir)
+            sysrootDir.parentFile?.let { parentFilesDir ->
+                if (parentFilesDir.name == "files") {
+                    WineRuntimeDoctor.quarantineGstGlIfNoLibGl(parentFilesDir)
+                }
+            }
             if (unpackedCount <= 0) {
                 throw IllegalStateException("No codec/driver files unpacked (${firstFailureMsg ?: "network error"})")
             }
@@ -1987,6 +2134,7 @@ object WinlatorSysrootProvisioner {
                 }
             }
             runCatching { File(sysrootDir, VKD3D_LIBS_STAMP).writeText("ok:$unpackedCount:$repairedLinks") }
+            WineRuntimeDoctor.quarantineGstGlInDirectory(sysrootDir)
             unpackedCount
         }
     }
@@ -2047,49 +2195,94 @@ object WinlatorSysrootProvisioner {
         }
     }
 
+    data class DebUnpackDiagnostics(
+        val extractedFileCount: Int,
+        val arMembers: List<String>,
+        val sampleTarPaths: List<String>
+    )
+
     /**
-     * Pure-Kotlin Debian `.deb` (`ar` archive) extractor: locates `data.tar.xz` or `data.tar.gz`
-     * inside [debFile] and unpacks it directly into [destDir].
+     * Pure-Kotlin Debian `.deb` (`ar` archive) extractor: locates `data.tar.xz`, `data.tar.zst`,
+     * `data.tar.gz`, or `data.tar` inside [debFile] and unpacks it directly into [destDir].
      */
-    fun unpackDebDataToDirectory(debFile: File, destDir: File): Int {
-        if (!debFile.exists() || debFile.length() < 68L) return 0
+    fun unpackDebDataToDirectory(debFile: File, destDir: File): Int =
+        unpackDebDataWithDiagnostics(debFile, destDir).extractedFileCount
+
+    fun unpackDebDataWithDiagnostics(debFile: File, destDir: File): DebUnpackDiagnostics {
+        if (!debFile.exists() || debFile.length() < 68L) {
+            return DebUnpackDiagnostics(0, emptyList(), emptyList())
+        }
+        val arMembers = mutableListOf<String>()
+        val sampleTarPaths = mutableListOf<String>()
         FileInputStream(debFile).buffered(64 * 1024).use { input ->
             val magic = ByteArray(8)
-            if (!readExact(input, magic, 8)) return 0
+            if (!readExact(input, magic, 8)) {
+                return DebUnpackDiagnostics(0, arMembers, sampleTarPaths)
+            }
             val magicStr = String(magic, Charsets.US_ASCII)
-            if (magicStr != "!<arch>\n") return 0
+            if (magicStr != "!<arch>\n") {
+                return DebUnpackDiagnostics(0, listOf("bad_magic:$magicStr"), sampleTarPaths)
+            }
 
             val hdr = ByteArray(60)
             while (readExact(input, hdr, 60)) {
-                val rawName = String(hdr, 0, 16, Charsets.US_ASCII).trim().trimEnd('/')
+                // Handle any stray 2-byte alignment newline if an archive padded before the header
+                if (hdr[0] == '\n'.code.toByte() && hdr[59] != '\n'.code.toByte()) {
+                    val nextByte = input.read()
+                    if (nextByte < 0) break
+                    System.arraycopy(hdr, 1, hdr, 0, 59)
+                    hdr[59] = nextByte.toByte()
+                }
+                var rawName = String(hdr, 0, 16, Charsets.US_ASCII).trim().trimEnd('/')
                 val sizeStr = String(hdr, 48, 10, Charsets.US_ASCII).trim()
-                val memberSize = sizeStr.toLongOrNull() ?: return 0
+                var memberSize = sizeStr.toLongOrNull() ?: return DebUnpackDiagnostics(0, arMembers, sampleTarPaths)
+
+                // Support BSD ar extended filenames (`#1/<len>`) if present
+                if (rawName.startsWith("#1/")) {
+                    val extLen = rawName.removePrefix("#1/").toIntOrNull() ?: 0
+                    if (extLen in 1..4096 && extLen <= memberSize) {
+                        val nameBytes = ByteArray(extLen)
+                        if (!readExact(input, nameBytes, extLen)) break
+                        rawName = String(nameBytes, Charsets.US_ASCII).trimEnd('\u0000', ' ', '/')
+                        memberSize -= extLen
+                    }
+                }
+                arMembers += rawName
 
                 if (rawName.startsWith("data.tar")) {
                     val bounded = BoundedInputStream(input, memberSize)
                     val tarStream: InputStream = when {
-                        rawName.contains("xz") -> XZInputStream(bounded)
-                        rawName.contains("gz") -> GZIPInputStream(bounded)
-                        rawName.contains("zst") || rawName.contains("zstd") -> {
-                            try {
-                                com.github.luben.zstd.ZstdInputStream(bounded)
-                            } catch (_: Throwable) {
-                                bounded
-                            }
+                        rawName.endsWith(".xz") || rawName.contains(".xz") -> XZInputStream(bounded)
+                        rawName.endsWith(".gz") || rawName.contains(".gz") -> GZIPInputStream(bounded)
+                        rawName.endsWith(".zst") || rawName.contains("zst") -> {
+                            VmAssetDownloadManager.decompressZstdStreamToInputStream(bounded)
                         }
                         else -> bounded
                     }
-                    val res = VmAssetDownloadManager.unpackTarStreamToDirectory(tarStream, destDir)
-                    return res.extractedFileCount
+                    val count = tarStream.use { ts ->
+                        val res = VmAssetDownloadManager.unpackTarStreamToDirectory(ts, destDir)
+                        res.extractedFileCount
+                    }
+                    val baseUri = destDir.toPath().toAbsolutePath().normalize()
+                    destDir.walkTopDown().forEach { f ->
+                        if (sampleTarPaths.size < 5 && f != destDir && (f.isFile || Files.isSymbolicLink(f.toPath()))) {
+                            val rel = runCatching {
+                                baseUri.relativize(f.toPath().toAbsolutePath().normalize()).toString().replace('\\', '/')
+                            }.getOrDefault(f.name)
+                            sampleTarPaths += rel
+                        }
+                    }
+                    return DebUnpackDiagnostics(count, arMembers, sampleTarPaths)
                 } else {
                     skipFully(input, memberSize)
+                    // Debian ar members are strictly 2-byte aligned (odd sizes have 1 trailing '\n' pad byte)
                     if ((memberSize and 1L) != 0L) {
                         skipFully(input, 1L)
                     }
                 }
             }
         }
-        return 0
+        return DebUnpackDiagnostics(0, arMembers, sampleTarPaths)
     }
 
     private fun readExact(input: InputStream, buf: ByteArray, len: Int): Boolean {
@@ -2132,12 +2325,40 @@ object WinlatorSysrootProvisioner {
         }
     }
 
+    private val termuxHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
     val BIONIC_ARM64_SYSROOT_PACKAGES = listOf(
         "libx11", "libxext", "libxrender", "libxrandr", "libxcursor",
-        "libxi", "libxfixes", "libxcb", "libxau", "libxdmcp",
-        "freetype", "fontconfig", "libpng", "libexpat", "zlib", "libbz2", "brotli",
-        "libuuid", "libandroid-support", "libiconv", "harfbuzz", "glib", "pcre2", "libffi"
+        "libxi", "libxfixes", "libxcomposite", "libxinerama", "libxdamage",
+        "libxxf86vm", "libxshmfence", "libxmu", "libxss", "libxkbcommon",
+        "libxcb", "libxau", "libxdmcp",
+        "libsm", "libice", "libxt", "libandroid-shmem", "libandroid-sysv-semaphore",
+        "freetype", "fontconfig", "libpng", "libexpat", "zlib",
+        "libbz2", "brotli", "libuuid", "libandroid-support", "libiconv",
+        "harfbuzz", "glib", "pcre2", "libffi",
+        "libgcrypt", "libgpg-error", "libgnutls", "libxml2", "libxslt",
+        "pulseaudio", "alsa-lib", "openal-soft", "sdl2", "libusb",
+        "gstreamer", "gst-plugins-base"
     )
+
+    fun isBionicArm64SysrootInstalled(filesDir: File): Boolean {
+        val sysLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        val fontsConf = File(filesDir, "bionic_arm64_sysroot/etc/fonts/fonts.conf")
+        if (!sysLib.isDirectory || !fontsConf.exists()) return false
+        val required = listOf("libX11.so.6", "libfreetype.so.6", "libfontconfig.so.1", "libpng16.so.16")
+        return required.all { name ->
+            val f = File(sysLib, name)
+            f.exists() || Files.isSymbolicLink(f.toPath())
+        } && (sysLib.listFiles()?.size ?: 0) >= 5
+    }
 
     fun ensureBionicArm64SysrootProvisioned(
         filesDir: File,
@@ -2147,92 +2368,170 @@ object WinlatorSysrootProvisioner {
         runCatching { File(filesDir, "winlator_sysroot_amd64").deleteRecursively() }
         runCatching {
             val wineRootBase = File(filesDir, "wine_rootfs")
-            wineRootBase.walkTopDown().filter { it.isDirectory && it.name == "x86_64-linux-gnu" }.forEach { it.deleteRecursively() }
+            if (wineRootBase.isDirectory) {
+                wineRootBase.walkTopDown()
+                    .filter { it.isDirectory && it.name == "x86_64-linux-gnu" }
+                    .toList()
+                    .forEach { it.deleteRecursively() }
+            }
         }
 
-        val sysrootDir = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
-        onProgress("Fetching Termux aarch64 packages index...")
+        val sysrootBase = File(filesDir, "bionic_arm64_sysroot").apply { mkdirs() }
+        val sysrootDir = File(sysrootBase, "usr/lib").apply { mkdirs() }
+        onProgress("Fetching Termux aarch64 Packages index...")
         val pkgToFilename = resolveTermuxPackageFilenames(BIONIC_ARM64_SYSROOT_PACKAGES.toSet(), onProgress)
-        val tmpDir = File(filesDir, "bionic_arm64_sysroot/.deb_cache").apply { mkdirs() }
+        val ordered = BIONIC_ARM64_SYSROOT_PACKAGES.mapNotNull { pkg ->
+            pkgToFilename[pkg]?.let { pkg to it }
+        }
+        if (ordered.isEmpty()) {
+            throw IOException("No matching aarch64 X11/Font packages found in Termux repository index")
+        }
+
+        val tmpDir = File(sysrootBase, ".deb_cache").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
         var unpackedCount = 0
+        val sampleArMembers = mutableListOf<String>()
+        val sampleTarPaths = mutableListOf<String>()
         try {
-            BIONIC_ARM64_SYSROOT_PACKAGES.forEachIndexed { idx, pkgName ->
-                val relFilename = pkgToFilename[pkgName]
-                if (relFilename == null) {
-                    onProgress("Skipping $pkgName (not found in index)")
-                    return@forEachIndexed
-                }
+            val totalCount = ordered.size
+            ordered.forEachIndexed { idx, (pkgName, relFilename) ->
                 val stepNum = idx + 1
-                val totalCount = BIONIC_ARM64_SYSROOT_PACKAGES.size
                 onProgress("Downloading $pkgName ($stepNum/$totalCount)...")
                 val url = "https://packages.termux.dev/apt/termux-main/" + relFilename.trimStart('/')
                 val debFile = File(tmpDir, "$pkgName.deb")
+                val stageDir = File(tmpDir, "stage_$pkgName")
                 try {
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(15, TimeUnit.SECONDS)
-                        .readTimeout(30, TimeUnit.SECONDS)
-                        .followRedirects(true)
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "SnapVM-Studio/1.0")
                         .build()
-                    val req = Request.Builder().url(url).header("User-Agent", "SnapVM-Studio/1.0").build()
-                    client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} for $pkgName")
-                        val body = resp.body ?: throw IOException("Empty body for $pkgName")
+                    termuxHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("HTTP ${resp.code} downloading $pkgName")
+                        }
+                        val body = resp.body ?: throw IOException("Empty response body for $pkgName")
                         FileOutputStream(debFile).use { fos ->
                             body.byteStream().copyTo(fos, bufferSize = 32 * 1024)
                         }
                     }
 
                     onProgress("Extracting $pkgName ($stepNum/$totalCount)...")
-                    val stageDir = File(tmpDir, "stage_$pkgName").apply { mkdirs() }
-                    unpackDebDataToDirectory(debFile, stageDir)
-                    val usrLib = File(stageDir, "usr/lib")
-                    if (usrLib.isDirectory) {
-                        usrLib.walkTopDown().filter { it.isFile && (it.name.contains(".so") || it.name.contains(".a")) }.forEach { soFile ->
-                            val dest = File(sysrootDir, soFile.name)
-                            soFile.copyTo(dest, overwrite = true)
-                            if (soFile.name.endsWith(".so")) dest.setExecutable(true, false)
+                    if (stageDir.exists()) stageDir.deleteRecursively()
+                    stageDir.mkdirs()
+                    val diag = unpackDebDataWithDiagnostics(debFile, stageDir)
+                    if (sampleArMembers.size < 8 && diag.arMembers.isNotEmpty()) {
+                        sampleArMembers.addAll(diag.arMembers.take(8 - sampleArMembers.size))
+                    }
+                    if (sampleTarPaths.size < 5 && diag.sampleTarPaths.isNotEmpty()) {
+                        sampleTarPaths.addAll(diag.sampleTarPaths.take(5 - sampleTarPaths.size))
+                    }
+                    if (diag.extractedFileCount <= 0) {
+                        throw IOException(
+                            "Failed to unpack $pkgName.deb (arMembers=${diag.arMembers}, sampleTarPaths=${diag.sampleTarPaths})"
+                        )
+                    }
+
+                    // Match ANY tar entry whose path contains `/usr/lib/` (e.g. `data/data/com.termux/files/usr/lib/...`
+                    // or `usr/lib/...`) and extract all `.so` and `.so.*` regular files and symlinks flat into `usr/lib/`.
+                    val stageRootPath = stageDir.toPath().toAbsolutePath().normalize()
+                    stageDir.walkTopDown().forEach { entry ->
+                        val entryPath = entry.toPath()
+                        val isSymlink = Files.isSymbolicLink(entryPath)
+                        if (!isSymlink && !entry.isFile) return@forEach
+                        val relNormalized = runCatching {
+                            "/" + stageRootPath.relativize(entryPath.toAbsolutePath().normalize()).toString().replace('\\', '/').trimStart('/')
+                        }.getOrDefault("/" + entry.name)
+                        if (!relNormalized.contains("/usr/lib/")) return@forEach
+                        val name = entry.name
+                        val isSo = name.endsWith(".so") || name.contains(".so.")
+                        if (!isSo) return@forEach
+
+                        val dest = File(sysrootDir, name)
+                        if (isSymlink) {
+                            val rawTarget = runCatching { Files.readSymbolicLink(entryPath).toString() }.getOrNull()
+                            if (!rawTarget.isNullOrBlank()) {
+                                val cleanTarget = File(rawTarget).name
+                                if (dest.exists() || Files.isSymbolicLink(dest.toPath())) {
+                                    runCatching { Files.deleteIfExists(dest.toPath()) }
+                                }
+                                createRelativeSymlinkOrCopy(dest, cleanTarget, sysrootDir)
+                                unpackedCount++
+                            }
+                        } else if (entry.length() > 0L) {
+                            if (dest.exists() || Files.isSymbolicLink(dest.toPath())) {
+                                runCatching { Files.deleteIfExists(dest.toPath()) }
+                            }
+                            entry.copyTo(dest, overwrite = true)
+                            runCatching { dest.setReadable(true, false) }
+                            runCatching { dest.setExecutable(true, false) }
                             unpackedCount++
                         }
                     }
-                    stageDir.deleteRecursively()
-                } catch (e: Exception) {
-                    onProgress("Error installing $pkgName: ${e.message}")
-                    throw e
                 } finally {
                     runCatching { debFile.delete() }
+                    runCatching { stageDir.deleteRecursively() }
                 }
             }
         } finally {
             runCatching { tmpDir.deleteRecursively() }
         }
 
-        // Generate minimal fonts.conf pointing to /system/fonts
-        runCatching {
-            val fontsConf = File(filesDir, "bionic_arm64_sysroot/etc/fonts/fonts.conf")
-            fontsConf.parentFile?.mkdirs()
-            fontsConf.writeText("""<?xml version="1.0"?>
+        // Generate fonts.conf pointing to Android's /system/fonts
+        val fontCacheDir = File(sysrootBase, "var/cache/fontconfig").apply { mkdirs() }
+        val fontsConf = File(sysrootBase, "etc/fonts/fonts.conf")
+        fontsConf.parentFile?.mkdirs()
+        fontsConf.writeText(
+            """<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
     <dir>/system/fonts</dir>
-    <cachedir>/tmp/fontconfig_cache</cachedir>
+    <cachedir>${fontCacheDir.absolutePath}</cachedir>
 </fontconfig>
-""")
-        }
+"""
+        )
 
-        // Create standard versioned soname symlinks where Termux provides unversioned .so files
-        val symlinks = mapOf(
-            "libpng16.so.16" to "libpng16.so",
-            "libfontconfig.so.1" to "libfontconfig.so",
-            "libfreetype.so.6" to "libfreetype.so",
+        // Ensure all required versioned soname symlinks exist inside bionic_arm64_sysroot/usr/lib/
+        ensureBionicVersionedSymlinks(sysrootDir)
+        WineRuntimeDoctor.quarantineGstGlIfNoLibGl(filesDir)
+        WineRuntimeDoctor.ensureMachineId(filesDir)
+
+        if (unpackedCount <= 0) {
+            throw IOException(
+                "No Bionic ARM64 sysroot libraries extracted from Termux packages " +
+                    "(arMembers=$sampleArMembers, firstTarPaths=${sampleTarPaths.take(5)})"
+            )
+        }
+        unpackedCount
+    }
+
+    private fun ensureBionicVersionedSymlinks(sysrootDir: File) {
+        val symlinks = linkedMapOf(
             "libX11.so.6" to "libX11.so",
+            "libX11-xcb.so.1" to "libX11-xcb.so",
             "libXext.so.6" to "libXext.so",
             "libXrender.so.1" to "libXrender.so",
             "libXrandr.so.2" to "libXrandr.so",
             "libXcursor.so.1" to "libXcursor.so",
             "libXi.so.6" to "libXi.so",
             "libXfixes.so.3" to "libXfixes.so",
-            "libuuid.so.1" to "libuuid.so",
+            "libXcomposite.so.1" to "libXcomposite.so",
+            "libXdamage.so.1" to "libXdamage.so",
+            "libXinerama.so.1" to "libXinerama.so",
+            "libXxf86vm.so.1" to "libXxf86vm.so",
+            "libxshmfence.so.1" to "libxshmfence.so",
+            "libSM.so.6" to "libSM.so",
+            "libICE.so.6" to "libICE.so",
+            "libXt.so.6" to "libXt.so",
+            "libxcb.so.1" to "libxcb.so",
+            "libXau.so.6" to "libXau.so",
+            "libXdmcp.so.6" to "libXdmcp.so",
+            "libfreetype.so.6" to "libfreetype.so",
+            "libfontconfig.so.1" to "libfontconfig.so",
+            "libpng16.so.16" to "libpng16.so",
             "libz.so.1" to "libz.so",
+            "libuuid.so.1" to "libuuid.so",
             "libbz2.so.1.0" to "libbz2.so",
             "libexpat.so.1" to "libexpat.so",
             "libbrotlidec.so.1" to "libbrotlidec.so",
@@ -2240,88 +2539,540 @@ object WinlatorSysrootProvisioner {
             "libglib-2.0.so.0" to "libglib-2.0.so",
             "libiconv.so.2" to "libiconv.so",
             "libharfbuzz.so.0" to "libharfbuzz.so",
-            "libffi.so.8" to "libffi.so"
+            "libffi.so.8" to "libffi.so",
+            "libpcre2-8.so.0" to "libpcre2-8.so",
+            "libgcrypt.so.20" to "libgcrypt.so",
+            "libgpg-error.so.0" to "libgpg-error.so",
+            "libxml2.so.2" to "libxml2.so",
+            "libxslt.so.1" to "libxslt.so",
+            "libXmu.so.6" to "libXmu.so",
+            "libXss.so.1" to "libXss.so",
+            "libxkbcommon.so.0" to "libxkbcommon.so",
+            "libopenal.so.1" to "libopenal.so",
+            "libgstaudio-1.0.so.0" to "libgstaudio-1.0.so",
+            "libgsttag-1.0.so.0" to "libgsttag-1.0.so",
+            "libgstpbutils-1.0.so.0" to "libgstpbutils-1.0.so",
+            "libgstriff-1.0.so.0" to "libgstriff-1.0.so",
+            "libgstfft-1.0.so.0" to "libgstfft-1.0.so",
+            "libandroid-sysv-semaphore.so" to "libandroid-sysv-semaphore.so"
         )
-        symlinks.forEach { (sym, target) ->
-            val targetFile = File(sysrootDir, target)
-            val symFile = File(sysrootDir, sym)
-            if (targetFile.exists() && !symFile.exists()) {
-                runCatching {
-                    java.nio.file.Files.createSymbolicLink(symFile.toPath(), java.nio.file.Paths.get(target))
+        val hasLibGl = File(sysrootDir, "libGL.so.1").let { it.exists() && it.length() > 0L }
+        if (!hasLibGl) {
+            sysrootDir.listFiles()?.forEach { entry ->
+                if (entry.name.startsWith("libgstgl-1.0.so", ignoreCase = true)) {
+                    runCatching { Files.deleteIfExists(entry.toPath()) }
+                }
+            }
+        }
+        val installedLibFiles = sysrootDir.listFiles()?.toList().orEmpty()
+        symlinks.forEach { (symName, baseSoName) ->
+            val symFile = File(sysrootDir, symName)
+            val baseFile = File(sysrootDir, baseSoName)
+            val symValid = symFile.exists() && symFile.length() > 0L
+            if (!symValid) {
+                val resolvedTarget = when {
+                    baseFile.let { it.exists() && it.length() > 0L } -> baseSoName
+                    else -> installedLibFiles.firstOrNull {
+                        it.isFile && it.length() > 0L && (it.name.startsWith("$symName.") || it.name.startsWith("$baseSoName."))
+                    }?.name
+                }
+                if (resolvedTarget != null) {
+                    if (symFile.exists() || Files.isSymbolicLink(symFile.toPath())) {
+                        runCatching { symFile.delete() }
+                    }
+                    createRelativeSymlinkOrCopy(symFile, resolvedTarget, sysrootDir)
+                }
+            }
+            // Ensure unversioned base name (e.g. libgcrypt.so) also exists when versioned .so.N is present
+            val baseValid = baseFile.exists() && baseFile.length() > 0L
+            if (!baseValid) {
+                val versionedTarget = when {
+                    symFile.let { it.exists() && it.length() > 0L } -> symName
+                    else -> installedLibFiles.firstOrNull {
+                        it.isFile && it.length() > 0L && it.name.startsWith("$baseSoName.")
+                    }?.name
+                }
+                if (versionedTarget != null) {
+                    if (baseFile.exists() || Files.isSymbolicLink(baseFile.toPath())) {
+                        runCatching { baseFile.delete() }
+                    }
+                    createRelativeSymlinkOrCopy(baseFile, versionedTarget, sysrootDir)
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches ONLY specific missing Termux `aarch64` packages (e.g., `libgcrypt`, `libgpg-error`,
+     * `libxxf86vm`, `libxshmfence`, `libxml2`) into an existing `bionic_arm64_sysroot/usr/lib/`.
+     */
+    fun ensureSpecificTermuxBionicPackages(
+        filesDir: File,
+        packages: List<String>,
+        onProgress: (String) -> Unit = {}
+    ): Result<Int> = runCatching {
+        if (packages.isEmpty()) return@runCatching 0
+        val sysrootBase = File(filesDir, "bionic_arm64_sysroot").apply { mkdirs() }
+        val sysrootDir = File(sysrootBase, "usr/lib").apply { mkdirs() }
+        val pkgToFilename = resolveTermuxPackageFilenames(packages.toSet(), onProgress)
+        val ordered = packages.mapNotNull { pkg -> pkgToFilename[pkg]?.let { pkg to it } }
+        if (ordered.isEmpty()) return@runCatching 0
+
+        val tmpDir = File(sysrootBase, ".deb_patch_cache").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        var extracted = 0
+        try {
+            ordered.forEachIndexed { idx, (pkgName, relFilename) ->
+                onProgress("Installing missing Bionic package $pkgName (${idx + 1}/${ordered.size})...")
+                val url = "https://packages.termux.dev/apt/termux-main/" + relFilename.trimStart('/')
+                val debFile = File(tmpDir, "$pkgName.deb")
+                val stageDir = File(tmpDir, "stage_$pkgName")
+                try {
+                    val req = Request.Builder().url(url).header("User-Agent", "SnapVM-Studio/1.0").build()
+                    termuxHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading $pkgName")
+                        val body = resp.body ?: throw IOException("Empty body for $pkgName")
+                        FileOutputStream(debFile).use { fos -> body.byteStream().copyTo(fos, 32 * 1024) }
+                    }
+                    stageDir.mkdirs()
+                    val diag = unpackDebDataWithDiagnostics(debFile, stageDir)
+                    if (diag.extractedFileCount > 0) {
+                        val stageRootPath = stageDir.toPath().toAbsolutePath().normalize()
+                        stageDir.walkTopDown().forEach { entry ->
+                            val entryPath = entry.toPath()
+                            val isSymlink = Files.isSymbolicLink(entryPath)
+                            if (!isSymlink && !entry.isFile) return@forEach
+                            val relNormalized = runCatching {
+                                "/" + stageRootPath.relativize(entryPath.toAbsolutePath().normalize()).toString().replace('\\', '/').trimStart('/')
+                            }.getOrDefault("/" + entry.name)
+                            if (!relNormalized.contains("/usr/lib/")) return@forEach
+                            val name = entry.name
+                            if (!name.endsWith(".so") && !name.contains(".so.")) return@forEach
+                            val dest = File(sysrootDir, name)
+                            if (isSymlink) {
+                                val rawTarget = runCatching { Files.readSymbolicLink(entryPath).toString() }.getOrNull()
+                                if (!rawTarget.isNullOrBlank()) {
+                                    runCatching { Files.deleteIfExists(dest.toPath()) }
+                                    createRelativeSymlinkOrCopy(dest, File(rawTarget).name, sysrootDir)
+                                    extracted++
+                                }
+                            } else if (entry.length() > 0L) {
+                                runCatching { Files.deleteIfExists(dest.toPath()) }
+                                entry.copyTo(dest, overwrite = true)
+                                runCatching { dest.setReadable(true, false); dest.setExecutable(true, false) }
+                                extracted++
+                            }
+                        }
+                    }
+                } finally {
+                    runCatching { debFile.delete() }
+                    runCatching { stageDir.deleteRecursively() }
+                }
+            }
+        } finally {
+            runCatching { tmpDir.deleteRecursively() }
+        }
+        ensureBionicVersionedSymlinks(sysrootDir)
+        WineRuntimeDoctor.quarantineGstGlIfNoLibGl(filesDir)
+        WineRuntimeDoctor.ensureMachineId(filesDir)
+        extracted
+    }
+
+    /**
+     * Repairs `libexpat.so.1` and `libfontconfig.so.1` inside `bionic_arm64_sysroot/usr/lib/`
+     * AND symlinks versioned SONAME aliases for all pre-bundled 16KB-aligned Bionic `.so` libraries
+     * in `nativeLibraryDir` (X11 extensions, GnuTLS, OpenSSL, PulseAudio, ALSA, DRM, DBus, GStreamer,
+     * SDL2, Android shmem, zlib/zstd/lzma/bz2, libjpeg/libtiff/libwebp, glib) without touching `jniLibs/`.
+     */
+    fun repairBionicExpatAndFontconfigLinks(filesDir: File, nativeLibraryDir: String): Boolean {
+        val sysLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+        if (nativeLibraryDir.isBlank()) return false
+        val nativeDir = File(nativeLibraryDir)
+        if (!nativeDir.isDirectory) return false
+
+        var repaired = false
+        // 1. Force-replace Termux's broken libexpat (getentropy) and libfontconfig with our bundled 16KB Bionic builds
+        val nativeExpat = File(nativeDir, "libexpat_1.so")
+        if (nativeExpat.isFile && nativeExpat.length() > 4096L) {
+            sysLibDir.listFiles()?.forEach { f ->
+                if (f.name == "libexpat.so" || f.name.startsWith("libexpat.so.")) {
+                    runCatching { Files.deleteIfExists(f.toPath()) }
+                }
+            }
+            for (alias in listOf("libexpat.so.1", "libexpat.so")) {
+                if (createAbsoluteSymlinkOrCopy(File(sysLibDir, alias), nativeExpat)) {
+                    repaired = true
                 }
             }
         }
 
-        if (unpackedCount <= 0) {
-            throw IllegalStateException("No Bionic ARM64 sysroot libraries extracted")
+        val nativeFontconfig = File(nativeDir, "libfontconfig.so")
+        val nativeFreetype = File(nativeDir, "libfreetype.so")
+        if (nativeFontconfig.isFile && nativeFontconfig.length() > 4096L &&
+            nativeFreetype.isFile && nativeFreetype.length() > 4096L
+        ) {
+            sysLibDir.listFiles()?.forEach { f ->
+                if (f.name == "libfontconfig.so" || f.name.startsWith("libfontconfig.so.")) {
+                    runCatching { Files.deleteIfExists(f.toPath()) }
+                }
+            }
+            for (alias in listOf("libfontconfig.so.1", "libfontconfig.so")) {
+                if (createAbsoluteSymlinkOrCopy(File(sysLibDir, alias), nativeFontconfig)) {
+                    repaired = true
+                }
+            }
         }
-        unpackedCount
+
+        // 2. Expose versioned SONAME aliases for all bundled 16KB-aligned nativeLibraryDir libraries
+        //    so Box64 & Bionic Proton find X11 extensions, GnuTLS, OpenSSL, Pulse/ALSA, DRM, DBus, etc. immediately!
+        val bundledAliasMap = listOf(
+            "libX11.so" to listOf("libX11.so.6", "libX11.so"),
+            "libX11-xcb.so" to listOf("libX11-xcb.so.1", "libX11-xcb.so"),
+            "libXext.so" to listOf("libXext.so.6", "libXext.so"),
+            "libXrender.so" to listOf("libXrender.so.1", "libXrender.so"),
+            "libXrandr.so" to listOf("libXrandr.so.2", "libXrandr.so"),
+            "libXcursor.so" to listOf("libXcursor.so.1", "libXcursor.so"),
+            "libXi.so" to listOf("libXi.so.6", "libXi.so"),
+            "libXfixes.so" to listOf("libXfixes.so.3", "libXfixes.so"),
+            "libXcomposite.so" to listOf("libXcomposite.so.1", "libXcomposite.so"),
+            "libXdamage.so" to listOf("libXdamage.so.1", "libXdamage.so"),
+            "libXinerama.so" to listOf("libXinerama.so.1", "libXinerama.so"),
+            "libXss.so" to listOf("libXss.so.1", "libXss.so"),
+            "libXau.so" to listOf("libXau.so.6", "libXau.so"),
+            "libXdmcp.so" to listOf("libXdmcp.so.6", "libXdmcp.so"),
+            "libxcb.so" to listOf("libxcb.so.1", "libxcb.so"),
+            "libxcb-shm.so" to listOf("libxcb-shm.so.0", "libxcb-shm.so"),
+            "libxcb-render.so" to listOf("libxcb-render.so.0", "libxcb-render.so"),
+            "libxkbcommon.so" to listOf("libxkbcommon.so.0", "libxkbcommon.so"),
+            "libfreetype.so" to listOf("libfreetype.so.6", "libfreetype.so"),
+            "libpng16.so" to listOf("libpng16.so.16", "libpng16.so"),
+            "libharfbuzz.so" to listOf("libharfbuzz.so.0", "libharfbuzz.so"),
+            "libjpeg_8.so" to listOf("libjpeg.so.8", "libjpeg.so.62", "libjpeg.so"),
+            "libtiff.so" to listOf("libtiff.so.6", "libtiff.so.5", "libtiff.so"),
+            "libwebp.so" to listOf("libwebp.so.7", "libwebp.so"),
+            "libz_1.so" to listOf("libz.so.1", "libz.so"),
+            "libzstd_1.so" to listOf("libzstd.so.1", "libzstd.so"),
+            "libbz2_1_0.so" to listOf("libbz2.so.1.0", "libbz2.so.1", "libbz2.so"),
+            "liblzma_5.so" to listOf("liblzma.so.5", "liblzma.so"),
+            "libbrotlidec.so" to listOf("libbrotlidec.so.1", "libbrotlidec.so"),
+            "libbrotlicommon.so" to listOf("libbrotlicommon.so.1", "libbrotlicommon.so"),
+            "libgnutls.so" to listOf("libgnutls.so.30", "libgnutls.so"),
+            "libgmp.so" to listOf("libgmp.so.10", "libgmp.so"),
+            "libnettle_8.so" to listOf("libnettle.so.8", "libnettle.so"),
+            "libhogweed_6.so" to listOf("libhogweed.so.6", "libhogweed.so"),
+            "libtasn1.so" to listOf("libtasn1.so.6", "libtasn1.so"),
+            "libp11-kit.so" to listOf("libp11-kit.so.0", "libp11-kit.so"),
+            "libidn2.so" to listOf("libidn2.so.0", "libidn2.so"),
+            "libunistring.so" to listOf("libunistring.so.5", "libunistring.so"),
+            "libcrypto_3.so" to listOf("libcrypto.so.3", "libcrypto.so"),
+            "libssl_3.so" to listOf("libssl.so.3", "libssl.so"),
+            "libpulse.so" to listOf("libpulse.so.0", "libpulse.so"),
+            "libpulse-simple.so" to listOf("libpulse-simple.so.0", "libpulse-simple.so"),
+            "libasound.so" to listOf("libasound.so.2", "libasound.so"),
+            "libsndfile.so" to listOf("libsndfile.so.1", "libsndfile.so"),
+            "libFLAC.so" to listOf("libFLAC.so.12", "libFLAC.so"),
+            "libogg.so" to listOf("libogg.so.0", "libogg.so"),
+            "libvorbis.so" to listOf("libvorbis.so.0", "libvorbis.so"),
+            "libopus.so" to listOf("libopus.so.0", "libopus.so"),
+            "libdbus-1.so" to listOf("libdbus-1.so.3", "libdbus-1.so"),
+            "libdrm.so" to listOf("libdrm.so.2", "libdrm.so"),
+            "libgbm.so" to listOf("libgbm.so.1", "libgbm.so"),
+            "libusb-1.0.so" to listOf("libusb-1.0.so.0", "libusb-1.0.so"),
+            "libcurl.so" to listOf("libcurl.so.4", "libcurl.so"),
+            "libglib-2.0_0.so" to listOf("libglib-2.0.so.0", "libglib-2.0.so"),
+            "libgobject-2.0_0.so" to listOf("libgobject-2.0.so.0", "libgobject-2.0.so"),
+            "libgio-2.0_0.so" to listOf("libgio-2.0.so.0", "libgio-2.0.so"),
+            "libgmodule-2.0_0.so" to listOf("libgmodule-2.0.so.0", "libgmodule-2.0.so"),
+            "libffi.so" to listOf("libffi.so.8", "libffi.so"),
+            "libpcre2-8.so" to listOf("libpcre2-8.so.0", "libpcre2-8.so"),
+            "libiconv.so" to listOf("libiconv.so.2", "libiconv.so"),
+            "libSDL2-2.0.so" to listOf("libSDL2-2.0.so.0", "libSDL2.so"),
+            "libgstreamer-1.0.so" to listOf("libgstreamer-1.0.so.0", "libgstreamer-1.0.so"),
+            "libgstbase-1.0.so" to listOf("libgstbase-1.0.so.0", "libgstbase-1.0.so"),
+            "libgstapp-1.0.so" to listOf("libgstapp-1.0.so.0", "libgstapp-1.0.so"),
+            "libgstvideo-1.0.so" to listOf("libgstvideo-1.0.so.0", "libgstvideo-1.0.so"),
+            "libgstallocators-1.0.so" to listOf("libgstallocators-1.0.so.0", "libgstallocators-1.0.so"),
+            "libexpat_1.so" to listOf("libexpat.so.1", "libexpat.so"),
+            "libandroid-shmem.so" to listOf("libandroid-shmem.so"),
+            "libandroid-sysv-semaphore.so" to listOf("libandroid-sysv-semaphore.so"),
+            "libandroid-execinfo.so" to listOf("libandroid-execinfo.so"),
+            "libandroid-support.so" to listOf("libandroid-support.so"),
+            "libepoxy.so" to listOf("libepoxy.so.0", "libepoxy.so"),
+            "libelf_1.so" to listOf("libelf.so.1", "libelf.so"),
+            "libdw_1.so" to listOf("libdw.so.1", "libdw.so"),
+            "libwayland-client.so" to listOf("libwayland-client.so.0", "libwayland-client.so"),
+            "libwayland-cursor.so" to listOf("libwayland-cursor.so.0", "libwayland-cursor.so"),
+            "libwayland-egl.so" to listOf("libwayland-egl.so.1", "libwayland-egl.so"),
+            "libdecor-0.so" to listOf("libdecor-0.so.0", "libdecor-0.so"),
+            "liborc-0.4.so" to listOf("liborc-0.4.so.0", "liborc-0.4.so"),
+            "libmpg123.so" to listOf("libmpg123.so.0", "libmpg123.so"),
+            "libmp3lame.so" to listOf("libmp3lame.so.0", "libmp3lame.so"),
+            "libvorbisenc.so" to listOf("libvorbisenc.so.2", "libvorbisenc.so"),
+            "libsamplerate.so" to listOf("libsamplerate.so.0", "libsamplerate.so"),
+            "libpulsecommon-17.0.so" to listOf("libpulsecommon-17.0.so"),
+            "libpixman-1.so" to listOf("libpixman-1.so.0", "libpixman-1.so"),
+            "libcairo_2.so" to listOf("libcairo.so.2", "libcairo.so"),
+            "libfribidi.so" to listOf("libfribidi.so.0", "libfribidi.so"),
+            "libgraphite2.so" to listOf("libgraphite2.so.3", "libgraphite2.so"),
+            "liblz4.so" to listOf("liblz4.so.1", "liblz4.so"),
+            "liblzo2.so" to listOf("liblzo2.so.2", "liblzo2.so"),
+            "libnghttp2.so" to listOf("libnghttp2.so.14", "libnghttp2.so"),
+            "libssh2.so" to listOf("libssh2.so.1", "libssh2.so"),
+            "libssh.so" to listOf("libssh.so.4", "libssh.so"),
+            "libncursesw_6.so" to listOf("libncursesw.so.6", "libncursesw.so"),
+            "libdav1d.so" to listOf("libdav1d.so.7", "libdav1d.so"),
+            "libaom.so" to listOf("libaom.so.3", "libaom.so"),
+            "libavif.so" to listOf("libavif.so.16", "libavif.so"),
+            "libSDL2_image-2.0_0.so" to listOf("libSDL2_image-2.0.so.0", "libSDL2_image.so"),
+            "libc++_shared.so" to listOf("libc++_shared.so")
+        )
+        for ((nativeName, aliases) in bundledAliasMap) {
+            val nativeFile = File(nativeDir, nativeName)
+            if (!nativeFile.isFile || nativeFile.length() < 1024L) continue
+            for (alias in aliases) {
+                val linkFile = File(sysLibDir, alias)
+                if (!linkFile.exists() || linkFile.length() == 0L) {
+                    if (createAbsoluteSymlinkOrCopy(linkFile, nativeFile)) {
+                        repaired = true
+                    }
+                }
+            }
+        }
+        ensureBionicVersionedSymlinks(sysLibDir)
+        if (WineRuntimeDoctor.quarantineGstGlIfNoLibGl(filesDir).isNotEmpty()) {
+            repaired = true
+        }
+        WineRuntimeDoctor.ensureMachineId(filesDir)
+        return repaired
     }
 
-    private fun resolveTermuxPackageFilenames(wantedPackages: Set<String>, onProgress: (String) -> Unit): Map<String, String> {
+    data class WineRuntimeFileAudit(
+        val bionicSoCount: Int,
+        val wineUnixSoCount: Int,
+        val sys32DllCount: Int,
+        val syswow64DllCount: Int,
+        val sys32ExeCount: Int,
+        val missingSo: List<String>,
+        val missingDll: List<String>,
+        val missingExe: List<String>,
+        val missingTermuxPackages: List<String>
+    ) {
+        val totalMissing: Int get() = missingSo.size + missingDll.size + missingExe.size
+    }
+
+    /**
+     * Audits every critical `.so` (Bionic ARM64 + Wine x86_64-unix), `.dll`/`.drv` (system32 & syswow64),
+     * and `.exe` required for a full interactive Wine desktop on Android Bionic Proton 9.0.
+     */
+    fun auditWineRuntimeFiles(
+        filesDir: File,
+        wineRootfs: File?,
+        prefixDir: File
+    ): WineRuntimeFileAudit {
+        val sysLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        val bionicSoCount = sysLibDir.listFiles()?.count { it.name.contains(".so") } ?: 0
+        val unixDir = wineRootfs?.let { root ->
+            listOf(File(root, "lib/wine/x86_64-unix"), File(root, "lib64/wine/x86_64-unix"))
+                .firstOrNull { it.isDirectory }
+        }
+        val wineUnixSoCount = unixDir?.listFiles()?.count { it.isFile && it.name.endsWith(".so") } ?: 0
+        val sys32Dir = File(prefixDir, "drive_c/windows/system32")
+        val syswow64Dir = File(prefixDir, "drive_c/windows/syswow64")
+        val sys32Files = sys32Dir.listFiles()?.toList().orEmpty()
+        val syswow64Files = syswow64Dir.listFiles()?.toList().orEmpty()
+        val sys32DllCount = sys32Files.count {
+            it.name.endsWith(".dll", ignoreCase = true) || it.name.endsWith(".drv", ignoreCase = true)
+        }
+        val syswow64DllCount = syswow64Files.count {
+            it.name.endsWith(".dll", ignoreCase = true) || it.name.endsWith(".drv", ignoreCase = true)
+        }
+        val sys32ExeCount = sys32Files.count { it.name.endsWith(".exe", ignoreCase = true) }
+
+        val missingSo = mutableListOf<String>()
+        val missingTermuxPkgs = linkedSetOf<String>()
+        fun hasLib(name: String): Boolean {
+            val f = File(sysLibDir, name)
+            return f.exists() && f.length() > 0L
+        }
+        val requiredBionicLibs = listOf(
+            "libX11.so.6" to "libx11",
+            "libXext.so.6" to "libxext",
+            "libXrender.so.1" to "libxrender",
+            "libXrandr.so.2" to "libxrandr",
+            "libXcursor.so.1" to "libxcursor",
+            "libXi.so.6" to "libxi",
+            "libXfixes.so.3" to "libxfixes",
+            "libXcomposite.so.1" to "libxcomposite",
+            "libXinerama.so.1" to "libxinerama",
+            "libXxf86vm.so.1" to "libxxf86vm",
+            "libxshmfence.so.1" to "libxshmfence",
+            "libfreetype.so.6" to "freetype",
+            "libfontconfig.so.1" to "fontconfig",
+            "libexpat.so.1" to "libexpat",
+            "libpng16.so.16" to "libpng",
+            "libgnutls.so.30" to null,
+            "libgcrypt.so" to "libgcrypt",
+            "libgpg-error.so" to "libgpg-error",
+            "libuuid.so.1" to "libuuid",
+            "libxml2.so.2" to "libxml2"
+        )
+        for ((soName, termuxPkg) in requiredBionicLibs) {
+            if (!hasLib(soName)) {
+                missingSo += "bionic/$soName"
+                if (termuxPkg != null) missingTermuxPkgs += termuxPkg
+            }
+        }
+        for (wineSo in listOf("ntdll.so", "win32u.so", "winex11.so", "bcrypt.so", "secur32.so", "ws2_32.so", "crypt32.so", "winevulkan.so", "opengl32.so")) {
+            val f = unixDir?.let { File(it, wineSo) }
+            if (f == null || !f.isFile || f.length() == 0L) {
+                missingSo += "x86_64-unix/$wineSo"
+            }
+        }
+
+        val missingDll = mutableListOf<String>()
+        for (reqDll in listOf(
+            "ntdll.dll", "kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll",
+            "win32u.dll", "winex11.drv", "advapi32.dll", "shell32.dll", "shlwapi.dll",
+            "ole32.dll", "oleaut32.dll", "rpcrt4.dll", "comctl32.dll", "comdlg32.dll",
+            "msvcrt.dll", "ucrtbase.dll", "d3d11.dll", "d3d9.dll", "dxgi.dll",
+            "opengl32.dll", "vulkan-1.dll", "winevulkan.dll", "ws2_32.dll", "bcrypt.dll", "crypt32.dll"
+        )) {
+            val f = File(sys32Dir, reqDll)
+            if (!f.isFile || f.length() == 0L) {
+                missingDll += reqDll
+            }
+        }
+
+        val missingExe = mutableListOf<String>()
+        if (wineRootfs == null || (!File(wineRootfs, "bin/wine").exists() && !File(wineRootfs, "bin/wine64").exists())) {
+            missingExe += "bin/wine"
+        }
+        if (wineRootfs == null || (!File(wineRootfs, "bin/wineserver").exists() && !File(wineRootfs, "bin/wineserver.elf").exists())) {
+            missingExe += "bin/wineserver"
+        }
+        for (reqExe in listOf(
+            "explorer.exe", "winefile.exe", "wineboot.exe", "services.exe",
+            "rundll32.exe", "cmd.exe", "notepad.exe", "regedit.exe", "taskmgr.exe", "control.exe"
+        )) {
+            val f = File(sys32Dir, reqExe)
+            if (!f.isFile || f.length() == 0L) {
+                missingExe += reqExe
+            }
+        }
+
+        return WineRuntimeFileAudit(
+            bionicSoCount = bionicSoCount,
+            wineUnixSoCount = wineUnixSoCount,
+            sys32DllCount = sys32DllCount,
+            syswow64DllCount = syswow64DllCount,
+            sys32ExeCount = sys32ExeCount,
+            missingSo = missingSo,
+            missingDll = missingDll,
+            missingExe = missingExe,
+            missingTermuxPackages = missingTermuxPkgs.toList()
+        )
+    }
+
+    private fun createAbsoluteSymlinkOrCopy(linkFile: File, targetFile: File): Boolean {
+        runCatching { Files.deleteIfExists(linkFile.toPath()) }
+        val symlinked = runCatching {
+            Os.symlink(targetFile.absolutePath, linkFile.absolutePath)
+            true
+        }.getOrElse {
+            runCatching {
+                Files.createSymbolicLink(linkFile.toPath(), targetFile.toPath())
+                true
+            }.getOrDefault(false)
+        }
+        if (symlinked) return true
+        return runCatching {
+            targetFile.copyTo(linkFile, overwrite = true)
+            linkFile.setReadable(true, false)
+            linkFile.setExecutable(true, false)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun createRelativeSymlinkOrCopy(linkFile: File, targetFileName: String, libDir: File) {
+        val created = runCatching {
+            Os.symlink(targetFileName, linkFile.absolutePath)
+            true
+        }.getOrElse {
+            runCatching {
+                Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(targetFileName))
+                true
+            }.getOrDefault(false)
+        }
+        if (!created) {
+            val target = File(libDir, targetFileName)
+            if (target.exists() && target.isFile) {
+                runCatching { target.copyTo(linkFile, overwrite = true) }
+            }
+        }
+    }
+
+    private fun resolveTermuxPackageFilenames(
+        wantedPackages: Set<String>,
+        onProgress: (String) -> Unit
+    ): Map<String, String> {
         val result = linkedMapOf<String, String>()
-        val client = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .build()
-        val suffixes = listOf("Packages", "Packages.gz", "Packages.xz", "Packages.zst")
-        var found = false
+        val suffixes = listOf("Packages.gz", "Packages.xz", "Packages", "Packages.zst")
+        var lastError: String? = null
         for (suffix in suffixes) {
             val url = "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/$suffix"
-            onProgress("Querying $suffix...")
-            val req = Request.Builder().url(url).header("User-Agent", "SnapVM-Studio/1.0").build()
+            onProgress("Querying Termux $suffix...")
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "SnapVM-Studio/1.0")
+                .build()
             try {
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.byteStream()
-                        if (body != null) {
-                            val buffered = body.buffered(64 * 1024)
-                            val decoded: InputStream = when {
-                                suffix.endsWith(".gz") -> GZIPInputStream(buffered)
-                                suffix.endsWith(".xz") -> XZInputStream(buffered)
-                                suffix.endsWith(".zst") -> {
-                                    try {
-                                        com.github.luben.zstd.ZstdInputStream(buffered)
-                                    } catch (_: Throwable) {
-                                        buffered
+                termuxHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastError = "HTTP ${resp.code} on $suffix"
+                        return@use
+                    }
+                    val body = resp.body?.byteStream() ?: run {
+                        lastError = "Empty body on $suffix"
+                        return@use
+                    }
+                    val buffered = body.buffered(64 * 1024)
+                    val decoded: InputStream = when {
+                        suffix.endsWith(".gz") -> GZIPInputStream(buffered)
+                        suffix.endsWith(".xz") -> XZInputStream(buffered)
+                        suffix.endsWith(".zst") -> VmAssetDownloadManager.decompressZstdStreamToInputStream(buffered)
+                        else -> buffered
+                    }
+                    BufferedReader(InputStreamReader(decoded, Charsets.UTF_8), 64 * 1024).use { reader ->
+                        var currentPkg: String? = null
+                        while (true) {
+                            val l = reader.readLine() ?: break
+                            val activePkg = currentPkg
+                            when {
+                                l.isEmpty() -> currentPkg = null
+                                l.startsWith("Package: ") -> {
+                                    val pkg = l.substring(9).trim()
+                                    currentPkg = if (pkg in wantedPackages) pkg else null
+                                }
+                                activePkg != null && l.startsWith("Filename: ") -> {
+                                    val fn = l.substring(10).trim()
+                                    if (fn.isNotEmpty()) {
+                                        result[activePkg] = fn
+                                        if (result.size == wantedPackages.size) break
                                     }
                                 }
-                                else -> buffered
-                            }
-                            BufferedReader(InputStreamReader(decoded, Charsets.UTF_8), 64 * 1024).use { reader ->
-                                var currentPkg: String? = null
-                                while (true) {
-                                    val l = reader.readLine() ?: break
-                                    val activePkg = currentPkg
-                                    when {
-                                        l.isEmpty() -> currentPkg = null
-                                        l.startsWith("Package: ") -> {
-                                            val pkg = l.substring(9).trim()
-                                            currentPkg = if (pkg in wantedPackages) pkg else null
-                                        }
-                                        activePkg != null && l.startsWith("Filename: ") -> {
-                                            val fn = l.substring(10).trim()
-                                            if (fn.isNotEmpty()) {
-                                                result[activePkg] = fn
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (result.isNotEmpty()) {
-                                found = true
-                                break
                             }
                         }
                     }
                 }
-            } catch (_: Exception) {
+                if (result.isNotEmpty()) {
+                    return result
+                }
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName}: ${e.message}"
             }
         }
-        if (!found || result.isEmpty()) {
-            throw IOException("Failed to resolve Termux packages index from packages.termux.dev")
-        }
-        return result
+        throw IOException("Failed to fetch Termux aarch64 Packages index (${lastError ?: "network error"})")
     }
 }

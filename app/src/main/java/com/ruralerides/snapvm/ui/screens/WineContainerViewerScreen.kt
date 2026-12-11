@@ -121,6 +121,7 @@ import com.ruralerides.snapvm.viewmodel.CursorInputMode
 import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * Dedicated Wine X11R6 Container Viewer — completely separate from the QEMU/AVF VNC Display Console.
@@ -136,8 +137,10 @@ fun WineContainerViewerScreen(
     activePid: Int?,
     activeAccelStatus: String,
     lastError: String?,
+    lastExitCode: Int? = null,
     consoleLogs: List<ConsoleLogLine>,
     wineX11Frame: ImageBitmap?,
+    wineMappedWindowCount: Int = 0,
     nativeLibraryDir: String,
     isImmersiveFullscreen: Boolean,
     scalingMode: ResolutionScalingMode,
@@ -165,7 +168,17 @@ fun WineContainerViewerScreen(
     val tokens = LocalSnapVmThemeTokens.current
     val scope = rememberCoroutineScope()
 
-    var showLogsView by remember { mutableStateOf(false) }
+    var showLogsView by remember(activeVm.id) { mutableStateOf(false) }
+    var autoSwitchedToDesktopThisSession by remember(activeVm.id) { mutableStateOf(false) }
+    val isRunningForAutoSwitch = processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING
+    LaunchedEffect(wineMappedWindowCount, isRunningForAutoSwitch, activeVm.id) {
+        if (!isRunningForAutoSwitch || wineMappedWindowCount == 0) {
+            autoSwitchedToDesktopThisSession = false
+        } else if (!autoSwitchedToDesktopThisSession) {
+            autoSwitchedToDesktopThisSession = true
+            showLogsView = false
+        }
+    }
     var showSoftKeyboardBar by remember { mutableStateOf(false) }
     var keyboardDraft by remember { mutableStateOf("") }
     var copiedNotice by remember { mutableStateOf(false) }
@@ -173,63 +186,93 @@ fun WineContainerViewerScreen(
     var showGamepadOverlay by remember { mutableStateOf(false) }
     var gamepadConfig by remember { mutableStateOf(GamepadOverlayConfig()) }
 
-    // Probe live Wine readiness (verified runnable ARM64 translator or bundled W^X userspace translator, Kron4ek Wine 9.21 WoW64, glibc sysroot)
+    // Probe live Wine readiness using the exact same resolver as the launch pipeline
     val readiness = remember(activeVm.id, processState, nativeLibraryDir) {
-        val (box64File, box64Raw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libbox64.so"
-        )
-        val box64Ok = box64Raw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(box64File)
-        val (wowBox64File, wowBox64Raw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libwowbox64.so"
-        )
-        val wowBox64Ok = wowBox64Raw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(wowBox64File)
-        val (fexInterpFile, fexInterpRaw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libFEXInterpreter.so"
-        )
-        val fexInterpOk = fexInterpRaw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(fexInterpFile)
-        val (fexEmuFile, fexEmuRaw) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
-            nativeLibraryDir, context.filesDir, "libfex_emu.so"
-        )
-        val fexEmuOk = fexEmuRaw && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(fexEmuFile)
-        val bundledUserspace = ExternalEngineBinaryLocator.resolveBundledUserspaceX86Translator(nativeLibraryDir)
-
         val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
-        val translatorReady = bundledUserspace != null || box64Ok || wowBox64Ok || fexInterpOk || fexEmuOk
-        val translatorLabel = when {
-            bundledUserspace != null && (wineCfg?.translatorEngine == null ||
-                wineCfg.translatorEngine == com.ruralerides.snapvm.engine.WineTranslatorOption.AUTO ||
-                wineCfg.translatorEngine == com.ruralerides.snapvm.engine.WineTranslatorOption.USERSPACE_X86_64) ->
-                "${bundledUserspace.name} (Bundled W^X Userspace)"
-            box64Ok -> "libbox64.so (Android Bionic)"
-            fexInterpOk -> "libFEXInterpreter.so (Android Bionic)"
-            bundledUserspace != null -> "${bundledUserspace.name} (Bundled W^X Userspace)"
-            fexEmuOk -> "libfex_emu.so"
-            wowBox64Ok -> "libwowbox64.so"
-            else -> "Not Installed"
+        val resolvedTranslator = com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.resolveTranslator(
+            nativeLibraryDir = nativeLibraryDir,
+            filesDir = context.filesDir,
+            preference = wineCfg?.translatorEngine ?: com.ruralerides.snapvm.engine.WineTranslatorOption.AUTO
+        )
+        val translatorReady = resolvedTranslator != null
+        val translatorLabel = when (resolvedTranslator?.kind) {
+            com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.BOX64 ->
+                "${resolvedTranslator.binary.name} (Android Bionic Box64)"
+            com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU ->
+                "${resolvedTranslator.binary.name} (Android Bionic FEX-Emu)"
+            com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64 ->
+                "${resolvedTranslator.binary.name} (Bundled W^X Userspace)"
+            null -> "Not Installed"
         }
         val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
-        val sysrootDir = WinlatorXServer.findGlibcSysroot(context.filesDir)
-        val glibcReady = Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
-        val x11LibsReady = sysrootDir != null && WinlatorSysrootProvisioner.areWineX11LibsInstalled(sysrootDir)
-        val sysrootDetail = when {
-            glibcReady && x11LibsReady -> "Installed (glibc + X11/FreeType/TLS)"
-            glibcReady -> "glibc Ready • X11 libs auto-install on Launch"
-            else -> "Not Installed — install in Wine → Binaries"
+        val bionicSysrootReady = WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(context.filesDir) &&
+            Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
+        val sysrootDetail = if (bionicSysrootReady) {
+            "Installed (Android Bionic ARM64 X11 / Fontconfig / TLS)"
+        } else {
+            "Not Installed — install in Wine → Binaries before launching"
         }
+        val detectedAudio = buildList {
+            if (wineRootfs != null) {
+                if (File(wineRootfs, "lib/wine/x86_64-unix/winepulse.so").exists() ||
+                    File(wineRootfs, "lib/wine/x86_64-windows/winepulse.drv").exists()
+                ) add("winepulse.drv")
+                if (File(wineRootfs, "lib/wine/x86_64-unix/winealsa.so").exists() ||
+                    File(wineRootfs, "lib/wine/x86_64-windows/winealsa.drv").exists()
+                ) add("winealsa.drv")
+                if (File(wineRootfs, "lib/wine/x86_64-windows/msacm32.dll").exists()) add("msacm32.dll")
+            }
+        }
+        val detectedGraphics = buildList {
+            if (wineRootfs != null) {
+                if (File(wineRootfs, "lib/wine/x86_64-unix/winex11.so").exists() ||
+                    File(wineRootfs, "lib/wine/x86_64-windows/winex11.drv").exists()
+                ) add("winex11.drv")
+                if (File(wineRootfs, "lib/wine/x86_64-windows/vulkan-1.dll").exists()) add("vulkan-1.dll")
+                if (File(wineRootfs, "lib/wine/x86_64-windows/d3d11.dll").exists()) add("d3d11.dll")
+            }
+        }
+        val prefixDir = File(context.filesDir, "wine_prefix_vm_${activeVm.id}")
+        val wallpaperFile = listOf(
+            File(prefixDir, "drive_c/windows/snapvm_cyber_wallpaper.bmp"),
+            File(context.filesDir, "wine_assets/snapvm_cyber_wallpaper.bmp")
+        ).firstOrNull { it.exists() && it.length() > 54L }
+        val systemRegExists = File(prefixDir, "system.reg").let { it.exists() && it.length() > 4096L }
         WineViewerReadiness(
             translatorReady = translatorReady,
             translatorLabel = translatorLabel,
             wineRuntimeReady = wineRootfs != null,
             wineRuntimeName = wineRootfs?.name ?: "Not Installed",
-            sysrootReady = glibcReady && x11LibsReady,
+            sysrootReady = bionicSysrootReady,
             sysrootDetail = sysrootDetail,
+            audioReady = detectedAudio.isNotEmpty(),
+            audioDetail = if (detectedAudio.isNotEmpty()) {
+                "Verified on disk (${detectedAudio.joinToString(", ")})"
+            } else {
+                "Waiting for Proton 9.0 runtime installation"
+            },
+            graphicsReady = detectedGraphics.contains("winex11.drv"),
+            graphicsDetail = if (detectedGraphics.isNotEmpty()) {
+                "Verified on disk (${detectedGraphics.joinToString(", ")})"
+            } else {
+                "Waiting for Proton 9.0 winex11.drv installation"
+            },
+            desktopReady = wallpaperFile != null || systemRegExists,
+            desktopDetail = when {
+                wallpaperFile != null && systemRegExists -> "Prefix initialized + Branded Wallpaper BMP ready"
+                wallpaperFile != null -> "Branded Wallpaper BMP ready (prefix initializes on first boot)"
+                systemRegExists -> "Prefix initialized (explorer.exe virtual desktop ready)"
+                else -> "Initializes automatically on first container launch"
+            },
             config = wineCfg
         )
     }
     val wineOnlyLogs = remember(consoleLogs) { filterWineOnlyLogs(consoleLogs) }
 
-    val (defaultW, defaultH) = remember(activeVm.displayResolution) {
-        QemuCommandBuilder.parseResolution(activeVm.displayResolution.ifBlank { "1280x720" })
+    val (defaultW, defaultH) = remember(activeVm.displayResolution, readiness.config?.screenSize) {
+        val targetRes = readiness.config?.screenSize?.takeIf { it.isNotBlank() }
+            ?: activeVm.displayResolution.ifBlank { "1280x720" }
+        QemuCommandBuilder.parseResolution(targetRes)
     }
     val frameWidth = wineX11Frame?.width ?: defaultW
     val frameHeight = wineX11Frame?.height ?: defaultH
@@ -300,11 +343,18 @@ fun WineContainerViewerScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val statusLabel = when {
+                                processState == QemuProcessState.RUNNING -> "RUNNING"
+                                processState == QemuProcessState.STARTING -> "STARTING"
+                                processState == QemuProcessState.STOPPED && lastExitCode != null ->
+                                    "STOPPED (code $lastExitCode)"
+                                else -> processState.name
+                            }
                             Text(
                                 text = buildString {
                                     append("Wine X11 :0 • ${frameWidth}×${frameHeight}")
                                     if (activePid != null && isRunning) append(" • PID $activePid")
-                                    else append(" • ${processState.name}")
+                                    append(" • $statusLabel")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.textSecondary,
@@ -318,16 +368,31 @@ fun WineContainerViewerScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val badgeLabel = when {
+                            processState == QemuProcessState.RUNNING -> "RUNNING"
+                            processState == QemuProcessState.STARTING -> "STARTING"
+                            processState == QemuProcessState.STOPPED && lastExitCode != null ->
+                                "STOPPED (code $lastExitCode)"
+                            else -> "STOPPED"
+                        }
+                        val badgeColor = when {
+                            processState == QemuProcessState.RUNNING -> Color(0xFF34D399)
+                            processState == QemuProcessState.STARTING -> Color(0xFF38BDF8)
+                            processState == QemuProcessState.STOPPED && lastExitCode != null && lastExitCode != 0 ->
+                                Color(0xFFF87171)
+                            else -> Color(0xFFFBBF24)
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color(0x2210B981),
-                            border = BorderStroke(1.dp, Color(0x6610B981))
+                            color = badgeColor.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("wine_viewer_status_badge")
                         ) {
                             Text(
-                                text = "Wine WoW64",
+                                text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF34D399),
+                                color = badgeColor,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                             )
                         }
@@ -827,6 +892,12 @@ private data class WineViewerReadiness(
     val wineRuntimeName: String,
     val sysrootReady: Boolean,
     val sysrootDetail: String,
+    val audioReady: Boolean,
+    val audioDetail: String,
+    val graphicsReady: Boolean,
+    val graphicsDetail: String,
+    val desktopReady: Boolean,
+    val desktopDetail: String,
     val config: WineContainerConfig?
 )
 
@@ -844,7 +915,7 @@ private fun WineRuntimeStatusPanel(
     onOpenLogs: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
-    val allReady = readiness.translatorReady && readiness.wineRuntimeReady
+        val allReady = readiness.translatorReady && readiness.wineRuntimeReady && readiness.sysrootReady
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -918,32 +989,56 @@ private fun WineRuntimeStatusPanel(
                 installed = readiness.translatorReady
             )
             WineReadinessRow(
-                label = "Kron4ek Wine 9.21 WoW64 Runtime Pack",
+                label = "Android Bionic Proton 9.0 (x86_64)",
                 detail = readiness.wineRuntimeName,
                 installed = readiness.wineRuntimeReady
             )
             WineReadinessRow(
-                label = "Winlator glibc Sysroot (X11 / Fontconfig / TLS)",
+                label = "Android Bionic ARM64 Sysroot (X11 / Fontconfig / TLS)",
                 detail = readiness.sysrootDetail,
                 installed = readiness.sysrootReady
             )
             WineReadinessRow(
                 label = "Multimedia Codecs & Drivers (PulseAudio, ALSA, ACM)",
-                detail = "Installed (winepulse.drv, winealsa.drv, msacm32.dll)",
-                installed = true
+                detail = readiness.audioDetail,
+                installed = readiness.audioReady
             )
             WineReadinessRow(
-                label = "Graphics & Display (Vulkan, DXVK, X11)",
-                detail = "Installed (vulkan-1.dll, DXVK, winex11.drv)",
-                installed = true
+                label = "Graphics & Display (Vulkan, Direct3D, X11)",
+                detail = readiness.graphicsDetail,
+                installed = readiness.graphicsReady
             )
             WineReadinessRow(
-                label = "Desktop Experience (Bradley Callison)",
-                detail = "Branded Wallpaper BMP + Full Desktop Suite",
-                installed = true
+                label = "Desktop Prefix & Experience (Bradley Callison)",
+                detail = readiness.desktopDetail,
+                installed = readiness.desktopReady
             )
         }
 
+        if (!readiness.sysrootReady) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFF59E0B).copy(alpha = 0.16f))
+                    .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+                    .testTag("wine_missing_sysroot_banner"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Android Bionic ARM64 Sysroot Required",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFBBF24)
+                )
+                Text(
+                    text = "Install the Android Bionic ARM64 Sysroot pack in Wine → Binaries before launching so Box64 can wrap native ARM64 X11, FreeType, Fontconfig, and libpng libraries.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFFEF3C7)
+                )
+            }
+        }
         if (!lastError.isNullOrBlank()) {
             Column(
                 modifier = Modifier
@@ -1080,16 +1175,22 @@ private fun WineLogsPanel(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Wine / Box64 / X11 Diagnostic Console",
+                text = "Wine / Box64 / X11 Console",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF34D399)
+                color = Color(0xFF34D399),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconButton(
                     onClick = onCopyLogs,
                     modifier = Modifier
@@ -1108,9 +1209,12 @@ private fun WineLogsPanel(
                 }
                 OutlinedButton(
                     onClick = onBackToDesktop,
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_logs_back_to_desktop_btn")
                 ) {
-                    Text("Desktop")
+                    Text("Desktop", maxLines = 1)
                 }
             }
         }
@@ -1313,6 +1417,7 @@ private fun filterWineOnlyLogs(logs: List<ConsoleLogLine>): List<ConsoleLogLine>
     if (logs.isEmpty()) return emptyList()
     return logs.filter { entry ->
         if (entry.stream.equals("PREFLIGHT", ignoreCase = true)) return@filter false
+        if (entry.stream.equals("CMD", ignoreCase = true)) return@filter true
         val lower = entry.text.lowercase()
         val mentionsWineStack = lower.contains("wine") ||
             lower.contains("box64") ||
@@ -1323,7 +1428,14 @@ private fun filterWineOnlyLogs(logs: List<ConsoleLogLine>): List<ConsoleLogLine>
             lower.contains("turnip") ||
             lower.contains("vkd3d") ||
             lower.contains("sysroot") ||
-            lower.contains("wow64")
+            lower.contains("wow64") ||
+            lower.contains("proton") ||
+            lower.contains("bionic") ||
+            lower.contains("[exit]") ||
+            lower.contains("[exec-err]") ||
+            lower.contains("ld_library_path=") ||
+            lower.contains("fontconfig_file=") ||
+            lower.contains("display=")
         if (mentionsWineStack) return@filter true
         val isQemuNoise = lower.contains("[preflight]") ||
             lower.contains("nativelibrarydir:") ||
@@ -1441,43 +1553,43 @@ data class ExtremePatchItem(
 
 val EXTREME_PATCHES: List<ExtremePatchItem> = listOf(
     ExtremePatchItem(
-        title = "⚡ Extreme Fast Dynarec",
-        subtitle = "Box64 fastround + unsafe flags + 256MB JIT cache for highest FPS",
-        command = "cmd.exe /c set BOX64_DYNAREC_FASTROUND=1 && set BOX64_DYNAREC_SAFEFLAGS=0 && set QEMU_TB_SIZE=256",
-        badge = "FPS Boost",
-        iconEmoji = "⚡"
+        title = "⚙️ Wine Configuration (winecfg)",
+        subtitle = "Configure Windows version, DPI scaling, virtual desktop, audio & DLL overrides live",
+        command = "winecfg.exe",
+        badge = "Live Config",
+        iconEmoji = "⚙️"
     ),
     ExtremePatchItem(
-        title = "💾 Cmod 3GB Memory Allocator",
-        subtitle = "Large Address Aware (LAA) + Wine Staging Shared Memory pool",
-        command = "cmd.exe /c set WINE_LARGE_ADDRESS_AWARE=1 && set STAGING_SHARED_MEMORY=1",
-        badge = "Stability",
-        iconEmoji = "💾"
+        title = "🎮 DirectX Diagnostics (dxdiag)",
+        subtitle = "Inspect live Direct3D, Vulkan/DXVK adapter & audio driver capabilities",
+        command = "dxdiag.exe",
+        badge = "DirectX",
+        iconEmoji = "🎮"
     ),
     ExtremePatchItem(
-        title = "🚀 DXVK GPL Async Pipeline",
-        subtitle = "Asynchronous shader compilation & pre-warmed Vulkan pipeline cache",
-        command = "cmd.exe /c set DXVK_ASYNC=1 && set DXVK_GPLASYNCCACHE=1",
-        badge = "No Stutter",
-        iconEmoji = "🚀"
+        title = "🖥️ Display & Theme Settings",
+        subtitle = "Open Windows Display Control Panel to inspect active desktop resolution & theme",
+        command = "control.exe desk.cpl",
+        badge = "Display",
+        iconEmoji = "🖥️"
     ),
     ExtremePatchItem(
-        title = "🔇 Silence Wine Stderr Logs",
-        subtitle = "WINEDEBUG=-all disables IPC pipe bottleneck & eliminates context switches",
-        command = "cmd.exe /c set WINEDEBUG=-all",
-        badge = "Low Latency",
-        iconEmoji = "🔇"
+        title = "💻 Interactive Wine Shell (cmd.exe)",
+        subtitle = "Open an interactive Windows Command Prompt inside the active Wine desktop",
+        command = "cmd.exe /k ver",
+        badge = "Terminal",
+        iconEmoji = "💻"
     ),
     ExtremePatchItem(
         title = "🕹️ DirectInput & XInput Sync",
-        subtitle = "Force calibrate WineBus virtual gamepad & low-jitter polling",
+        subtitle = "Calibrate WineBus virtual gamepad & inspect live controller inputs",
         command = "control.exe joy.cpl",
         badge = "Controls",
         iconEmoji = "🕹️"
     ),
     ExtremePatchItem(
         title = "📊 High-Priority Process Manager",
-        subtitle = "Wine Task Manager to set realtime/high priority on game threads",
+        subtitle = "Wine Task Manager to monitor running Windows processes & thread priorities",
         command = "taskmgr.exe",
         badge = "Priorities",
         iconEmoji = "📊"

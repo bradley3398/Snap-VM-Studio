@@ -1361,6 +1361,10 @@ object ExternalEngineBinaryLocator {
                 add("/odm/lib64")
             }.distinct().joinToString(":")
             env["LD_LIBRARY_PATH"] = libPaths
+            env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
+            env["BOX64_BOGOMIPS"] = "100"
+            env["BOX64_LOG"] = "0"
+            env["BOX64_NOBANNER"] = "1"
             pb.redirectErrorStream(true)
             val proc = pb.start()
             val finished = proc.waitFor(1500L, java.util.concurrent.TimeUnit.MILLISECONDS)

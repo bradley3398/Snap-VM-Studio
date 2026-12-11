@@ -62,7 +62,7 @@ jobs:
             TAG="${GITHUB_REF#refs/tags/}"
           else
             VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-            TAG="v${VER:-65.0}"
+            TAG="v${VER:-66.0}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG}"
@@ -140,12 +140,12 @@ jobs:
 
             ### Highlights
             - **Full QEMU 11.1.4 + SnapCore & SnapAccel (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: 1–16 vCPU SMP scaling, Virtual TPM 2.0 & Secure Boot for Windows 11, `-object monitor-qmp` control bus, UFS 4.1 Direct I/O (`io_uring` + `cache=none`), VirtIO-GPU Native Context / VirGL 3D, Multi-Monitor (`max_outputs=2`), and ARM64 SVE/SME vector support
-            - **Winlator Non-QEMU Wine X11 Containers (`Box64` / `FEX-Emu`)**: Native ARM64 x86_64 translation using built-in `WinlatorXServer` (`127.0.0.1:0` loopback X11 framebuffer + touch/key input bridge), Adreno Turnip + Mesa Zink + DXVK, custom branded wallpapers, and 3 dark-mode Wine themes — **zero QEMU used for Wine**
+            - **Winlator Non-QEMU Wine X11 Containers (`Box64` / `FEX-Emu`)**: Full Android Bionic Vanilla Wine (`x86_64` `.wcp` + local `.wcp` importer) & Proton 9.0 runtime selector with native `libbox64.so` Dynarec, built-in `WinlatorXServer` (`127.0.0.1:0` loopback X11 framebuffer with auto-switch to Desktop on first mapped window), Box64-wrapped `wineserver -k` orphan cleanup, recursive `libgstgl-1.0.so` quarantine, Adreno Turnip + Mesa Zink + DXVK, custom branded wallpapers, and 3 dark-mode Wine themes — **zero QEMU used for Wine**
             - **SnapUEFI Custom Firmware & SnapDrivers Studio**: Branded firmware UI with persistent NVRAM, legacy `0x7C00` BIOS/MBR boot, built-in debugger, COM1 serial console, and automated ARM64/x64 guest driver + offline software staging
             - **AVF Microdroid EL2 & Multi-Engine Suite**: Android 15–17 Virtualization Framework reflection pipeline alongside Cloud Hypervisor, Firecracker, 86Box, PCem, Bochs, DOSBox-X, and TinyEMU
             - **Display, Audio & 6 True OS Themes**: SnapVM Studio Cyber (`#00B4D8` + `#10B981`), Windows 95, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, and macOS Dark; AGSL CRT/Retro shaders, Android 16 ARR Sync, External Display + Touchpad mode, PiP, and live 44.1 kHz Intel HDA audio
             - **Storage, Snapshots & Security**: 6 virtual disk formats (`QCOW2`, `RAW`, `VMDK`, `VHDX`, `VHD`, `VDI`), Zero-Space Linked Clones, Snapshot Tree, AES-256 LUKS disk encryption, Cloud-Init ISO builder, LAN QR-Code Remote Desktop, and Live H.264 MP4 Recorder
-            - **16 KB Page-Size Compliant**: All **136** bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned, targeting Android 15–17 (API 36)
+            - **16 KB Page-Size Compliant**: All **134** bundled (`139` packaged) `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned, targeting Android 15–17 (API 36)
 
             ### Install Instructions & Official Portals
             1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below and install on any ARM64 Android device.

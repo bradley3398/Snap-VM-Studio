@@ -2,7 +2,7 @@
 
 <img src="docs/assets/logo.png" alt="SnapVM Studio Logo" width="116" height="116" />
 
-# SnapVM Studio v65.0 (Build 65)
+# SnapVM Studio v66.0 (Build 66)
 
 ### Native ARM64, x86_64 & i386 QEMU 11.1.4, SnapCore/SnapUEFI & Non-QEMU Wine X11 Suite for Android
 
@@ -14,19 +14,19 @@
 [![License: GPL v2](https://img.shields.io/badge/License-GPL--2.0--only-34d399?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
 [![Android 15–17 16KB](https://img.shields.io/badge/Android%2015--17-16%20KB%20Page%20Aligned-38bdf8?style=for-the-badge&logo=android&logoColor=white)](#16-kb-page-size-compliance-verification)
 
-[Official Desktop Website](https://bradley3398.github.io/SnapVM/) • [Mobile App Site](https://bradley3398.github.io/SnapVM/mobile.html) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v65.0 Features](#key-capabilities-in-v650) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source)
+[Official Desktop Website](https://bradley3398.github.io/SnapVM/) • [Mobile App Site](https://bradley3398.github.io/SnapVM/mobile.html) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v66.0 Features](#key-capabilities-in-v660) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source)
 
 </div>
 
 ---
 
-**SnapVM Studio v65.0** runs desktop-class **Windows 7 (Aero Glass 3D)**, **Windows 10/11 ARM64 (with Virtual TPM 2.0 & Secure Boot)**, **Linux**, and **non-QEMU Box64/FEX-Emu Wine X11 containers** natively on Android 15–17 with **zero root** and **zero `proot`**. It bundles **136 16 KB page-aligned ARM64 native ELF shared libraries** and **87 authentic BIOS, EDK2/SnapUEFI (AAVMF/OVMF), iPXE, and VGA VBIOS firmware ROMs**.
+**SnapVM Studio v66.0** runs desktop-class **Windows 7 (Aero Glass 3D)**, **Windows 10/11 ARM64 (with Virtual TPM 2.0 & Secure Boot)**, **Linux**, and **non-QEMU Box64/FEX-Emu Wine X11 containers** natively on Android 15–17 with **zero root** and **zero `proot`**. It bundles **134 16 KB page-aligned ARM64 native ELF shared libraries** (`139` packaged in APK) and **87 authentic BIOS, EDK2/SnapUEFI (AAVMF/OVMF), iPXE, and VGA VBIOS firmware ROMs**.
 
 ## Architecture At A Glance
 
 | Metric | Specification |
 | :--- | :--- |
-| **Release Version** | **v65.0** (`versionCode = 65`, Android `compileSdk 36`, `targetSdk 36`, `minSdk 24`) |
+| **Release Version** | **v66.0** (`versionCode = 66`, Android `compileSdk 36`, `targetSdk 36`, `minSdk 24`) |
 | **Virtualization Core** | **QEMU 11.1.4** (`aarch64`, `x86_64`, `i386`, `qemu-img`) + **SnapCore / SnapAccel** (1–16 vCPU SMP, Virtual TPM 2.0, Secure Boot) + **AVF Microdroid EL2** |
 | **Wine Containers (Zero QEMU)** | **Winlator X11 Server (`127.0.0.1:0`)** + **Box64 / WoWBox64 / FEX-Emu** + **Adreno Turnip / Mesa Zink / DXVK** (never routes through QEMU) |
 | **Custom Firmware & Drivers** | **SnapUEFI Studio** (persistent NVRAM, legacy `0x7C00` BIOS/MBR, debugger, COM1 serial) + **SnapDrivers Studio** (ARM64 & x64) |
@@ -102,10 +102,10 @@ All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 E
 
 ---
 
-## Key Capabilities in v65.0
+## Key Capabilities in v66.0
 
 ### Non-QEMU Wine X11 Engine (Box64 / WoWBox64 / FEX-Emu)
-- **True Zero-QEMU Execution**: Wine containers execute directly through Box64/FEX-Emu + Glibc Sysroot and stream into the built-in loopback **`WinlatorXServer`** (`DISPLAY=127.0.0.1:0`) with relative `$SYSROOT/tmp` `wineserver` sockets — zero `proot`, zero QEMU dependency.
+- **True Zero-QEMU Execution**: Wine containers execute directly through native `libbox64.so` Dynarec / FEX-Emu + Android Bionic Vanilla Wine (`x86_64` `.wcp` + local `.wcp` importer) & Proton 9.0, streaming into the built-in loopback **`WinlatorXServer`** (`DISPLAY=127.0.0.1:0`) with automatic Console-to-Desktop switch on first mapped window, Box64-wrapped `wineserver -k` prefix cleanup, and recursive `libgstgl-1.0.so` quarantine — zero `proot`, zero QEMU dependency.
 - **Turnip, Zink & DXVK**: Hardware Adreno Vulkan (`libvulkan_freedreno.so`) paired with Mesa Zink and DXVK/VKD3D shaders inside `CreateWineContainerWindow`.
 - **3 Selectable Dark-Mode Wine Themes & Branded 16:9 Wallpaper**: Generates `snapvm_cyber_wallpaper.bmp` inside `drive_c/windows/web/wallpaper/` signed `"SnapVM Studio • By Lord Bradley Callison"`.
 

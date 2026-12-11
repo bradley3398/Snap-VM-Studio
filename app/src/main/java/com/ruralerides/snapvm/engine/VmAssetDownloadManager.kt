@@ -1,45 +1,2418 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import android.system.Os
+import com.github.luben.zstd.ZstdInputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.ZipInputStream
+
+enum class VmAssetCategory(val displayTitle: String) {
+    WINDOWS_PREMADE("Windows & ReactOS"),
+    READY_TO_BOOT_QCOW2("Ready-to-Boot Cloud Disks"),
+    PROTECTED_AVF_PVM("Protected AVF / Microdroid pVMs"),
+    GUI_FAST("Fast Live GUI Desktops"),
+    ARM64_FULL_GUI("ARM64 Native Desktops"),
+    X86_FULL_GUI("x86_64 PC Desktops"),
+    SERVER_SECURITY_CLI("Security, Recovery & CLI"),
+    FIRMWARE_DRIVERS("Firmware, Drivers & Runtimes")
+}
+
+enum class VmAssetId(
+    val fileName: String,
+    val title: String,
+    val subtitle: String,
+    val defaultUrl: String,
+    val fallbackUrl: String? = null,
+    val expectedSha256: String = "",
+    val category: VmAssetCategory = VmAssetCategory.FIRMWARE_DRIVERS,
+    val targetArch: String = "",
+    val hasGuiDesktop: Boolean = false,
+    val approximateSizeLabel: String = "",
+    val desktopEnvironment: String = ""
+) {
+    // ── Windows & ReactOS ────────────────────────────────────────────────────────────────────────
+    REACTOS_WIN_LIVE_GUI_ISO(
+        fileName = "ReactOS-0.4.14-Live.iso",
+        title = "ReactOS 0.4.14 Live GUI (Windows-Compatible)",
+        subtitle = "Open-source Windows NT binary-compatible live desktop ISO",
+        defaultUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.14/ReactOS-0.4.14-release-106-ge62b0b8-live.zip/download",
+        fallbackUrl = "https://iso.reactos.org/livecd/reactos-livecd-0.4.15-dev-x86-gcc-lin-dbg.7z",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~110 MB",
+        desktopEnvironment = "Win32 Explorer"
+    ),
+    WIN11_ENTERPRISE_EVAL_X64_ISO(
+        fileName = "Win11_Enterprise_Eval_x64.iso",
+        title = "Windows 11 Enterprise Evaluation (x64)",
+        subtitle = "Official Microsoft 90-day evaluation ISO (install with VirtIO-Win drivers)",
+        defaultUrl = "https://software-static.download.prss.microsoft.com/dbazure/988969d5-f34g-4e03-ac9d-1f9786c66749/22621.2428.231001-0608.22H2_NI_RELEASE_SVC_REFRESH_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~6.2 GB",
+        desktopEnvironment = "Windows 11 Shell"
+    ),
+    WIN10_ENTERPRISE_LTSC_EVAL_X64_ISO(
+        fileName = "Win10_LTSC_Eval_x64.iso",
+        title = "Windows 10 Enterprise LTSC Evaluation (x64)",
+        subtitle = "Lightweight Microsoft LTSC evaluation ISO for low-overhead VM execution",
+        defaultUrl = "https://software-static.download.prss.microsoft.com/pr/download/19044.1288.211006-0501.21h2_release_svc_refresh_CLIENT_LTSC_EVAL_x64FRE_en-us.iso",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~4.6 GB",
+        desktopEnvironment = "Windows 10 LTSC"
+    ),
+    WIN_SERVER_2022_EVAL_X64_ISO(
+        fileName = "WinServer2022_Eval_x64.iso",
+        title = "Windows Server 2022 Evaluation (x64)",
+        subtitle = "Official Microsoft Server 2022 Desktop Experience evaluation ISO",
+        defaultUrl = "https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~5.1 GB",
+        desktopEnvironment = "Windows Server"
+    ),
+    WINDOWS_PE_HIRE_RESCUE_X64_ISO(
+        fileName = "HBCD_PE_x64.iso",
+        title = "Hiren's BootCD PE x64 (Windows 11 PE)",
+        subtitle = "Live Windows PE rescue desktop environment with pre-installed utilities",
+        defaultUrl = "https://www.hirensbootcd.org/files/HBCD_PE_x64.iso",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.1 GB",
+        desktopEnvironment = "Windows PE"
+    ),
+    REACTOS_WIN_INSTALLER_ISO(
+        fileName = "ReactOS-0.4.14-BootCD.iso",
+        title = "ReactOS 0.4.14 BootCD Installer",
+        subtitle = "Installable open-source Windows NT environment to virtual disk",
+        defaultUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.14/ReactOS-0.4.14-release-106-ge62b0b8-iso.zip/download",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~120 MB",
+        desktopEnvironment = "Win32 Explorer"
+    ),
+    FREEDOS_13_LIVE_CD_ISO(
+        fileName = "FD13LIVE.iso",
+        title = "FreeDOS 1.3 LiveCD",
+        subtitle = "Classic DOS live CD for retro PC software and BIOS tooling",
+        defaultUrl = "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/FD13-LiveCD.zip",
+        category = VmAssetCategory.WINDOWS_PREMADE,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~400 MB",
+        desktopEnvironment = "FreeDOS CLI"
+    ),
+
+    // ── Fast Live GUI Desktops ───────────────────────────────────────────────────────────────────
+    TINYCORE_PURE64_GUI_ISO(
+        fileName = "TinyCorePure64-current.iso",
+        title = "TinyCore Pure64 GUI",
+        subtitle = "Ultra-lightweight 64-bit Linux desktop (~35 MB) that boots in seconds",
+        defaultUrl = "https://tinycorelinux.net/15.x/x86_64/release/TinyCorePure64-current.iso",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~35 MB",
+        desktopEnvironment = "FLWM GUI"
+    ),
+    KOLIBRIOS_INSTANT_GUI_ISO(
+        fileName = "kolibri.iso",
+        title = "KolibriOS Instant GUI",
+        subtitle = "Assembly-written graphical OS (~15 MB) with instant boot",
+        defaultUrl = "https://builds.kolibrios.org/eng/latest-iso.7z",
+        fallbackUrl = "https://kolibrios.org/en/download",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~15 MB",
+        desktopEnvironment = "Kolibri GUI"
+    ),
+    SLAX_DEBIAN_FAST_GUI_ISO(
+        fileName = "slax-64bit-debian.iso",
+        title = "Slax Debian 64-bit Fast GUI",
+        subtitle = "Compact Debian-based live Fluxbox desktop ISO",
+        defaultUrl = "https://ftp.sh.cvut.cz/slax/Slax-12.x/slax-64bit-debian-12.2.0.iso",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~310 MB",
+        desktopEnvironment = "Fluxbox GUI"
+    ),
+    PUPPY_LINUX_BOOKWORM_GUI_ISO(
+        fileName = "BookwormPup64.iso",
+        title = "BookwormPup64 (Puppy Linux)",
+        subtitle = "Fast RAM-resident Debian Bookworm graphical desktop",
+        defaultUrl = "https://distro.ibiblio.org/puppylinux/puppy-bookwormpup/BookwormPup64/10.0.8/BookwormPup64_10.0.8.iso",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~610 MB",
+        desktopEnvironment = "JWM / ROX"
+    ),
+    HAIKU_R1B5_X64_GUI_ISO(
+        fileName = "haiku-r1beta5-x86_64-anyboot.iso",
+        title = "Haiku R1/beta5 (x86_64)",
+        subtitle = "BeOS-inspired responsive desktop operating system",
+        defaultUrl = "https://cdn.haiku-os.org/haiku-release/r1beta5/haiku-r1beta5-x86_64-anyboot.iso",
+        category = VmAssetCategory.GUI_FAST,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~1.4 GB",
+        desktopEnvironment = "Haiku Tracker"
+    ),
+
+    // ── ARM64 Native Desktops ────────────────────────────────────────────────────────────────────
+    FEDORA_LXQT_ARM64_ISO(
+        fileName = "Fedora-LXQt-Live-aarch64.iso",
+        title = "Fedora 41 LXQt Live (ARM64)",
+        subtitle = "Native ARM64 Fedora desktop with lightweight LXQt UI",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-LXQt-Live-aarch64-41-1.4.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~1.9 GB",
+        desktopEnvironment = "LXQt"
+    ),
+    FEDORA_XFCE_ARM64_ISO(
+        fileName = "Fedora-Xfce-Live-aarch64.iso",
+        title = "Fedora 41 XFCE Live (ARM64)",
+        subtitle = "Native ARM64 Fedora desktop with XFCE",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-Xfce-Live-aarch64-41-1.4.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.0 GB",
+        desktopEnvironment = "XFCE"
+    ),
+    FEDORA_KDE_PLASMA_ARM64_ISO(
+        fileName = "Fedora-KDE-Live-aarch64.iso",
+        title = "Fedora 41 KDE Plasma Live (ARM64)",
+        subtitle = "Full KDE Plasma desktop running natively on ARM64",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-KDE-Live-aarch64-41-1.4.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.5 GB",
+        desktopEnvironment = "KDE Plasma"
+    ),
+    FEDORA_WORKSTATION_ARM64_ISO(
+        fileName = "Fedora-Workstation-Live-aarch64.iso",
+        title = "Fedora 41 Workstation GNOME (ARM64)",
+        subtitle = "Flagship native ARM64 GNOME desktop live ISO",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Workstation/aarch64/iso/Fedora-Workstation-Live-aarch64-41-1.4.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.3 GB",
+        desktopEnvironment = "GNOME"
+    ),
+    UBUNTU_DESKTOP_ARM64_ISO(
+        fileName = "ubuntu-24.04.2-desktop-arm64.iso",
+        title = "Ubuntu 24.04 LTS Desktop (ARM64)",
+        subtitle = "Official Ubuntu ARM64 graphical desktop installer ISO",
+        defaultUrl = "https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.2-desktop-arm64.iso",
+        category = VmAssetCategory.ARM64_FULL_GUI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.1 GB",
+        desktopEnvironment = "GNOME"
+    ),
+
+    // ── x86_64 PC Desktops ───────────────────────────────────────────────────────────────────────
+    LINUX_MINT_CINNAMON_X64_ISO(
+        fileName = "linuxmint-22-cinnamon-64bit.iso",
+        title = "Linux Mint 22 Cinnamon (x64)",
+        subtitle = "Windows-familiar desktop environment for x86_64 VMs",
+        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22/linuxmint-22-cinnamon-64bit.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.9 GB",
+        desktopEnvironment = "Cinnamon"
+    ),
+    ZORIN_OS_CORE_X64_ISO(
+        fileName = "Zorin-OS-17.2-Core-64-bit.iso",
+        title = "Zorin OS 17 Core (x64)",
+        subtitle = "Polished Windows-style Linux desktop distribution",
+        defaultUrl = "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17.2-Core-64-bit-r1.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.4 GB",
+        desktopEnvironment = "Zorin Desktop"
+    ),
+    DEBIAN_LIVE_LXQT_X64_ISO(
+        fileName = "debian-live-12-amd64-lxqt.iso",
+        title = "Debian 12 Live LXQt (x64)",
+        subtitle = "Fast Debian Bookworm live desktop with LXQt",
+        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/debian-live-12.9.0-amd64-lxqt.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.8 GB",
+        desktopEnvironment = "LXQt"
+    ),
+    DEBIAN_LIVE_XFCE_X64_ISO(
+        fileName = "debian-live-12-amd64-xfce.iso",
+        title = "Debian 12 Live XFCE (x64)",
+        subtitle = "Stable Debian Bookworm live XFCE desktop",
+        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/debian-live-12.9.0-amd64-xfce.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.9 GB",
+        desktopEnvironment = "XFCE"
+    ),
+    UBUNTU_DESKTOP_X64_ISO(
+        fileName = "ubuntu-24.04.2-desktop-amd64.iso",
+        title = "Ubuntu 24.04 LTS Desktop (x64)",
+        subtitle = "Official 64-bit PC Ubuntu GNOME desktop ISO",
+        defaultUrl = "https://releases.ubuntu.com/24.04/ubuntu-24.04.2-desktop-amd64.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~5.8 GB",
+        desktopEnvironment = "GNOME"
+    ),
+    LINUX_MINT_XFCE_X64_ISO(
+        fileName = "linuxmint-22-xfce-64bit.iso",
+        title = "Linux Mint 22 XFCE (x64)",
+        subtitle = "Lightweight Linux Mint desktop for snappy TCG emulation",
+        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22/linuxmint-22-xfce-64bit.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~2.8 GB",
+        desktopEnvironment = "XFCE"
+    ),
+    XUBUNTU_2404_X64_ISO(
+        fileName = "xubuntu-24.04.2-desktop-amd64.iso",
+        title = "Xubuntu 24.04 LTS (x64)",
+        subtitle = "Ubuntu 24.04 with lightweight XFCE desktop",
+        defaultUrl = "https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.2-desktop-amd64.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.9 GB",
+        desktopEnvironment = "XFCE"
+    ),
+    LUBUNTU_2404_X64_ISO(
+        fileName = "lubuntu-24.04.2-desktop-amd64.iso",
+        title = "Lubuntu 24.04 LTS (x64)",
+        subtitle = "Ubuntu 24.04 with ultra-light LXQt desktop",
+        defaultUrl = "https://cdimage.ubuntu.com/lubuntu/releases/24.04/release/lubuntu-24.04.2-desktop-amd64.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.1 GB",
+        desktopEnvironment = "LXQt"
+    ),
+    FREEBSD_14_X64_ISO(
+        fileName = "FreeBSD-14.2-RELEASE-amd64-disc1.iso",
+        title = "FreeBSD 14.2 RELEASE (x64)",
+        subtitle = "Unix workstation & server OS for x86_64 VMs",
+        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.2/FreeBSD-14.2-RELEASE-amd64-disc1.iso",
+        category = VmAssetCategory.X86_FULL_GUI,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~1.1 GB",
+        desktopEnvironment = "FreeBSD CLI"
+    ),
+
+    // ── Ready-to-Boot Cloud Disks (QCOW2 / IMG) ──────────────────────────────────────────────────
+    DEBIAN_NOCLOUD_ARM64_QCOW2(
+        fileName = "debian-12-nocloud-arm64.qcow2",
+        title = "Debian 12 NoCloud (ARM64 QCOW2)",
+        subtitle = "Instant-boot pre-installed ARM64 Debian 12 disk image (root passwordless)",
+        defaultUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-arm64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~350 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    DEBIAN_NOCLOUD_X64_QCOW2(
+        fileName = "debian-12-nocloud-amd64.qcow2",
+        title = "Debian 12 NoCloud (x64 QCOW2)",
+        subtitle = "Instant-boot pre-installed x86_64 Debian 12 disk image",
+        defaultUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-amd64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~360 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    FEDORA_CLOUD_BASE_ARM64_QCOW2(
+        fileName = "Fedora-Cloud-Base-Generic-41.aarch64.qcow2",
+        title = "Fedora 41 Cloud Base (ARM64 QCOW2)",
+        subtitle = "Ready-to-boot Fedora 41 ARM64 QCOW2 disk image",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-41-1.4.aarch64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~420 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    UBUNTU_CLOUD_ARM64_IMG(
+        fileName = "noble-server-cloudimg-arm64.img",
+        title = "Ubuntu 24.04 Cloud Image (ARM64)",
+        subtitle = "Pre-installed Ubuntu 24.04 LTS ARM64 QCOW2 cloud disk",
+        defaultUrl = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64.img",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~590 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    UBUNTU_CLOUD_X64_IMG(
+        fileName = "noble-server-cloudimg-amd64.img",
+        title = "Ubuntu 24.04 Cloud Image (x64)",
+        subtitle = "Pre-installed Ubuntu 24.04 LTS x86_64 QCOW2 cloud disk",
+        defaultUrl = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~600 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    ALPINE_NOCLOUD_ARM64_QCOW2(
+        fileName = "nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
+        title = "Alpine Linux 3.21 UEFI (ARM64 QCOW2)",
+        subtitle = "Ultra-compact instant-boot ARM64 UEFI QCOW2 image (~65 MB)",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/cloud/nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~65 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    ALMALINUX_9_ARM64_QCOW2(
+        fileName = "AlmaLinux-9-GenericCloud-latest.aarch64.qcow2",
+        title = "AlmaLinux 9 Cloud (ARM64 QCOW2)",
+        subtitle = "RHEL-compatible enterprise ARM64 QCOW2 image",
+        defaultUrl = "https://repo.almalinux.org/almalinux/9/cloud/aarch64/images/AlmaLinux-9-GenericCloud-latest.aarch64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~560 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    ROCKY_9_ARM64_QCOW2(
+        fileName = "Rocky-9-GenericCloud.latest.aarch64.qcow2",
+        title = "Rocky Linux 9 Cloud (ARM64 QCOW2)",
+        subtitle = "Enterprise ARM64 Rocky Linux QCOW2 image",
+        defaultUrl = "https://dl.rockylinux.org/pub/rocky/9/images/aarch64/Rocky-9-GenericCloud.latest.aarch64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~560 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+    FREEBSD_14_ARM64_QCOW2(
+        fileName = "FreeBSD-14.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        title = "FreeBSD 14.2 CloudInit (ARM64 QCOW2)",
+        subtitle = "Pre-installed ARM64 FreeBSD disk image",
+        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/14.2-RELEASE/aarch64/Latest/FreeBSD-14.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~420 MB",
+        desktopEnvironment = "Serial Console"
+    ),
+
+    // ── Protected AVF / Microdroid pVMs (4 ARM64 entries) ────────────────────────────────────────
+    AVF_FERROCHROME_DEBIAN_PVM(
+        fileName = "ferrochrome-debian-aarch64.tar.gz",
+        title = "AVF Ferrochrome Debian (ARM64 pVM)",
+        subtitle = "Android AVF / Ferrochrome Debian ARM64 payload for Gunyah/pKVM EL2",
+        defaultUrl = "https://dl.google.com/android/ferrochrome/latest/aarch64/images.tar.gz",
+        fallbackUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-arm64.raw",
+        category = VmAssetCategory.PROTECTED_AVF_PVM,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~650 MB",
+        desktopEnvironment = "Ferrochrome Wayland"
+    ),
+    AVF_MICRODROID_ALPINE_PVM(
+        fileName = "alpine-minirootfs-3.21.3-aarch64.tar.gz",
+        title = "AVF Microdroid Alpine RootFS (ARM64 pVM)",
+        subtitle = "Minimal ARM64 Alpine Linux rootfs paired with signed APEX Microdroid EL2",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz",
+        fallbackUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.6-aarch64.tar.gz",
+        category = VmAssetCategory.PROTECTED_AVF_PVM,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~4 MB",
+        desktopEnvironment = "Microdroid EL2"
+    ),
+    AVF_MICRODROID_UBUNTU_PVM(
+        fileName = "ubuntu-base-24.04.2-base-arm64.tar.gz",
+        title = "AVF Microdroid Ubuntu Base (ARM64 pVM)",
+        subtitle = "Official Ubuntu 24.04 ARM64 base rootfs for Microdroid EL2 vsock bridge",
+        defaultUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.2-base-arm64.tar.gz",
+        fallbackUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-arm64.tar.gz",
+        category = VmAssetCategory.PROTECTED_AVF_PVM,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~30 MB",
+        desktopEnvironment = "Microdroid EL2"
+    ),
+    AVF_DEBIAN_12_RAW_PVM(
+        fileName = "debian-12-nocloud-arm64.raw",
+        title = "AVF Debian 12 Raw Disk (ARM64 pVM)",
+        subtitle = "Direct raw ARM64 Debian 12 disk image for AVF crosvm / Ferrochrome EL2",
+        defaultUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-arm64.raw",
+        fallbackUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-arm64.raw",
+        category = VmAssetCategory.PROTECTED_AVF_PVM,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~2.0 GB",
+        desktopEnvironment = "AVF crosvm"
+    ),
+
+    // ── Security, Recovery & CLI ─────────────────────────────────────────────────────────────────
+    KALI_LINUX_ARM64_ISO(
+        fileName = "kali-linux-2024.4-installer-arm64.iso",
+        title = "Kali Linux 2024.4 (ARM64)",
+        subtitle = "Native ARM64 offensive security & penetration testing distribution",
+        defaultUrl = "https://cdimage.kali.org/kali-2024.4/kali-linux-2024.4-installer-arm64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "aarch64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~3.6 GB",
+        desktopEnvironment = "XFCE Security"
+    ),
+    KALI_LIVE_X64_ISO(
+        fileName = "kali-linux-2024.4-live-amd64.iso",
+        title = "Kali Linux 2024.4 Live (x64)",
+        subtitle = "Bootable x86_64 Kali Live desktop security suite",
+        defaultUrl = "https://cdimage.kali.org/kali-2024.4/kali-linux-2024.4-live-amd64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~4.3 GB",
+        desktopEnvironment = "XFCE Security"
+    ),
+    ARCH_LINUX_X64_ISO(
+        fileName = "archlinux-x86_64.iso",
+        title = "Arch Linux Rolling (x64)",
+        subtitle = "Minimalist rolling-release Linux live environment",
+        defaultUrl = "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-x86_64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~1.1 GB",
+        desktopEnvironment = "Arch CLI"
+    ),
+    ALPINE_VIRT_ARM64_ISO(
+        fileName = "alpine-virt-3.21.3-aarch64.iso",
+        title = "Alpine Linux 3.21 Virt (ARM64)",
+        subtitle = "Lightweight virtualization-optimized ARM64 live ISO (~60 MB)",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-virt-3.21.3-aarch64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~60 MB",
+        desktopEnvironment = "Alpine CLI"
+    ),
+    GPARTED_LIVE_X64_ISO(
+        fileName = "gparted-live-amd64.iso",
+        title = "GParted Live Rescue (x64)",
+        subtitle = "Partition editor and disk recovery live GUI ISO",
+        defaultUrl = "https://downloads.sourceforge.net/gparted/gparted-live-1.6.0-10-amd64.iso",
+        category = VmAssetCategory.SERVER_SECURITY_CLI,
+        targetArch = "x86_64",
+        hasGuiDesktop = true,
+        approximateSizeLabel = "~510 MB",
+        desktopEnvironment = "Fluxbox / GParted"
+    ),
+
+    // ── Firmware & Drivers ───────────────────────────────────────────────────────────────────────
+    ARM64_UEFI_FIRMWARE(
+        fileName = "QEMU_EFI.fd",
+        title = "EDK2 ARM64 UEFI Firmware (QEMU_EFI.fd)",
+        subtitle = "Official 64-bit ARM UEFI firmware required for booting ARM64 OS images",
+        defaultUrl = "https://releases.linaro.org/components/kernel/uefi-linaro/latest/release/qemu64/QEMU_EFI.fd",
+        fallbackUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEAARCH64_QEMU_EFI.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "2 MB"
+    ),
+    ARM64_UEFI_VARS(
+        fileName = "QEMU_VARS.fd",
+        title = "EDK2 ARM64 UEFI NVRAM Variables (QEMU_VARS.fd)",
+        subtitle = "Persistent UEFI boot variable store for ARM64 VMs",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEAARCH64_QEMU_VARS.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "64 MB"
+    ),
+    ARM32_UEFI_FIRMWARE(
+        fileName = "QEMU_EFI_ARM32.fd",
+        title = "EDK2 ARM32 UEFI Firmware",
+        subtitle = "32-bit ARM UEFI firmware for armhf guest VMs",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEARM_QEMU_EFI.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "arm",
+        approximateSizeLabel = "2 MB"
+    ),
+    QUBE_ARM_EFI_FIRMWARE(
+        fileName = "QUBE_ARM_EFI.fd",
+        title = "EDK2 ARM64 Alt UEFI (Release)",
+        subtitle = "Alternative EDK2 ARM64 release code image for compatibility",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEAARCH64_QEMU_EFI.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "2 MB"
+    ),
+    QUBE_ARM_VARS_FIRMWARE(
+        fileName = "QUBE_ARM_VARS.fd",
+        title = "EDK2 ARM64 Alt NVRAM Vars",
+        subtitle = "Alternative EDK2 ARM64 NVRAM vars store",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEAARCH64_QEMU_VARS.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "64 MB"
+    ),
+    QUBE_X86_EFI_FIRMWARE(
+        fileName = "OVMF_CODE_4M.fd",
+        title = "EDK2 x86_64 OVMF UEFI Firmware",
+        subtitle = "64-bit PC UEFI firmware for Windows 10/11 & Linux x86_64 VMs",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEX64_OVMF_CODE.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "4 MB"
+    ),
+    X86_64_UEFI_FIRMWARE(
+        fileName = "OVMF_X64.fd",
+        title = "OVMF x86_64 Unified UEFI Firmware",
+        subtitle = "Unified OVMF firmware image for x86_64 UEFI VMs",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEX64_OVMF.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "4 MB"
+    ),
+    SEABIOS_FIRMWARE(
+        fileName = "bios-256k.bin",
+        title = "SeaBIOS Legacy x86 Firmware",
+        subtitle = "Legacy PC BIOS ROM for DOS, ReactOS & MBR x86_64 guests",
+        defaultUrl = "https://github.com/qemu/qemu/raw/master/pc-bios/bios-256k.bin",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "256 KB"
+    ),
+    VIRTIO_WIN_DRIVER_ISO(
+        fileName = "virtio-win.iso",
+        title = "Fedora VirtIO-Win Guest Drivers ISO",
+        subtitle = "Paravirtualized storage, GPU, network & audio drivers for Windows VMs",
+        defaultUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~700 MB"
+    ),
+
+    // ── Wine Mode Runtime & Binary Packs ─────────────────────────────────────────────────────────
+    WINE_VANILLA_BIONIC_ROOTFS(
+        fileName = "Wine-Bionic-x86_64.wcp",
+        title = "Full Android Bionic Vanilla Wine (x86_64 .wcp)",
+        subtitle = "Android Bionic x86_64 Vanilla Wine (.wcp) without Steam/Gamescope winex11 patches",
+        defaultUrl = "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
+        fallbackUrl = "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~60 MB"
+    ),
+    WINE_BOX64_MINIMAL_ROOTFS(
+        fileName = "Proton.9.0-x86_64.wcp",
+        title = "Android Bionic Proton 9.0 (x86_64)",
+        subtitle = "Android Bionic x86_64 Proton/Wine runtime (.wcp) compatible with native Bionic Box64",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-9.0-x86_64.wcp.xz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~55 MB"
+    ),
+    WINLATOR_GLIBC_SYSROOT_AMD64(
+        fileName = "bionic-arm64-sysroot.pkg",
+        title = "Android Bionic ARM64 Sysroot (X11 / Font / TLS)",
+        subtitle = "Live Termux aarch64 X11, FreeType, Fontconfig, libpng & zlib libraries wrapped natively by Box64",
+        defaultUrl = "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz",
+        fallbackUrl = "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~12 MB"
+    ),
+    BOX64_ARM64_BINARY(
+        fileName = "box64-android-arm64.wcp",
+        title = "Box64 ARM64 Dynarec Binary (Android Bionic)",
+        subtitle = "Native Android Bionic ARM64 x86_64-to-ARM64 Dynarec translator (libbox64.so)",
+        defaultUrl = "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+        fallbackUrl = "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~3 MB"
+    ),
+    FEX_EMU_ARM64_BINARY(
+        fileName = "fex-emu-arm64.wcp",
+        title = "FEX-Emu ARM64 Interpreter Binary",
+        subtitle = "Optional ARM64 FEX x86_64 user-mode translator (libFEXInterpreter.so)",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/fexcore-2501.wcp",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~6 MB"
+    ),
+    BOX86_ARM32_WOW64_BINARY(
+        fileName = "box86-arm32-android.deb",
+        title = "Box86 ARM32 Legacy x86 Helper",
+        subtitle = "32-bit x86 translator package for legacy 32-bit Win32 compatibility",
+        defaultUrl = "https://Pi-Apps-Coders.github.io/box86-debs/debian/pool/box86-android.deb",
+        fallbackUrl = "https://github.com/ryanfortner/box86-debs/releases/download/weekly-box86-debs/box86-android.deb",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "arm",
+        approximateSizeLabel = "~2 MB"
+    ),
+    WINE_MONO_PACKAGE(
+        fileName = "wine-mono-9.4.0-x86.msi",
+        title = "Wine Mono 9.4 (.NET Framework Runtime)",
+        subtitle = "Open-source .NET runtime required by C# / WPF Windows apps in Wine",
+        defaultUrl = "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~54 MB"
+    ),
+    WINE_GECKO_PACKAGE(
+        fileName = "wine-gecko-2.47.4-x86_64.msi",
+        title = "Wine Gecko 2.47.4 (Embedded HTML Engine)",
+        subtitle = "Mozilla Gecko engine for Windows launchers & installers embedding MSHTML",
+        defaultUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~53 MB"
+    ),
+    GSTREAMER_CODECS_AMD64(
+        fileName = "wine-codecs-drivers.pkg",
+        title = "Wine Multimedia Codecs & Graphics Drivers",
+        subtitle = "GStreamer audio/video codecs, OpenAL & WIC imaging runtime pack",
+        defaultUrl = "https://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~14 MB"
+    ),
+    DXVK_VULKAN_D3D_PACK(
+        fileName = "dxvk-2.5.3.tar.gz",
+        title = "DXVK 2.5.3 (DirectX 9/10/11 to Vulkan)",
+        subtitle = "Official DXVK DLLs for high-FPS Vulkan translation in Wine containers",
+        defaultUrl = "https://github.com/doitsujin/dxvk/releases/download/v2.5.3/dxvk-2.5.3.tar.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~11 MB"
+    ),
+    VKD3D_PROTON_DX12(
+        fileName = "vkd3d-proton-2.14.1.tar.zst",
+        title = "VKD3D-Proton 2.14 (DirectX 12 to Vulkan)",
+        subtitle = "DirectX 12 to Vulkan translation layer DLLs for modern Windows titles",
+        defaultUrl = "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v2.14.1/vkd3d-proton-2.14.1.tar.zst",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~4 MB"
+    );
+
+    val isWineTranslatorBinary: Boolean
+        get() = this == BOX64_ARM64_BINARY ||
+            this == FEX_EMU_ARM64_BINARY ||
+            this == BOX86_ARM32_WOW64_BINARY
+
+    val isWineAsset: Boolean
+        get() = this == WINE_VANILLA_BIONIC_ROOTFS ||
+            this == WINE_BOX64_MINIMAL_ROOTFS ||
+            this == WINLATOR_GLIBC_SYSROOT_AMD64 ||
+            isWineTranslatorBinary ||
+            this == WINE_MONO_PACKAGE ||
+            this == WINE_GECKO_PACKAGE ||
+            this == GSTREAMER_CODECS_AMD64 ||
+            this == DXVK_VULKAN_D3D_PACK ||
+            this == VKD3D_PROTON_DX12
+
+    val isDownloadableVm: Boolean
+        get() = !isWineAsset && category != VmAssetCategory.FIRMWARE_DRIVERS
+
+    companion object {
+        val downloadableVmEntries: List<VmAssetId>
+            get() = entries.filter { it.isDownloadableVm }
+
+        val firmwareAndDriverEntries: List<VmAssetId>
+            get() = entries.filter { it.category == VmAssetCategory.FIRMWARE_DRIVERS && !it.isWineAsset }
+
+        val wineRuntimeEntries: List<VmAssetId>
+            get() = entries.filter { it.isWineAsset }
+    }
+}
+
+enum class AssetDownloadPhase {
+    NOT_DOWNLOADED,
+    DOWNLOADING,
+    PAUSED,
+    VERIFYING_SHA256,
+    VERIFIED_READY,
+    HASH_MISMATCH,
+    ERROR
+}
+
+data class ManagedVmAssetState(
+    val assetId: VmAssetId,
+    val localFilePath: String,
+    val downloadUrl: String,
+    val expectedSha256: String,
+    val computedSha256: String? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val phase: AssetDownloadPhase = AssetDownloadPhase.NOT_DOWNLOADED,
+    val errorMessage: String? = null,
+    val statusMessage: String? = null
+) {
+    val isReadyForVm: Boolean
+        get() = phase == AssetDownloadPhase.VERIFIED_READY && localFilePath.isNotBlank()
+
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) {
+            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}
+
+enum class OnDemandModuleInstallState {
+    INSTALLED_IN_NATIVE_LIB_DIR,
+    NOT_INSTALLED,
+    DOWNLOADING,
+    ERROR
+}
+
+data class OnDemandEngineModuleStatus(
+    val moduleName: String,
+    val displayTitle: String,
+    val targetBinaryName: String,
+    val binaryExistsInNativeDir: Boolean,
+    val state: OnDemandModuleInstallState,
+    val statusDetail: String
+)
+
+data class TarExtractResult(
+    val extractedFileCount: Int,
+    val primaryDiskImage: File? = null,
+    val kernelFile: File? = null,
+    val initrdFile: File? = null,
+    val bootloaderFile: File? = null
+)
+
+data class ProtectedVmTarget(
+    val primaryPath: String,
+    val displayName: String,
+    val format: String,
+    val sizeBytes: Long,
+    val isRootfsDirectory: Boolean,
+    val kernelPath: String? = null,
+    val initrdPath: String? = null,
+    val bootloaderPath: String? = null
+)
+
+class VmAssetDownloadManager(
+    private val context: Context,
+    private val scope: CoroutineScope
+) {
+    val assetsDir: File = File(context.filesDir, "assets").apply { mkdirs() }
+    private val prefs = context.getSharedPreferences("snapvm_asset_downloads", Context.MODE_PRIVATE)
+    private val activeJobs = ConcurrentHashMap<VmAssetId, Job>()
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    private val _assetsState = MutableStateFlow<Map<VmAssetId, ManagedVmAssetState>>(emptyMap())
+    val assetsState: StateFlow<Map<VmAssetId, ManagedVmAssetState>> = _assetsState.asStateFlow()
+
+    private val _onDemandModules = MutableStateFlow<List<OnDemandEngineModuleStatus>>(emptyList())
+    val onDemandModules: StateFlow<List<OnDemandEngineModuleStatus>> = _onDemandModules.asStateFlow()
+
+    init {
+        refreshLocalAssetInventory()
+        refreshOnDemandModuleStatuses()
+    }
+
+    private fun updateState(assetId: VmAssetId, state: ManagedVmAssetState) {
+        _assetsState.value = _assetsState.value.toMutableMap().apply {
+            put(assetId, state)
+        }
+    }
+
+    fun refreshLocalAssetInventory() {
+        val currentMap = _assetsState.value
+        val updated = linkedMapOf<VmAssetId, ManagedVmAssetState>()
+        for (assetId in VmAssetId.entries) {
+            val existing = currentMap[assetId]
+            if (existing != null && (existing.phase == AssetDownloadPhase.DOWNLOADING || existing.phase == AssetDownloadPhase.VERIFYING_SHA256)) {
+                updated[assetId] = existing
+                continue
+            }
+            val savedUrl = prefs.getString("url_${assetId.name}", null)?.takeIf { it.isNotBlank() } ?: assetId.defaultUrl
+            val savedSha = prefs.getString("sha_${assetId.name}", null) ?: assetId.expectedSha256
+            val targetFile = File(assetsDir, assetId.fileName)
+            val partFile = File(assetsDir, "${assetId.fileName}.part")
+
+            val isVerifiedReady = when (assetId) {
+                VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64 ->
+                    WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(context.filesDir) &&
+                        Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
+                VmAssetId.WINE_VANILLA_BIONIC_ROOTFS ->
+                    Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE)
+                VmAssetId.WINE_BOX64_MINIMAL_ROOTFS ->
+                    Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_9_0)
+                VmAssetId.BOX64_ARM64_BINARY -> {
+                    val nativeDir = context.applicationInfo.nativeLibraryDir
+                    val (b1, ok1) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libbox64.so")
+                    val (b2, ok2) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libwowbox64.so")
+                    (ok1 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(b1)) ||
+                        (ok2 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(b2))
+                }
+                VmAssetId.FEX_EMU_ARM64_BINARY -> {
+                    val nativeDir = context.applicationInfo.nativeLibraryDir
+                    val (f1, ok1) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libFEXInterpreter.so")
+                    val (f2, ok2) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libfex_emu.so")
+                    (ok1 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(f1)) ||
+                        (ok2 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(f2))
+                }
+                VmAssetId.BOX86_ARM32_WOW64_BINARY ->
+                    File(File(context.filesDir, "engines"), "libbox86.so").let { it.exists() && it.length() > 4096L }
+                VmAssetId.WINE_MONO_PACKAGE ->
+                    File(context.filesDir, "wine_rootfs/share/wine/mono").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) && it.length() > 1024L } == true
+                VmAssetId.WINE_GECKO_PACKAGE ->
+                    File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) && it.length() > 1024L } == true
+                VmAssetId.DXVK_VULKAN_D3D_PACK ->
+                    File(context.filesDir, "wine_dxvk").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
+                    }
+                VmAssetId.VKD3D_PROTON_DX12 ->
+                    File(context.filesDir, "wine_vkd3d").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d12.dll", ignoreCase = true) || it.name.equals("d3d12core.dll", ignoreCase = true)) }
+                    }
+                VmAssetId.GSTREAMER_CODECS_AMD64 ->
+                    (targetFile.exists() && targetFile.length() > 0L) ||
+                        WinlatorSysrootProvisioner.areWineCodecsAndDriversInstalled(File(context.filesDir, "bionic_arm64_sysroot"))
+                else -> targetFile.exists() && targetFile.length() > 0L
+            }
+
+            val phase = when {
+                isVerifiedReady -> AssetDownloadPhase.VERIFIED_READY
+                partFile.exists() && partFile.length() > 0L -> AssetDownloadPhase.PAUSED
+                else -> AssetDownloadPhase.NOT_DOWNLOADED
+            }
+            val localPath = when {
+                assetId == VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64 && isVerifiedReady ->
+                    File(context.filesDir, "bionic_arm64_sysroot").absolutePath
+                assetId == VmAssetId.WINE_VANILLA_BIONIC_ROOTFS && isVerifiedReady ->
+                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE).absolutePath
+                assetId == VmAssetId.WINE_BOX64_MINIMAL_ROOTFS && isVerifiedReady ->
+                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.PROTON_9_0).absolutePath
+                targetFile.exists() -> targetFile.absolutePath
+                else -> targetFile.absolutePath
+            }
+            val bytes = when {
+                targetFile.exists() -> targetFile.length()
+                partFile.exists() -> partFile.length()
+                isVerifiedReady -> 1L
+                else -> 0L
+            }
+            updated[assetId] = ManagedVmAssetState(
+                assetId = assetId,
+                localFilePath = localPath,
+                downloadUrl = savedUrl,
+                expectedSha256 = savedSha,
+                computedSha256 = existing?.computedSha256,
+                downloadedBytes = bytes,
+                totalBytes = if (isVerifiedReady) bytes.coerceAtLeast(1L) else existing?.totalBytes ?: -1L,
+                phase = phase,
+                errorMessage = existing?.takeIf { phase == AssetDownloadPhase.ERROR }?.errorMessage,
+                statusMessage = null
+            )
+        }
+        _assetsState.value = updated
+    }
+
+    fun updateAssetUrlOrExpectedSha(assetId: VmAssetId, customUrl: String, expectedSha256: String) {
+        val cleanUrl = customUrl.trim().ifBlank { assetId.defaultUrl }
+        val cleanSha = expectedSha256.trim()
+        prefs.edit()
+            .putString("url_${assetId.name}", cleanUrl)
+            .putString("sha_${assetId.name}", cleanSha)
+            .apply()
+        val prev = _assetsState.value[assetId] ?: ManagedVmAssetState(
+            assetId = assetId,
+            localFilePath = File(assetsDir, assetId.fileName).absolutePath,
+            downloadUrl = cleanUrl,
+            expectedSha256 = cleanSha
+        )
+        updateState(assetId, prev.copy(downloadUrl = cleanUrl, expectedSha256 = cleanSha))
+    }
+
+    fun downloadAsset(
+        assetId: VmAssetId,
+        resumeIfPossible: Boolean = true,
+        onComplete: ((ManagedVmAssetState) -> Unit)? = null
+    ) {
+        activeJobs.remove(assetId)?.cancel()
+        val targetFile = File(assetsDir, assetId.fileName)
+        val partFile = File(assetsDir, "${assetId.fileName}.part")
+        val current = _assetsState.value[assetId] ?: ManagedVmAssetState(
+            assetId = assetId,
+            localFilePath = targetFile.absolutePath,
+            downloadUrl = assetId.defaultUrl,
+            expectedSha256 = assetId.expectedSha256
+        )
+
+        updateState(
+            assetId,
+            current.copy(
+                phase = AssetDownloadPhase.DOWNLOADING,
+                errorMessage = null,
+                statusMessage = "Connecting..."
+            )
+        )
+
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                // Dedicated live Termux aarch64 Android Bionic sysroot provisioner
                 if (assetId == VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64) {
-                    val totalPkgs = WinlatorSysrootProvisioner.BIONIC_ARM64_SYSROOT_PACKAGES.size.toLong()
-                    var completedPkgs = 0L
+                    val totalPkgs = WinlatorSysrootProvisioner.BIONIC_ARM64_SYSROOT_PACKAGES.size.toLong().coerceAtLeast(1L)
+                    var pkgIndex = 0L
                     val provRes = WinlatorSysrootProvisioner.ensureBionicArm64SysrootProvisioned(context.filesDir) { status ->
-                        if (status.startsWith("Downloading ") || status.startsWith("Extracting ")) {
-                            completedPkgs = (completedPkgs + 1L).coerceAtMost(totalPkgs)
+                        val stepMatch = Regex("""\((\d+)/(\d+)\)""").find(status)
+                        val curStep = stepMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
+                        val totStep = stepMatch?.groupValues?.getOrNull(2)?.toLongOrNull() ?: totalPkgs
+                        if (curStep != null) {
+                            pkgIndex = curStep.coerceIn(0L, totStep)
                         }
                         updateState(
                             assetId,
                             current.copy(
                                 downloadUrl = assetId.defaultUrl,
-                                downloadedBytes = completedPkgs,
-                                totalBytes = totalPkgs,
+                                downloadedBytes = pkgIndex,
+                                totalBytes = totStep,
                                 phase = AssetDownloadPhase.DOWNLOADING,
-                                errorMessage = status
+                                errorMessage = null,
+                                statusMessage = status
                             )
                         )
                     }
                     if (provRes.isSuccess) {
+                        WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
+                            context.filesDir,
+                            context.applicationInfo.nativeLibraryDir
+                        )
                         val fileCount = provRes.getOrDefault(0)
                         runCatching {
                             targetFile.writeText("bionic-arm64-sysroot:files=$fileCount\n")
                         }
                         val sha = computeFileSha256(targetFile)
                         val verifiedState = current.copy(
-                            localFilePath = targetFile.absolutePath,
+                            localFilePath = File(context.filesDir, "bionic_arm64_sysroot").absolutePath,
                             downloadUrl = assetId.defaultUrl,
-                            downloadedBytes = targetFile.length().coerceAtLeast(1L),
-                            totalBytes = targetFile.length().coerceAtLeast(1L),
+                            downloadedBytes = totalPkgs,
+                            totalBytes = totalPkgs,
                             computedSha256 = sha,
                             phase = AssetDownloadPhase.VERIFIED_READY,
-                            errorMessage = null
+                            errorMessage = null,
+                            statusMessage = "Installed $fileCount Bionic ARM64 library files"
                         )
                         updateState(assetId, verifiedState)
                         onComplete?.invoke(verifiedState)
                     } else {
+                        val err = provRes.exceptionOrNull()
+                        if (err is CancellationException) throw err
                         val failState = current.copy(
                             phase = AssetDownloadPhase.ERROR,
-                            errorMessage = provRes.exceptionOrNull()?.message ?: "Failed to provision Bionic ARM64 Sysroot"
+                            errorMessage = err?.message ?: "Failed to provision Android Bionic ARM64 Sysroot",
+                            statusMessage = null
                         )
                         updateState(assetId, failState)
                         onComplete?.invoke(failState)
                     }
                     return@launch
                 }
+
+                // Special live packages for codecs/vkd3d if triggered directly
+                if (assetId == VmAssetId.GSTREAMER_CODECS_AMD64) {
+                    val codecsDir = File(context.filesDir, "wine_codecs_amd64")
+                    val res = WinlatorSysrootProvisioner.ensureWineCodecsAndDriversProvisioned(codecsDir) { msg ->
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                statusMessage = msg,
+                                errorMessage = null
+                            )
+                        )
+                    }
+                    if (res.isSuccess) {
+                        WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
+                        targetFile.writeText("codecs:${res.getOrDefault(0)}\n")
+                        val done = current.copy(
+                            localFilePath = targetFile.absolutePath,
+                            downloadedBytes = targetFile.length().coerceAtLeast(1L),
+                            totalBytes = targetFile.length().coerceAtLeast(1L),
+                            computedSha256 = computeFileSha256(targetFile),
+                            phase = AssetDownloadPhase.VERIFIED_READY,
+                            errorMessage = null,
+                            statusMessage = null
+                        )
+                        updateState(assetId, done)
+                        onComplete?.invoke(done)
+                    } else {
+                        WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
+                        val fail = current.copy(
+                            phase = AssetDownloadPhase.ERROR,
+                            errorMessage = res.exceptionOrNull()?.message ?: "Codecs provisioning failed",
+                            statusMessage = null
+                        )
+                        updateState(assetId, fail)
+                        onComplete?.invoke(fail)
+                    }
+                    return@launch
+                }
+
+                val urlsToTry = when (assetId) {
+                    VmAssetId.BOX64_ARM64_BINARY -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live Android Bionic Box64 catalogs..."
+                            )
+                        )
+                        val resolved = resolveBox64LiveUrls()
+                        if (resolved.isEmpty()) {
+                            throw IOException("No live Android Bionic Box64 .wcp release found in Winlator catalogs")
+                        }
+                        resolved
+                    }
+                    VmAssetId.WINE_VANILLA_BIONIC_ROOTFS -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live Android Bionic Vanilla Wine .wcp catalogs..."
+                            )
+                        )
+                        val resolved = resolveVanillaWineBionicLiveUrls()
+                        if (resolved.isEmpty()) {
+                            throw IOException("No live Android Bionic Vanilla Wine x86_64 .wcp release found in Winlator catalogs")
+                        }
+                        resolved
+                    }
+                    else -> buildList {
+                        val primary = current.downloadUrl.ifBlank { assetId.defaultUrl }
+                        add(primary)
+                        assetId.fallbackUrl?.takeIf { it.isNotBlank() && it != primary }?.let { add(it) }
+                    }
+                }
+
+                var lastError: Throwable? = null
+                var downloadedOk = false
+
+                for ((urlIdx, url) in urlsToTry.withIndex()) {
+                    try {
+                        val isMultiCandidate = urlsToTry.size > 1 && assetId == VmAssetId.BOX64_ARM64_BINARY
+                        val canResume = resumeIfPossible && !isMultiCandidate
+                        val existingBytes = if (canResume && partFile.exists()) partFile.length() else 0L
+                        if (!canResume && partFile.exists()) {
+                            partFile.delete()
+                        }
+                        if (isMultiCandidate) {
+                            val assetLabel = url.substringAfterLast('/').substringBefore('?').ifBlank { "box64.wcp" }
+                            updateState(
+                                assetId,
+                                current.copy(
+                                    downloadUrl = url,
+                                    downloadedBytes = 0L,
+                                    totalBytes = -1L,
+                                    phase = AssetDownloadPhase.DOWNLOADING,
+                                    errorMessage = null,
+                                    statusMessage = "Downloading $assetLabel (${urlIdx + 1}/${urlsToTry.size})..."
+                                )
+                            )
+                        }
+                        val reqBuilder = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "SnapVM-Studio/1.0")
+                        if (existingBytes > 0L) {
+                            reqBuilder.header("Range", "bytes=$existingBytes-")
+                        }
+
+                        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (!resp.isSuccessful && resp.code != 206) {
+                                throw IOException("HTTP ${resp.code} downloading ${assetId.fileName}")
+                            }
+                            val body = resp.body ?: throw IOException("Empty HTTP response for ${assetId.fileName}")
+                            val appendMode = resp.code == 206 && existingBytes > 0L
+                            val contentLen = body.contentLength()
+                            val totalBytes = if (contentLen > 0L) {
+                                if (appendMode) existingBytes + contentLen else contentLen
+                            } else {
+                                -1L
+                            }
+
+                            var written = if (appendMode) existingBytes else 0L
+                            if (!appendMode && partFile.exists()) partFile.delete()
+                            partFile.parentFile?.mkdirs()
+
+                            RandomAccessFile(partFile, "rw").use { raf ->
+                                if (appendMode) {
+                                    raf.seek(existingBytes)
+                                } else {
+                                    raf.setLength(0L)
+                                }
+                                val buf = ByteArray(64 * 1024)
+                                var lastEmitMs = 0L
+                                body.byteStream().use { input ->
+                                    while (true) {
+                                        val read = input.read(buf)
+                                        if (read <= 0) break
+                                        raf.write(buf, 0, read)
+                                        written += read
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastEmitMs >= 150L) {
+                                            lastEmitMs = now
+                                            updateState(
+                                                assetId,
+                                                current.copy(
+                                                    downloadUrl = url,
+                                                    downloadedBytes = written,
+                                                    totalBytes = totalBytes,
+                                                    phase = AssetDownloadPhase.DOWNLOADING,
+                                                    errorMessage = null,
+                                                    statusMessage = null
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (targetFile.exists()) targetFile.delete()
+                            if (!partFile.renameTo(targetFile)) {
+                                partFile.copyTo(targetFile, overwrite = true)
+                                partFile.delete()
+                            }
+
+                            updateState(
+                                assetId,
+                                current.copy(
+                                    localFilePath = targetFile.absolutePath,
+                                    downloadUrl = url,
+                                    downloadedBytes = targetFile.length(),
+                                    totalBytes = targetFile.length().coerceAtLeast(1L),
+                                    phase = AssetDownloadPhase.VERIFYING_SHA256,
+                                    errorMessage = null,
+                                    statusMessage = "Extracting & verifying..."
+                                )
+                            )
+
+                            val computedSha = computeFileSha256(targetFile)
+                            val expectedSha = current.expectedSha256.trim().lowercase()
+                            if (expectedSha.isNotEmpty() && !computedSha.equals(expectedSha, ignoreCase = true)) {
+                                val mismatch = current.copy(
+                                    localFilePath = targetFile.absolutePath,
+                                    downloadUrl = url,
+                                    downloadedBytes = targetFile.length(),
+                                    totalBytes = targetFile.length(),
+                                    computedSha256 = computedSha,
+                                    phase = AssetDownloadPhase.HASH_MISMATCH,
+                                    errorMessage = "SHA-256 mismatch (expected ${expectedSha.take(12)}..., got ${computedSha.take(12)}...)",
+                                    statusMessage = null
+                                )
+                                updateState(assetId, mismatch)
+                                onComplete?.invoke(mismatch)
+                                downloadedOk = true
+                                return@use
+                            }
+
+                            postProcessDownloadedAsset(assetId, targetFile)
+
+                            val finalPath = when (assetId) {
+                                VmAssetId.WINE_VANILLA_BIONIC_ROOTFS,
+                                VmAssetId.WINE_BOX64_MINIMAL_ROOTFS ->
+                                    Box64WineRootfsHelper.findReadyWineRootfs(context)?.absolutePath ?: targetFile.absolutePath
+                                else -> targetFile.absolutePath
+                            }
+
+                            val verified = current.copy(
+                                localFilePath = finalPath,
+                                downloadUrl = url,
+                                downloadedBytes = targetFile.length(),
+                                totalBytes = targetFile.length().coerceAtLeast(1L),
+                                computedSha256 = computedSha,
+                                phase = AssetDownloadPhase.VERIFIED_READY,
+                                errorMessage = null,
+                                statusMessage = null
+                            )
+                            updateState(assetId, verified)
+                            onComplete?.invoke(verified)
+                            downloadedOk = true
+                        }
+                        if (downloadedOk) break
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Throwable) {
+                        lastError = e
+                    }
+                }
+
+                if (!downloadedOk) {
+                    val fail = current.copy(
+                        phase = AssetDownloadPhase.ERROR,
+                        errorMessage = lastError?.message ?: "Download failed for ${assetId.fileName}",
+                        statusMessage = null
+                    )
+                    updateState(assetId, fail)
+                    onComplete?.invoke(fail)
+                }
+            } catch (_: CancellationException) {
+                // Handled by pauseDownload / cancelDownload
+            } catch (t: Throwable) {
+                val fail = current.copy(
+                    phase = AssetDownloadPhase.ERROR,
+                    errorMessage = t.message ?: "Unexpected error downloading ${assetId.fileName}",
+                    statusMessage = null
+                )
+                updateState(assetId, fail)
+                onComplete?.invoke(fail)
+            } finally {
+                activeJobs.remove(assetId)
+            }
+        }
+        activeJobs[assetId] = job
+    }
+
+    private fun extractAndVerifyBionicWineRootfs(
+        archiveFile: File,
+        runtimeOption: BionicWineRuntimeOption,
+        explicitUserChoice: Boolean = (runtimeOption == BionicWineRuntimeOption.VANILLA_WINE)
+    ): File {
+        val wineBase = File(context.filesDir, "wine_rootfs").apply { mkdirs() }
+        // Clean any legacy glibc Kron4ek directory so it is never launched again
+        runCatching { File(wineBase, "wine-9.21-amd64-wow64").deleteRecursively() }
+
+        val stageDir = File(wineBase, ".stage_${runtimeOption.dirName}").apply {
+            if (exists()) runCatching { deleteRecursively() }
+            mkdirs()
+        }
+        try {
+            unpackArchiveToDirectory(archiveFile, stageDir)
+
+            // Locate root inside archive if packaged under a single top-level folder
+            val detectedRoot = if (Box64WineRootfsHelper.isValidWineRootfs(stageDir)) {
+                stageDir
+            } else {
+                stageDir.listFiles()?.firstOrNull { child ->
+                    child.isDirectory && Box64WineRootfsHelper.isValidWineRootfs(child)
+                } ?: stageDir.listFiles()?.asSequence()
+                    ?.filter { it.isDirectory }
+                    ?.flatMap { child -> child.listFiles()?.asSequence().orEmpty() }
+                    ?.firstOrNull { grand -> grand.isDirectory && Box64WineRootfsHelper.isValidWineRootfs(grand) }
+                ?: stageDir
+            }
+
+            // Enforce PT_INTERP ELF guard so Linux glibc Wine packs (/lib64/ld-linux-x86-64.so.2) fail fast
+            WineRuntimeElfValidator.inspectWinePackCompatibility(detectedRoot).getOrThrow()
+
+            if (!Box64WineRootfsHelper.hasRealWineElfBinaries(detectedRoot)) {
+                throw IOException("Archive ${archiveFile.name} did not contain valid Android Bionic wine/wine64 ELF binaries")
+            }
+
+            val destDir = Box64WineRootfsHelper.runtimeDir(context.filesDir, runtimeOption)
+            if (destDir.exists()) runCatching { destDir.deleteRecursively() }
+            if (detectedRoot != stageDir) {
+                if (!detectedRoot.renameTo(destDir)) {
+                    destDir.mkdirs()
+                    detectedRoot.copyRecursively(destDir, overwrite = true)
+                }
+            } else {
+                if (!stageDir.renameTo(destDir)) {
+                    destDir.mkdirs()
+                    stageDir.copyRecursively(destDir, overwrite = true)
+                }
+            }
+
+            // Quarantine/delete any x86_64-linux-gnu glibc library directories inside Wine runtime
+            destDir.walkTopDown()
+                .filter { it.isDirectory && it.name == "x86_64-linux-gnu" }
+                .forEach { runCatching { it.deleteRecursively() } }
+
+            // Ensure wine/wineserver binaries are executable
+            destDir.walkTopDown()
+                .filter { it.isFile && (it.parentFile?.name == "bin" || it.name.endsWith(".so")) }
+                .forEach { runCatching { it.setExecutable(true, false) } }
+
+            if (runtimeOption == BionicWineRuntimeOption.VANILLA_WINE || explicitUserChoice) {
+                Box64WineRootfsHelper.setSelectedBionicRuntime(
+                    context = context,
+                    option = runtimeOption,
+                    explicitUserChoice = explicitUserChoice
+                )
+            } else if (!Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE)) {
+                Box64WineRootfsHelper.setSelectedBionicRuntime(
+                    context = context,
+                    option = runtimeOption,
+                    explicitUserChoice = false
+                )
+            }
+            WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
+            return destDir
+        } finally {
+            if (stageDir.exists()) {
+                runCatching { stageDir.deleteRecursively() }
+            }
+        }
+    }
+
+    suspend fun importLocalWineWcpArchive(
+        uri: android.net.Uri,
+        targetRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.VANILLA_WINE
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val assetId = if (targetRuntime == BionicWineRuntimeOption.VANILLA_WINE) {
+            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+        } else {
+            VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+        }
+        val current = _assetsState.value[assetId] ?: ManagedVmAssetState(
+            assetId = assetId,
+            localFilePath = File(assetsDir, assetId.fileName).absolutePath,
+            downloadUrl = assetId.defaultUrl,
+            expectedSha256 = assetId.expectedSha256
+        )
+        updateState(
+            assetId,
+            current.copy(
+                phase = AssetDownloadPhase.VERIFYING_SHA256,
+                errorMessage = null,
+                statusMessage = "Importing local ${targetRuntime.label} archive..."
+            )
+        )
+        runCatching {
+            val destArchive = File(assetsDir, assetId.fileName)
+            val tmpArchive = File(assetsDir, "${assetId.fileName}.import_tmp")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tmpArchive).use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                } ?: throw IOException("Unable to open selected Wine archive stream")
+                if (tmpArchive.length() <= 1024L) {
+                    throw IOException("Selected Wine archive is empty or corrupted")
+                }
+                val installedDir = extractAndVerifyBionicWineRootfs(
+                    archiveFile = tmpArchive,
+                    runtimeOption = targetRuntime,
+                    explicitUserChoice = true
+                )
+                if (destArchive.exists()) destArchive.delete()
+                tmpArchive.renameTo(destArchive)
+                val ready = current.copy(
+                    localFilePath = installedDir.absolutePath,
+                    downloadedBytes = destArchive.length().coerceAtLeast(1L),
+                    totalBytes = destArchive.length().coerceAtLeast(1L),
+                    computedSha256 = computeFileSha256(destArchive),
+                    phase = AssetDownloadPhase.VERIFIED_READY,
+                    errorMessage = null,
+                    statusMessage = null
+                )
+                updateState(assetId, ready)
+                installedDir
+            } finally {
+                if (tmpArchive.exists()) runCatching { tmpArchive.delete() }
+            }
+        }.onFailure { err ->
+            updateState(
+                assetId,
+                current.copy(
+                    phase = AssetDownloadPhase.ERROR,
+                    errorMessage = err.message ?: "Failed to import local Wine archive",
+                    statusMessage = null
+                )
+            )
+        }
+    }
+
+    private fun postProcessDownloadedAsset(assetId: VmAssetId, targetFile: File) {
+        when (assetId) {
+            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS -> {
+                extractAndVerifyBionicWineRootfs(
+                    archiveFile = targetFile,
+                    runtimeOption = BionicWineRuntimeOption.VANILLA_WINE,
+                    explicitUserChoice = true
+                )
+            }
+
+            VmAssetId.WINE_BOX64_MINIMAL_ROOTFS -> {
+                extractAndVerifyBionicWineRootfs(
+                    archiveFile = targetFile,
+                    runtimeOption = BionicWineRuntimeOption.PROTON_9_0,
+                    explicitUserChoice = false
+                )
+            }
+
+            VmAssetId.BOX64_ARM64_BINARY,
+            VmAssetId.FEX_EMU_ARM64_BINARY,
+            VmAssetId.BOX86_ARM32_WOW64_BINARY -> {
+                val res = extractTranslatorBinaryToEngines(context.filesDir, assetId, targetFile)
+                if (res.isFailure) {
+                    throw res.exceptionOrNull() ?: IOException("Failed to extract ${assetId.title}")
+                }
+            }
+
+            VmAssetId.WINE_MONO_PACKAGE -> {
+                val monoDir = File(context.filesDir, "wine_rootfs/share/wine/mono").apply { mkdirs() }
+                targetFile.copyTo(File(monoDir, targetFile.name), overwrite = true)
+            }
+
+            VmAssetId.WINE_GECKO_PACKAGE -> {
+                val geckoDir = File(context.filesDir, "wine_rootfs/share/wine/gecko").apply { mkdirs() }
+                targetFile.copyTo(File(geckoDir, targetFile.name), overwrite = true)
+            }
+
+            VmAssetId.DXVK_VULKAN_D3D_PACK -> {
+                val dxvkDir = File(context.filesDir, "wine_dxvk").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, dxvkDir)
+                val x64Out = File(dxvkDir, "x64").apply { mkdirs() }
+                val x32Out = File(dxvkDir, "x32").apply { mkdirs() }
+                dxvkDir.walkTopDown().filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }.forEach { dll ->
+                    when (dll.parentFile?.name?.lowercase()) {
+                        "x64" -> if (dll.parentFile != x64Out) runCatching { dll.copyTo(File(x64Out, dll.name), overwrite = true) }
+                        "x32", "x86" -> if (dll.parentFile != x32Out) runCatching { dll.copyTo(File(x32Out, dll.name), overwrite = true) }
+                    }
+                }
+                WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
+            }
+
+            VmAssetId.VKD3D_PROTON_DX12 -> {
+                val vkd3dDir = File(context.filesDir, "wine_vkd3d").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, vkd3dDir)
+                val x64Out = File(vkd3dDir, "x64").apply { mkdirs() }
+                val x86Out = File(vkd3dDir, "x86").apply { mkdirs() }
+                vkd3dDir.walkTopDown().filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }.forEach { dll ->
+                    when (dll.parentFile?.name?.lowercase()) {
+                        "x64" -> if (dll.parentFile != x64Out) runCatching { dll.copyTo(File(x64Out, dll.name), overwrite = true) }
+                        "x86", "x32" -> if (dll.parentFile != x86Out) runCatching { dll.copyTo(File(x86Out, dll.name), overwrite = true) }
+                    }
+                }
+                WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
+            }
+
+            VmAssetId.AVF_FERROCHROME_DEBIAN_PVM,
+            VmAssetId.AVF_MICRODROID_ALPINE_PVM,
+            VmAssetId.AVF_MICRODROID_UBUNTU_PVM -> {
+                if (isGzipFile(targetFile)) {
+                    val slugDir = pvmImageDir(context.filesDir, assetId)
+                    unpackTarGzToDirectory(targetFile, slugDir)
+                }
+            }
+
+            else -> Unit
+        }
+        if (assetId.isWineAsset) {
+            WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
+        }
+    }
+
+    fun pauseDownload(assetId: VmAssetId) {
+        activeJobs.remove(assetId)?.cancel()
+        val prev = _assetsState.value[assetId] ?: return
+        val partFile = File(assetsDir, "${assetId.fileName}.part")
+        updateState(
+            assetId,
+            prev.copy(
+                downloadedBytes = if (partFile.exists()) partFile.length() else prev.downloadedBytes,
+                phase = AssetDownloadPhase.PAUSED,
+                statusMessage = null
+            )
+        )
+    }
+
+    fun cancelDownload(assetId: VmAssetId) {
+        activeJobs.remove(assetId)?.cancel()
+        runCatching { File(assetsDir, "${assetId.fileName}.part").delete() }
+        val prev = _assetsState.value[assetId] ?: return
+        updateState(
+            assetId,
+            prev.copy(
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                phase = AssetDownloadPhase.NOT_DOWNLOADED,
+                errorMessage = null,
+                statusMessage = null
+            )
+        )
+    }
+
+    fun deleteDownloadedAsset(assetId: VmAssetId) {
+        activeJobs.remove(assetId)?.cancel()
+        runCatching { File(assetsDir, assetId.fileName).delete() }
+        runCatching { File(assetsDir, "${assetId.fileName}.part").delete() }
+
+        when (assetId) {
+            VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64 -> {
+                runCatching { File(context.filesDir, "bionic_arm64_sysroot").deleteRecursively() }
+                runCatching { File(context.filesDir, "winlator_sysroot_amd64").deleteRecursively() }
+            }
+            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS -> {
+                Box64WineRootfsHelper.deleteInstalledRuntime(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE)
+            }
+            VmAssetId.WINE_BOX64_MINIMAL_ROOTFS -> {
+                Box64WineRootfsHelper.deleteInstalledRuntime(context.filesDir, BionicWineRuntimeOption.PROTON_9_0)
+            }
+            VmAssetId.BOX64_ARM64_BINARY -> {
+                runCatching { File(File(context.filesDir, "engines"), "libbox64.so").delete() }
+            }
+            VmAssetId.FEX_EMU_ARM64_BINARY -> {
+                runCatching { File(File(context.filesDir, "engines"), "libFEXInterpreter.so").delete() }
+            }
+            VmAssetId.BOX86_ARM32_WOW64_BINARY -> {
+                runCatching { File(File(context.filesDir, "engines"), "libbox86.so").delete() }
+            }
+            VmAssetId.WINE_MONO_PACKAGE -> {
+                runCatching { File(context.filesDir, "wine_rootfs/share/wine/mono").deleteRecursively() }
+            }
+            VmAssetId.WINE_GECKO_PACKAGE -> {
+                runCatching { File(context.filesDir, "wine_rootfs/share/wine/gecko").deleteRecursively() }
+            }
+            VmAssetId.DXVK_VULKAN_D3D_PACK -> {
+                runCatching { File(context.filesDir, "wine_dxvk").deleteRecursively() }
+            }
+            VmAssetId.VKD3D_PROTON_DX12 -> {
+                runCatching { File(context.filesDir, "wine_vkd3d").deleteRecursively() }
+            }
+            else -> {
+                if (assetId.category == VmAssetCategory.PROTECTED_AVF_PVM) {
+                    runCatching { pvmImageDir(context.filesDir, assetId).deleteRecursively() }
+                }
+            }
+        }
+
+        val prev = _assetsState.value[assetId] ?: ManagedVmAssetState(
+            assetId = assetId,
+            localFilePath = File(assetsDir, assetId.fileName).absolutePath,
+            downloadUrl = assetId.defaultUrl,
+            expectedSha256 = assetId.expectedSha256
+        )
+        updateState(
+            assetId,
+            prev.copy(
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                computedSha256 = null,
+                phase = AssetDownloadPhase.NOT_DOWNLOADED,
+                errorMessage = null,
+                statusMessage = null
+            )
+        )
+    }
+
+    fun refreshOnDemandModuleStatuses() {
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val specs = listOf(
+            Triple("qemu_aarch64", "QEMU ARM64 Engine", "libqemu-system-aarch64.so"),
+            Triple("qemu_x86_64", "QEMU x86_64 Engine", "libqemu-system-x86_64.so"),
+            Triple("virgl_renderer", "VirGL 3D Renderer Server", "libvirgl_test_server.so")
+        )
+        _onDemandModules.value = specs.map { (mod, title, bin) ->
+            val exists = File(nativeDir, bin).let { it.exists() && it.length() > 4096L }
+            OnDemandEngineModuleStatus(
+                moduleName = mod,
+                displayTitle = title,
+                targetBinaryName = bin,
+                binaryExistsInNativeDir = exists,
+                state = if (exists) OnDemandModuleInstallState.INSTALLED_IN_NATIVE_LIB_DIR else OnDemandModuleInstallState.NOT_INSTALLED,
+                statusDetail = if (exists) {
+                    "Bundled and verified in nativeLibraryDir ($bin)"
+                } else {
+                    "Not bundled in current APK split ($bin)"
+                }
+            )
+        }
+    }
+
+    fun requestOnDemandEngineModule(moduleName: String, onStatus: (String) -> Unit) {
+        refreshOnDemandModuleStatuses()
+        val match = _onDemandModules.value.firstOrNull { it.moduleName == moduleName }
+        if (match?.binaryExistsInNativeDir == true) {
+            onStatus("${match.displayTitle} is already installed in nativeLibraryDir.")
+        } else {
+            onStatus("Module '$moduleName' requires a Play Feature Delivery build or bundled jniLibs.")
+        }
+    }
+
+    private fun resolveBox64LiveUrls(): List<String> {
+        val bionicPreferred = LinkedHashSet<String>()
+        val generalBox64 = LinkedHashSet<String>()
+
+        fun classifyAndAdd(url: String, label: String) {
+            val cleanUrl = url.trim()
+            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return
+            val lowerUrl = cleanUrl.lowercase()
+            val lowerLabel = label.lowercase()
+            val combined = "$lowerUrl $lowerLabel"
+            if (!combined.contains("box64")) return
+            if (combined.contains("wowbox64") || combined.contains("wow64")) return
+            if (lowerUrl.endsWith(".json") || lowerUrl.endsWith(".txt") || lowerUrl.endsWith(".md") || lowerUrl.endsWith(".sha256")) return
+            val isArchive = lowerUrl.endsWith(".wcp") ||
+                lowerUrl.endsWith(".wcp.xz") ||
+                lowerUrl.endsWith(".wcp.zst") ||
+                lowerUrl.endsWith(".tzst") ||
+                lowerUrl.endsWith(".tar.xz") ||
+                lowerUrl.endsWith(".tar.zst") ||
+                lowerUrl.endsWith(".tar.gz") ||
+                lowerUrl.endsWith(".so")
+            if (!isArchive) return
+            if (combined.contains("glibc") && !combined.contains("bionic")) return
+            if (combined.contains("bionic") || combined.contains("android") || combined.contains("termux")) {
+                bionicPreferred.add(cleanUrl)
+            } else {
+                generalBox64.add(cleanUrl)
+            }
+        }
+
+        val catalogUrls = listOf(
+            "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+            "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
+        )
+        for (catalogUrl in catalogUrls) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(catalogUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val arr = JSONArray(text)
+                    val matched = mutableListOf<Pair<String, String>>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val type = obj.optString("type", "")
+                        val verName = obj.optString("verName", "")
+                        val channel = obj.optString("channel", "")
+                        val remoteUrl = obj.optString("remoteUrl", "").ifBlank { obj.optString("url", "") }
+                        if (type.equals("Box64", ignoreCase = true) && remoteUrl.isNotBlank()) {
+                            matched.add(remoteUrl to "$type $verName $channel")
+                        }
+                    }
+                    // Newest entries are often at the end or beginning; check newest first
+                    matched.asReversed().forEach { (u, lbl) -> classifyAndAdd(u, lbl) }
+                }
+            }
+        }
+
+        val releaseApis = listOf(
+            "https://api.github.com/repos/StevenMXZ/Winlator-Contents/releases?per_page=10",
+            "https://api.github.com/repos/The412Banner/Nightlies/releases?per_page=10",
+            "https://api.github.com/repos/K11MCH1/Winlator101/releases?per_page=10"
+        )
+        for (apiUrl in releaseApis) {
+            if (bionicPreferred.size >= 4) break
+            runCatching {
+                val req = Request.Builder()
+                    .url(apiUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .header("Accept", "application/vnd.github+json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val releases = JSONArray(text)
+                    for (r in 0 until releases.length()) {
+                        val rel = releases.optJSONObject(r) ?: continue
+                        val relName = rel.optString("name", "") + " " + rel.optString("tag_name", "")
+                        val assets = rel.optJSONArray("assets") ?: continue
+                        for (a in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(a) ?: continue
+                            val name = asset.optString("name", "")
+                            val dl = asset.optString("browser_download_url", "")
+                            if (dl.isNotBlank()) {
+                                classifyAndAdd(dl, "$relName $name")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return (bionicPreferred.toList() + generalBox64.toList()).distinct().take(12)
+    }
+
+    private fun resolveVanillaWineBionicLiveUrls(): List<String> {
+        val vanillaBionicPreferred = LinkedHashSet<String>()
+        val bionicWineFallback = LinkedHashSet<String>()
+
+        fun classifyAndAdd(url: String, label: String, explicitType: String = "") {
+            val cleanUrl = url.trim()
+            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return
+            val lowerUrl = cleanUrl.lowercase()
+            val lowerLabel = label.lowercase()
+            val combined = "$lowerUrl $lowerLabel ${explicitType.lowercase()}"
+            if (lowerUrl.endsWith(".json") || lowerUrl.endsWith(".txt") || lowerUrl.endsWith(".md") || lowerUrl.endsWith(".sha256")) return
+            val isArchive = lowerUrl.endsWith(".wcp") ||
+                lowerUrl.endsWith(".wcp.xz") ||
+                lowerUrl.endsWith(".wcp.zst") ||
+                lowerUrl.endsWith(".tzst") ||
+                lowerUrl.endsWith(".tar.xz") ||
+                lowerUrl.endsWith(".tar.zst") ||
+                lowerUrl.endsWith(".tar.gz")
+            if (!isArchive) return
+            if (combined.contains("box64") || combined.contains("dxvk") || combined.contains("vkd3d") ||
+                combined.contains("turnip") || combined.contains("fex") || combined.contains("wowbox")
+            ) {
+                return
+            }
+            val looksWine = explicitType.equals("Wine", ignoreCase = true) ||
+                combined.contains("wine") || combined.contains("ge")
+            if (!looksWine) return
+            // Exclude arm64ec-only and pure Linux glibc packs
+            if (combined.contains("arm64ec")) return
+            if (combined.contains("glibc") && !combined.contains("bionic")) return
+
+            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || !combined.contains("aarch64")
+            if (!isX8664) return
+            val isProton = combined.contains("proton")
+            val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") || cleanUrl.endsWith(".wcp") || cleanUrl.endsWith(".wcp.xz") || cleanUrl.endsWith(".wcp.zst")
+            if (!isProton && isBionic) {
+                vanillaBionicPreferred.add(cleanUrl)
+            } else if (!isProton) {
+                bionicWineFallback.add(cleanUrl)
+            }
+        }
+
+        val catalogUrls = listOf(
+            "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
+            "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
+        )
+        for (catalogUrl in catalogUrls) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(catalogUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val arr = JSONArray(text)
+                    val matched = mutableListOf<Triple<String, String, String>>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val type = obj.optString("type", "")
+                        val verName = obj.optString("verName", "")
+                        val channel = obj.optString("channel", "")
+                        val remoteUrl = obj.optString("remoteUrl", "").ifBlank { obj.optString("url", "") }
+                        if (type.equals("Wine", ignoreCase = true) && remoteUrl.isNotBlank()) {
+                            matched.add(Triple(remoteUrl, "$type $verName $channel", type))
+                        }
+                    }
+                    matched.asReversed().forEach { (u, lbl, tp) -> classifyAndAdd(u, lbl, tp) }
+                }
+            }
+        }
+
+        val releaseApis = listOf(
+            "https://api.github.com/repos/Xnick417x/winlator-nightly-wcp/releases?per_page=15",
+            "https://api.github.com/repos/StevenMXZ/Winlator-Contents/releases?per_page=15",
+            "https://api.github.com/repos/K11MCH1/Winlator101/releases?per_page=10"
+        )
+        for (apiUrl in releaseApis) {
+            if (vanillaBionicPreferred.size >= 6) break
+            runCatching {
+                val req = Request.Builder()
+                    .url(apiUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .header("Accept", "application/vnd.github+json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val releases = JSONArray(text)
+                    for (r in 0 until releases.length()) {
+                        val rel = releases.optJSONObject(r) ?: continue
+                        val relName = rel.optString("name", "") + " " + rel.optString("tag_name", "")
+                        val assets = rel.optJSONArray("assets") ?: continue
+                        for (a in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(a) ?: continue
+                            val name = asset.optString("name", "")
+                            val dl = asset.optString("browser_download_url", "")
+                            if (dl.isNotBlank()) {
+                                classifyAndAdd(dl, "$relName $name")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return (vanillaBionicPreferred.toList() + bionicWineFallback.toList()).distinct().take(12)
+    }
+
+    companion object {
+        fun computeFileSha256(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).buffered(64 * 1024).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    md.update(buf, 0, r)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun pvmSlugForAsset(assetId: VmAssetId): String =
+            assetId.name.lowercase().removePrefix("avf_")
+
+        fun pvmImageDir(filesDir: File, assetId: VmAssetId): File =
+            File(File(filesDir, "pvm_images"), pvmSlugForAsset(assetId))
+
+        fun isGzipFile(file: File): Boolean {
+            if (!file.exists() || file.length() < 2L) return false
+            return runCatching {
+                FileInputStream(file).use { fis ->
+                    val b0 = fis.read()
+                    val b1 = fis.read()
+                    b0 == 0x1F && b1 == 0x8B
+                }
+            }.getOrDefault(false)
+        }
+
+        fun isXzFile(file: File): Boolean {
+            if (!file.exists() || file.length() < 6L) return false
+            return runCatching {
+                FileInputStream(file).use { fis ->
+                    val magic = ByteArray(6)
+                    if (fis.read(magic) < 6) return false
+                    magic[0] == 0xFD.toByte() &&
+                        magic[1] == '7'.code.toByte() &&
+                        magic[2] == 'z'.code.toByte() &&
+                        magic[3] == 'X'.code.toByte() &&
+                        magic[4] == 'Z'.code.toByte() &&
+                        magic[5] == 0x00.toByte()
+                }
+            }.getOrDefault(false)
+        }
+
+        fun isZstdFile(file: File): Boolean {
+            if (!file.exists() || file.length() < 4L) return false
+            return runCatching {
+                FileInputStream(file).use { fis ->
+                    val magic = ByteArray(4)
+                    if (fis.read(magic) < 4) return false
+                    magic[0] == 0x28.toByte() &&
+                        magic[1] == 0xB5.toByte() &&
+                        magic[2] == 0x2F.toByte() &&
+                        magic[3] == 0xFD.toByte()
+                }
+            }.getOrDefault(false)
+        }
+
+        fun isZipFile(file: File): Boolean {
+            if (!file.exists() || file.length() < 4L) return false
+            return runCatching {
+                FileInputStream(file).use { fis ->
+                    val magic = ByteArray(4)
+                    if (fis.read(magic) < 4) return false
+                    magic[0] == 'P'.code.toByte() && magic[1] == 'K'.code.toByte()
+                }
+            }.getOrDefault(false)
+        }
+
+        fun isDebArFile(file: File): Boolean {
+            if (!file.exists() || file.length() < 8L) return false
+            return runCatching {
+                FileInputStream(file).use { fis ->
+                    val magic = ByteArray(8)
+                    if (fis.read(magic) < 8) return false
+                    String(magic, Charsets.US_ASCII) == "!<arch>\n"
+                }
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Streaming Zstd frame decompression using Android-native zstd-jni AAR (16 KB aligned, zero sun.misc.Unsafe).
+         */
+        fun decompressZstdStreamToInputStream(input: InputStream): InputStream {
+            return ZstdInputStream(input).apply {
+                setContinuous(true)
+            }
+        }
+
+        fun unpackArchiveToDirectory(archiveFile: File, destDir: File): TarExtractResult {
+            return when {
+                isXzFile(archiveFile) -> unpackTarXzToDirectory(archiveFile, destDir)
+                isGzipFile(archiveFile) -> unpackTarGzToDirectory(archiveFile, destDir)
+                isZstdFile(archiveFile) -> {
+                    FileInputStream(archiveFile).buffered(64 * 1024).use { fis ->
+                        decompressZstdStreamToInputStream(fis).use { zst ->
+                            unpackTarStreamToDirectory(zst, destDir)
+                        }
+                    }
+                }
+                isDebArFile(archiveFile) -> {
+                    val count = WinlatorSysrootProvisioner.unpackDebDataToDirectory(archiveFile, destDir)
+                    inspectExtractedPvmDirectory(destDir).copy(extractedFileCount = count)
+                }
+                isZipFile(archiveFile) -> unpackZipToDirectory(archiveFile, destDir)
+                else -> {
+                    FileInputStream(archiveFile).buffered(64 * 1024).use { fis ->
+                        unpackTarStreamToDirectory(fis, destDir)
+                    }
+                }
+            }
+        }
+
+        fun unpackZipToDirectory(zipFile: File, destDir: File): TarExtractResult {
+            destDir.mkdirs()
+            val canonicalDest = destDir.canonicalFile
+            var count = 0
+            ZipInputStream(FileInputStream(zipFile).buffered(64 * 1024)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val cleanName = entry.name.trimStart('/')
+                    if (cleanName.isBlank() || cleanName.contains("..")) continue
+                    val outFile = File(canonicalDest, cleanName).canonicalFile
+                    if (!outFile.path.startsWith(canonicalDest.path + File.separator) && outFile != canonicalDest) {
+                        continue
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            zis.copyTo(fos, bufferSize = 32 * 1024)
+                        }
+                        count++
+                    }
+                }
+            }
+            return inspectExtractedPvmDirectory(destDir).copy(extractedFileCount = count)
+        }
+
+        fun unpackTarGzToDirectory(tarGzFile: File, destDir: File): TarExtractResult {
+            FileInputStream(tarGzFile).buffered(64 * 1024).use { fis ->
+                GZIPInputStream(fis, 64 * 1024).use { gz ->
+                    return unpackTarStreamToDirectory(gz, destDir)
+                }
+            }
+        }
+
+        fun unpackTarXzToDirectory(tarXzFile: File, destDir: File): TarExtractResult {
+            FileInputStream(tarXzFile).buffered(64 * 1024).use { fis ->
+                XZInputStream(fis).use { xz ->
+                    return unpackTarStreamToDirectory(xz, destDir)
+                }
+            }
+        }
+
+        internal fun unpackTarStreamToDirectory(rawStream: InputStream, destDir: File): TarExtractResult {
+            destDir.mkdirs()
+            val canonicalDest = destDir.canonicalFile
+            val input = BufferedInputStream(rawStream, 64 * 1024)
+            val header = ByteArray(512)
+            val copyBuf = ByteArray(64 * 1024)
+            var extractedCount = 0
+            var nextLongName: String? = null
+            var nextLongLinkName: String? = null
+            var paxPath: String? = null
+            var paxLinkPath: String? = null
+
+            fun readFully(buf: ByteArray, len: Int): Boolean {
+                var off = 0
+                while (off < len) {
+                    val r = input.read(buf, off, len - off)
+                    if (r < 0) return false
+                    off += r
+                }
+                return true
+            }
+
+            fun skipBytes(count: Long) {
+                var rem = count
+                while (rem > 0L) {
+                    val r = input.read(copyBuf, 0, minOf(rem, copyBuf.size.toLong()).toInt())
+                    if (r <= 0) break
+                    rem -= r
+                }
+            }
+
+            fun readNullTerminated(buf: ByteArray, offset: Int, length: Int): String {
+                var end = offset
+                val max = offset + length
+                while (end < max && buf[end] != 0.toByte()) end++
+                return String(buf, offset, end - offset, Charsets.UTF_8)
+            }
+
+            fun parseOctal(buf: ByteArray, offset: Int, length: Int): Long {
+                val raw = readNullTerminated(buf, offset, length).trim()
+                if (raw.isEmpty()) return 0L
+                return raw.toLongOrNull(8) ?: 0L
+            }
+
+            while (readFully(header, 512)) {
+                val allZero = header.all { it == 0.toByte() }
+                if (allZero) break
+
+                val rawName = readNullTerminated(header, 0, 100)
+                val prefix = readNullTerminated(header, 345, 155)
+                val defaultName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+                val rawLinkName = readNullTerminated(header, 157, 100)
+                val mode = parseOctal(header, 100, 8)
+                val size = parseOctal(header, 124, 12)
+                val typeFlag = header[156].toInt().toChar()
+                val pad = ((512L - (size % 512L)) % 512L)
+
+                if (typeFlag == 'L') {
+                    val nameBytes = ByteArray(size.toInt().coerceAtLeast(0))
+                    if (nameBytes.isNotEmpty()) readFully(nameBytes, nameBytes.size)
+                    skipBytes(pad)
+                    nextLongName = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000')
+                    continue
+                }
+                if (typeFlag == 'K') {
+                    val linkBytes = ByteArray(size.toInt().coerceAtLeast(0))
+                    if (linkBytes.isNotEmpty()) readFully(linkBytes, linkBytes.size)
+                    skipBytes(pad)
+                    nextLongLinkName = String(linkBytes, Charsets.UTF_8).trimEnd('\u0000')
+                    continue
+                }
+                if (typeFlag == 'x' || typeFlag == 'g') {
+                    val paxBytes = ByteArray(size.toInt().coerceAtLeast(0))
+                    if (paxBytes.isNotEmpty()) readFully(paxBytes, paxBytes.size)
+                    skipBytes(pad)
+                    if (typeFlag == 'x') {
+                        val paxText = String(paxBytes, Charsets.UTF_8)
+                        paxText.lineSequence().forEach { line ->
+                            val sp = line.indexOf(' ')
+                            if (sp > 0 && sp + 1 < line.length) {
+                                val kv = line.substring(sp + 1)
+                                when {
+                                    kv.startsWith("path=") -> paxPath = kv.substring(5)
+                                    kv.startsWith("linkpath=") -> paxLinkPath = kv.substring(9)
+                                }
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                val entryName = (paxPath ?: nextLongName ?: defaultName)
+                    .replace('\\', '/')
+                    .removePrefix("./")
+                    .trimStart('/')
+                val linkTarget = paxLinkPath ?: nextLongLinkName ?: rawLinkName
+                nextLongName = null
+                nextLongLinkName = null
+                paxPath = null
+                paxLinkPath = null
+
+                if (entryName.isBlank() || entryName.split('/').any { it == ".." }) {
+                    skipBytes(size + pad)
+                    continue
+                }
+
+                val outFile = File(canonicalDest, entryName)
+                val resolvedParent = outFile.parentFile?.canonicalFile
+                val isInside = (resolvedParent == null || resolvedParent == canonicalDest ||
+                    resolvedParent.path.startsWith(canonicalDest.path + File.separator)) &&
+                    !entryName.startsWith("/")
+
+                if (!isInside) {
+                    skipBytes(size + pad)
+                    continue
+                }
+
+                when (typeFlag) {
+                    '5' -> {
+                        outFile.mkdirs()
+                        skipBytes(size + pad)
+                    }
+                    '2' -> {
+                        outFile.parentFile?.mkdirs()
+                        if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+                            runCatching { outFile.delete() }
+                        }
+                        if (linkTarget.isNotBlank()) {
+                            val effectiveTarget = if (linkTarget.startsWith("/")) {
+                                val insideTarget = File(canonicalDest, linkTarget.trimStart('/'))
+                                runCatching {
+                                    outFile.parentFile?.toPath()?.relativize(insideTarget.toPath())?.toString()
+                                }.getOrNull()?.takeIf { it.isNotBlank() } ?: insideTarget.absolutePath
+                            } else {
+                                linkTarget
+                            }
+                            val linked = runCatching {
+                                Os.symlink(effectiveTarget, outFile.absolutePath)
+                                true
+                            }.getOrElse {
+                                runCatching {
+                                    java.nio.file.Files.createSymbolicLink(
+                                        outFile.toPath(),
+                                        java.nio.file.Paths.get(effectiveTarget)
+                                    )
+                                    true
+                                }.getOrDefault(false)
+                            }
+                            if (linked) extractedCount++
+                        }
+                        skipBytes(size + pad)
+                    }
+                    '1' -> {
+                        outFile.parentFile?.mkdirs()
+                        val cleanTarget = linkTarget.removePrefix("./").trimStart('/')
+                        val targetFile = File(canonicalDest, cleanTarget)
+                        if (targetFile.exists() && targetFile.isFile) {
+                            val copied = runCatching {
+                                targetFile.copyTo(outFile, overwrite = true)
+                                true
+                            }.getOrDefault(false)
+                            if (copied) extractedCount++
+                        }
+                        skipBytes(size + pad)
+                    }
+                    '0', '\u0000' -> {
+                        outFile.parentFile?.mkdirs()
+                        if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+                            runCatching { outFile.delete() }
+                        }
+                        FileOutputStream(outFile).use { fos ->
+                            var rem = size
+                            while (rem > 0L) {
+                                val toRead = minOf(rem, copyBuf.size.toLong()).toInt()
+                                val r = input.read(copyBuf, 0, toRead)
+                                if (r <= 0) break
+                                fos.write(copyBuf, 0, r)
+                                rem -= r
+                            }
+                        }
+                        skipBytes(pad)
+                        if ((mode and 0b001_001_001L) != 0L) {
+                            runCatching { outFile.setExecutable(true, false) }
+                        }
+                        extractedCount++
+                    }
+                    else -> {
+                        skipBytes(size + pad)
+                    }
+                }
+            }
+
+            return inspectExtractedPvmDirectory(destDir).copy(extractedFileCount = extractedCount)
+        }
+
+        fun inspectExtractedPvmDirectory(
+            destDir: File,
+            preScannedFiles: List<File>? = null
+        ): TarExtractResult {
+            val files = preScannedFiles ?: if (destDir.isDirectory) {
+                destDir.walkTopDown().filter { it.isFile }.toList()
+            } else {
+                emptyList()
+            }
+            val primaryDisk = files
+                .filter { f ->
+                    val n = f.name.lowercase()
+                    n.endsWith(".img") || n.endsWith(".raw") || n.endsWith(".qcow2") || n.endsWith(".iso")
+                }
+                .maxByOrNull { it.length() }
+            val kernel = files.firstOrNull { f ->
+                val n = f.name.lowercase()
+                n == "kernel" || n == "image" || n.startsWith("vmlinuz") || n.startsWith("vmlinux")
+            }
+            val initrd = files.firstOrNull { f ->
+                val n = f.name.lowercase()
+                n.startsWith("initrd") || n.startsWith("initramfs") || n.endsWith(".cpio.gz")
+            }
+            val bootloader = files.firstOrNull { f ->
+                val n = f.name.lowercase()
+                n.endsWith(".fd") || n.contains("bootloader") || n.contains("u-boot")
+            }
+            return TarExtractResult(
+                extractedFileCount = files.size,
+                primaryDiskImage = primaryDisk,
+                kernelFile = kernel,
+                initrdFile = initrd,
+                bootloaderFile = bootloader
+            )
+        }
+
+        fun resolveProtectedVmPrimaryTarget(
+            filesDir: File,
+            assetId: VmAssetId,
+            downloadedFile: File
+        ): ProtectedVmTarget {
+            val slugDir = pvmImageDir(filesDir, assetId)
+            val inspected = if (isGzipFile(downloadedFile)) {
+                val existing = inspectExtractedPvmDirectory(slugDir)
+                if (existing.extractedFileCount > 0) existing else unpackTarGzToDirectory(downloadedFile, slugDir)
+            } else if (slugDir.isDirectory) {
+                inspectExtractedPvmDirectory(slugDir)
+            } else {
+                TarExtractResult(0)
+            }
+
+            val disk = inspected.primaryDiskImage
+            if (disk != null && disk.exists()) {
+                val fmt = when {
+                    disk.name.endsWith(".qcow2", ignoreCase = true) -> "QCOW2"
+                    disk.name.endsWith(".raw", ignoreCase = true) -> "RAW"
+                    disk.name.endsWith(".iso", ignoreCase = true) -> "ISO"
+                    else -> "IMG"
+                }
+                return ProtectedVmTarget(
+                    primaryPath = disk.absolutePath,
+                    displayName = disk.name,
+                    format = fmt,
+                    sizeBytes = disk.length(),
+                    isRootfsDirectory = false,
+                    kernelPath = inspected.kernelFile?.absolutePath,
+                    initrdPath = inspected.initrdFile?.absolutePath,
+                    bootloaderPath = inspected.bootloaderFile?.absolutePath
+                )
+            }
+
+            if (slugDir.isDirectory && inspected.extractedFileCount > 0) {
+                return ProtectedVmTarget(
+                    primaryPath = slugDir.absolutePath,
+                    displayName = "${slugDir.name}/",
+                    format = "ROOTFS",
+                    sizeBytes = downloadedFile.length(),
+                    isRootfsDirectory = true,
+                    kernelPath = inspected.kernelFile?.absolutePath,
+                    initrdPath = inspected.initrdFile?.absolutePath,
+                    bootloaderPath = inspected.bootloaderFile?.absolutePath
+                )
+            }
+
+            val fallbackFmt = when {
+                downloadedFile.name.endsWith(".raw", ignoreCase = true) -> "RAW"
+                downloadedFile.name.endsWith(".qcow2", ignoreCase = true) -> "QCOW2"
+                else -> "IMG"
+            }
+            return ProtectedVmTarget(
+                primaryPath = downloadedFile.absolutePath,
+                displayName = downloadedFile.name,
+                format = fallbackFmt,
+                sizeBytes = downloadedFile.length(),
+                isRootfsDirectory = false
+            )
+        }
+
+        fun extractTranslatorBinaryToEngines(
+            filesDir: File,
+            assetId: VmAssetId,
+            archiveOrElf: File
+        ): Result<File> = runCatching {
+            val engineDir = File(filesDir, "engines").apply { mkdirs() }
+            val (targetName, candidateNames) = when (assetId) {
+                VmAssetId.BOX64_ARM64_BINARY -> "libbox64.so" to listOf("box64", "libbox64.so")
+                VmAssetId.FEX_EMU_ARM64_BINARY -> "libFEXInterpreter.so" to listOf("FEXInterpreter", "libFEXInterpreter.so", "FEXLoader")
+                VmAssetId.BOX86_ARM32_WOW64_BINARY -> "libbox86.so" to listOf("box86", "libbox86.so")
+                else -> throw IllegalArgumentException("Not a Wine translator asset: $assetId")
+            }
+            val destFile = File(engineDir, targetName)
+
+            if (QemuVirtualizationEngine.isValidElfBinary(archiveOrElf)) {
+                archiveOrElf.copyTo(destFile, overwrite = true)
+                destFile.setExecutable(true, false)
+                return@runCatching destFile
+            }
+
+            val stageDir = File(engineDir, ".stage_${assetId.name}").apply {
+                if (exists()) deleteRecursively()
+                mkdirs()
+            }
+            try {
+                unpackArchiveToDirectory(archiveOrElf, stageDir)
+                val candidates = stageDir.walkTopDown()
+                    .filter { it.isFile && it.length() > 4096L && QemuVirtualizationEngine.isValidElfBinary(it) }
+                    .toList()
+                val runnableCandidates = if (assetId == VmAssetId.BOX64_ARM64_BINARY || assetId == VmAssetId.FEX_EMU_ARM64_BINARY) {
+                    candidates.filter { ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(it) }
+                } else {
+                    candidates
+                }
+                val pool = runnableCandidates.ifEmpty { candidates }
+                val match = pool.firstOrNull { f ->
+                    candidateNames.any { f.name.equals(it, ignoreCase = true) }
+                } ?: pool.firstOrNull { f ->
+                    val n = f.name.lowercase()
+                    when (assetId) {
+                        VmAssetId.BOX64_ARM64_BINARY -> n.contains("box64") && !n.contains("wow")
+                        VmAssetId.FEX_EMU_ARM64_BINARY -> n.contains("fexinterpreter") || n.contains("fexloader")
+                        VmAssetId.BOX86_ARM32_WOW64_BINARY -> n.contains("box86")
+                        else -> false
+                    }
+                } ?: throw IOException("Archive ${archiveOrElf.name} did not contain a valid $targetName ELF binary")
+
+                if (assetId == VmAssetId.BOX64_ARM64_BINARY) {
+                    val inspection = ExternalEngineBinaryLocator.inspectArm64Executable(match)
+                    if (!inspection.isRunnableOnAndroid) {
+                        throw IOException("Box64 binary in ${archiveOrElf.name} is not an Android Bionic ARM64 executable (${inspection.diagnosticReason ?: "incompatible ABI"})")
+                    }
+                }
+
+                match.copyTo(destFile, overwrite = true)
+                destFile.setExecutable(true, false)
+                destFile
+            } finally {
+                runCatching { stageDir.deleteRecursively() }
+            }
+        }
+    }
+}

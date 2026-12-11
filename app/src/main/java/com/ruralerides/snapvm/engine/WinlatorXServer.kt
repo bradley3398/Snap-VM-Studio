@@ -15,6 +15,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
@@ -56,7 +59,9 @@ class WinlatorXServer(
     val containerName: String = "Wine Environment",
     private val wallpaperBmpFile: File? = null,
     private val ownerName: String = "Lord Bradley Callison",
-    private val onLog: (String, String) -> Unit = { _, _ -> }
+    private val onLog: (String, String) -> Unit = { _, _ -> },
+    private val onClientConnected: ((Int) -> Unit)? = null,
+    private val onZeroMappedWindowsWarning: ((clientId: Int, elapsedSec: Int) -> Unit)? = null
 ) {
     fun interface FrameListener {
         fun onFrameUpdated(bitmap: Bitmap, width: Int, height: Int)
@@ -84,7 +89,7 @@ class WinlatorXServer(
     private var cachedWallpaperBitmap: Bitmap? = null
     private val frameListeners = CopyOnWriteArrayList<FrameListener>()
 
-    private val nextClientId = AtomicInteger(1)
+    private val nextClientId = AtomicInteger(0)
     private val clients = CopyOnWriteArrayList<X11ClientSession>()
 
     // Core X11 Resource Tables
@@ -112,8 +117,12 @@ class WinlatorXServer(
     var connectedClientCount: Int = 0
         private set
 
-    private val firstWindowMappedLogged = AtomicBoolean(false)
+    private val windowsCreatedLogged = AtomicInteger(0)
+    private val windowsMappedLogged = AtomicInteger(0)
     private val firstPutImageLogged = AtomicBoolean(false)
+    private val firstCopyAreaLogged = AtomicBoolean(false)
+    private val firstPolyFillLogged = AtomicBoolean(false)
+    private val putImageMismatchLogged = AtomicBoolean(false)
     private val loggedUnhandledOpcodes = ConcurrentHashMap.newKeySet<Int>()
 
     data class XWindow(
@@ -124,7 +133,10 @@ class WinlatorXServer(
         var width: Int,
         var height: Int,
         var depth: Int = 24,
+        var visualId: Int = TRUE_COLOR_VISUAL_ID,
+        var inputOnly: Boolean = false,
         var mapped: Boolean = false,
+        var overrideRedirect: Boolean = false,
         var backgroundPixel: Int = Color.BLACK,
         var eventMask: Int = 0,
         var ownerClient: X11ClientSession? = null,
@@ -175,6 +187,14 @@ class WinlatorXServer(
 
     fun isRunning(): Boolean = running.get()
 
+    fun isTcpListening(): Boolean =
+        running.get() && tcpServerSocket?.let { it.isBound && !it.isClosed } == true
+
+    private val _mappedWindowCount = MutableStateFlow(0)
+    val mappedWindowCountFlow: StateFlow<Int> = _mappedWindowCount.asStateFlow()
+
+    fun hasMappedWindow(): Boolean = windowsMappedLogged.get() > 0
+
     fun addFrameListener(listener: FrameListener) {
         frameListeners.addIfAbsent(listener)
         synchronized(fbLock) {
@@ -224,7 +244,8 @@ class WinlatorXServer(
                             clientId = nextClientId.getAndIncrement(),
                             input = BufferedInputStream(sock.getInputStream(), 65536),
                             output = BufferedOutputStream(sock.getOutputStream(), 65536),
-                            closeAction = { runCatching { sock.close() } }
+                            closeAction = { runCatching { sock.close() } },
+                            transportLabel = "TCP 127.0.0.1:$tcpPort"
                         )
                         launch { handleClient(client) }
                     } catch (_: IOException) {
@@ -250,7 +271,8 @@ class WinlatorXServer(
                             clientId = nextClientId.getAndIncrement(),
                             input = BufferedInputStream(localSock.inputStream, 65536),
                             output = BufferedOutputStream(localSock.outputStream, 65536),
-                            closeAction = { runCatching { localSock.close() } }
+                            closeAction = { runCatching { localSock.close() } },
+                            transportLabel = "Unix @$abstractName"
                         )
                         launch { handleClient(client) }
                     } catch (_: IOException) {
@@ -278,6 +300,8 @@ class WinlatorXServer(
         clients.forEach { it.close() }
         clients.clear()
         connectedClientCount = 0
+        windowsMappedLogged.set(0)
+        _mappedWindowCount.value = 0
         runCatching { tcpServerSocket?.close() }
         runCatching { abstractUnixSocket?.close() }
         tcpServerSocket = null
@@ -318,7 +342,8 @@ class WinlatorXServer(
         pointerButtonMask = buttonMask
 
         enqueueInputEvent {
-            val target = findTopWindowAt(clampedX, clampedY) ?: windows[ROOT_WINDOW_ID] ?: return@enqueueInputEvent
+            val (target, absX, absY) = findDeepestWindowAt(clampedX, clampedY)
+                ?: (windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) } ?: return@enqueueInputEvent)
             val xState = vncMaskToX11State(buttonMask)
             val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
 
@@ -332,8 +357,8 @@ class WinlatorXServer(
                 child = 0,
                 rootX = clampedX,
                 rootY = clampedY,
-                eventX = clampedX - target.x,
-                eventY = clampedY - target.y,
+                eventX = clampedX - absX,
+                eventY = clampedY - absY,
                 state = xState
             ))
 
@@ -355,8 +380,8 @@ class WinlatorXServer(
                         child = 0,
                         rootX = clampedX,
                         rootY = clampedY,
-                        eventX = clampedX - target.x,
-                        eventY = clampedY - target.y,
+                        eventX = clampedX - absX,
+                        eventY = clampedY - absY,
                         state = xState
                     ))
                 }
@@ -447,7 +472,7 @@ class WinlatorXServer(
                 targetCanvas.drawRoundRect(bx, by, bx + badgeW, by + badgeH, 16f, 16f, badgePaint)
                 targetCanvas.drawRoundRect(bx, by, bx + badgeW, by + badgeH, 16f, 16f, borderPaint)
                 targetCanvas.drawText("SnapVM Studio • $safeOwner", w / 2f, by + badgeH * 0.48f, namePaint)
-                targetCanvas.drawText("Wine 9.21 WoW64 Desktop • $containerName", w / 2f, by + badgeH * 0.82f, subPaint)
+                targetCanvas.drawText("Proton 9.0 Wine Desktop • $containerName", w / 2f, by + badgeH * 0.82f, subPaint)
             } else {
                 targetCanvas.drawColor(Color.rgb(7, 17, 29))
                 val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -565,7 +590,7 @@ class WinlatorXServer(
         val parent = windows[parentId] ?: return
         for (childId in parent.children) {
             val win = windows[childId] ?: continue
-            if (!win.mapped) continue
+            if (!win.mapped || win.inputOnly) continue
             val absX = parentAbsX + win.x
             val absY = parentAbsY + win.y
             val bmp = win.backingBitmap
@@ -590,15 +615,23 @@ class WinlatorXServer(
         }
     }
 
-    private fun findTopWindowAt(x: Int, y: Int): XWindow? {
+    private fun findDeepestWindowAt(x: Int, y: Int): Triple<XWindow, Int, Int>? {
         val root = windows[ROOT_WINDOW_ID] ?: return null
-        for (i in root.children.size - 1 downTo 0) {
-            val win = windows[root.children[i]] ?: continue
-            if (win.mapped && x >= win.x && x < win.x + win.width && y >= win.y && y < win.y + win.height) {
-                return win
+        fun walk(parent: XWindow, parentAbsX: Int, parentAbsY: Int, depth: Int): Triple<XWindow, Int, Int> {
+            if (depth < 12) {
+                for (i in parent.children.size - 1 downTo 0) {
+                    val child = windows[parent.children[i]] ?: continue
+                    if (!child.mapped || child.inputOnly) continue
+                    val absX = parentAbsX + child.x
+                    val absY = parentAbsY + child.y
+                    if (x >= absX && x < absX + child.width && y >= absY && y < absY + child.height) {
+                        return walk(child, absX, absY, depth + 1)
+                    }
+                }
             }
+            return Triple(parent, parentAbsX, parentAbsY)
         }
-        return root
+        return walk(root, 0, 0, 0)
     }
 
     private fun handleClient(client: X11ClientSession) {
@@ -606,7 +639,12 @@ class WinlatorXServer(
         connectedClientCount = clients.size
         try {
             val dis = DataInputStream(client.input)
-            val byteOrderByte = dis.readUnsignedByte()
+            val byteOrderByte = client.input.read()
+            if (byteOrderByte < 0) {
+                // Pre-flight TCP reachability probe closed cleanly before sending X11 byte order
+                client.close()
+                return
+            }
             val order = when (byteOrderByte) {
                 'l'.code -> ByteOrder.LITTLE_ENDIAN
                 'B'.code -> ByteOrder.BIG_ENDIAN
@@ -615,6 +653,7 @@ class WinlatorXServer(
                     return
                 }
             }
+            onLog("SYSTEM", "[WINLATOR-X11] Accepted X11 client #${client.clientId} via ${client.transportLabel}")
             client.byteOrder = order
             dis.readUnsignedByte() // unused pad
             val major = readU16(dis, order)
@@ -625,26 +664,76 @@ class WinlatorXServer(
             skipFully(dis, authNameLen + pad4(authNameLen))
             skipFully(dis, authDataLen + pad4(authDataLen))
 
-            val resourceIdBase = (client.clientId and 0x1FF) shl 21
+            // Client #0 must NEVER get resourceIdBase=0 (0 collides with None, Colormap 0x20, Visual 0x21, RootWindow 0x40!)
+            val resourceIdBase = ((client.clientId + 1) and 0x1FF) shl 21
             val resourceIdMask = 0x001FFFFF
             writeSetupSuccessReply(client, resourceIdBase, resourceIdMask)
-            onLog("SYSTEM", "[WINLATOR-X11] Wine X11 client #${client.clientId} connected (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"})")
+            onLog("SYSTEM", "[WINLATOR-X11] Wine X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
+            onClientConnected?.invoke(client.clientId)
 
-            // Core X11 Request Dispatch Loop
+            val traceJob = if (client.clientId <= 2) {
+                serverScope?.launch {
+                    kotlinx.coroutines.delay(3500L)
+                    if (!client.closed.get() && windowsMappedLogged.get() == 0) {
+                        val snap = client.snapshotRecentOps()
+                        val repSnap = client.snapshotRecentReplies(5)
+                        onLog(
+                            "SYSTEM",
+                            "[WINLATOR-X11] Client #${client.clientId} status @3.5s: reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, mapped=0, trace=[$snap], replies=[$repSnap]"
+                        )
+                    }
+                    kotlinx.coroutines.delay(6500L)
+                    if (!client.closed.get() && windowsMappedLogged.get() == 0) {
+                        val snap = client.snapshotRecentOps()
+                        val repSnap = client.snapshotRecentReplies(5)
+                        onLog(
+                            "STDERR",
+                            "[WINLATOR-X11-WARN] Client #${client.clientId} still has 0 mapped windows @10s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, last=[$snap], lastReplies=[$repSnap])"
+                        )
+                        onZeroMappedWindowsWarning?.invoke(client.clientId, 10)
+                    }
+                    kotlinx.coroutines.delay(15000L)
+                    if (!client.closed.get() && windowsMappedLogged.get() == 0) {
+                        val snap = client.snapshotRecentOps()
+                        val repSnap = client.snapshotRecentReplies(5)
+                        onLog(
+                            "STDERR",
+                            "[WINLATOR-X11-WARN] Client #${client.clientId} still has 0 mapped windows @25s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, clients=$connectedClientCount, last=[$snap], lastReplies=[$repSnap])"
+                        )
+                        onZeroMappedWindowsWarning?.invoke(client.clientId, 25)
+                    }
+                }
+            } else {
+                null
+            }
+
+            // Core X11 + BIG-REQUESTS Dispatch Loop
             while (running.get() && !client.closed.get()) {
                 val opcode = client.input.read()
                 if (opcode < 0) break
                 val dataByte = dis.readUnsignedByte()
                 val lengthWords = readU16(dis, order)
-                val bodyLen = ((lengthWords - 1).coerceAtLeast(0)) * 4
+                val bodyLen = if (lengthWords == 0) {
+                    // BIG-REQUESTS extended length: next 4 bytes = total 32-bit words including header + extLen
+                    val extWords = readI32(dis, order)
+                    if (extWords < 2 || extWords > 8 * 1024 * 1024) {
+                        onLog("STDERR", "[WINLATOR-X11] Invalid BIG-REQUESTS length ($extWords words) on opcode $opcode")
+                        break
+                    }
+                    (extWords - 2) * 4
+                } else {
+                    ((lengthWords - 1).coerceAtLeast(0)) * 4
+                }
                 val body = if (bodyLen > 0) ByteArray(bodyLen).also { dis.readFully(it) } else ByteArray(0)
                 val seq = client.nextSequence()
+                client.recordOp(opcode, bodyLen)
                 dispatchRequest(client, opcode, dataByte, body, seq)
             }
+            traceJob?.cancel()
         } catch (_: IOException) {
-            // Normal client disconnect on Wine exit
+            onLog("SYSTEM", "[WINLATOR-X11] Client #${client.clientId} disconnected (requests=${client.lastSequence()}, last=[${client.snapshotRecentOps()}])")
         } catch (e: Exception) {
-            onLog("SYSTEM", "[WINLATOR-X11] Client #${client.clientId} ended: ${e.message}")
+            onLog("SYSTEM", "[WINLATOR-X11] Client #${client.clientId} ended (requests=${client.lastSequence()}): ${e.message}")
         } finally {
             client.close()
             clients.remove(client)
@@ -670,9 +759,16 @@ class WinlatorXServer(
                 val w = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
                 val h = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
                 bb.short // borderWidth
-                bb.short // windowClass
-                bb.int // visual
+                val windowClass = bb.short.toInt() and 0xFFFF
+                val visual = bb.int
                 val valueMask = bb.int
+                val parentWin = windows[parentId]
+                val resolvedDepth = if (dataByte == 0) (parentWin?.depth ?: 24) else dataByte
+                val resolvedVisual = when {
+                    visual == 0 -> parentWin?.visualId ?: TRUE_COLOR_VISUAL_ID
+                    visual == ARGB_VISUAL_ID || resolvedDepth == 32 -> ARGB_VISUAL_ID
+                    else -> TRUE_COLOR_VISUAL_ID
+                }
                 val win = XWindow(
                     id = wid,
                     parentId = parentId,
@@ -680,12 +776,19 @@ class WinlatorXServer(
                     y = y,
                     width = w,
                     height = h,
-                    depth = if (dataByte == 0) 24 else dataByte,
+                    depth = resolvedDepth,
+                    visualId = resolvedVisual,
+                    inputOnly = (windowClass == 2),
                     ownerClient = client
                 )
                 applyWindowValueMask(win, valueMask, bb)
                 windows[wid] = win
                 windows[parentId]?.children?.addIfAbsent(wid)
+                if (wid != ROOT_WINDOW_ID && windowsCreatedLogged.getAndIncrement() < 5) {
+                    val cls = if (win.inputOnly) "InputOnly" else "InputOutput"
+                    onLog("SYSTEM", "[WINLATOR-X11] Wine created $cls window 0x${wid.toString(16)} (${win.width}x${win.height} depth=${win.depth} parent=0x${parentId.toString(16)})")
+                }
+                client.annotateLastOp("op1(${win.width}x${win.height})")
             }
 
             2 -> { // ChangeWindowAttributes
@@ -700,8 +803,8 @@ class WinlatorXServer(
                 val wid = bb.int
                 val win = windows[wid] ?: windows[ROOT_WINDOW_ID] ?: return
                 val reply = allocateReply(client.byteOrder, 44, seq, dataByte = 0)
-                reply.putInt(8, TRUE_COLOR_VISUAL_ID)
-                reply.putShort(12, 1) // InputOutput
+                reply.putInt(8, win.visualId)
+                reply.putShort(12, if (win.inputOnly) 2 else 1) // InputOnly / InputOutput
                 reply.put(14, 0) // bitGravity
                 reply.put(15, 0) // winGravity
                 reply.putInt(16, 0) // backingPlanes
@@ -709,12 +812,12 @@ class WinlatorXServer(
                 reply.put(24, 0) // saveUnder
                 reply.put(25, 1) // mapIsInstalled
                 reply.put(26, if (win.mapped) 2 else 0) // IsViewable / IsUnmapped
-                reply.put(27, 0) // overrideRedirect
+                reply.put(27, if (win.overrideRedirect) 1 else 0) // overrideRedirect
                 reply.putInt(28, DEFAULT_COLORMAP_ID)
                 reply.putInt(32, win.eventMask)
                 reply.putInt(36, win.eventMask)
                 reply.putShort(40, 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             4 -> { // DestroyWindow
@@ -748,15 +851,21 @@ class WinlatorXServer(
                 val wid = bb.int
                 val win = windows[wid] ?: return
                 win.mapped = true
-                if (wid != ROOT_WINDOW_ID) {
+                if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
                     focusedWindowId = wid
-                    if (firstWindowMappedLogged.compareAndSet(false, true)) {
+                    updateRootActiveWindowProperty(wid)
+                    val mappedCount = windowsMappedLogged.incrementAndGet()
+                    _mappedWindowCount.value = mappedCount
+                    if (mappedCount <= 5) {
                         onLog("SYSTEM", "[WINLATOR-X11] Wine mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y})")
                     }
                 }
-                // Send ConfigureNotify (22), MapNotify (19), and Expose (12) so Wine immediately paints the window!
-                sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height))
-                sendEventToWindow(win, buildMapNotifyEvent(win.parentId, win.id))
+                // Send ConfigureNotify (22), MapNotify (19), FocusIn (9), and Expose (12) so Wine immediately activates & paints!
+                sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
+                sendEventToWindow(win, buildMapNotifyEvent(win.id, win.id, win.overrideRedirect))
+                if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
+                    sendEventToWindow(win, buildFocusInEvent(win.id))
+                }
                 sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
                 recompositeVisibleWindows()
             }
@@ -769,7 +878,7 @@ class WinlatorXServer(
                     windows[cid]?.let { child ->
                         child.mapped = true
                         sendEventToWindow(child, buildConfigureNotifyEvent(child.id, child.id, 0, child.x, child.y, child.width, child.height))
-                        sendEventToWindow(child, buildMapNotifyEvent(child.parentId, child.id))
+                        sendEventToWindow(child, buildMapNotifyEvent(child.id, child.id))
                         sendEventToWindow(child, buildExposeEvent(child.id, 0, 0, child.width, child.height))
                     }
                 }
@@ -779,7 +888,10 @@ class WinlatorXServer(
             10 -> { // UnmapWindow
                 if (body.size < 4) return
                 val wid = bb.int
-                windows[wid]?.mapped = false
+                windows[wid]?.let { win ->
+                    win.mapped = false
+                    sendEventToWindow(win, buildUnmapNotifyEvent(win.id, win.id))
+                }
                 recompositeVisibleWindows()
             }
 
@@ -795,6 +907,20 @@ class WinlatorXServer(
                 if ((mask and 0x02) != 0 && bb.remaining() >= 4) win.y = bb.int
                 if ((mask and 0x04) != 0 && bb.remaining() >= 4) win.width = bb.int.coerceIn(1, 4096)
                 if ((mask and 0x08) != 0 && bb.remaining() >= 4) win.height = bb.int.coerceIn(1, 4096)
+                if ((mask and 0x10) != 0 && bb.remaining() >= 4) bb.int // borderWidth
+                if ((mask and 0x20) != 0 && bb.remaining() >= 4) bb.int // sibling
+                if ((mask and 0x40) != 0 && bb.remaining() >= 4) {
+                    val stackMode = bb.int
+                    val parent = windows[win.parentId]
+                    if (parent != null) {
+                        parent.children.remove(wid)
+                        if (stackMode == 1) { // Below
+                            parent.children.add(0, wid)
+                        } else { // Above / TopIf / Opposite
+                            parent.children.add(wid)
+                        }
+                    }
+                }
                 if (win.width != oldW || win.height != oldH) {
                     synchronized(fbLock) {
                         val oldBmp = win.backingBitmap
@@ -829,7 +955,7 @@ class WinlatorXServer(
                 reply.putShort(16, w.toShort())
                 reply.putShort(18, h.toShort())
                 reply.putShort(20, 0) // borderWidth
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             15 -> { // QueryTree
@@ -844,7 +970,7 @@ class WinlatorXServer(
                 childList.forEachIndexed { idx, cid ->
                     reply.putInt(32 + idx * 4, cid)
                 }
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             16 -> { // InternAtom
@@ -867,9 +993,12 @@ class WinlatorXServer(
                 } else {
                     0
                 }
+                if (name.isNotEmpty()) {
+                    client.annotateLastOp("op16($name)")
+                }
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putInt(8, atomId)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             17 -> { // GetAtomName
@@ -884,7 +1013,7 @@ class WinlatorXServer(
                     reply.position(32)
                     reply.put(nameBytes)
                 }
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             18 -> { // ChangeProperty
@@ -898,41 +1027,72 @@ class WinlatorXServer(
                 val byteLen = (numItems * (format / 8)).coerceAtMost(bb.remaining())
                 val data = ByteArray(byteLen)
                 if (byteLen > 0) bb.get(data)
-                windows[wid]?.properties?.put(propertyAtom, XProperty(typeAtom, format, data))
+                windows[wid]?.let { win ->
+                    val existing = win.properties[propertyAtom]
+                    val finalData = when (dataByte) {
+                        1 -> if (existing != null) data + existing.data else data // Prepend
+                        2 -> if (existing != null) existing.data + data else data // Append
+                        else -> data // Replace
+                    }
+                    win.properties[propertyAtom] = XProperty(typeAtom, format, finalData)
+                    if ((win.eventMask and (1 shl 22)) != 0) { // PropertyChangeMask
+                        sendEventToWindow(win, buildPropertyNotifyEvent(win.id, propertyAtom, deleted = false))
+                    }
+                }
             }
 
             19 -> { // DeleteProperty
                 if (body.size < 8) return
                 val wid = bb.int
                 val prop = bb.int
-                windows[wid]?.properties?.remove(prop)
+                windows[wid]?.let { win ->
+                    if (win.properties.remove(prop) != null && (win.eventMask and (1 shl 22)) != 0) {
+                        sendEventToWindow(win, buildPropertyNotifyEvent(win.id, prop, deleted = true))
+                    }
+                }
             }
 
             20 -> { // GetProperty
-                if (body.size < 20) return
+                if (body.size < 20) {
+                    onLog("STDERR", "[WINLATOR-X11-WARN] Truncated op20 GetProperty (len=${body.size}, seq=$seq)")
+                    val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                    sendReply(client, 20, seq, reply.array())
+                    return
+                }
                 val deleteFlag = dataByte != 0
                 val wid = bb.int
                 val propAtom = bb.int
-                bb.int // requestedTypeAtom
-                val longOffset = bb.int.coerceAtLeast(0)
-                val longLength = bb.int.coerceAtLeast(0)
-                val prop = if (deleteFlag) {
-                    windows[wid]?.properties?.remove(propAtom)
-                } else {
-                    windows[wid]?.properties?.get(propAtom)
-                }
+                val propName = atomsById[propAtom] ?: "#$propAtom"
+                client.annotateLastOp("op20($propName)")
+                val requestedTypeAtom = bb.int
+                // X11 long_offset and long_length are unsigned CARD32 (~0L = 0xFFFFFFFF means "all bytes")
+                val longOffset = bb.int.toLong() and 0xFFFFFFFFL
+                val longLength = bb.int.toLong() and 0xFFFFFFFFL
+                val prop = windows[wid]?.properties?.get(propAtom)
                 if (prop == null) {
                     val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
-                    reply.putInt(8, 0)
-                    reply.putInt(12, 0)
+                    reply.putInt(8, 0) // type = None
+                    reply.putInt(12, 0) // bytesAfter = 0
+                    reply.putInt(16, 0) // valueLen = 0
+                    sendReply(client, 20, seq, reply.array())
+                } else if (requestedTypeAtom != 0 && requestedTypeAtom != prop.typeAtom) {
+                    // X11 spec: mismatched requested type returns type/format/bytesAfter with 0 value length
+                    val reply = allocateReply(client.byteOrder, 32, seq, dataByte = prop.format)
+                    reply.putInt(8, prop.typeAtom)
+                    reply.putInt(12, prop.data.size)
                     reply.putInt(16, 0)
-                    client.send(reply.array())
+                    sendReply(client, 20, seq, reply.array())
                 } else {
                     val totalBytes = prop.data.size
-                    val startByte = (longOffset.toLong() * 4L).coerceAtMost(totalBytes.toLong()).toInt()
-                    val maxLenBytes = (longLength.toLong() * 4L).coerceAtMost((totalBytes - startByte).toLong()).toInt().coerceAtLeast(0)
+                    val startByte = (longOffset * 4L).coerceAtMost(totalBytes.toLong()).toInt()
+                    val remainingBytes = (totalBytes - startByte).coerceAtLeast(0).toLong()
+                    val requestedBytes = if (longLength >= 0x1FFFFFFFL) remainingBytes else (longLength * 4L)
+                    val maxLenBytes = requestedBytes.coerceAtMost(remainingBytes).toInt().coerceAtLeast(0)
                     val slice = if (maxLenBytes > 0) prop.data.copyOfRange(startByte, startByte + maxLenBytes) else ByteArray(0)
                     val bytesAfter = (totalBytes - (startByte + slice.size)).coerceAtLeast(0)
+                    if (deleteFlag && bytesAfter == 0) {
+                        windows[wid]?.properties?.remove(propAtom)
+                    }
                     val padded = slice.size + pad4(slice.size)
                     val reply = allocateReply(client.byteOrder, 32 + padded, seq, dataByte = prop.format)
                     reply.putInt(8, prop.typeAtom)
@@ -944,7 +1104,7 @@ class WinlatorXServer(
                         reply.position(32)
                         reply.put(slice)
                     }
-                    client.send(reply.array())
+                    sendReply(client, 20, seq, reply.array())
                 }
             }
 
@@ -955,7 +1115,7 @@ class WinlatorXServer(
                 val reply = allocateReply(client.byteOrder, 32 + atomList.size * 4, seq, dataByte = 0)
                 reply.putShort(8, atomList.size.toShort())
                 atomList.forEachIndexed { idx, atomId -> reply.putInt(32 + idx * 4, atomId) }
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             22 -> { // SetSelectionOwner
@@ -970,12 +1130,31 @@ class WinlatorXServer(
                 val selection = bb.int
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putInt(8, selectionOwners[selection] ?: 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            25 -> { // SendEvent (forward ClientMessage / WM hints to target window)
+                if (body.size >= 40) {
+                    val destWinId = bb.int
+                    bb.int // eventMask
+                    val eventPayload = ByteArray(32)
+                    bb.get(eventPayload)
+                    // Set bit 7 on event code to mark SendEvent origin per X11 spec
+                    eventPayload[0] = (eventPayload[0].toInt() or 0x80).toByte()
+                    val target = when (destWinId) {
+                        0 -> windows[focusedWindowId]
+                        1 -> windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID]
+                        else -> windows[destWinId]
+                    }
+                    if (target != null && target.id != ROOT_WINDOW_ID) {
+                        sendEventToWindow(target, eventPayload)
+                    }
+                }
             }
 
             26, 31 -> { // GrabPointer / GrabKeyboard
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0) // GrabSuccess = 0
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             38 -> { // QueryPointer
@@ -990,13 +1169,13 @@ class WinlatorXServer(
                 reply.putShort(20, (pointerX - win.x).toShort())
                 reply.putShort(22, (pointerY - win.y).toShort())
                 reply.putShort(24, vncMaskToX11State(pointerButtonMask).toShort())
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             39 -> { // GetMotionEvents
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putInt(8, 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             40 -> { // TranslateCoordinates
@@ -1005,15 +1184,15 @@ class WinlatorXServer(
                 val dstId = bb.int
                 val srcX = bb.short.toInt()
                 val srcY = bb.short.toInt()
-                val srcWin = windows[srcId]
-                val dstWin = windows[dstId]
-                val dstX = srcX + (srcWin?.x ?: 0) - (dstWin?.x ?: 0)
-                val dstY = srcY + (srcWin?.y ?: 0) - (dstWin?.y ?: 0)
+                val (srcAbsX, srcAbsY) = computeWindowAbsoluteOrigin(srcId)
+                val (dstAbsX, dstAbsY) = computeWindowAbsoluteOrigin(dstId)
+                val dstX = srcX + srcAbsX - dstAbsX
+                val dstY = srcY + srcAbsY - dstAbsY
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
                 reply.putInt(8, 0)
                 reply.putShort(12, dstX.toShort())
                 reply.putShort(14, dstY.toShort())
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             41 -> { // WarpPointer
@@ -1037,12 +1216,12 @@ class WinlatorXServer(
             43 -> { // GetInputFocus
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
                 reply.putInt(8, focusedWindowId)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             44 -> { // QueryKeymap
                 val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             47 -> { // QueryFont (minimal valid font metrics reply so legacy X11/Wine dialogs succeed)
@@ -1060,7 +1239,7 @@ class WinlatorXServer(
                 reply.putShort(44, 32) // defaultChar
                 reply.putShort(52, 10) // fontAscent
                 reply.putShort(54, 3) // fontDescent
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             48 -> { // QueryTextExtents
@@ -1072,24 +1251,24 @@ class WinlatorXServer(
                 reply.putInt(16, 8) // overallWidth
                 reply.putInt(20, 0) // overallLeft
                 reply.putInt(24, 8) // overallRight
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             49 -> { // ListFonts
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putShort(8, 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             50 -> { // ListFontsWithInfo (end marker)
                 val reply = allocateReply(client.byteOrder, 60, seq, dataByte = 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             52 -> { // GetFontPath
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putShort(8, 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             53 -> { // CreatePixmap
@@ -1155,11 +1334,89 @@ class WinlatorXServer(
                 val h = bb.short.toInt() and 0xFFFF
                 val srcBmp = resolveDrawableBitmap(srcId) ?: return
                 if (srcBmp.isRecycled) return
+                if (firstCopyAreaLogged.compareAndSet(false, true)) {
+                    onLog("SYSTEM", "[WINLATOR-X11] First CopyArea draw received (${w}x${h} -> 0x${dstId.toString(16)} @ ${dstX},${dstY})")
+                }
                 drawToDrawable(dstId) { canvas ->
                     if (!srcBmp.isRecycled) {
                         val srcRect = Rect(srcX, srcY, srcX + w, srcY + h)
                         val dstRect = Rect(dstX, dstY, dstX + w, dstY + h)
                         canvas.drawBitmap(srcBmp, srcRect, dstRect, null)
+                    }
+                }
+            }
+
+            65 -> { // PolyLine
+                if (body.size < 16) return
+                val drawableId = bb.int
+                val gcid = bb.int
+                val gc = gcs[gcid]
+                val paint = Paint().apply {
+                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                    style = Paint.Style.STROKE
+                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
+                }
+                val relativeMode = dataByte == 1
+                var prevX = bb.short.toInt()
+                var prevY = bb.short.toInt()
+                val segs = mutableListOf<Float>()
+                while (bb.remaining() >= 4) {
+                    val nx = bb.short.toInt()
+                    val ny = bb.short.toInt()
+                    val cx = if (relativeMode) prevX + nx else nx
+                    val cy = if (relativeMode) prevY + ny else ny
+                    segs.add(prevX.toFloat()); segs.add(prevY.toFloat())
+                    segs.add(cx.toFloat()); segs.add(cy.toFloat())
+                    prevX = cx; prevY = cy
+                }
+                if (segs.size >= 4) {
+                    drawToDrawable(drawableId) { canvas ->
+                        canvas.drawLines(segs.toFloatArray(), paint)
+                    }
+                }
+            }
+
+            66 -> { // PolySegment
+                if (body.size < 16) return
+                val drawableId = bb.int
+                val gcid = bb.int
+                val gc = gcs[gcid]
+                val paint = Paint().apply {
+                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                    style = Paint.Style.STROKE
+                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
+                }
+                val segs = mutableListOf<Float>()
+                while (bb.remaining() >= 8) {
+                    segs.add(bb.short.toInt().toFloat())
+                    segs.add(bb.short.toInt().toFloat())
+                    segs.add(bb.short.toInt().toFloat())
+                    segs.add(bb.short.toInt().toFloat())
+                }
+                if (segs.size >= 4) {
+                    drawToDrawable(drawableId) { canvas ->
+                        canvas.drawLines(segs.toFloatArray(), paint)
+                    }
+                }
+            }
+
+            67 -> { // PolyRectangle
+                if (body.size < 16) return
+                val drawableId = bb.int
+                val gcid = bb.int
+                val gc = gcs[gcid]
+                val paint = Paint().apply {
+                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                    style = Paint.Style.STROKE
+                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
+                }
+                drawToDrawable(drawableId) { canvas ->
+                    while (bb.remaining() >= 8) {
+                        val rx = bb.short.toInt()
+                        val ry = bb.short.toInt()
+                        val rw = bb.short.toInt() and 0xFFFF
+                        val rh = bb.short.toInt() and 0xFFFF
+                        canvas.drawRect(rx.toFloat(), ry.toFloat(), (rx + rw).toFloat(), (ry + rh).toFloat(), paint)
                     }
                 }
             }
@@ -1170,6 +1427,9 @@ class WinlatorXServer(
                 val gcid = bb.int
                 val fg = (gcs[gcid]?.foreground ?: Color.WHITE) or (0xFF shl 24)
                 val paint = Paint().apply { color = fg; style = Paint.Style.FILL }
+                if (firstPolyFillLogged.compareAndSet(false, true)) {
+                    onLog("SYSTEM", "[WINLATOR-X11] First PolyFillRectangle draw received (drawable=0x${drawableId.toString(16)})")
+                }
                 drawToDrawable(drawableId) { canvas ->
                     while (bb.remaining() >= 8) {
                         val rx = bb.short.toInt()
@@ -1217,6 +1477,11 @@ class WinlatorXServer(
                         }
                     }
                     patch.recycle()
+                } else if (depth >= 16 && putImageMismatchLogged.compareAndSet(false, true)) {
+                    onLog(
+                        "STDERR",
+                        "[WINLATOR-X11-WARN] Unexpected PutImage format=$format depth=$depth size=${w}x${h} remaining=${bb.remaining()}B (expected ${w * h * 4}B)"
+                    )
                 }
             }
 
@@ -1250,14 +1515,14 @@ class WinlatorXServer(
                     reply.put(r.toByte())
                     reply.put(0xFF.toByte())
                 }
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             83 -> { // ListInstalledColormaps
                 val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
                 reply.putShort(8, 1)
                 reply.putInt(32, DEFAULT_COLORMAP_ID)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             84 -> { // AllocColor
@@ -1272,7 +1537,7 @@ class WinlatorXServer(
                 reply.putShort(10, g.toShort())
                 reply.putShort(12, b.toShort())
                 reply.putInt(16, pixel)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             85, 92 -> { // AllocNamedColor / LookupColor
@@ -1284,12 +1549,12 @@ class WinlatorXServer(
                 reply.putShort(18, 0xFFFF.toShort())
                 reply.putShort(20, 0xFFFF.toShort())
                 reply.putShort(22, 0xFFFF.toShort())
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             86, 87 -> { // AllocColorCells / AllocColorPlanes
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             91 -> { // QueryColors
@@ -1309,7 +1574,7 @@ class WinlatorXServer(
                     reply.putShort(b.toShort())
                     reply.putShort(0)
                 }
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             97 -> { // QueryBestSize
@@ -1318,39 +1583,108 @@ class WinlatorXServer(
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putShort(8, reqW.toShort())
                 reply.putShort(10, reqH.toShort())
-                client.send(reply.array())
+                sendReply(client, opcode, seq, reply.array())
             }
 
             98 -> { // QueryExtension
+                val nameLen = if (body.size >= 4) (bb.short.toInt() and 0xFFFF) else 0
+                if (body.size >= 4) bb.short // pad
+                val extName = if (nameLen > 0 && bb.remaining() >= nameLen) {
+                    val bytes = ByteArray(nameLen)
+                    bb.get(bytes)
+                    String(bytes, Charsets.ISO_8859_1)
+                } else {
+                    ""
+                }
+                if (extName.isNotEmpty()) {
+                    client.annotateLastOp("op98($extName)")
+                }
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
-                reply.put(8, 0) // present = false (forces clean Core X11 ZPixmap fallback in winex11.drv!)
-                client.send(reply.array())
+                when (extName) {
+                    "BIG-REQUESTS" -> {
+                        reply.put(8, 1) // present = true
+                        reply.put(9, BIG_REQUESTS_OPCODE.toByte())
+                        reply.put(10, 0)
+                        reply.put(11, 0)
+                    }
+                    "XC-MISC" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XC_MISC_OPCODE.toByte())
+                        reply.put(10, 0)
+                        reply.put(11, 0)
+                    }
+                    "XINERAMA" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XINERAMA_OPCODE.toByte())
+                        reply.put(10, 0)
+                        reply.put(11, 0)
+                    }
+                    "RANDR" -> {
+                        reply.put(8, 1)
+                        reply.put(9, RANDR_OPCODE.toByte())
+                        reply.put(10, RANDR_EVENT_BASE.toByte())
+                        reply.put(11, RANDR_ERROR_BASE.toByte())
+                    }
+                    "XFIXES" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XFIXES_OPCODE.toByte())
+                        reply.put(10, XFIXES_EVENT_BASE.toByte())
+                        reply.put(11, XFIXES_ERROR_BASE.toByte())
+                    }
+                    "SYNC" -> {
+                        reply.put(8, 1)
+                        reply.put(9, SYNC_OPCODE.toByte())
+                        reply.put(10, SYNC_EVENT_BASE.toByte())
+                        reply.put(11, SYNC_ERROR_BASE.toByte())
+                    }
+                    else -> {
+                        reply.put(8, 0) // present = false
+                    }
+                }
+                sendReply(client, 98, seq, reply.array())
             }
 
             99 -> { // ListExtensions
-                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
-                client.send(reply.array())
+                val extNames = listOf("BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC")
+                val payload = ByteArrayOutputStream()
+                for (name in extNames) {
+                    val b = name.toByteArray(Charsets.ISO_8859_1)
+                    payload.write(b.size)
+                    payload.write(b)
+                }
+                val raw = payload.toByteArray()
+                val padded = raw.size + pad4(raw.size)
+                val reply = allocateReply(client.byteOrder, 32 + padded, seq, dataByte = extNames.size)
+                reply.position(32)
+                reply.put(raw)
+                sendReply(client, 99, seq, reply.array())
             }
 
             101 -> { // GetKeyboardMapping
-                if (body.size < 2) return
+                val symsPerCode = 2
+                if (body.size < 2) {
+                    onLog("STDERR", "[WINLATOR-X11-WARN] Truncated op101 GetKeyboardMapping (len=${body.size}, seq=$seq)")
+                    val reply = allocateReply(client.byteOrder, 32, seq, dataByte = symsPerCode)
+                    sendReply(client, 101, seq, reply.array())
+                    return
+                }
                 val firstKeycode = bb.get().toInt() and 0xFF
                 val count = bb.get().toInt() and 0xFF
-                val symsPerCode = 2
                 val reply = allocateReply(client.byteOrder, 32 + count * symsPerCode * 4, seq, dataByte = symsPerCode)
                 reply.position(32)
                 for (i in 0 until count) {
                     val kc = firstKeycode + i
-                    val sym = x11KeycodeToKeySym(kc)
-                    reply.putInt(sym)
-                    reply.putInt(sym)
+                    val baseSym = x11KeycodeToKeySym(kc)
+                    val shiftedSym = if (baseSym in 'a'.code..'z'.code) baseSym - 32 else baseSym
+                    reply.putInt(baseSym)
+                    reply.putInt(shiftedSym)
                 }
-                client.send(reply.array())
+                sendReply(client, 101, seq, reply.array())
             }
 
             103 -> { // GetKeyboardControl
                 val reply = allocateReply(client.byteOrder, 52, seq, dataByte = 1)
-                client.send(reply.array())
+                sendReply(client, 103, seq, reply.array())
             }
 
             106 -> { // GetPointerControl
@@ -1358,38 +1692,39 @@ class WinlatorXServer(
                 reply.putShort(8, 1)
                 reply.putShort(10, 1)
                 reply.putShort(12, 0)
-                client.send(reply.array())
+                sendReply(client, 106, seq, reply.array())
             }
 
             108 -> { // GetScreenSaver
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
-                client.send(reply.array())
+                sendReply(client, 108, seq, reply.array())
             }
 
             110 -> { // ListHosts
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putShort(8, 0)
-                client.send(reply.array())
+                sendReply(client, 110, seq, reply.array())
             }
 
             116 -> { // SetPointerMapping -> MappingSuccess (0)
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
-                client.send(reply.array())
+                sendReply(client, 116, seq, reply.array())
             }
 
             117 -> { // GetPointerMapping
                 val mapLen = 5
-                val padded = mapLen + pad4(mapLen)
+                val replyLengthWords = (mapLen + 3) / 4
+                val padded = replyLengthWords * 4
                 val reply = allocateReply(client.byteOrder, 32 + padded, seq, dataByte = mapLen)
                 for (i in 0 until mapLen) {
                     reply.put(32 + i, (i + 1).toByte())
                 }
-                client.send(reply.array())
+                sendReply(client, 117, seq, reply.array())
             }
 
             118 -> { // SetModifierMapping -> MappingSuccess (0)
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
-                client.send(reply.array())
+                sendReply(client, 118, seq, reply.array())
             }
 
             119 -> { // GetModifierMapping
@@ -1401,7 +1736,374 @@ class WinlatorXServer(
                 reply.put(36, 37) // Control_L
                 reply.put(37, 105) // Control_R
                 reply.put(38, 64) // Alt_L
-                client.send(reply.array())
+                reply.put(39, 108) // Alt_R
+                sendReply(client, 119, seq, reply.array())
+            }
+
+            BIG_REQUESTS_OPCODE -> { // BigReqEnable
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putInt(8, 0x003FFFFF) // maxRequestLength = ~16 MB in 4-byte words
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            XC_MISC_OPCODE -> { // XC-MISC (GetVersion / GetXIDRange / GetXIDList)
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                when (dataByte) {
+                    0 -> { // XCMiscGetVersion -> 1.1
+                        reply.putShort(8, 1)
+                        reply.putShort(10, 1)
+                    }
+                    1 -> { // XCMiscGetXIDRange
+                        val base = (((client.clientId + 1) and 0x1FF) shl 21) or 0x00010000
+                        reply.putInt(8, base)
+                        reply.putInt(12, 0x001E0000)
+                    }
+                    else -> { // XCMiscGetXIDList -> 0 ids
+                        reply.putInt(8, 0)
+                    }
+                }
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            XINERAMA_OPCODE -> { // XINERAMA 1.1
+                client.annotateLastOp("XINERAMA(min=$dataByte)")
+                when (dataByte) {
+                    0 -> { // PanoramiXQueryVersion -> 1.1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 1)
+                        reply.putShort(10, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    1 -> { // PanoramiXGetState -> active=1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                        reply.putInt(8, ROOT_WINDOW_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    2 -> { // PanoramiXGetScreenCount -> 1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                        reply.putInt(8, ROOT_WINDOW_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    3 -> { // PanoramiXGetScreenSize
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, framebuffer.width)
+                        reply.putInt(12, framebuffer.height)
+                        reply.putInt(16, ROOT_WINDOW_ID)
+                        reply.putInt(20, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    4 -> { // XineramaIsActive -> 1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    5 -> { // XineramaQueryScreens -> 1 screen (0, 0, W, H)
+                        val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
+                        reply.putInt(8, 1) // number of screens
+                        reply.putShort(32, 0) // x_org
+                        reply.putShort(34, 0) // y_org
+                        reply.putShort(36, framebuffer.width.toShort())
+                        reply.putShort(38, framebuffer.height.toShort())
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                }
+            }
+
+            RANDR_OPCODE -> { // RANDR 1.4 (Single CRTC + Single Connected Output + Active Mode)
+                client.annotateLastOp("RANDR(min=$dataByte)")
+                val w = framebuffer.width
+                val h = framebuffer.height
+                val wMm = (w * 254 / 960).coerceAtLeast(100)
+                val hMm = (h * 254 / 960).coerceAtLeast(80)
+                val ts = ((System.currentTimeMillis() and 0x7FFFFFFFL).toInt()).coerceAtLeast(1)
+                when (dataByte) {
+                    0 -> { // RRQueryVersion -> 1.4
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 1)
+                        reply.putInt(12, 4)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    2 -> { // RRSetScreenConfig -> Success
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putInt(12, RR_CONFIG_TIMESTAMP)
+                        reply.putInt(16, ROOT_WINDOW_ID)
+                        reply.putShort(20, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    4, 7, 12, 13, 14, 17, 18, 19, 24, 26, 30, 43, 44 -> {
+                        // Void RANDR requests (SelectInput, SetScreenSize, ChangeOutputProperty, SetCrtcGamma, SetOutputPrimary, etc.)
+                    }
+                    16 -> { // RRCreateMode -> return RR_MODE_ID
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, RR_MODE_ID)
+                        sendReply(client, RANDR_OPCODE, seq, reply.array())
+                    }
+                    5 -> { // RRGetScreenInfo
+                        val reply = allocateReply(client.byteOrder, 44, seq, dataByte = 1) // RR_Rotate_0
+                        reply.putInt(8, ROOT_WINDOW_ID)
+                        reply.putInt(12, ts)
+                        reply.putInt(16, RR_CONFIG_TIMESTAMP)
+                        reply.putShort(20, 1) // nSizes
+                        reply.putShort(22, 0) // sizeID
+                        reply.putShort(24, 1) // rotations (RR_Rotate_0)
+                        reply.putShort(26, 60) // rate
+                        reply.putShort(28, 2) // nrateEnts (count=1 + rate=60)
+                        reply.putShort(32, w.toShort())
+                        reply.putShort(34, h.toShort())
+                        reply.putShort(36, wMm.toShort())
+                        reply.putShort(38, hMm.toShort())
+                        reply.putShort(40, 1) // 1 refresh rate for size 0
+                        reply.putShort(42, 60) // 60 Hz
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    6 -> { // RRGetScreenSizeRange
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 320)
+                        reply.putShort(10, 240)
+                        reply.putShort(12, 4096)
+                        reply.putShort(14, 4096)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    8, 25 -> { // RRGetScreenResources / RRGetScreenResourcesCurrent
+                        val modeName = "${w}x${h}".toByteArray(Charsets.ISO_8859_1)
+                        val paddedNamesLen = modeName.size + pad4(modeName.size)
+                        val totalLen = 32 + 4 + 4 + 32 + paddedNamesLen
+                        val reply = allocateReply(client.byteOrder, totalLen, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putInt(12, RR_CONFIG_TIMESTAMP)
+                        reply.putShort(16, 1) // nCrtcs
+                        reply.putShort(18, 1) // nOutputs
+                        reply.putShort(20, 1) // nModes
+                        reply.putShort(22, modeName.size.toShort()) // nbytesNames
+                        reply.position(32)
+                        reply.putInt(RR_CRTC_ID)
+                        reply.putInt(RR_OUTPUT_ID)
+                        // xRRModeInfo (32 bytes)
+                        reply.putInt(RR_MODE_ID)
+                        reply.putShort(w.toShort())
+                        reply.putShort(h.toShort())
+                        reply.putInt(w * h * 60) // dotClock
+                        reply.putShort((w + 16).toShort()) // hSyncStart
+                        reply.putShort((w + 32).toShort()) // hSyncEnd
+                        reply.putShort((w + 64).toShort()) // hTotal
+                        reply.putShort(0) // hSkew
+                        reply.putShort((h + 4).toShort()) // vSyncStart
+                        reply.putShort((h + 8).toShort()) // vSyncEnd
+                        reply.putShort((h + 16).toShort()) // vTotal
+                        reply.putShort(modeName.size.toShort()) // nameLength
+                        reply.putInt(0) // modeFlags
+                        reply.put(modeName)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    9 -> { // RRGetOutputInfo (xRRGetOutputInfoReply header is 36 bytes + crtcs + modes + name)
+                        val outName = "SnapVM-0".toByteArray(Charsets.ISO_8859_1)
+                        val paddedNameLen = outName.size + pad4(outName.size)
+                        val totalLen = 36 + 4 + 4 + paddedNameLen
+                        val reply = allocateReply(client.byteOrder, totalLen, seq, dataByte = 0) // Success
+                        reply.putInt(8, ts)
+                        reply.putInt(12, RR_CRTC_ID)
+                        reply.putInt(16, wMm)
+                        reply.putInt(20, hMm)
+                        reply.put(24, 0) // RR_Connected
+                        reply.put(25, 0) // SubPixelUnknown
+                        reply.putShort(26, 1) // nCrtcs
+                        reply.putShort(28, 1) // nModes
+                        reply.putShort(30, 1) // nPreferred
+                        reply.putShort(32, 0) // nClones
+                        reply.putShort(34, outName.size.toShort()) // nameLength
+                        reply.position(36)
+                        reply.putInt(RR_CRTC_ID)
+                        reply.putInt(RR_MODE_ID)
+                        reply.put(outName)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    10 -> { // RRListOutputProperties -> 0 atoms
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    11 -> { // RRQueryOutputProperty
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    15 -> { // RRGetOutputProperty -> None
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    20 -> { // RRGetCrtcInfo (32 + 4 outputs + 4 possible = 40 bytes)
+                        val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putShort(12, 0) // x
+                        reply.putShort(14, 0) // y
+                        reply.putShort(16, w.toShort())
+                        reply.putShort(18, h.toShort())
+                        reply.putInt(20, RR_MODE_ID)
+                        reply.putShort(24, 1) // rotation (RR_Rotate_0)
+                        reply.putShort(26, 1) // rotations
+                        reply.putShort(28, 1) // nOutput
+                        reply.putShort(30, 1) // nPossibleOutput
+                        reply.putInt(32, RR_OUTPUT_ID)
+                        reply.putInt(36, RR_OUTPUT_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    21 -> { // RRSetCrtcConfig -> Success
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    22 -> { // RRGetCrtcGammaSize -> 256
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 256)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    23 -> { // RRGetCrtcGamma -> linear 256-entry RGB ramp
+                        val reply = allocateReply(client.byteOrder, 32 + 256 * 6, seq, dataByte = 0)
+                        reply.putShort(8, 256)
+                        reply.position(32)
+                        repeat(3) {
+                            for (i in 0 until 256) reply.putShort((i * 257).toShort())
+                        }
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    27 -> { // RRGetCrtcTransform -> 96-byte identity transform
+                        val reply = allocateReply(client.byteOrder, 96, seq, dataByte = 0)
+                        reply.putInt(8, 0x00010000)
+                        reply.putInt(24, 0x00010000)
+                        reply.putInt(40, 0x00010000)
+                        reply.put(44, 0) // hasTransforms = false
+                        reply.putInt(48, 0x00010000)
+                        reply.putInt(64, 0x00010000)
+                        reply.putInt(80, 0x00010000)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    28 -> { // RRGetPanning -> 36 bytes (no panning)
+                        val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    29 -> { // RRSetPanning -> Success
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    31 -> { // RRGetOutputPrimary -> RR_OUTPUT_ID
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, RR_OUTPUT_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    32 -> { // RRGetProviders -> 0 providers
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putShort(12, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    42 -> { // RRGetMonitors (RandR 1.5)
+                        val monAtom = atomsByName.computeIfAbsent("SnapVM-0") { nextAtomId.getAndIncrement().also { atomsById[it] = "SnapVM-0" } }
+                        val reply = allocateReply(client.byteOrder, 60, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putInt(12, 1) // nMonitors
+                        reply.putInt(16, 1) // nOutputs
+                        reply.position(32)
+                        reply.putInt(monAtom)
+                        reply.put(1) // primary
+                        reply.put(1) // automatic
+                        reply.putShort(1) // noutput
+                        reply.putShort(0) // x
+                        reply.putShort(0) // y
+                        reply.putShort(w.toShort())
+                        reply.putShort(h.toShort())
+                        reply.putInt(wMm)
+                        reply.putInt(hMm)
+                        reply.putInt(RR_OUTPUT_ID)
+                        sendReply(client, RANDR_OPCODE, seq, reply.array())
+                    }
+                    else -> {
+                        onLog("STDERR", "[WINLATOR-X11-WARN] Unhandled RANDR minor opcode $dataByte (seq=$seq, len=${body.size})")
+                    }
+                }
+            }
+
+            XFIXES_OPCODE -> { // XFIXES 5.0
+                client.annotateLastOp("XFIXES(min=$dataByte)")
+                when (dataByte) {
+                    0 -> { // XFixesQueryVersion -> 5.0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 5)
+                        reply.putInt(12, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    4 -> { // XFixesGetCursorImage -> 1x1 transparent cursor
+                        val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
+                        reply.putShort(8, pointerX.toShort())
+                        reply.putShort(10, pointerY.toShort())
+                        reply.putShort(12, 1)
+                        reply.putShort(14, 1)
+                        reply.putShort(16, 0)
+                        reply.putShort(18, 0)
+                        reply.putInt(20, 1)
+                        reply.putInt(32, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    8 -> { // XFixesGetCursorName
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    19 -> { // XFixesFetchRegion
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    25 -> { // XFixesGetCursorImageAndName
+                        val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
+                        reply.putShort(8, pointerX.toShort())
+                        reply.putShort(10, pointerY.toShort())
+                        reply.putShort(12, 1)
+                        reply.putShort(14, 1)
+                        reply.putShort(16, 0)
+                        reply.putShort(18, 0)
+                        reply.putInt(20, 1)
+                        reply.putInt(24, 0) // atom
+                        reply.putShort(28, 0) // nbytes
+                        reply.putInt(32, 0) // 1 pixel
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    // All other XFIXES opcodes (SelectSelectionInput, CreateRegion, DestroyRegion, HideCursor, ShowCursor, etc.) are void
+                }
+            }
+
+            SYNC_OPCODE -> { // SYNC 3.1
+                client.annotateLastOp("SYNC(min=$dataByte)")
+                when (dataByte) {
+                    0 -> { // SyncInitialize -> 3.1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.put(8, 3)
+                        reply.put(9, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    1 -> { // ListSystemCounters -> 0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    5 -> { // QueryCounter -> 0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    10 -> { // QueryAlarm -> 40 bytes
+                        val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    13 -> { // GetPriority -> 0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    18 -> { // QueryFence -> triggered = 1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.put(8, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    // All other SYNC opcodes (Create/Set/Change/DestroyCounter, Create/Trigger/Reset/DestroyFence, etc.) are void
+                }
             }
 
             else -> {
@@ -1413,7 +2115,9 @@ class WinlatorXServer(
                     104, 105, 107, 109, 111, 112, 113, 114, 115, 127
                 )
                 if (!knownNoReply && loggedUnhandledOpcodes.add(opcode)) {
-                    onLog("SYSTEM", "[WINLATOR-X11] Unhandled X11 opcode $opcode (len=${body.size})")
+                    val stream = if (opcode >= 128) "STDERR" else "SYSTEM"
+                    val kind = if (opcode >= 128) "extension" else "core"
+                    onLog(stream, "[WINLATOR-X11-WARN] Unhandled $kind X11 opcode $opcode (len=${body.size})")
                 }
             }
         }
@@ -1465,6 +2169,20 @@ class WinlatorXServer(
         }
     }
 
+    private fun computeWindowAbsoluteOrigin(windowId: Int): Pair<Int, Int> {
+        var cur = windows[windowId]
+        var ax = 0
+        var ay = 0
+        var depth = 0
+        while (cur != null && cur.id != ROOT_WINDOW_ID && depth < 16) {
+            ax += cur.x
+            ay += cur.y
+            cur = windows[cur.parentId]
+            depth++
+        }
+        return ax to ay
+    }
+
     private fun isWindowTreeMapped(win: XWindow): Boolean {
         var cur: XWindow? = win
         var depth = 0
@@ -1483,6 +2201,7 @@ class WinlatorXServer(
             val value = bb.int
             when (bit) {
                 1 -> win.backgroundPixel = value
+                9 -> win.overrideRedirect = (value != 0)
                 11 -> win.eventMask = value
             }
         }
@@ -1504,7 +2223,7 @@ class WinlatorXServer(
     private fun writeSetupSuccessReply(client: X11ClientSession, resourceIdBase: Int, resourceIdMask: Int) {
         val vendor = "SnapVM Winlator XServer".toByteArray(Charsets.ISO_8859_1)
         val vendorPad = pad4(vendor.size)
-        val numFormats = 2 // depth 1 + depth 24/32
+        val numFormats = 3 // depth 1 + depth 24 + depth 32
 
         val body = ByteArrayOutputStream()
         val hdr = ByteBuffer.allocate(32).order(client.byteOrder)
@@ -1531,9 +2250,11 @@ class WinlatorXServer(
         body.write(byteArrayOf(1, 1, 32, 0, 0, 0, 0, 0))
         // PixmapFormat 2: depth=24, bpp=32, scanlinePad=32
         body.write(byteArrayOf(24, 32, 32, 0, 0, 0, 0, 0))
+        // PixmapFormat 3: depth=32, bpp=32, scanlinePad=32
+        body.write(byteArrayOf(32, 32, 32, 0, 0, 0, 0, 0))
 
-        // Screen structure (40 bytes) + 1 Depth (8 bytes) + 1 VisualType (24 bytes) = 72 bytes
-        val scr = ByteBuffer.allocate(72).order(client.byteOrder)
+        // Screen structure (40 bytes) + Depth 1 (8 bytes) + Depth 24 (8 + 24) + Depth 32 (8 + 24) = 112 bytes
+        val scr = ByteBuffer.allocate(112).order(client.byteOrder)
         scr.putInt(ROOT_WINDOW_ID)
         scr.putInt(DEFAULT_COLORMAP_ID)
         scr.putInt(0x00FFFFFF) // whitePixel
@@ -1549,14 +2270,31 @@ class WinlatorXServer(
         scr.put(0) // backingStores
         scr.put(0) // saveUnders
         scr.put(24) // rootDepth
-        scr.put(1) // allowedDepths count
-        // Depth entry (8 bytes)
+        scr.put(3) // allowedDepths count (1, 24, and 32)
+        // Depth 1 entry (8 bytes, 0 visuals — standard for monochrome pixmaps/cursors)
+        scr.put(1) // depth
+        scr.put(0) // unused
+        scr.putShort(0) // visualsCount
+        scr.putInt(0) // unused
+        // Depth 24 entry (8 bytes) + VisualType (24 bytes)
         scr.put(24) // depth
         scr.put(0) // unused
         scr.putShort(1) // visualsCount
         scr.putInt(0) // unused
-        // VisualType entry (24 bytes): TrueColor 24-bit RGB888
         scr.putInt(TRUE_COLOR_VISUAL_ID)
+        scr.put(4) // TrueColor class
+        scr.put(8) // bitsPerRgbValue
+        scr.putShort(256) // colormapEntries
+        scr.putInt(0x00FF0000) // redMask
+        scr.putInt(0x0000FF00) // greenMask
+        scr.putInt(0x000000FF) // blueMask
+        scr.putInt(0) // unused
+        // Depth 32 entry (8 bytes) + ARGB VisualType (24 bytes)
+        scr.put(32) // depth
+        scr.put(0) // unused
+        scr.putShort(1) // visualsCount
+        scr.putInt(0) // unused
+        scr.putInt(ARGB_VISUAL_ID)
         scr.put(4) // TrueColor class
         scr.put(8) // bitsPerRgbValue
         scr.putShort(256) // colormapEntries
@@ -1645,14 +2383,35 @@ class WinlatorXServer(
         return bb.array()
     }
 
-    private fun buildMapNotifyEvent(eventWin: Int, windowId: Int): ByteArray {
+    private fun buildMapNotifyEvent(eventWin: Int, windowId: Int, overrideRedirect: Boolean = false): ByteArray {
         val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
         bb.put(19) // MapNotify
         bb.put(0)
         bb.putShort(0)
         bb.putInt(eventWin)
         bb.putInt(windowId)
-        bb.put(0) // overrideRedirect
+        bb.put(if (overrideRedirect) 1 else 0)
+        return bb.array()
+    }
+
+    private fun buildFocusInEvent(windowId: Int): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(9) // FocusIn
+        bb.put(1) // NotifyNormal detail
+        bb.putShort(0)
+        bb.putInt(windowId)
+        bb.put(0) // NotifyNormal mode
+        return bb.array()
+    }
+
+    private fun buildUnmapNotifyEvent(eventWin: Int, windowId: Int): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(18) // UnmapNotify
+        bb.put(0)
+        bb.putShort(0)
+        bb.putInt(eventWin)
+        bb.putInt(windowId)
+        bb.put(0) // fromConfigure
         return bb.array()
     }
 
@@ -1663,7 +2422,8 @@ class WinlatorXServer(
         x: Int,
         y: Int,
         w: Int,
-        h: Int
+        h: Int,
+        overrideRedirect: Boolean = false
     ): ByteArray {
         val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
         bb.put(22) // ConfigureNotify
@@ -1677,18 +2437,45 @@ class WinlatorXServer(
         bb.putShort(w.toShort())
         bb.putShort(h.toShort())
         bb.putShort(0) // borderWidth
-        bb.put(0) // overrideRedirect
+        bb.put(if (overrideRedirect) 1 else 0)
+        return bb.array()
+    }
+
+    private fun buildPropertyNotifyEvent(windowId: Int, atomId: Int, deleted: Boolean): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(28) // PropertyNotify
+        bb.put(0)
+        bb.putShort(0)
+        bb.putInt(windowId)
+        bb.putInt(atomId)
+        bb.putInt((System.currentTimeMillis() and 0xFFFFFFFFL).toInt())
+        bb.put(if (deleted) 1 else 0) // NewValue = 0, Deleted = 1
         return bb.array()
     }
 
     private fun allocateReply(order: ByteOrder, totalBytes: Int, seq: Int, dataByte: Int): ByteBuffer {
-        val bb = ByteBuffer.allocate(totalBytes).order(order)
+        val alignedTotal = ((totalBytes.coerceAtLeast(32) + 3) / 4) * 4
+        val bb = ByteBuffer.allocate(alignedTotal).order(order)
         bb.put(0, 1) // Reply
         bb.put(1, dataByte.toByte())
         bb.putShort(2, (seq and 0xFFFF).toShort())
-        bb.putInt(4, ((totalBytes - 32).coerceAtLeast(0)) / 4)
+        bb.putInt(4, (alignedTotal - 32) / 4)
         return bb
     }
+
+    private fun sendReply(client: X11ClientSession, opcode: Int, seq: Int, replyBytes: ByteArray) {
+        val replyLenWords = if (replyBytes.size >= 8) {
+            ByteBuffer.wrap(replyBytes, 4, 4).order(client.byteOrder).int
+        } else {
+            0
+        }
+        client.recordReply(opcode = opcode, seq = seq, replyLenWords = replyLenWords, bytesWritten = replyBytes.size)
+        client.send(replyBytes)
+    }
+
+    fun createdWindowCount(): Int = windowsCreatedLogged.get()
+
+    fun mappedWindowCount(): Int = windowsMappedLogged.get()
 
     private fun seedPredefinedAtoms() {
         val standard = listOf(
@@ -1705,10 +2492,12 @@ class WinlatorXServer(
             "UTF8_STRING",
             "_NET_SUPPORTED",
             "_NET_WORKAREA",
+            "_GTK_WORKAREAS_D0",
             "_NET_DESKTOP_GEOMETRY",
             "_NET_NUMBER_OF_DESKTOPS",
             "_NET_CURRENT_DESKTOP",
             "_NET_ACTIVE_WINDOW",
+            "_NET_CLIENT_LIST",
             "_NET_SUPPORTING_WM_CHECK",
             "_NET_WM_NAME",
             "_NET_WM_STATE",
@@ -1734,17 +2523,26 @@ class WinlatorXServer(
         return bb.array()
     }
 
+    private fun updateRootActiveWindowProperty(wid: Int) {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val windowType = atomsByName["WINDOW"] ?: 33
+        atomsByName["_NET_ACTIVE_WINDOW"]?.let { atom ->
+            root.properties[atom] = XProperty(windowType, 32, packInt32ArrayLE(wid))
+        }
+    }
+
     private fun populateRootEwmhProperties(root: XWindow) {
         val atomType = atomsByName["ATOM"] ?: 4
         val cardinalType = atomsByName["CARDINAL"] ?: 6
         val windowType = atomsByName["WINDOW"] ?: 33
         val supportedAtoms = listOf(
             "_NET_WORKAREA",
+            "_GTK_WORKAREAS_D0",
             "_NET_DESKTOP_GEOMETRY",
             "_NET_NUMBER_OF_DESKTOPS",
             "_NET_CURRENT_DESKTOP",
             "_NET_ACTIVE_WINDOW",
-            "_NET_SUPPORTING_WM_CHECK",
+            "_NET_CLIENT_LIST",
             "_NET_WM_NAME",
             "_NET_WM_STATE",
             "_NET_WM_WINDOW_TYPE"
@@ -1753,6 +2551,9 @@ class WinlatorXServer(
             root.properties[atom] = XProperty(atomType, 32, packInt32ArrayLE(*supportedAtoms))
         }
         atomsByName["_NET_WORKAREA"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(0, 0, framebuffer.width, framebuffer.height))
+        }
+        atomsByName["_GTK_WORKAREAS_D0"]?.let { atom ->
             root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(0, 0, framebuffer.width, framebuffer.height))
         }
         atomsByName["_NET_DESKTOP_GEOMETRY"]?.let { atom ->
@@ -1764,8 +2565,16 @@ class WinlatorXServer(
         atomsByName["_NET_CURRENT_DESKTOP"]?.let { atom ->
             root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(0))
         }
-        atomsByName["_NET_SUPPORTING_WM_CHECK"]?.let { atom ->
+        atomsByName["_NET_ACTIVE_WINDOW"]?.let { atom ->
             root.properties[atom] = XProperty(windowType, 32, packInt32ArrayLE(ROOT_WINDOW_ID))
+        }
+        atomsByName["_NET_CLIENT_LIST"]?.let { atom ->
+            root.properties[atom] = XProperty(windowType, 32, ByteArray(0))
+        }
+        // Intentionally omit _NET_SUPPORTING_WM_CHECK on root (matches Winlator XServer: no external reparenting WM)
+        val utf8Type = atomsByName["UTF8_STRING"] ?: 31
+        atomsByName["_NET_WM_NAME"]?.let { atom ->
+            root.properties[atom] = XProperty(utf8Type, 8, "SnapVM-XServer".toByteArray(Charsets.UTF_8))
         }
     }
 
@@ -1778,41 +2587,89 @@ class WinlatorXServer(
     }
 
     private fun keySymToX11Keycode(keySym: Int): Int = when (keySym) {
-        0xFF0D -> 36 // Return
-        0xFF1B -> 9  // Escape
-        0xFF08 -> 22 // BackSpace
-        0xFF09 -> 23 // Tab
-        0x0020 -> 65 // Space
-        0xFFE1 -> 50 // Shift_L
-        0xFFE3 -> 37 // Control_L
-        0xFFE9 -> 64 // Alt_L
-        0xFF51 -> 113 // Left
+        0xFF1B -> 9   // Escape
+        0xFF08 -> 22  // BackSpace
+        0xFF09 -> 23  // Tab
+        0xFF0D -> 36  // Return
+        0xFFE3 -> 37  // Control_L
+        0xFFE1 -> 50  // Shift_L
+        0xFFE2 -> 62  // Shift_R
+        0xFFE9 -> 64  // Alt_L
+        0x0020 -> 65  // Space
+        0xFFE5 -> 66  // Caps_Lock
+        0xFFBE -> 67  // F1
+        0xFFBF -> 68  // F2
+        0xFFC0 -> 69  // F3
+        0xFFC1 -> 70  // F4
+        0xFFC2 -> 71  // F5
+        0xFFC3 -> 72  // F6
+        0xFFC4 -> 73  // F7
+        0xFFC5 -> 74  // F8
+        0xFFC6 -> 75  // F9
+        0xFFC7 -> 76  // F10
+        0xFFC8 -> 95  // F11
+        0xFFC9 -> 96  // F12
+        0xFFE4 -> 105 // Control_R
+        0xFFEA -> 108 // Alt_R
         0xFF52 -> 111 // Up
+        0xFF51 -> 113 // Left
         0xFF53 -> 114 // Right
         0xFF54 -> 116 // Down
-        else -> if (keySym in 0x20..0x7E) (keySym - 0x20 + 24).coerceIn(8, 240) else 65
+        0xFFFF -> 119 // Delete
+        0xFFEB -> 133 // Super_L
+        else -> if (keySym in 0x21..0x7E) (140 + (keySym - 0x21)).coerceIn(140, 240) else 65
     }
 
     private fun x11KeycodeToKeySym(keycode: Int): Int = when (keycode) {
-        36 -> 0xFF0D
-        9 -> 0xFF1B
-        22 -> 0xFF08
-        23 -> 0xFF09
-        65 -> 0x0020
-        50 -> 0xFFE1
-        37 -> 0xFFE3
-        64 -> 0xFFE9
-        113 -> 0xFF51
-        111 -> 0xFF52
-        114 -> 0xFF53
-        116 -> 0xFF54
-        else -> if (keycode in 24..118) (keycode - 24 + 0x20) else 0
+        9 -> 0xFF1B   // Escape
+        22 -> 0xFF08  // BackSpace
+        23 -> 0xFF09  // Tab
+        36 -> 0xFF0D  // Return
+        37 -> 0xFFE3  // Control_L
+        50 -> 0xFFE1  // Shift_L
+        62 -> 0xFFE2  // Shift_R
+        64 -> 0xFFE9  // Alt_L
+        65 -> 0x0020  // Space
+        66 -> 0xFFE5  // Caps_Lock
+        67 -> 0xFFBE  // F1
+        68 -> 0xFFBF  // F2
+        69 -> 0xFFC0  // F3
+        70 -> 0xFFC1  // F4
+        71 -> 0xFFC2  // F5
+        72 -> 0xFFC3  // F6
+        73 -> 0xFFC4  // F7
+        74 -> 0xFFC5  // F8
+        75 -> 0xFFC6  // F9
+        76 -> 0xFFC7  // F10
+        95 -> 0xFFC8  // F11
+        96 -> 0xFFC9  // F12
+        105 -> 0xFFE4 // Control_R
+        108 -> 0xFFEA // Alt_R
+        111 -> 0xFF52 // Up
+        113 -> 0xFF51 // Left
+        114 -> 0xFF53 // Right
+        116 -> 0xFF54 // Down
+        119 -> 0xFFFF // Delete
+        133 -> 0xFFEB // Super_L
+        else -> if (keycode in 140..233) (0x21 + (keycode - 140)) else 0
     }
 
     private fun readU16(dis: DataInputStream, order: ByteOrder): Int {
         val b0 = dis.readUnsignedByte()
         val b1 = dis.readUnsignedByte()
         return if (order == ByteOrder.LITTLE_ENDIAN) (b1 shl 8) or b0 else (b0 shl 8) or b1
+    }
+
+    private fun readI32(dis: DataInputStream, order: ByteOrder): Int {
+        val b0 = dis.readUnsignedByte()
+        val b1 = dis.readUnsignedByte()
+        val b2 = dis.readUnsignedByte()
+        val b3 = dis.readUnsignedByte()
+        return if (order == ByteOrder.LITTLE_ENDIAN) {
+            (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+        } else {
+            (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+        }
     }
 
     private fun skipFully(dis: DataInputStream, n: Int) {
@@ -1834,15 +2691,49 @@ class WinlatorXServer(
         val clientId: Int,
         val input: InputStream,
         private val output: OutputStream,
-        private val closeAction: () -> Unit
+        private val closeAction: () -> Unit,
+        val transportLabel: String = "TCP"
     ) {
         var byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN
         val closed = AtomicBoolean(false)
         private val seqCounter = AtomicInteger(0)
         private val writeLock = Any()
+        private val recentOps = ArrayDeque<String>(24)
+        private val recentReplies = ArrayDeque<String>(12)
 
         fun nextSequence(): Int = seqCounter.incrementAndGet()
         fun lastSequence(): Int = seqCounter.get()
+
+        fun recordOp(opcode: Int, bodyLen: Int) {
+            synchronized(recentOps) {
+                if (recentOps.size >= 20) recentOps.removeFirst()
+                recentOps.addLast("op$opcode(${bodyLen}B)")
+            }
+        }
+
+        fun annotateLastOp(label: String) {
+            synchronized(recentOps) {
+                if (recentOps.isNotEmpty()) {
+                    recentOps.removeLast()
+                    recentOps.addLast(label)
+                }
+            }
+        }
+
+        fun recordReply(opcode: Int, seq: Int, replyLenWords: Int, bytesWritten: Int) {
+            synchronized(recentReplies) {
+                if (recentReplies.size >= 8) recentReplies.removeFirst()
+                recentReplies.addLast("op$opcode(seq=$seq,len=${replyLenWords}w,${bytesWritten}B)")
+            }
+        }
+
+        fun snapshotRecentOps(): String = synchronized(recentOps) {
+            recentOps.joinToString(",")
+        }
+
+        fun snapshotRecentReplies(limit: Int = 5): String = synchronized(recentReplies) {
+            recentReplies.takeLast(limit).joinToString(",")
+        }
 
         fun send(bytes: ByteArray) {
             if (closed.get()) return
@@ -1865,8 +2756,25 @@ class WinlatorXServer(
 
     companion object {
         const val ROOT_WINDOW_ID = 0x00000040
+        const val RR_CRTC_ID = 0x00000041
+        const val RR_OUTPUT_ID = 0x00000042
+        const val RR_MODE_ID = 0x00000043
+        const val RR_CONFIG_TIMESTAMP = 1000
         const val TRUE_COLOR_VISUAL_ID = 0x00000021
+        const val ARGB_VISUAL_ID = 0x00000022
         const val DEFAULT_COLORMAP_ID = 0x00000020
+        const val BIG_REQUESTS_OPCODE = 133
+        const val XC_MISC_OPCODE = 134
+        const val XINERAMA_OPCODE = 135
+        const val RANDR_OPCODE = 136
+        const val RANDR_EVENT_BASE = 89
+        const val RANDR_ERROR_BASE = 147
+        const val XFIXES_OPCODE = 137
+        const val XFIXES_EVENT_BASE = 91
+        const val XFIXES_ERROR_BASE = 152
+        const val SYNC_OPCODE = 138
+        const val SYNC_EVENT_BASE = 93
+        const val SYNC_ERROR_BASE = 157
 
         /**
          * Locates an extracted x86_64 glibc sysroot (containing `lib64/ld-linux-x86-64.so.2` or

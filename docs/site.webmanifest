@@ -1,7 +1,7 @@
 {
-  "name": "SnapVM Studio v65.0 — QEMU 11.1.4 & Wine X11 Virtualization for Android",
+  "name": "SnapVM Studio v66.0 — QEMU 11.1.4 & Wine X11 Virtualization for Android",
   "short_name": "SnapVM Studio",
-  "description": "SnapVM Studio v65.0 by Lord Bradley Callison (GPL-2.0-only): ARM64/x86_64 QEMU 11.1.4 + SnapCore/SnapAccel + SnapUEFI + SnapDrivers Studio + Non-QEMU Box64/FEX Wine X11 + AVF Microdroid EL2 with 136 16 KB aligned libraries.",
+  "description": "SnapVM Studio v66.0 by Lord Bradley Callison (GPL-2.0-only): ARM64/x86_64 QEMU 11.1.4 + SnapCore/SnapAccel + SnapUEFI + SnapDrivers Studio + Non-QEMU Box64/FEX Wine X11 + AVF Microdroid EL2 with 16 KB aligned libraries.",
   "start_url": "./mobile.html",
   "scope": "./",
   "display": "standalone",

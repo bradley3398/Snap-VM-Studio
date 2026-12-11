@@ -497,18 +497,18 @@ private fun WineSourcesDownloadCard(
                 color = Color(0xFF7DD3FC)
             )
             DownloadSourceRow(
-                title = "Kron4ek Wine 9.21 WoW64 (amd64 .tar.xz)",
+                title = "Android Bionic Proton 9.0 (x86_64 .wcp)",
                 sourceUrl = wineState?.downloadUrl ?: VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.defaultUrl,
                 isInstalled = isWineInstalled,
                 state = wineState,
-                installLabel = if (isWineInstalled) "Re-Verify Wine 9.21" else "Download Wine 9.21",
+                installLabel = if (isWineInstalled) "Re-Verify Proton 9.0" else "Download Proton 9.0",
                 buttonTag = "wine_create_download_wine_btn",
                 onDownload = onDownloadWine,
                 onCancel = onCancelWine
             )
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
             DownloadSourceRow(
-                title = "Winlator x86_64 glibc Sysroot (Ubuntu 24.04 + Debian X11)",
+                title = "Android Bionic ARM64 Sysroot (Termux X11 / Font)",
                 sourceUrl = sysrootState?.downloadUrl ?: VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64.defaultUrl,
                 isInstalled = isSysrootInstalled,
                 state = sysrootState,

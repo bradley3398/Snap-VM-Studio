@@ -46,7 +46,7 @@ biometric = "1.1.0"
 glanceAppwidget = "1.1.1"
 mlkitTextRecognition = "16.0.1"
 tukaaniXz = "1.10"
-zstdJni = "1.5.5-6"
+zstdJni = "1.5.7-6"
 
 
 [libraries]
