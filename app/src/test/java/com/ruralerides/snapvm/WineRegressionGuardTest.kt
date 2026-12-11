@@ -1093,4 +1093,44 @@ class WineRegressionGuardTest {
         val ldPath = env["LD_LIBRARY_PATH"] ?: ""
         assertTrue("nativeLibraryDir must be at start of LD_LIBRARY_PATH", ldPath.startsWith("/data/app/snapvm/lib/arm64"))
     }
+
+    @Test
+    fun `Wine container creation and config dialogs include header buttons and decorFitsSystemWindows true`() {
+        val uiDir = File("src/main/java/com/ruralerides/snapvm/ui/screens")
+        val altDir = if (uiDir.exists()) uiDir else File("app/src/main/java/com/ruralerides/snapvm/ui/screens")
+        assertTrue("UI screens directory must exist", altDir.exists())
+
+        val createWindowFile = File(altDir, "CreateWineContainerWindow.kt")
+        assertTrue("CreateWineContainerWindow.kt must exist", createWindowFile.isFile)
+        val createContent = createWindowFile.readText()
+        assertTrue(
+            "CreateWineContainerWindow must expose header Create button",
+            createContent.contains("\"wine_create_window_header_create_btn\"")
+        )
+        assertTrue(
+            "CreateWineContainerWindow must expose bottom Create button",
+            createContent.contains("\"wine_create_window_save_button\"")
+        )
+        assertTrue(
+            "CreateWineContainerWindow must expose bottom Create & Launch button",
+            createContent.contains("\"wine_create_window_save_launch_button\"")
+        )
+        assertFalse(
+            "CreateWineContainerWindow must not set decorFitsSystemWindows = false",
+            createContent.contains("decorFitsSystemWindows = false")
+        )
+
+        val configSheetFile = File(altDir, "WineEnvironmentConfigSheet.kt")
+        assertTrue("WineEnvironmentConfigSheet.kt must exist", configSheetFile.isFile)
+        val configContent = configSheetFile.readText()
+        assertTrue(
+            "WineEnvironmentConfigSheet must expose header Save/Create button",
+            configContent.contains("\"wine_config_header_save_button\"")
+        )
+        assertFalse(
+            "WineEnvironmentConfigSheet must not set decorFitsSystemWindows = false",
+            configContent.contains("decorFitsSystemWindows = false")
+        )
+    }
 }
+

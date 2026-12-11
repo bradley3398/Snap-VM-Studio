@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -178,7 +179,7 @@ fun CreateWineContainerWindow(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = false,
             dismissOnBackPress = true,
-            decorFitsSystemWindows = false
+            decorFitsSystemWindows = true
         )
     ) {
         Box(
@@ -186,9 +187,8 @@ fun CreateWineContainerWindow(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.72f))
                 .statusBarsPadding()
-                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Surface(
@@ -203,7 +203,6 @@ fun CreateWineContainerWindow(
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
                     .fillMaxHeight()
-                    .heightIn(min = 360.dp, max = 860.dp)
                     .testTag("create_wine_container_window")
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -216,7 +215,7 @@ fun CreateWineContainerWindow(
                                     listOf(Color(0xFF0A2540), Color(0xFF0B463B))
                                 )
                             )
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -241,6 +240,30 @@ fun CreateWineContainerWindow(
                                 color = Color(0xFF86EFAC),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = { commitCreation(launchNow = false) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF22C55E),
+                                contentColor = Color(0xFF052E16)
+                            ),
+                            shape = tokens.buttonShape(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .testTag("wine_create_window_header_create_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Create",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                         IconButton(
@@ -404,8 +427,7 @@ fun CreateWineContainerWindow(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

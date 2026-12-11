@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -260,7 +261,7 @@ fun WineEnvironmentConfigSheet(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = false,
             dismissOnBackPress = true,
-            decorFitsSystemWindows = false
+            decorFitsSystemWindows = true
         )
     ) {
         Box(
@@ -268,9 +269,8 @@ fun WineEnvironmentConfigSheet(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.65f))
                 .statusBarsPadding()
-                .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Surface(
@@ -281,7 +281,6 @@ fun WineEnvironmentConfigSheet(
                     .fillMaxWidth()
                     .widthIn(max = 720.dp)
                     .fillMaxHeight()
-                    .heightIn(min = 360.dp, max = 840.dp)
                     .testTag("wine_env_config_sheet")
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -339,6 +338,30 @@ fun WineEnvironmentConfigSheet(
                                     maxLines = 1
                                 )
                             }
+                        }
+                        Button(
+                            onClick = { commitWineAction(launchNow = false) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF22C55E),
+                                contentColor = Color(0xFF052E16)
+                            ),
+                            shape = tokens.buttonShape(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .testTag("wine_config_header_save_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isCreatingNew) Icons.Default.Add else Icons.Default.Save,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isCreatingNew) "Create" else "Save",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                         IconButton(
                             onClick = onDismiss,
@@ -485,8 +508,7 @@ fun WineEnvironmentConfigSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
