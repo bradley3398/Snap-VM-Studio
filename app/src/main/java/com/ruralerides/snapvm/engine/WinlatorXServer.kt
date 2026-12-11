@@ -52,6 +52,13 @@ import java.util.concurrent.atomic.AtomicInteger
  * - Instant Root Window compositing of the branded SnapVM Studio • Lord Bradley Callison wallpaper BMP.
  * - Ultrawide & custom resolutions up to 3840x2160.
  */
+data class WineWindowSummary(
+    val windowId: Int,
+    val title: String,
+    val isFocused: Boolean,
+    val isMinimized: Boolean
+)
+
 class WinlatorXServer(
     val screenWidth: Int,
     val screenHeight: Int,
@@ -136,7 +143,11 @@ class WinlatorXServer(
         var visualId: Int = TRUE_COLOR_VISUAL_ID,
         var inputOnly: Boolean = false,
         var mapped: Boolean = false,
+        var minimized: Boolean = false,
         var overrideRedirect: Boolean = false,
+        var wmName: String = "",
+        var netWmName: String = "",
+        var title: String = "",
         var backgroundPixel: Int = Color.BLACK,
         var eventMask: Int = 0,
         var ownerClient: X11ClientSession? = null,
@@ -192,6 +203,9 @@ class WinlatorXServer(
 
     private val _mappedWindowCount = MutableStateFlow(0)
     val mappedWindowCountFlow: StateFlow<Int> = _mappedWindowCount.asStateFlow()
+
+    private val _mappedWindows = MutableStateFlow<List<WineWindowSummary>>(emptyList())
+    val mappedWindows: StateFlow<List<WineWindowSummary>> = _mappedWindows.asStateFlow()
 
     fun hasMappedWindow(): Boolean = windowsMappedLogged.get() > 0
 
@@ -302,6 +316,7 @@ class WinlatorXServer(
         connectedClientCount = 0
         windowsMappedLogged.set(0)
         _mappedWindowCount.value = 0
+        _mappedWindows.value = emptyList()
         runCatching { tcpServerSocket?.close() }
         runCatching { abstractUnixSocket?.close() }
         tcpServerSocket = null
@@ -368,8 +383,10 @@ class WinlatorXServer(
                 val isDown = (buttonMask and (1 shl bit)) != 0
                 if (wasDown != isDown) {
                     val xButton = bit + 1
-                    if (isDown && target.id != ROOT_WINDOW_ID) {
+                    if (isDown && target.id != ROOT_WINDOW_ID && focusedWindowId != target.id) {
                         focusedWindowId = target.id
+                        updateRootActiveWindowProperty(target.id)
+                        publishMappedWindowsSnapshot()
                     }
                     sendEventToWindow(target, buildPointerEvent(
                         code = if (isDown) 4 else 5, // ButtonPress = 4, ButtonRelease = 5
@@ -425,6 +442,102 @@ class WinlatorXServer(
                 state = vncMaskToX11State(pointerButtonMask)
             ))
         }
+    }
+
+    fun focusAndRaiseWindow(windowId: Int) {
+        val block = {
+            applyFocusAndRaise(windowId)
+        }
+        if (running.get()) {
+            enqueueInputEvent(block)
+        } else {
+            block()
+        }
+    }
+
+    fun toggleMinimizeWindow(windowId: Int) {
+        val block = {
+            val win = windows[windowId]
+            if (win != null) {
+                if (win.minimized) {
+                    applyFocusAndRaise(windowId)
+                } else {
+                    win.minimized = true
+                    if (focusedWindowId == windowId) {
+                        val nextFocus = windows.values.firstOrNull {
+                            it.id != ROOT_WINDOW_ID && it.id != windowId &&
+                                it.mapped && !it.minimized && !it.inputOnly && !it.overrideRedirect
+                        }?.id ?: ROOT_WINDOW_ID
+                        focusedWindowId = nextFocus
+                        updateRootActiveWindowProperty(nextFocus)
+                    }
+                    recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
+                }
+            }
+        }
+        if (running.get()) {
+            enqueueInputEvent(block)
+        } else {
+            block()
+        }
+    }
+
+    private fun applyFocusAndRaise(windowId: Int) {
+        val win = windows[windowId] ?: return
+        win.minimized = false
+        val parent = windows[win.parentId]
+        if (parent != null) {
+            parent.children.remove(windowId)
+            parent.children.add(windowId)
+        }
+        focusedWindowId = windowId
+        updateRootActiveWindowProperty(windowId)
+        sendEventToWindow(
+            win,
+            buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect)
+        )
+        sendEventToWindow(win, buildFocusInEvent(win.id))
+        sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
+        recompositeVisibleWindows()
+        publishMappedWindowsSnapshot()
+    }
+
+    private fun publishMappedWindowsSnapshot() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val visited = HashSet<Int>()
+        val collected = ArrayList<WineWindowSummary>()
+        val currentFocus = focusedWindowId
+        fun walk(parent: XWindow, depth: Int) {
+            if (depth > 8) return
+            for (childId in parent.children) {
+                if (!visited.add(childId)) continue
+                val win = windows[childId] ?: continue
+                val eligible = !win.inputOnly &&
+                    !win.overrideRedirect &&
+                    (win.mapped || win.minimized) &&
+                    win.width >= 80 &&
+                    win.height >= 40
+                if (eligible) {
+                    val cleanTitle = win.title.trim().ifBlank {
+                        "Wine Window 0x${win.id.toString(16)}"
+                    }
+                    collected.add(
+                        WineWindowSummary(
+                            windowId = win.id,
+                            title = cleanTitle,
+                            isFocused = !win.minimized && win.id == currentFocus,
+                            isMinimized = win.minimized
+                        )
+                    )
+                }
+                if (win.children.isNotEmpty()) {
+                    walk(win, depth + 1)
+                }
+            }
+        }
+        walk(root, 0)
+        _mappedWindows.value = collected
     }
 
     private fun renderInitialDesktopWallpaper() {
@@ -590,7 +703,7 @@ class WinlatorXServer(
         val parent = windows[parentId] ?: return
         for (childId in parent.children) {
             val win = windows[childId] ?: continue
-            if (!win.mapped || win.inputOnly) continue
+            if (!win.mapped || win.minimized || win.inputOnly) continue
             val absX = parentAbsX + win.x
             val absY = parentAbsY + win.y
             val bmp = win.backingBitmap
@@ -621,7 +734,7 @@ class WinlatorXServer(
             if (depth < 12) {
                 for (i in parent.children.size - 1 downTo 0) {
                     val child = windows[parent.children[i]] ?: continue
-                    if (!child.mapped || child.inputOnly) continue
+                    if (!child.mapped || child.minimized || child.inputOnly) continue
                     val absX = parentAbsX + child.x
                     val absY = parentAbsY + child.y
                     if (x >= absX && x < absX + child.width && y >= absY && y < absY + child.height) {
@@ -828,6 +941,7 @@ class WinlatorXServer(
                     removed?.backingBitmap?.recycle()
                     windows[removed?.parentId ?: ROOT_WINDOW_ID]?.children?.remove(wid)
                     recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
                 }
             }
 
@@ -843,7 +957,10 @@ class WinlatorXServer(
                 win.x = x
                 win.y = y
                 windows[newParentId]?.children?.addIfAbsent(wid)
-                if (win.mapped) recompositeVisibleWindows()
+                if (win.mapped) {
+                    recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
+                }
             }
 
             8 -> { // MapWindow
@@ -851,6 +968,7 @@ class WinlatorXServer(
                 val wid = bb.int
                 val win = windows[wid] ?: return
                 win.mapped = true
+                win.minimized = false
                 if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
                     focusedWindowId = wid
                     updateRootActiveWindowProperty(wid)
@@ -868,6 +986,7 @@ class WinlatorXServer(
                 }
                 sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
                 recompositeVisibleWindows()
+                publishMappedWindowsSnapshot()
             }
 
             9 -> { // MapSubwindows
@@ -877,12 +996,14 @@ class WinlatorXServer(
                 parent.children.forEach { cid ->
                     windows[cid]?.let { child ->
                         child.mapped = true
+                        child.minimized = false
                         sendEventToWindow(child, buildConfigureNotifyEvent(child.id, child.id, 0, child.x, child.y, child.width, child.height))
                         sendEventToWindow(child, buildMapNotifyEvent(child.id, child.id))
                         sendEventToWindow(child, buildExposeEvent(child.id, 0, 0, child.width, child.height))
                     }
                 }
                 recompositeVisibleWindows()
+                publishMappedWindowsSnapshot()
             }
 
             10 -> { // UnmapWindow
@@ -890,9 +1011,11 @@ class WinlatorXServer(
                 val wid = bb.int
                 windows[wid]?.let { win ->
                     win.mapped = false
+                    win.minimized = false
                     sendEventToWindow(win, buildUnmapNotifyEvent(win.id, win.id))
                 }
                 recompositeVisibleWindows()
+                publishMappedWindowsSnapshot()
             }
 
             12 -> { // ConfigureWindow
@@ -935,7 +1058,10 @@ class WinlatorXServer(
                     }
                 }
                 sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height))
-                if (win.mapped) recompositeVisibleWindows()
+                if (win.mapped) {
+                    recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
+                }
             }
 
             14 -> { // GetGeometry
@@ -1035,6 +1161,18 @@ class WinlatorXServer(
                         else -> data // Replace
                     }
                     win.properties[propertyAtom] = XProperty(typeAtom, format, finalData)
+                    val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
+                    if (propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom)) {
+                        val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
+                        val decodedTitle = String(finalData, charset).trimEnd('\u0000').trim()
+                        if (propertyAtom == netWmNameAtom) {
+                            win.netWmName = decodedTitle
+                        } else {
+                            win.wmName = decodedTitle
+                        }
+                        win.title = win.netWmName.ifBlank { win.wmName }
+                        publishMappedWindowsSnapshot()
+                    }
                     if ((win.eventMask and (1 shl 22)) != 0) { // PropertyChangeMask
                         sendEventToWindow(win, buildPropertyNotifyEvent(win.id, propertyAtom, deleted = false))
                     }
@@ -1046,7 +1184,18 @@ class WinlatorXServer(
                 val wid = bb.int
                 val prop = bb.int
                 windows[wid]?.let { win ->
-                    if (win.properties.remove(prop) != null && (win.eventMask and (1 shl 22)) != 0) {
+                    val removedProp = win.properties.remove(prop)
+                    val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
+                    if (prop == 39) {
+                        win.wmName = ""
+                        win.title = win.netWmName
+                        publishMappedWindowsSnapshot()
+                    } else if (netWmNameAtom > 0 && prop == netWmNameAtom) {
+                        win.netWmName = ""
+                        win.title = win.wmName
+                        publishMappedWindowsSnapshot()
+                    }
+                    if (removedProp != null && (win.eventMask and (1 shl 22)) != 0) {
                         sendEventToWindow(win, buildPropertyNotifyEvent(win.id, prop, deleted = true))
                     }
                 }
@@ -1208,8 +1357,15 @@ class WinlatorXServer(
             42 -> { // SetInputFocus
                 if (body.size >= 4) {
                     val focus = bb.int
-                    if (focus == 0 || focus == 1) focusedWindowId = ROOT_WINDOW_ID
-                    else if (windows.containsKey(focus)) focusedWindowId = focus
+                    val nextFocus = when {
+                        focus == 0 || focus == 1 -> ROOT_WINDOW_ID
+                        windows.containsKey(focus) -> focus
+                        else -> focusedWindowId
+                    }
+                    if (nextFocus != focusedWindowId) {
+                        focusedWindowId = nextFocus
+                        publishMappedWindowsSnapshot()
+                    }
                 }
             }
 

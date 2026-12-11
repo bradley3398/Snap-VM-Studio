@@ -1378,8 +1378,15 @@ object ExternalEngineBinaryLocator {
             }.getOrNull().orEmpty()
             when {
                 code == 0 -> true to (outSnippet.ifBlank { "Verified runnable (exit 0)" })
+                code == 126 || (code != 0 && (outSnippet.contains("Permission denied", ignoreCase = true) || outSnippet.contains("error=13", ignoreCase = true))) -> {
+                    if (binary.absolutePath.contains("files")) {
+                        false to "Android SELinux W^X blocked execve on downloaded files/engines/${binary.name}. Rebuild APK with ${binary.name} bundled in jniLibs/arm64-v8a/ (nativeLibraryDir)."
+                    } else {
+                        false to "Permission denied executing ${binary.name} (exit $code)${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
+                    }
+                }
                 code >= 128 -> false to "Crashed with signal ${code - 128} (exit $code)${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
-                code == 127 || code == 126 -> false to "Missing shared library or linker error (exit $code)${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
+                code == 127 -> false to "Missing shared library or linker error (exit $code)${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
                 outSnippet.contains("cannot locate symbol", ignoreCase = true) ||
                     outSnippet.contains("not found", ignoreCase = true) ||
                     outSnippet.contains("library", ignoreCase = true) -> false to "Linker error (exit $code): $outSnippet"
@@ -1388,7 +1395,14 @@ object ExternalEngineBinaryLocator {
                 else -> false to "Version probe exited with code $code${if (outSnippet.isNotBlank()) ": $outSnippet" else ""}"
             }
         }.getOrElse { err ->
-            false to "Cannot exec ${binary.name} on this device (${err.message ?: err.javaClass.simpleName})"
+            val msg = err.message.orEmpty()
+            if ((msg.contains("Permission denied", ignoreCase = true) || msg.contains("error=13", ignoreCase = true)) &&
+                binary.absolutePath.contains("files")
+            ) {
+                false to "Android SELinux W^X blocked execve on downloaded files/engines/${binary.name}. Rebuild APK with ${binary.name} bundled in jniLibs/arm64-v8a/ (nativeLibraryDir)."
+            } else {
+                false to "Cannot exec ${binary.name} on this device (${err.message ?: err.javaClass.simpleName})"
+            }
         }
 
         translatorProbeCache[cacheKey] = result

@@ -22,6 +22,7 @@ import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.HostBenchmarkResult
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.IsoOsDetectionResult
 import com.ruralerides.snapvm.engine.IsoOsDetector
 import com.ruralerides.snapvm.engine.LocalPortProbeResult
@@ -511,6 +512,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val vncFramebuffer: StateFlow<ImageBitmap?> = vncClient.framebuffer
     val wineX11Framebuffer: StateFlow<ImageBitmap?> = processManager.wineX11Framebuffer
     val wineMappedWindowCount: StateFlow<Int> = processManager.wineMappedWindowCount
+    val wineMappedWindows: StateFlow<List<WineWindowSummary>> = processManager.wineMappedWindows
+
+    fun focusWineWindow(windowId: Int) {
+        processManager.focusWineWindow(windowId)
+    }
+
+    fun toggleMinimizeWineWindow(windowId: Int) {
+        processManager.toggleMinimizeWineWindow(windowId)
+    }
     val secondaryVncFramebuffer: StateFlow<ImageBitmap?> = secondaryVncClient.framebuffer
     @Volatile
     private var wineButtonMask: Int = 0

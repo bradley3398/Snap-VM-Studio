@@ -89,6 +89,7 @@ import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
@@ -130,6 +131,8 @@ fun WineWorkspaceScreen(
     consoleLogs: List<ConsoleLogLine>,
     wineX11Frame: ImageBitmap?,
     wineMappedWindowCount: Int = 0,
+    wineMappedWindows: List<WineWindowSummary> = emptyList(),
+    audioMuted: Boolean = false,
     nativeLibraryDir: String,
     hostSpecs: HostSystemSpecs,
     managedAssets: Map<VmAssetId, ManagedVmAssetState>,
@@ -181,6 +184,9 @@ fun WineWorkspaceScreen(
     onEnterPipMode: () -> Unit,
     onLaunchWindowsApp: (String) -> Unit = {},
     isLandscapeWidescreen: Boolean = false,
+    onFocusWineWindow: (Int) -> Unit = {},
+    onToggleMinimizeWineWindow: (Int) -> Unit = {},
+    onToggleAudioMute: () -> Unit = {},
     onToggleOrientation: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -232,6 +238,8 @@ fun WineWorkspaceScreen(
                         consoleLogs = consoleLogs,
                         wineX11Frame = wineX11Frame,
                         wineMappedWindowCount = if (activeVmId == activeViewerVm.id) wineMappedWindowCount else 0,
+                        wineMappedWindows = if (activeVmId == activeViewerVm.id) wineMappedWindows else emptyList(),
+                        audioMuted = audioMuted,
                         nativeLibraryDir = nativeLibraryDir,
                         isImmersiveFullscreen = isImmersiveFullscreen,
                         scalingMode = scalingMode,
@@ -251,6 +259,9 @@ fun WineWorkspaceScreen(
                         onOpenRequiredLibraries = { onSelectWineTab(WineWorkspaceTab.BINARIES) },
                         onEnterPipMode = onEnterPipMode,
                         onLaunchWindowsApp = onLaunchWindowsApp,
+                        onFocusWineWindow = onFocusWineWindow,
+                        onToggleMinimizeWineWindow = onToggleMinimizeWineWindow,
+                        onToggleAudioMute = onToggleAudioMute,
                         isLandscapeWidescreen = isLandscapeWidescreen,
                         onToggleOrientation = onToggleOrientation,
                         onBackToContainers = { onSelectWineTab(WineWorkspaceTab.CONTAINERS) }

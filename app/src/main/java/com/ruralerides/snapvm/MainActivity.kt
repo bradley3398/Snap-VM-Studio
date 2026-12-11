@@ -462,6 +462,7 @@ fun SnapVmStudioApp(
     val selectedBionicWineRuntime by vmViewModel.selectedBionicWineRuntime.collectAsStateWithLifecycle()
     val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
     val wineMappedWindowCount by vmViewModel.wineMappedWindowCount.collectAsStateWithLifecycle()
+    val wineMappedWindows by vmViewModel.wineMappedWindows.collectAsStateWithLifecycle()
     val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context as? Activity }
@@ -1066,6 +1067,8 @@ fun SnapVmStudioApp(
                             consoleLogs = consoleLogs,
                             wineX11Frame = wineX11Framebuffer,
                             wineMappedWindowCount = wineMappedWindowCount,
+                            wineMappedWindows = wineMappedWindows,
+                            audioMuted = audioMuted,
                             nativeLibraryDir = preFlightStatus.nativeLibraryDir,
                             hostSpecs = hostSpecs,
                             managedAssets = managedAssets,
@@ -1140,6 +1143,9 @@ fun SnapVmStudioApp(
                                 }
                             },
                             isLandscapeWidescreen = isLandscapeWidescreen,
+                            onFocusWineWindow = { wid -> vmViewModel.focusWineWindow(wid) },
+                            onToggleMinimizeWineWindow = { wid -> vmViewModel.toggleMinimizeWineWindow(wid) },
+                            onToggleAudioMute = { vmViewModel.toggleAudioMute() },
                             onToggleOrientation = {
                                 val next = !isLandscapeWidescreen
                                 isLandscapeWidescreen = next

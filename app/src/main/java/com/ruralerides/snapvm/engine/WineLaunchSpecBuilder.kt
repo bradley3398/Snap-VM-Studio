@@ -167,7 +167,7 @@ object WineRuntimeElfValidator {
 object WineLaunchSpecBuilder {
 
     const val WINE_DISPLAY = "127.0.0.1:0"
-    const val WINE_DEBUG_DEFAULT = "err+all,warn+x11drv,fixme-all"
+    const val WINE_DEBUG_DEFAULT = "err+all,err-virtual,warn+x11drv,fixme-all"
     const val BOX64_CPU_NAME = "SnapVM Virtual x86_64 CPU"
 
     val STRIPPED_ENV_KEYS: List<String> = listOf(

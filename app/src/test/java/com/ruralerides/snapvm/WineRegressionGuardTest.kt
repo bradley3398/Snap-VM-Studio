@@ -7,11 +7,13 @@ import com.ruralerides.snapvm.engine.Box64FexTranslationEngine
 import com.ruralerides.snapvm.engine.FexWineDxvkGamingEngine
 import com.ruralerides.snapvm.engine.QemuCapabilities
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
+import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineLaunchSpecBuilder
 import com.ruralerides.snapvm.engine.WineRuntimeDoctor
 import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
+import com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline
 import com.ruralerides.snapvm.engine.WinlatorBox64Preset
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import org.junit.Assert.assertEquals
@@ -101,7 +103,7 @@ class WineRegressionGuardTest {
             assertEquals("0", env["BOX64_NOBANNER"])
             assertEquals("0", env["STAGING_SHARED_MEMORY"])
             assertEquals("@im=none", env["XMODIFIERS"])
-            assertEquals("err+all,warn+x11drv,fixme-all", env["WINEDEBUG"])
+            assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", env["WINEDEBUG"])
         }
     }
 
@@ -138,7 +140,7 @@ class WineRegressionGuardTest {
         assertEquals("1", cfgEnv["PROTON_NO_ESYNC"])
         assertEquals("1", cfgEnv["PROTON_NO_FSYNC"])
         assertEquals("0", cfgEnv["STAGING_SHARED_MEMORY"])
-        assertEquals("err+all,warn+x11drv,fixme-all", cfgEnv["WINEDEBUG"])
+        assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", cfgEnv["WINEDEBUG"])
         assertTrue(
             "winegstreamer must be disabled when libGL.so.1 is absent",
             cfgEnv["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d")
@@ -153,7 +155,7 @@ class WineRegressionGuardTest {
             isWinebootInit = true
         )
         assertTrue(initEnv["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d"))
-        assertEquals("err+all,warn+x11drv,fixme-all", initEnv["WINEDEBUG"])
+        assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", initEnv["WINEDEBUG"])
     }
 
     @Test
@@ -821,5 +823,274 @@ class WineRegressionGuardTest {
         )
         assertEquals("SnapVM Virtual x86_64 CPU", box64StandaloneEnv["BOX64_CPUNAME"])
         assertEquals("100", box64StandaloneEnv["BOX64_BOGOMIPS"])
+    }
+
+    @Test
+    fun `Wine diagnostic filter silences harmless ARM64 relocation OLE COMDLG and lscpu lines while keeping real errors`() {
+        assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT)
+        assertEquals("SnapVM Virtual x86_64 CPU", WineLaunchSpecBuilder.BOX64_CPU_NAME)
+
+        val benignSamples = listOf(
+            "0024:err:virtual:try_map_free_area mmap() error Cannot allocate memory, range 0x7f000000-0x7f100000",
+            "0024:err:virtual:map_fixed_area out of memory for 0x100000",
+            "0030:err:file:init_file Read access denied for device L\"\\??\\Z:\\\"",
+            "0048:err:ole:StdMarshalImpl_MarshalInterface Failed to create ifstub, hr 0x80004002",
+            "0048:err:ole:CoMarshalInterface Failed to marshal the interface {0000010e-0000-0000-c000-000000000046}, hr 0x80004002",
+            "0048:err:ole:apartment_get_local_server_stream couldn't get server stream, hr 0x80004002",
+            "0050:err:comdlg:DllMain unknown message",
+            "sh: lscpu: inaccessible or not found"
+        )
+        benignSamples.forEach { sample ->
+            val cls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(sample)
+            assertTrue("Expected benign line: $sample", cls.isBenign)
+            assertFalse("Must not classify benign line as error: $sample", cls.isErrorLine)
+            assertEquals("Must not raise diagAlert for benign line: $sample", null, cls.diagAlert)
+        }
+
+        val realError = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(
+            "0024:err:module:import_dll Library missing_foo.dll not found"
+        )
+        assertFalse(realError.isBenign)
+        assertTrue(realError.isErrorLine)
+        assertNotNull(realError.diagAlert)
+    }
+
+    @Test
+    fun `WinlatorXServer tracks WM_NAME mappedWindows focus and minimize without breaking X11 framing`() {
+        val displayOffset = ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p > 6000) p - 6000 else 58
+        }
+        val xServer = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = displayOffset,
+            containerName = "Taskbar Test"
+        )
+        try {
+            assertTrue(xServer.start())
+            Socket("127.0.0.1", xServer.tcpPort).use { clientSock ->
+                clientSock.soTimeout = 3000
+                val out = clientSock.getOutputStream()
+                val inp = java.io.DataInputStream(clientSock.getInputStream())
+
+                // 1. Setup handshake
+                val setupPacket = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put('l'.code.toByte()); put(0.toByte())
+                    putShort(11); putShort(0)
+                    putShort(0); putShort(0); putShort(0)
+                }
+                out.write(setupPacket.array())
+                out.flush()
+                val setupPrefix = ByteArray(8)
+                inp.readFully(setupPrefix)
+                assertEquals(1, setupPrefix[0].toInt() and 0xFF)
+                val extraWords = ByteBuffer.wrap(setupPrefix, 6, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                inp.readFully(ByteArray(extraWords * 4))
+
+                val rootWid = 0x40
+                val wid1 = 0x00C00001
+                val wid2 = 0x00C00002
+
+                fun sendCreateWindow(wid: Int, w: Int, h: Int) {
+                    val req = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        put(1.toByte()) // CreateWindow
+                        put(24.toByte()) // depth
+                        putShort(8) // 8 * 4 = 32 bytes
+                        putInt(wid)
+                        putInt(rootWid)
+                        putShort(10); putShort(10)
+                        putShort(w.toShort()); putShort(h.toShort())
+                        putShort(0); putShort(1) // InputOutput
+                        putInt(0); putInt(0) // visual, valueMask
+                    }
+                    out.write(req.array())
+                }
+
+                fun sendSetWmName(wid: Int, title: String) {
+                    val bytes = title.toByteArray(Charsets.ISO_8859_1)
+                    val pad = (4 - (bytes.size % 4)) % 4
+                    val totalBytes = 24 + bytes.size + pad
+                    val req = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        put(18.toByte()) // ChangeProperty
+                        put(0.toByte()) // Replace
+                        putShort((totalBytes / 4).toShort())
+                        putInt(wid)
+                        putInt(39) // WM_NAME
+                        putInt(31) // STRING
+                        put(8.toByte()); put(0.toByte()); put(0.toByte()); put(0.toByte())
+                        putInt(bytes.size)
+                        put(bytes)
+                    }
+                    out.write(req.array())
+                }
+
+                fun sendMapWindow(wid: Int) {
+                    val req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        put(8.toByte()); put(0.toByte()); putShort(2)
+                        putInt(wid)
+                    }
+                    out.write(req.array())
+                }
+
+                sendCreateWindow(wid1, 640, 400)
+                sendSetWmName(wid1, "Wine File")
+                sendMapWindow(wid1)
+
+                sendCreateWindow(wid2, 500, 320)
+                sendSetWmName(wid2, "Notepad")
+                sendMapWindow(wid2)
+                out.flush()
+
+                // Wait briefly for X11 server thread to process requests
+                var attempts = 0
+                while (xServer.mappedWindows.value.size < 2 && attempts < 30) {
+                    Thread.sleep(50)
+                    attempts++
+                }
+
+                val initialList = xServer.mappedWindows.value
+                assertEquals(2, initialList.size)
+                assertEquals("Wine File", initialList.first { it.windowId == wid1 }.title)
+                assertEquals("Notepad", initialList.first { it.windowId == wid2 }.title)
+                assertTrue(initialList.first { it.windowId == wid2 }.isFocused)
+                assertFalse(initialList.first { it.windowId == wid1 }.isFocused)
+
+                xServer.focusAndRaiseWindow(wid1)
+                Thread.sleep(100)
+                val focusedList = xServer.mappedWindows.value
+                assertTrue(focusedList.first { it.windowId == wid1 }.isFocused)
+                assertFalse(focusedList.first { it.windowId == wid2 }.isFocused)
+
+                xServer.toggleMinimizeWindow(wid1)
+                Thread.sleep(100)
+                val minimizedList = xServer.mappedWindows.value
+                assertTrue(minimizedList.first { it.windowId == wid1 }.isMinimized)
+                assertFalse(minimizedList.first { it.windowId == wid1 }.isFocused)
+
+                xServer.toggleMinimizeWindow(wid1)
+                Thread.sleep(100)
+                val restoredList = xServer.mappedWindows.value
+                assertFalse(restoredList.first { it.windowId == wid1 }.isMinimized)
+                assertTrue(restoredList.first { it.windowId == wid1 }.isFocused)
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    private fun writeSyntheticArm64Elf(target: File, interpreter: String?): File {
+        target.parentFile?.mkdirs()
+        val interpBytes = interpreter?.toByteArray(Charsets.UTF_8)?.plus(0.toByte())
+        val ehdrSize = 64
+        val phEntSize = 56
+        val phNum = if (interpBytes != null) 1 else 0
+        val phOff = ehdrSize.toLong()
+        val interpOffset = ehdrSize + phNum * phEntSize
+        val totalSize = interpOffset + (interpBytes?.size ?: 0)
+        val buf = ByteBuffer.allocate(totalSize.coerceAtLeast(128)).order(ByteOrder.LITTLE_ENDIAN)
+
+        // e_ident[0..15]
+        buf.put(0, 0x7F.toByte())
+        buf.put(1, 'E'.code.toByte())
+        buf.put(2, 'L'.code.toByte())
+        buf.put(3, 'F'.code.toByte())
+        buf.put(4, 2.toByte()) // ELF64
+        buf.put(5, 1.toByte()) // Little endian
+        buf.put(6, 1.toByte()) // EV_CURRENT
+
+        // Elf64_Ehdr fields
+        buf.putShort(16, 3.toShort()) // ET_DYN
+        buf.putShort(18, 183.toShort()) // EM_AARCH64
+        buf.putInt(20, 1) // EV_CURRENT
+        buf.putLong(32, phOff) // e_phoff
+        buf.putShort(52, ehdrSize.toShort()) // e_ehsize
+        buf.putShort(54, phEntSize.toShort()) // e_phentsize
+        buf.putShort(56, phNum.toShort()) // e_phnum
+
+        if (interpBytes != null) {
+            val phPos = ehdrSize
+            buf.putInt(phPos + 0, 3) // PT_INTERP
+            buf.putInt(phPos + 4, 4) // PF_R
+            buf.putLong(phPos + 8, interpOffset.toLong()) // p_offset
+            buf.putLong(phPos + 16, interpOffset.toLong()) // p_vaddr
+            buf.putLong(phPos + 24, interpOffset.toLong()) // p_paddr
+            buf.putLong(phPos + 32, interpBytes.size.toLong()) // p_filesz
+            buf.putLong(phPos + 40, interpBytes.size.toLong()) // p_memsz
+            buf.putLong(phPos + 48, 1L) // p_align
+            for (i in interpBytes.indices) {
+                buf.put(interpOffset + i, interpBytes[i])
+            }
+        }
+        target.writeBytes(buf.array())
+        return target
+    }
+
+    @Test
+    fun `WineUserspaceTranslatorPipeline prioritizes nativeLibraryDir before filesDir engines`() {
+        val root = tempFolder.newFolder("native_prio")
+        val nativeDir = File(root, "lib/arm64").apply { mkdirs() }
+        val filesDir = File(root, "files").apply { mkdirs() }
+        val nativeBox64 = writeSyntheticArm64Elf(File(nativeDir, "libbox64.so"), "/system/bin/linker64")
+        writeSyntheticArm64Elf(File(File(filesDir, "engines"), "libbox64.so"), "/system/bin/linker64")
+
+        val candidates = ExternalEngineBinaryLocator.candidateLocations(
+            nativeLibraryDir = nativeDir.absolutePath,
+            filesDir = filesDir,
+            binaryFileName = "libbox64.so"
+        )
+        assertEquals(nativeBox64.absolutePath, candidates.first().absolutePath)
+    }
+
+    @Test
+    fun `ExternalEngineBinaryLocator detects SELinux W^X diagnostic string for files engines binaries`() {
+        val root = tempFolder.newFolder("wx_test")
+        val filesDir = File(root, "files").apply { mkdirs() }
+        val blockedBinary = writeSyntheticArm64Elf(File(File(filesDir, "engines"), "libbox64.so"), "/system/bin/linker64")
+
+        val (_, reason) = ExternalEngineBinaryLocator.probeTranslatorExecutable(
+            binary = blockedBinary,
+            nativeLibraryDir = "",
+            filesDir = filesDir
+        )
+        assertTrue(
+            "Diagnostic should indicate failure to exec or W^X block: $reason",
+            reason.contains("Cannot exec") || reason.contains("SELinux W^X") || reason.contains("exit")
+        )
+    }
+
+    @Test
+    fun `Wine UI screens never pass adaptive or layer-list launcher icons to painterResource`() {
+        val uiDir = File("src/main/java/com/ruralerides/snapvm/ui")
+        val altDir = if (uiDir.exists()) uiDir else File("app/src/main/java/com/ruralerides/snapvm/ui")
+        assertTrue("UI source directory must exist", altDir.exists())
+        val ktFiles = altDir.walkTopDown().filter { it.extension == "kt" }.toList()
+        assertTrue("Must scan UI Kotlin files", ktFiles.isNotEmpty())
+
+        val forbiddenPattern = Regex("""painterResource\s*\(\s*(?:id\s*=\s*)?R\.(?:mipmap|drawable)\.ic_launcher\w*""")
+        for (file in ktFiles) {
+            val content = file.readText()
+            val match = forbiddenPattern.find(content)
+            assertFalse(
+                "File ${file.name} must not call painterResource on adaptive/layer-list launcher icon (causes IllegalArgumentException in Compose): ${match?.value}",
+                match != null
+            )
+        }
+    }
+
+    @Test
+    fun `VirtualizationEngine buildBaseEnvironment prioritizes nativeLibraryDir before bionic sysroot`() {
+        val root = tempFolder.newFolder("qemu_env_test")
+        val filesDir = File(root, "files").apply { mkdirs() }
+        val cacheDir = File(root, "cache").apply { mkdirs() }
+        File(filesDir, "bionic_arm64_sysroot/usr/lib").mkdirs()
+
+        val env = com.ruralerides.snapvm.engine.NativeProcessEnvironment.buildBaseEnvironment(
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            cacheDir = cacheDir,
+            filesDir = filesDir
+        )
+        val ldPath = env["LD_LIBRARY_PATH"] ?: ""
+        assertTrue("nativeLibraryDir must be at start of LD_LIBRARY_PATH", ldPath.startsWith("/data/app/snapvm/lib/arm64"))
     }
 }

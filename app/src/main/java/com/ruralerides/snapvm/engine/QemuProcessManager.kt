@@ -190,6 +190,8 @@ class QemuProcessManager(
     val wineX11Framebuffer: StateFlow<ImageBitmap?> = _wineX11Framebuffer.asStateFlow()
     private val _wineMappedWindowCount = MutableStateFlow(0)
     val wineMappedWindowCount: StateFlow<Int> = _wineMappedWindowCount.asStateFlow()
+    private val _wineMappedWindows = MutableStateFlow<List<WineWindowSummary>>(emptyList())
+    val wineMappedWindows: StateFlow<List<WineWindowSummary>> = _wineMappedWindows.asStateFlow()
     private var wineMappedWindowObserverJob: Job? = null
     private val _activeH264DisplayBridge = MutableStateFlow<HardwareH264DisplayBridge?>(null)
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
@@ -215,6 +217,14 @@ class QemuProcessManager(
 
     fun sendWineKeyEvent(keysym: Int, down: Boolean) {
         activeWinlatorXServer?.injectKeyEvent(keysym, down)
+    }
+
+    fun focusWineWindow(windowId: Int) {
+        activeWinlatorXServer?.focusAndRaiseWindow(windowId)
+    }
+
+    fun toggleMinimizeWineWindow(windowId: Int) {
+        activeWinlatorXServer?.toggleMinimizeWindow(windowId)
     }
 
     init {
@@ -513,6 +523,11 @@ class QemuProcessManager(
             _processState.value = QemuProcessState.STARTING
 
             val preFlight = fastPreFlightForLaunch()
+            if (File(context.filesDir, "bionic_arm64_sysroot/usr/lib").isDirectory) {
+                runCatching {
+                    WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, preFlight.nativeLibraryDir)
+                }
+            }
 
             val safProgress: (String) -> Unit = { msg -> appendLog("SYSTEM", msg) }
             val primaryReadOnly = vm.primaryImageFormat.equals("ISO", ignoreCase = true)
@@ -1308,11 +1323,21 @@ class QemuProcessManager(
                     }
                     activeWinlatorXServer = xServer
                     _wineMappedWindowCount.value = xServer.mappedWindowCount()
+                    _wineMappedWindows.value = xServer.mappedWindows.value
                     wineMappedWindowObserverJob?.cancel()
                     wineMappedWindowObserverJob = scope.launch(Dispatchers.IO) {
-                        xServer.mappedWindowCountFlow.collect { mapped ->
-                            if (activeWinlatorXServer === xServer) {
-                                _wineMappedWindowCount.value = mapped
+                        launch {
+                            xServer.mappedWindowCountFlow.collect { mapped ->
+                                if (activeWinlatorXServer === xServer) {
+                                    _wineMappedWindowCount.value = mapped
+                                }
+                            }
+                        }
+                        launch {
+                            xServer.mappedWindows.collect { list ->
+                                if (activeWinlatorXServer === xServer) {
+                                    _wineMappedWindows.value = list
+                                }
                             }
                         }
                     }
@@ -1676,12 +1701,15 @@ class QemuProcessManager(
                     }
                     // Capture explicit trace+explorer,trace+x11drv lines into the 40-line ring buffer
                     // while suppressing trace: lines from normal UI logs.
-                    env["WINEDEBUG"] = "err+all,warn+x11drv,trace+explorer,trace+x11drv,fixme-all"
+                    env["WINEDEBUG"] = WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT
+                    env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
                 } else {
                     val baseLd = plan.environmentVars["LD_LIBRARY_PATH"] ?: preFlight.nativeLibraryDir
                     env["LD_LIBRARY_PATH"] = buildList {
-                        if (baseLd.isNotBlank()) add(baseLd)
                         if (preFlight.nativeLibraryDir.isNotBlank()) add(preFlight.nativeLibraryDir)
+                        if (baseLd.isNotBlank()) {
+                            baseLd.split(':').filter { it.isNotBlank() }.forEach { add(it) }
+                        }
                         add(File(context.filesDir, "engines").absolutePath)
                         add(File(context.filesDir, "bin").absolutePath)
                         add("/system/lib64")
@@ -3572,6 +3600,7 @@ class QemuProcessManager(
             runCatching { xServer.stop() }
         }
         _wineMappedWindowCount.value = 0
+        _wineMappedWindows.value = emptyList()
         _wineX11Framebuffer.value = null
         currentProcess = null
         _activePid.value = null
@@ -4054,9 +4083,17 @@ class QemuProcessManager(
 
         fun isBenignWineDiagnosticLine(text: String): Boolean {
             val low = text.lowercase()
-            if (low.contains("err:virtual:map_fixed_area")) return true
+            if (low.contains("try_map_free_area") || low.contains("map_fixed_area")) return true
             if (low.contains("read access denied for device") &&
                 (low.contains("\\??\\z:") || low.contains("\\\\??\\\\z:"))
+            ) {
+                return true
+            }
+            if (low.contains("err:ole:stdmarshalimpl_marshalinterface") ||
+                low.contains("err:ole:comarshalinterface") ||
+                low.contains("err:ole:apartment_get_local_server_stream") ||
+                low.contains("err:comdlg:dllmain") ||
+                low.contains("sh: lscpu: inaccessible or not found")
             ) {
                 return true
             }

@@ -48,6 +48,7 @@
     <application
         android:name=".SnapVmApplication"
         android:allowBackup="true"
+        android:extractNativeLibs="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -94,6 +95,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local Wireless Debugging ADB pairing notification with direct reply" />
+        </service>
+
+        <service
+            android:name=".service.AssetDownloadForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Downloading user-requested Wine runtime and ARM64 sysroot packages" />
         </service>
 
         <service

@@ -346,8 +346,8 @@ object NativeProcessEnvironment {
         filesDir.mkdirs()
         val bionicArmLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
         val ldPath = listOfNotNull(
-            bionicArmLib.takeIf { it.isDirectory }?.absolutePath,
-            nativeLibraryDir
+            nativeLibraryDir,
+            bionicArmLib.takeIf { it.isDirectory }?.absolutePath
         ).joinToString(":")
         return mutableMapOf(
             "LD_LIBRARY_PATH" to ldPath,
@@ -370,8 +370,8 @@ object NativeProcessEnvironment {
         val renderServerPath = File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath
         val bionicArmLib = context?.filesDir?.let { File(it, "bionic_arm64_sysroot/usr/lib") }
         val ldPath = listOfNotNull(
-            bionicArmLib?.takeIf { it.isDirectory }?.absolutePath,
-            nativeLibraryDir
+            nativeLibraryDir,
+            bionicArmLib?.takeIf { it.isDirectory }?.absolutePath
         ).joinToString(":")
         env["LD_LIBRARY_PATH"] = ldPath
         env["VIRGL_RENDER_SERVER_PATH"] = renderServerPath

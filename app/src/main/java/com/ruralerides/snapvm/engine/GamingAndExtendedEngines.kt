@@ -213,18 +213,41 @@ object WineUserspaceTranslatorPipeline {
 
         fun tryExternal(names: List<String>, kind: TranslatorKind): ResolvedTranslator? {
             for (name in names) {
-                val candidate = ExternalEngineBinaryLocator.resolveBinaryFile(nativeLibraryDir, filesDir, name)
-                    ?: continue
-                val (ok, reason) = ExternalEngineBinaryLocator.probeTranslatorExecutable(
-                    binary = candidate,
-                    nativeLibraryDir = nativeLibraryDir,
-                    filesDir = filesDir
-                )
-                if (ok) {
-                    notes += "Verified ${candidate.name}: $reason"
-                    return ResolvedTranslator(candidate, kind, notes)
-                } else {
-                    notes += "Skipped ${candidate.name}: $reason"
+                val candidateLocations = buildList {
+                    if (nativeLibraryDir.isNotBlank()) {
+                        val nativeFile = File(nativeLibraryDir, name)
+                        if (nativeFile.exists() && QemuVirtualizationEngine.isValidElfBinary(nativeFile)) {
+                            add(nativeFile)
+                        }
+                    }
+                    val enginesFile = File(File(filesDir, "engines"), name)
+                    if (enginesFile.exists() && QemuVirtualizationEngine.isValidElfBinary(enginesFile)) {
+                        add(enginesFile)
+                    }
+                    val binFile = File(File(filesDir, "bin"), name)
+                    if (binFile.exists() && QemuVirtualizationEngine.isValidElfBinary(binFile)) {
+                        add(binFile)
+                    }
+                    val rootFile = File(filesDir, name)
+                    if (rootFile.exists() && QemuVirtualizationEngine.isValidElfBinary(rootFile)) {
+                        add(rootFile)
+                    }
+                }
+                for (candidate in candidateLocations) {
+                    if (!candidate.canExecute()) {
+                        runCatching { candidate.setExecutable(true) }
+                    }
+                    val (ok, reason) = ExternalEngineBinaryLocator.probeTranslatorExecutable(
+                        binary = candidate,
+                        nativeLibraryDir = nativeLibraryDir,
+                        filesDir = filesDir
+                    )
+                    if (ok) {
+                        notes += "Verified ${candidate.name} in ${candidate.parentFile?.name ?: "dir"}: $reason"
+                        return ResolvedTranslator(candidate, kind, notes)
+                    } else {
+                        notes += "Skipped ${candidate.absolutePath}: $reason"
+                    }
                 }
             }
             return null

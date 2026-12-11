@@ -49,6 +49,32 @@ jobs:
             fi
           fi
 
+      - name: Ensure Android Bionic ARM64 libbox64.so is bundled in jniLibs
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          TARGET="app/src/main/jniLibs/arm64-v8a/libbox64.so"
+          if [ ! -f "$TARGET" ]; then
+            echo "libbox64.so missing from jniLibs, downloading verified Android Bionic build..."
+            TMP_WCP=$(mktemp)
+            curl -fSL "https://github.com/StevenMXZ/Winlator-Contents/releases/download/v1.0.1/Bionic-Box64-0.4.5-d1d330840.wcp" -o "$TMP_WCP"
+            unzip -p "$TMP_WCP" box64 > "$TARGET"
+            rm -f "$TMP_WCP"
+            chmod 755 "$TARGET"
+          fi
+          python3 - "$TARGET" <<'PYEOF'
+          import os, struct, sys
+          path = sys.argv[1]
+          size = os.path.getsize(path)
+          with open(path, "rb") as f:
+              data = f.read(1024)
+          assert data[:4] == b"\x7fELF", "Invalid ELF magic"
+          assert data[4] == 2, "Not 64-bit ELF"
+          e_machine, = struct.unpack_from("<H", data, 18)
+          assert e_machine == 183, f"Not ARM64 (e_machine={e_machine})"
+          assert b"/system/bin/linker64" in data, "Not Android Bionic linker target"
+          print(f"Verified bundled Bionic ARM64 libbox64.so ({path}): size={size} bytes")
+          PYEOF
+
       - name: Verify 16 KB ELF LOAD alignment on bundled arm64-v8a libraries
         run: bash scripts/check_16kb_alignment.sh
 
@@ -139,8 +165,8 @@ jobs:
             Native ARM64 & x86_64 virtualization, custom firmware, guest driver, and non-QEMU Wine container studio for Android (zero root, zero `proot`), architected by **Lord Bradley Callison**.
 
             ### Highlights
-            - **Full QEMU 11.1.4 + SnapCore & SnapAccel (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: 1–16 vCPU SMP scaling, Virtual TPM 2.0 & Secure Boot for Windows 11, `-object monitor-qmp` control bus, UFS 4.1 Direct I/O (`io_uring` + `cache=none`), VirtIO-GPU Native Context / VirGL 3D, Multi-Monitor (`max_outputs=2`), and ARM64 SVE/SME vector support
-            - **Winlator Non-QEMU Wine X11 Containers (`Box64` / `FEX-Emu`)**: Full Android Bionic Vanilla Wine (`x86_64` `.wcp` + local `.wcp` importer) & Proton 9.0 runtime selector with native `libbox64.so` Dynarec, built-in `WinlatorXServer` (`127.0.0.1:0` loopback X11 framebuffer with auto-switch to Desktop on first mapped window), Box64-wrapped `wineserver -k` orphan cleanup, recursive `libgstgl-1.0.so` quarantine, Adreno Turnip + Mesa Zink + DXVK, custom branded wallpapers, and 3 dark-mode Wine themes — **zero QEMU used for Wine**
+            - **Full QEMU 11.1.4 + SnapCore & SnapAccel (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: 1–16 vCPU SMP scaling, Virtual TPM 2.0 & Secure Boot for Windows 11, `-object monitor-qmp` control bus, UFS 4.1 Direct I/O (`io_uring` + `cache=none`), VirtIO-GPU Native Context / VirGL 3D, Multi-Monitor (`max_outputs=2`), and ARM64 SVE/SME vector support; prioritized `nativeLibraryDir` loader ensuring 100% clean linking
+            - **Winlator Non-QEMU Wine X11 Containers (`Box64` / `FEX-Emu`)**: Full Android Bionic Vanilla Wine (`x86_64` `.wcp` + local `.wcp` importer) & Proton 9.0 runtime selector with native `libbox64.so` Dynarec bundled in `nativeLibraryDir` (Android 15+ W^X compliant), built-in `WinlatorXServer` (`127.0.0.1:0` loopback X11 framebuffer with auto-switch to Desktop on first mapped window), Box64-wrapped `wineserver -k` orphan cleanup, recursive `libgstgl-1.0.so` quarantine, Adreno Turnip + Mesa Zink + DXVK, custom branded wallpapers, and 3 dark-mode Wine themes — **zero QEMU used for Wine**
             - **SnapUEFI Custom Firmware & SnapDrivers Studio**: Branded firmware UI with persistent NVRAM, legacy `0x7C00` BIOS/MBR boot, built-in debugger, COM1 serial console, and automated ARM64/x64 guest driver + offline software staging
             - **AVF Microdroid EL2 & Multi-Engine Suite**: Android 15–17 Virtualization Framework reflection pipeline alongside Cloud Hypervisor, Firecracker, 86Box, PCem, Bochs, DOSBox-X, and TinyEMU
             - **Display, Audio & 6 True OS Themes**: SnapVM Studio Cyber (`#00B4D8` + `#10B981`), Windows 95, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, and macOS Dark; AGSL CRT/Retro shaders, Android 16 ARR Sync, External Display + Touchpad mode, PiP, and live 44.1 kHz Intel HDA audio

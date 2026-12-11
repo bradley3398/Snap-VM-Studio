@@ -28,6 +28,32 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Ensure Android Bionic ARM64 libbox64.so is bundled in jniLibs
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          TARGET="app/src/main/jniLibs/arm64-v8a/libbox64.so"
+          if [ ! -f "$TARGET" ]; then
+            echo "libbox64.so missing from jniLibs, downloading verified Android Bionic build..."
+            TMP_WCP=$(mktemp)
+            curl -fSL "https://github.com/StevenMXZ/Winlator-Contents/releases/download/v1.0.1/Bionic-Box64-0.4.5-d1d330840.wcp" -o "$TMP_WCP"
+            unzip -p "$TMP_WCP" box64 > "$TARGET"
+            rm -f "$TMP_WCP"
+            chmod 755 "$TARGET"
+          fi
+          python3 - "$TARGET" <<'PYEOF'
+          import os, struct, sys
+          path = sys.argv[1]
+          size = os.path.getsize(path)
+          with open(path, "rb") as f:
+              data = f.read(1024)
+          assert data[:4] == b"\x7fELF", "Invalid ELF magic"
+          assert data[4] == 2, "Not 64-bit ELF"
+          e_machine, = struct.unpack_from("<H", data, 18)
+          assert e_machine == 183, f"Not ARM64 (e_machine={e_machine})"
+          assert b"/system/bin/linker64" in data, "Not Android Bionic linker target"
+          print(f"Verified bundled Bionic ARM64 libbox64.so ({path}): size={size} bytes")
+          PYEOF
+
       - name: Verify 16 KB ELF Alignment on jniLibs (arm64-v8a)
         run: bash scripts/check_16kb_alignment.sh
 

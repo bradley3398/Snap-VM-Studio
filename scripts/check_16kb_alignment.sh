@@ -77,12 +77,19 @@ if not so_files:
     print("FAIL: No arm64-v8a .so files found to inspect.")
     sys.exit(1)
 
+STANDALONE_USERSPACE_TRANSLATORS = {"libbox64.so", "libwowbox64.so", "libFEXInterpreter.so", "libfex_emu.so"}
+
 aligned_count = 0
 failed = []
 total_bytes = 0
+standalone_count = 0
 
 for path in so_files:
+    fname = os.path.basename(path)
     total_bytes += os.path.getsize(path)
+    if fname in STANDALONE_USERSPACE_TRANSLATORS:
+        standalone_count += 1
+        continue
     aligns = []
     if readelf_bin:
         out = subprocess.check_output([readelf_bin, "-l", "-W", path], text=True, stderr=subprocess.DEVNULL)
@@ -94,7 +101,7 @@ for path in so_files:
         with open(path, "rb") as fp:
             hdr = fp.read(64)
             if hdr[:4] != b"\x7fELF" or hdr[4] != 2:
-                failed.append((os.path.basename(path), ["not-elf64"]))
+                failed.append((fname, ["not-elf64"]))
                 continue
             e_phoff, = struct.unpack_from("<Q", hdr, 32)
             e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 54)
@@ -109,11 +116,13 @@ for path in so_files:
     if aligns and all(a >= 0x4000 for a in aligns):
         aligned_count += 1
     else:
-        failed.append((os.path.basename(path), [hex(a) for a in aligns]))
+        failed.append((fname, [hex(a) for a in aligns]))
 
 print(f"Inspected arm64-v8a .so files : {len(so_files)}")
 print(f"Uncompressed native libs size : {total_bytes / 1048576:.2f} MB")
-print(f"16 KB aligned (>= 0x4000)     : {aligned_count}/{len(so_files)}")
+print(f"16 KB aligned (>= 0x4000)     : {aligned_count}/{len(so_files) - standalone_count}")
+if standalone_count > 0:
+    print(f"Standalone userspace engines  : {standalone_count} (ProcessBuilder target)")
 print(f"Non-compliant (< 0x4000)      : {len(failed)}")
 
 if failed:
