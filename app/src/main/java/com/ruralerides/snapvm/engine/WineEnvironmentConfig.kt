@@ -2658,11 +2658,9 @@ object WineContainerConfigStore {
     private fun ensureSymlink(linkFile: File, targetPath: String) {
         runCatching {
             removeDosDeviceEntrySafely(linkFile)
-            val osOk = runCatching {
-                Os.symlink(targetPath, linkFile.absolutePath)
-                true
-            }.getOrDefault(false)
-            if (!osOk) {
+            runCatching { Os.symlink(targetPath, linkFile.absolutePath) }
+            if (!Files.isSymbolicLink(linkFile.toPath())) {
+                removeDosDeviceEntrySafely(linkFile)
                 Files.createSymbolicLink(linkFile.toPath(), File(targetPath).toPath())
             }
         }

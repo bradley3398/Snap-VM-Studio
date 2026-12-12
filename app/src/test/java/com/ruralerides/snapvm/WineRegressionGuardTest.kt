@@ -229,7 +229,7 @@ class WineRegressionGuardTest {
     }
 
     @Test
-    fun `user_reg defers Virtual Desktop keys until system_reg exceeds 32 KB`() {
+    fun `user_reg defers Virtual Desktop keys until system_reg exceeds 100 KB`() {
         val prefixDir = tempFolder.newFolder("prefix_desktop_gate")
         val cfg = WineContainerConfig(containerId = 88, name = "Desktop Gate Test", screenSize = "1280x720")
 
@@ -239,13 +239,13 @@ class WineRegressionGuardTest {
         assertFalse(beforeText.contains("Software\\\\Wine\\\\Explorer"))
         assertFalse(beforeText.contains("\"Desktop\"=\"SnapVM\""))
 
-        // 2. Small/incomplete system.reg (<= 32 KB) -> still deferred & strips any stale section
-        File(prefixDir, "system.reg").writeBytes(ByteArray(4096) { 'A'.code.toByte() })
+        // 2. Small/incomplete system.reg (< 100 KB, e.g. broken 16 KB prefix) -> still deferred & strips any stale section
+        File(prefixDir, "system.reg").writeBytes(ByteArray(16_384) { 'A'.code.toByte() })
         val regSmall = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
         assertFalse(regSmall.readText().contains("Software\\\\Wine\\\\Explorer"))
 
-        // 3. Initialized system.reg (> 32 KB) -> virtual desktop enabled immediately
-        File(prefixDir, "system.reg").writeBytes(ByteArray(40_960) { 'B'.code.toByte() })
+        // 3. Initialized system.reg (>= 100 KB) -> virtual desktop enabled immediately
+        File(prefixDir, "system.reg").writeBytes(ByteArray(120_000) { 'B'.code.toByte() })
         val regAfter = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
         val afterText = regAfter.readText()
         assertTrue(afterText.contains("[Software\\\\Wine\\\\Explorer]"))
