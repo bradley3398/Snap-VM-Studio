@@ -3043,7 +3043,7 @@ class QemuProcessManager(
             preference = wineCfg.translatorEngine
         ) ?: return false
         WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, preFlight.nativeLibraryDir)
-        val execTokens = QemuCommandBuilder.tokenizeCustomFlags(guestExecutable.trim())
+        val execTokens = WineFileExtensionRegistry.buildLaunchTokensForTarget(guestExecutable)
             .ifEmpty { listOf(guestExecutable.trim()) }
         val cmd = buildList {
             add(resolved.binary.absolutePath)
@@ -3059,20 +3059,29 @@ class QemuProcessManager(
         return runCatching {
             val pb = ProcessBuilder(cmd)
             pb.directory(prefixDir)
+            val cfgEnv = wineCfg.buildRuntimeEnvironment(
+                baseEnv = linkedMapOf(),
+                cacheDir = context.cacheDir,
+                nativeLibraryDir = preFlight.nativeLibraryDir
+            )
             val builtEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
-                baseEnv = emptyMap(),
+                baseEnv = cfgEnv,
                 filesDir = context.filesDir,
                 wineRootfs = readyWineRootfs,
                 nativeLibraryDir = preFlight.nativeLibraryDir,
                 prefixDir = prefixDir,
                 isWinebootInit = false
             )
+            builtEnv["WINEDEBUG"] = wineCfg.resolveWineDebugChannels()
+            val resolvedLocale = wineCfg.wineLocale.trim().ifBlank { "C.UTF-8" }
+            builtEnv["LC_ALL"] = resolvedLocale
+            builtEnv["LANG"] = resolvedLocale
             builtEnv["WINELOADER"] = wineBin.absolutePath
             if (realWineServer.exists()) builtEnv["WINESERVER"] = realWineServer.absolutePath
             if (wineDllPaths.isNotBlank()) builtEnv["WINEDLLPATH"] = wineDllPaths
-            builtEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
-            builtEnv["BOX64_DYNAREC_BIGBLOCK"] = "1"
-            builtEnv["BOX64_DYNAREC_SAFEFLAGS"] = "1"
+            builtEnv.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "1")
+            builtEnv.putIfAbsent("BOX64_DYNAREC_BIGBLOCK", "1")
+            builtEnv.putIfAbsent("BOX64_DYNAREC_SAFEFLAGS", "1")
             val doctor = WineRuntimeDoctor.runPreFlightSelfHeal(
                 filesDir = context.filesDir,
                 env = builtEnv,

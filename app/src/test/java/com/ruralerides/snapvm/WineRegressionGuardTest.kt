@@ -1207,6 +1207,74 @@ class WineRegressionGuardTest {
 
         tempDir.walkTopDown().sortedDescending().forEach { it.delete() }
     }
+
+    @Test
+    fun `WineContainerConfig JSON round-trip preserves all expanded Wine settings and custom DLL overrides`() {
+        val original = WineContainerConfig(
+            containerId = 404,
+            name = "Full Settings RoundTrip",
+            windowsVersion = "win8",
+            dpiScale = 168,
+            videoMemorySizeMb = 12288,
+            wineLocale = "ja_JP.UTF-8",
+            wineDebugChannelPreset = "DLL_LOAD",
+            d3dRendererBackend = "vulkan",
+            anisotropicFilteringLevel = 16,
+            multisamplingEnabled = true,
+            maxShaderModel = 5,
+            alwaysOffscreen = true,
+            audioSampleRateHz = 48000,
+            audioBufferMs = 60,
+            audioChannels = "5.1",
+            mouseWarpOverride = "force",
+            captureMouseInFullscreen = true,
+            windowDecorationsEnabled = false,
+            enableFileAssociationsInReg = false,
+            enableLargeAddressAware = false,
+            enableStagingWriteCopy = true,
+            hideWineExports = true,
+            heapDelayFree = true,
+            box64AvxLevel = 2,
+            box64Mmap32 = false,
+            box64MaxCpuCores = 6,
+            customDllOverrides = linkedMapOf(
+                "d3dcompiler_47" to "native,builtin",
+                "xaudio2_7" to "native,builtin",
+                "nvapi64" to "disabled"
+            )
+        )
+
+        val json = original.toJson()
+        val parsed = WineContainerConfigStore.fromJson(json, fallbackContainerId = 404)
+
+        assertEquals("win8", parsed.windowsVersion)
+        assertEquals(168, parsed.dpiScale)
+        assertEquals(12288, parsed.videoMemorySizeMb)
+        assertEquals("ja_JP.UTF-8", parsed.wineLocale)
+        assertEquals("DLL_LOAD", parsed.wineDebugChannelPreset)
+        assertEquals("vulkan", parsed.d3dRendererBackend)
+        assertEquals(16, parsed.anisotropicFilteringLevel)
+        assertTrue(parsed.multisamplingEnabled)
+        assertEquals(5, parsed.maxShaderModel)
+        assertTrue(parsed.alwaysOffscreen)
+        assertEquals(48000, parsed.audioSampleRateHz)
+        assertEquals(60, parsed.audioBufferMs)
+        assertEquals("5.1", parsed.audioChannels)
+        assertEquals("force", parsed.mouseWarpOverride)
+        assertTrue(parsed.captureMouseInFullscreen)
+        assertFalse(parsed.windowDecorationsEnabled)
+        assertFalse(parsed.enableFileAssociationsInReg)
+        assertFalse(parsed.enableLargeAddressAware)
+        assertTrue(parsed.enableStagingWriteCopy)
+        assertTrue(parsed.hideWineExports)
+        assertTrue(parsed.heapDelayFree)
+        assertEquals(2, parsed.box64AvxLevel)
+        assertFalse(parsed.box64Mmap32)
+        assertEquals(6, parsed.box64MaxCpuCores)
+        assertEquals(original.customDllOverrides, parsed.customDllOverrides)
+    }
 }
+
+
 
 

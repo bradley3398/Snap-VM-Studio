@@ -858,6 +858,29 @@ data class WineContainerConfig(
     val startupSelection: WineStartupSelectionOption = WineStartupSelectionOption.ESSENTIAL,
     val winComponents: Map<String, String> = defaultWinComponents(WineEnvironmentType.SOFTWARE),
     val drives: List<WineDriveMapping> = defaultDrives(),
+    // Extended Wine Environment Settings (Locale, Debug, Direct3D, Audio, Mouse, Memory, Box64 & DLLs)
+    val wineLocale: String = "C.UTF-8",
+    val wineDebugChannelPreset: String = "DEFAULT",
+    val d3dRendererBackend: String = "auto", // auto, vulkan, gl, gdi
+    val anisotropicFilteringLevel: Int = 0, // 0, 2, 4, 8, 16
+    val multisamplingEnabled: Boolean = true,
+    val maxShaderModel: Int = 5, // 3, 4, 5
+    val alwaysOffscreen: Boolean = true,
+    val audioSampleRateHz: Int = 48000, // 44100, 48000, 96000
+    val audioBufferMs: Int = 60, // 30..150
+    val audioChannels: String = "stereo", // mono, stereo, 5.1
+    val mouseWarpOverride: String = "enable", // enable, disable, force
+    val captureMouseInFullscreen: Boolean = false,
+    val windowDecorationsEnabled: Boolean = true,
+    val enableFileAssociationsInReg: Boolean = true,
+    val enableLargeAddressAware: Boolean = true,
+    val enableStagingWriteCopy: Boolean = false,
+    val hideWineExports: Boolean = false,
+    val heapDelayFree: Boolean = false,
+    val box64AvxLevel: Int = 0, // 0 = Off, 1 = AVX, 2 = AVX2
+    val box64Mmap32: Boolean = false,
+    val box64MaxCpuCores: Int = 0, // 0 = All cores
+    val customDllOverrides: Map<String, String> = emptyMap(),
     // Custom Env Vars
     val customEnvVars: Map<String, String> = mapOf(
         "WINEDEBUG" to "-all",
@@ -865,6 +888,15 @@ data class WineContainerConfig(
         "MESA_VK_WSI_PRESENT_MODE" to "mailbox"
     )
 ) {
+    fun resolveWineDebugChannels(): String = when (wineDebugChannelPreset.uppercase()) {
+        "SILENT" -> "-all"
+        "DLL_LOAD" -> "+loaddll,err+all"
+        "D3D_VULKAN" -> "+d3d,+vulkan,err+all"
+        "AUDIO" -> "+dsound,+alsa,+pulse,err+all"
+        "VERBOSE" -> "+all"
+        else -> WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT
+    }
+
     companion object {
         val FPS_LIMIT_OPTIONS = listOf(0, 30, 45, 60, 90, 120)
         val SCREEN_SIZE_OPTIONS = listOf(
@@ -890,40 +922,99 @@ data class WineContainerConfig(
             "win11" to "Windows 11 (Modern / Store / Xbox)",
             "win10" to "Windows 10 (Enterprise / DX12)",
             "win81" to "Windows 8.1",
+            "win8" to "Windows 8",
             "win7" to "Windows 7 (Legacy Aero)",
+            "winvista" to "Windows Vista SP2",
             "winxp" to "Windows XP SP3 (Legacy Win32)",
-            "win98" to "Windows 98 SE (Retro Win16/32)"
+            "win2000" to "Windows 2000 Pro",
+            "win98" to "Windows 98 SE (Retro Win16/32)",
+            "win95" to "Windows 95 (Classic Retro)"
         )
 
         val DPI_OPTIONS = listOf(
             96 to "96 DPI (100%)",
             120 to "120 DPI (125%)",
             144 to "144 DPI (150%)",
-            192 to "192 DPI (200%)"
+            168 to "168 DPI (175%)",
+            192 to "192 DPI (200%)",
+            240 to "240 DPI (250%)"
         )
 
-        val VRAM_SIZE_OPTIONS = listOf(512, 1024, 2048, 4096, 8192)
+        val VRAM_SIZE_OPTIONS = listOf(512, 1024, 2048, 4096, 8192, 12288)
 
         val GPU_SPOOF_CARDS = listOf(
             WineGpuSpoofCard("GTX_1070", "NVIDIA GeForce GTX 1070", "10de", "1b81"),
+            WineGpuSpoofCard("GTX_1660_SUPER", "NVIDIA GeForce GTX 1660 SUPER", "10de", "21c4"),
             WineGpuSpoofCard("RTX_2060", "NVIDIA GeForce RTX 2060", "10de", "1f08"),
             WineGpuSpoofCard("RTX_3060", "NVIDIA GeForce RTX 3060", "10de", "2504"),
             WineGpuSpoofCard("RTX_4060", "NVIDIA GeForce RTX 4060", "10de", "2882"),
+            WineGpuSpoofCard("RTX_4080", "NVIDIA GeForce RTX 4080", "10de", "2704"),
             WineGpuSpoofCard("RX_580", "AMD Radeon RX 580", "1002", "67df"),
             WineGpuSpoofCard("RX_6600", "AMD Radeon RX 6600", "1002", "73ff"),
+            WineGpuSpoofCard("RX_7900_XTX", "AMD Radeon RX 7900 XTX", "1002", "744c"),
+            WineGpuSpoofCard("ARC_A770", "Intel Arc A770", "8086", "56a0"),
             WineGpuSpoofCard("INTEL_HD_630", "Intel HD Graphics 630", "8086", "5912")
         )
+
+        val WINE_LOCALE_OPTIONS = listOf(
+            "C.UTF-8" to "POSIX UTF-8 (Default)",
+            "en_US.UTF-8" to "English (US)",
+            "ja_JP.UTF-8" to "Japanese (JP / Shift-JIS)",
+            "zh_CN.UTF-8" to "Chinese (Simplified)",
+            "ko_KR.UTF-8" to "Korean (KR)",
+            "de_DE.UTF-8" to "German (DE)",
+            "fr_FR.UTF-8" to "French (FR)",
+            "es_ES.UTF-8" to "Spanish (ES)"
+        )
+
+        val WINE_DEBUG_CHANNEL_OPTIONS = listOf(
+            "DEFAULT" to "Errors Only (Recommended)",
+            "SILENT" to "Silent (-all)",
+            "DLL_LOAD" to "DLL Loader (+loaddll)",
+            "D3D_VULKAN" to "Direct3D & Vulkan (+d3d,+vulkan)",
+            "AUDIO" to "Audio (+dsound,+pulse,+alsa)",
+            "VERBOSE" to "Verbose (+all)"
+        )
+
+        val D3D_RENDERER_OPTIONS = listOf(
+            "auto" to "Auto (Driver Default)",
+            "vulkan" to "Vulkan (WineD3D-VK)",
+            "gl" to "OpenGL (Zink / VirGL)",
+            "gdi" to "GDI (2D Software Safe)"
+        )
+
+        val ANISOTROPIC_OPTIONS = listOf(0, 2, 4, 8, 16)
+        val SHADER_MODEL_OPTIONS = listOf(3, 4, 5)
+        val AUDIO_SAMPLE_RATE_OPTIONS = listOf(44100, 48000, 96000)
+        val AUDIO_CHANNEL_OPTIONS = listOf("mono" to "Mono (1.0)", "stereo" to "Stereo (2.0)", "5.1" to "Surround (5.1)")
+        val MOUSE_WARP_OPTIONS = listOf(
+            "enable" to "Enable (Standard)",
+            "force" to "Force (3D FPS Lock)",
+            "disable" to "Disable (2D/RTS)"
+        )
+        val BOX64_AVX_OPTIONS = listOf(0 to "Off (Safe)", 1 to "AVX1", 2 to "AVX2")
+        val BOX64_MAX_CPU_OPTIONS = listOf(0 to "All Cores", 2 to "2 Cores", 4 to "4 Cores", 6 to "6 Cores", 8 to "8 Cores")
 
         val QUICK_ENV_VAR_CHIPS = listOf(
             "WINEDEBUG" to "-all",
             "WINE_LARGE_ADDRESS_AWARE" to "1",
+            "WINE_SIMULATE_WRITECOPY" to "1",
+            "WINE_HIDE_WINE_EXPORTS" to "1",
+            "WINE_HEAP_DELAY_FREE" to "1",
             "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
             "TU_DEBUG" to "noconform",
+            "DXVK_ASYNC" to "1",
             "DXVK_FRAME_RATE" to "60",
+            "DXVK_HUD" to "fps,memory,gpuload",
+            "VKD3D_DEBUG" to "none",
+            "PULSE_LATENCY_MSEC" to "60",
             "STAGING_SHARED_MEMORY" to "0",
             "XMODIFIERS" to "@im=none",
+            "BOX64_AVX" to "1",
+            "BOX64_DYNAREC_STRONGMEM" to "2",
             "BOX64_LOG" to "1",
-            "PROTON_ENABLE_NVAPI" to "0"
+            "PROTON_ENABLE_NVAPI" to "0",
+            "LC_ALL" to "ja_JP.UTF-8"
         )
 
         fun defaultWinComponents(envType: WineEnvironmentType): Map<String, String> =
@@ -935,6 +1026,12 @@ data class WineContainerConfig(
                     "directshow" to "builtin",
                     "directplay" to "builtin",
                     "vcrun2010" to "native,builtin",
+                    "vcrun2022" to "native,builtin",
+                    "d3dcompiler" to "native,builtin",
+                    "xaudio2" to "native,builtin",
+                    "xinput" to "builtin,native",
+                    "gdiplus" to "native,builtin",
+                    "riched20" to "native,builtin",
                     "wmdecoder" to "builtin",
                     "opengl" to "builtin"
                 )
@@ -946,6 +1043,12 @@ data class WineContainerConfig(
                     "directshow" to "builtin",
                     "directplay" to "builtin",
                     "vcrun2010" to "native,builtin",
+                    "vcrun2022" to "native,builtin",
+                    "d3dcompiler" to "native,builtin",
+                    "xaudio2" to "builtin",
+                    "xinput" to "builtin,native",
+                    "gdiplus" to "native,builtin",
+                    "riched20" to "native,builtin",
                     "wmdecoder" to "builtin",
                     "opengl" to "builtin"
                 )
@@ -1374,17 +1477,18 @@ data class WineContainerConfig(
                 "directshow" -> "quartz,qcap"
                 "directplay" -> "dplayx"
                 "vcrun2010" -> "msvcp100,msvcr100,atl100"
+                "vcrun2022" -> "vcruntime140,vcruntime140_1,msvcp140,ucrtbase,concrt140,vcomp140"
+                "d3dcompiler" -> "d3dcompiler_43,d3dcompiler_47"
+                "xaudio2" -> "xaudio2_7,xaudio2_8,xaudio2_9"
+                "xinput" -> "xinput1_3,xinput1_4,xinput9_1_0"
+                "gdiplus" -> "gdiplus"
+                "riched20" -> "riched20,riched32"
                 "wmdecoder" -> "wmvdecod"
                 "opengl" -> "opengl32"
                 else -> null
             }
             if (dlls != null) {
-                val mapped = when (mode.lowercase()) {
-                    "native" -> "n"
-                    "native,builtin" -> "n,b"
-                    "disabled" -> "d"
-                    else -> "b"
-                }
+                val mapped = WineDllCatalog.toWineEnvToken(mode)
                 overrideParts.add("$dlls=$mapped")
             }
         }
@@ -1395,6 +1499,12 @@ data class WineContainerConfig(
         if (steamGamingFixesEnabled) {
             overrideParts.add("xinput1_3,xinput1_4,dinput8=b,n")
             overrideParts.add("d3dcompiler_43,d3dcompiler_47,d3dx9_43=n,b")
+        }
+        customDllOverrides.forEach { (rawDll, rawMode) ->
+            val key = WineDllCatalog.normalizeOverrideKey(rawDll)
+            if (key.isNotEmpty()) {
+                overrideParts.add("$key=${WineDllCatalog.toWineEnvToken(rawMode)}")
+            }
         }
         env["WINEDLLOVERRIDES"] = overrideParts.joinToString(";")
 
@@ -1427,9 +1537,33 @@ data class WineContainerConfig(
         }
 
         // Core Wine stability hardening (32-bit LAA; disable /dev/shm STAGING_SHARED_MEMORY on Android)
-        env["WINE_LARGE_ADDRESS_AWARE"] = "1"
+        env["WINE_LARGE_ADDRESS_AWARE"] = if (enableLargeAddressAware) "1" else "0"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["XMODIFIERS"] = "@im=none"
+        if (enableStagingWriteCopy) {
+            env["WINE_SIMULATE_WRITECOPY"] = "1"
+        }
+        if (hideWineExports) {
+            env["WINE_HIDE_WINE_EXPORTS"] = "1"
+        }
+        if (heapDelayFree) {
+            env["WINE_HEAP_DELAY_FREE"] = "1"
+        }
+        if (box64AvxLevel in 1..2) {
+            env["BOX64_AVX"] = box64AvxLevel.toString()
+        }
+        if (box64Mmap32) {
+            env["BOX64_MMAP32"] = "1"
+        }
+        if (box64MaxCpuCores > 0) {
+            env["BOX64_MAXCPU"] = box64MaxCpuCores.coerceIn(1, 16).toString()
+        }
+        if (d3dRendererBackend != "auto") {
+            env["WINE_D3D_CONFIG"] = "renderer=$d3dRendererBackend"
+        }
+        if (anisotropicFilteringLevel > 0) {
+            env["DXVK_FILTER_ANISOTROPY"] = anisotropicFilteringLevel.toString()
+        }
 
         // 5b. Productivity All-Apps Compatibility Suite (Office, Electron, Qt, .NET, Python, MSI)
         if (productivityCompatFixesEnabled) {
@@ -1442,7 +1576,7 @@ data class WineContainerConfig(
         // 5c. Steam & 3D PC Gaming Compatibility Suite (ARM64 WoW64, CEF No-Sandbox, AVX, WriteCopy)
         if (steamGamingFixesEnabled) {
             env["BOX64_MMAP32"] = "1"
-            env["BOX64_AVX"] = "1"
+            env["BOX64_AVX"] = maxOf(box64AvxLevel, 1).toString()
             env["WINE_SIMULATE_WRITECOPY"] = "1"
             env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = "C:\\Program Files (x86)\\Steam"
             env["SNAPVM_STEAM_CEF_ARGS"] = "-no-cef-sandbox -cef-disable-gpu -cef-disable-gpu-compositing -in-process-gpu"
@@ -1472,12 +1606,17 @@ data class WineContainerConfig(
         env["SNAPVM_WINE_WINDOW_MODE"] = windowManagerMode.id
         env["SNAPVM_WINE_CLEARTYPE"] = if (clearTypeSubpixelEnabled) "1" else "0"
 
-        // 6. Audio Driver
+        // 6. Audio Driver & Latency/Sample-Rate Tuning
         when (audioDriver) {
-            WineAudioDriverOption.PULSE_AAUDIO -> env["WINE_AUDIO_DRIVER"] = "pulse"
+            WineAudioDriverOption.PULSE_AAUDIO -> {
+                env["WINE_AUDIO_DRIVER"] = "pulse"
+                env["PULSE_LATENCY_MSEC"] = audioBufferMs.coerceIn(20, 200).toString()
+            }
             WineAudioDriverOption.ALSA -> env["WINE_AUDIO_DRIVER"] = "alsa"
             WineAudioDriverOption.DISABLED -> env["WINE_AUDIO_DRIVER"] = "disabled"
         }
+        env["SNAPVM_WINE_AUDIO_RATE_HZ"] = audioSampleRateHz.toString()
+        env["SNAPVM_WINE_AUDIO_CHANNELS"] = audioChannels
 
         // 7. CPU Affinity & Branded Theme Metadata
         env["SNAPVM_WINE_CPU_AFFINITY_MASK"] = "0x${cpuAffinityMask.toString(16)}"
@@ -1505,7 +1644,9 @@ data class WineContainerConfig(
             isWinebootInit = false,
             disableWineVulkan = (graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU ||
                 dxWrapper == WineDxWrapperOption.WINED3D_OPENGL),
-            isSwLlvmPipe = (graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU)
+            isSwLlvmPipe = (graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU),
+            wineDebug = resolveWineDebugChannels(),
+            locale = wineLocale
         )
         return env
     }
@@ -1568,6 +1709,32 @@ data class WineContainerConfig(
             })
         }
         put("drives", drivesArr)
+
+        put("wineLocale", wineLocale)
+        put("wineDebugChannelPreset", wineDebugChannelPreset)
+        put("d3dRendererBackend", d3dRendererBackend)
+        put("anisotropicFilteringLevel", anisotropicFilteringLevel)
+        put("multisamplingEnabled", multisamplingEnabled)
+        put("maxShaderModel", maxShaderModel)
+        put("alwaysOffscreen", alwaysOffscreen)
+        put("audioSampleRateHz", audioSampleRateHz)
+        put("audioBufferMs", audioBufferMs)
+        put("audioChannels", audioChannels)
+        put("mouseWarpOverride", mouseWarpOverride)
+        put("captureMouseInFullscreen", captureMouseInFullscreen)
+        put("windowDecorationsEnabled", windowDecorationsEnabled)
+        put("enableFileAssociationsInReg", enableFileAssociationsInReg)
+        put("enableLargeAddressAware", enableLargeAddressAware)
+        put("enableStagingWriteCopy", enableStagingWriteCopy)
+        put("hideWineExports", hideWineExports)
+        put("heapDelayFree", heapDelayFree)
+        put("box64AvxLevel", box64AvxLevel)
+        put("box64Mmap32", box64Mmap32)
+        put("box64MaxCpuCores", box64MaxCpuCores)
+
+        val dllOverridesObj = JSONObject()
+        customDllOverrides.forEach { (k, v) -> dllOverridesObj.put(k, v) }
+        put("customDllOverrides", dllOverridesObj)
 
         val envObj = JSONObject()
         customEnvVars.forEach { (k, v) -> envObj.put(k, v) }
@@ -1709,6 +1876,10 @@ object WineContainerConfigStore {
             appendLine("dxgi.maxDeviceMemory = ${config.videoMemorySizeMb}")
             appendLine("d3d9.maxAvailableMemory = ${config.videoMemorySizeMb}")
             appendLine("d3d9.strictPow = ${if (config.strictShaderMath) "True" else "False"}")
+            if (config.anisotropicFilteringLevel > 0) {
+                appendLine("d3d9.samplerAnisotropy = ${config.anisotropicFilteringLevel}")
+                appendLine("d3d11.samplerAnisotropy = ${config.anisotropicFilteringLevel}")
+            }
             if (config.steamGamingFixesEnabled) {
                 appendLine("dxgi.nvapiHack = False")
                 appendLine("d3d11.cachedDynamicResources = \"vi\"")
@@ -1725,6 +1896,11 @@ object WineContainerConfigStore {
         // 3. Write Wine Direct3D GPU Spoof, Branded Theme, Controller, Productivity & Steam Registry Patch
         val card = config.gpuSpoofCard()
         val ctrl = config.gameControllerProfile
+        val effectiveMouseWarp = if (config.steamGamingFixesEnabled && config.mouseWarpOverride == "enable") {
+            "force"
+        } else {
+            config.mouseWarpOverride
+        }
         val regContent = buildString {
             appendLine("Windows Registry Editor Version 5.00")
             appendLine()
@@ -1748,6 +1924,18 @@ object WineContainerConfigStore {
             appendLine("\"OffscreenRenderingMode\"=\"${config.offscreenRenderingMode}\"")
             appendLine("\"csmt\"=dword:${if (config.csmtEnabled) "00000001" else "00000000"}")
             appendLine("\"StrictDrawOrdering\"=\"${if (config.strictShaderMath) "enabled" else "disabled"}\"")
+            appendLine("\"Multisampling\"=\"${if (config.multisamplingEnabled) "enabled" else "disabled"}\"")
+            appendLine("\"AlwaysOffscreen\"=\"${if (config.alwaysOffscreen) "enabled" else "disabled"}\"")
+            appendLine("\"MaxShaderModelVS\"=dword:${config.maxShaderModel.coerceIn(3, 5).toString(16).padStart(8, '0')}")
+            appendLine("\"MaxShaderModelPS\"=dword:${config.maxShaderModel.coerceIn(3, 5).toString(16).padStart(8, '0')}")
+            if (config.d3dRendererBackend != "auto") {
+                appendLine("\"renderer\"=\"${config.d3dRendererBackend}\"")
+            }
+            appendLine()
+            appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\DirectSound]")
+            appendLine("\"DefaultSampleRate\"=\"${config.audioSampleRateHz}\"")
+            appendLine("\"DefaultBitsPerSample\"=\"16\"")
+            appendLine("\"SpeakerConfig\"=\"${config.audioChannels}\"")
             appendLine()
             appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\Drivers]")
             val audioVal = when (config.audioDriver) {
@@ -1757,20 +1945,31 @@ object WineContainerConfigStore {
             }
             appendLine("\"Audio\"=\"$audioVal\"")
             appendLine()
+            if (config.customDllOverrides.isNotEmpty()) {
+                appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]")
+                config.customDllOverrides.forEach { (rawDll, rawMode) ->
+                    val key = WineDllCatalog.normalizeOverrideKey(rawDll)
+                    if (key.isNotEmpty()) {
+                        val regVal = if (WineDllCatalog.toWineEnvToken(rawMode) == "d") "" else rawMode
+                        appendLine("\"$key\"=\"$regVal\"")
+                    }
+                }
+                appendLine()
+            }
             appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\WineDbg]")
             appendLine("\"ShowCrashDialog\"=dword:00000000")
             appendLine()
             appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver]")
             appendLine("\"UseTakeFocus\"=\"N\"")
             appendLine("\"UseClipboard\"=\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"")
-            appendLine("\"Decorated\"=\"Y\"")
+            appendLine("\"Decorated\"=\"${if (config.windowDecorationsEnabled) "Y" else "N"}\"")
             appendLine("\"Managed\"=\"${if (config.windowManagerMode == WineWindowManagerMode.SEAMLESS_WINDOWS) "Y" else "Y"}\"")
             appendLine("\"UseXRandR\"=\"N\"")
-            appendLine("\"GrabFullscreen\"=\"${if (config.steamGamingFixesEnabled) "Y" else "N"}\"")
+            appendLine("\"GrabFullscreen\"=\"${if (config.steamGamingFixesEnabled || config.captureMouseInFullscreen) "Y" else "N"}\"")
             appendLine()
             appendLine("; Game Controller Hardware Profile (${ctrl.label} • ${ctrl.vendorIdHex}:${ctrl.productIdHex})")
             appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\DirectInput]")
-            appendLine("\"MouseWarpOverride\"=\"${if (config.steamGamingFixesEnabled) "force" else "enable"}\"")
+            appendLine("\"MouseWarpOverride\"=\"$effectiveMouseWarp\"")
             appendLine("\"SnapVMControllerProfile\"=\"${ctrl.id}\"")
             appendLine("\"SnapVMControllerVidPid\"=\"${ctrl.vendorIdHex}:${ctrl.productIdHex}\"")
             appendLine("\"DeadzonePercent\"=dword:${config.controllerDeadzonePercent.coerceIn(0, 25).toString(16).padStart(8, '0')}")
@@ -1954,10 +2153,23 @@ object WineContainerConfigStore {
                 "VideoPciVendorID" to "dword:0000${card.vendorIdHex}",
                 "VideoPciDeviceID" to "dword:0000${card.deviceIdHex}",
                 "OffscreenRenderingMode" to "\"${config.offscreenRenderingMode}\"",
-                "csmt" to "dword:${if (config.csmtEnabled) "00000001" else "00000000"}"
+                "csmt" to "dword:${if (config.csmtEnabled) "00000001" else "00000000"}",
+                "Multisampling" to "\"${if (config.multisamplingEnabled) "enabled" else "disabled"}\"",
+                "AlwaysOffscreen" to "\"${if (config.alwaysOffscreen) "enabled" else "disabled"}\"",
+                "MaxShaderModelVS" to "dword:${config.maxShaderModel.coerceIn(3, 5).toString(16).padStart(8, '0')}",
+                "MaxShaderModelPS" to "dword:${config.maxShaderModel.coerceIn(3, 5).toString(16).padStart(8, '0')}"
+            ).apply {
+                if (config.d3dRendererBackend != "auto") {
+                    put("renderer", "\"${config.d3dRendererBackend}\"")
+                }
+            },
+            "Software\\\\Wine\\\\DirectSound" to linkedMapOf(
+                "DefaultSampleRate" to "\"${config.audioSampleRateHz}\"",
+                "DefaultBitsPerSample" to "\"16\"",
+                "SpeakerConfig" to "\"${config.audioChannels}\""
             ),
             "Software\\\\Wine\\\\DirectInput" to linkedMapOf(
-                "MouseWarpOverride" to "\"${if (config.steamGamingFixesEnabled) "force" else "enable"}\"",
+                "MouseWarpOverride" to "\"${if (config.steamGamingFixesEnabled && config.mouseWarpOverride == "enable") "force" else config.mouseWarpOverride}\"",
                 "SnapVMControllerProfile" to "\"${ctrl.id}\"",
                 "SnapVMControllerVidPid" to "\"${ctrl.vendorIdHex}:${ctrl.productIdHex}\"",
                 "DeadzonePercent" to "dword:${config.controllerDeadzonePercent.coerceIn(0, 25).toString(16).padStart(8, '0')}",
@@ -1971,9 +2183,9 @@ object WineContainerConfigStore {
                 "UseTakeFocus" to "\"N\"",
                 "UseXIM" to "\"N\"",
                 "UseClipboard" to "\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"",
-                "Decorated" to "\"${if (writeVirtualDesktopKeys) "N" else "Y"}\"",
+                "Decorated" to "\"${if (writeVirtualDesktopKeys || !config.windowDecorationsEnabled) "N" else "Y"}\"",
                 "Managed" to "\"${if (writeVirtualDesktopKeys) "N" else "Y"}\"",
-                "GrabFullscreen" to "\"${if (config.steamGamingFixesEnabled) "Y" else "N"}\"",
+                "GrabFullscreen" to "\"${if (config.steamGamingFixesEnabled || config.captureMouseInFullscreen) "Y" else "N"}\"",
                 "ClientSideGraphics" to "\"Y\"",
                 "ClientSideWithRender" to "\"N\"",
                 "UseXRandR" to "\"N\"",
@@ -1989,6 +2201,22 @@ object WineContainerConfigStore {
             )
         )
 
+        if (config.customDllOverrides.isNotEmpty()) {
+            val dllMap = linkedMapOf<String, String>()
+            config.customDllOverrides.forEach { (rawDll, rawMode) ->
+                val key = WineDllCatalog.normalizeOverrideKey(rawDll)
+                if (key.isNotEmpty()) {
+                    val regVal = if (WineDllCatalog.toWineEnvToken(rawMode) == "d") "" else rawMode
+                    dllMap[key] = "\"$regVal\""
+                }
+            }
+            if (dllMap.isNotEmpty()) {
+                sections["Software\\\\Wine\\\\DllOverrides"] = dllMap
+            }
+        }
+        if (config.enableFileAssociationsInReg) {
+            sections.putAll(WineFileExtensionRegistry.buildUserRegFileAssociationSections())
+        }
         if (config.virtualPdfPrinterEnabled) {
             sections["Software\\\\Wine\\\\Printing\\\\Spooler"] = linkedMapOf(
                 "LPR:SnapVM_PDF_Printer" to "\"C:\\\\users\\\\root\\\\Documents\\\\Printed_PDFs\"",
@@ -2018,8 +2246,9 @@ object WineContainerConfigStore {
         val managedLowerKeys = (
             sections.keys + listOf(
                 "Software\\\\Wine\\\\Explorer",
-                "Software\\\\Wine\\\\Explorer\\\\Desktops"
-            )
+                "Software\\\\Wine\\\\Explorer\\\\Desktops",
+                "Software\\\\Wine\\\\DllOverrides"
+            ) + WineFileExtensionRegistry.buildUserRegFileAssociationSections().keys
             ).map { it.lowercase() }.toSet()
         val preservedLines = mutableListOf<String>()
         if (userRegFile.exists() && userRegFile.length() > 0L) {
@@ -2174,6 +2403,16 @@ object WineContainerConfigStore {
             drives.addAll(WineContainerConfig.defaultDrives())
         }
 
+        val customDlls = linkedMapOf<String, String>()
+        val dllObj = obj.optJSONObject("customDllOverrides")
+        if (dllObj != null) {
+            val keys = dllObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                customDlls[k] = dllObj.optString(k, "native,builtin")
+            }
+        }
+
         val customEnv = linkedMapOf<String, String>()
         val envObj = obj.optJSONObject("customEnvVars")
         if (envObj != null) {
@@ -2231,6 +2470,28 @@ object WineContainerConfigStore {
             startupSelection = WineStartupSelectionOption.fromId(obj.optString("startupSelection", "ESSENTIAL")),
             winComponents = compMap,
             drives = drives,
+            wineLocale = obj.optString("wineLocale", "C.UTF-8"),
+            wineDebugChannelPreset = obj.optString("wineDebugChannelPreset", "DEFAULT"),
+            d3dRendererBackend = obj.optString("d3dRendererBackend", "auto"),
+            anisotropicFilteringLevel = obj.optInt("anisotropicFilteringLevel", 0),
+            multisamplingEnabled = obj.optBoolean("multisamplingEnabled", true),
+            maxShaderModel = obj.optInt("maxShaderModel", 5).coerceIn(3, 5),
+            alwaysOffscreen = obj.optBoolean("alwaysOffscreen", true),
+            audioSampleRateHz = obj.optInt("audioSampleRateHz", 48000),
+            audioBufferMs = obj.optInt("audioBufferMs", 60).coerceIn(20, 200),
+            audioChannels = obj.optString("audioChannels", "stereo"),
+            mouseWarpOverride = obj.optString("mouseWarpOverride", "enable"),
+            captureMouseInFullscreen = obj.optBoolean("captureMouseInFullscreen", false),
+            windowDecorationsEnabled = obj.optBoolean("windowDecorationsEnabled", true),
+            enableFileAssociationsInReg = obj.optBoolean("enableFileAssociationsInReg", true),
+            enableLargeAddressAware = obj.optBoolean("enableLargeAddressAware", true),
+            enableStagingWriteCopy = obj.optBoolean("enableStagingWriteCopy", false),
+            hideWineExports = obj.optBoolean("hideWineExports", false),
+            heapDelayFree = obj.optBoolean("heapDelayFree", false),
+            box64AvxLevel = obj.optInt("box64AvxLevel", 0).coerceIn(0, 2),
+            box64Mmap32 = obj.optBoolean("box64Mmap32", false),
+            box64MaxCpuCores = obj.optInt("box64MaxCpuCores", 0).coerceIn(0, 16),
+            customDllOverrides = customDlls,
             customEnvVars = customEnv
         )
     }

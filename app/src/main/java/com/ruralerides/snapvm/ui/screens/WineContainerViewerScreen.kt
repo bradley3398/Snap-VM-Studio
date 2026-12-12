@@ -116,8 +116,10 @@ import com.ruralerides.snapvm.engine.ConsoleLogLine
 import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuProcessState
+import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineFileExtensionRegistry
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
@@ -1607,53 +1609,16 @@ data class WindowsAppQuickLaunchItem(
     val iconEmoji: String
 )
 
-val WINDOWS_DEFAULT_APPS: List<WindowsAppQuickLaunchItem> = listOf(
-    // ── System & Management ──
-    WindowsAppQuickLaunchItem("File Explorer", "Browse C:\\ drive, virtual drives & files", "winefile.exe", "System", "📁"),
-    WindowsAppQuickLaunchItem("Notepad", "Fast plain-text note & script editor", "notepad.exe", "Accessories", "📝"),
-    WindowsAppQuickLaunchItem("Wine Configuration", "Graphics, drivers, overrides & audio setup", "winecfg.exe", "System", "⚙️"),
-    WindowsAppQuickLaunchItem("Task Manager", "Processes, performance & CPU/RAM monitor", "taskmgr.exe", "System", "📊"),
-    WindowsAppQuickLaunchItem("Command Prompt", "Windows CMD batch and command-line shell", "cmd.exe", "System", "💻"),
-    WindowsAppQuickLaunchItem("Registry Editor", "HKCU & HKLM system registry manager", "regedit.exe", "System", "🗃️"),
-    WindowsAppQuickLaunchItem("Control Panel", "System control panel, joy.cpl & mmsys.cpl", "control.exe", "System", "🎛️"),
-    WindowsAppQuickLaunchItem("System Properties", "Computer name, environment variables & specs", "control.exe sysdm.cpl", "System", "🖥️"),
-    WindowsAppQuickLaunchItem("Add or Remove Programs", "Uninstall or manage Windows components", "control.exe appwiz.cpl", "System", "📦"),
-    WindowsAppQuickLaunchItem("MSI Package Installer", "Install or repair .msi packages", "msiexec.exe", "System", "💿"),
-    WindowsAppQuickLaunchItem("Application Uninstaller", "Wine package uninstaller applet", "uninstaller.exe", "System", "🗑️"),
-
-    // ── Accessories & Tools ──
-    WindowsAppQuickLaunchItem("Wordpad", "Rich text document editor with formatting", "write.exe", "Accessories", "📄"),
-    WindowsAppQuickLaunchItem("Calculator", "Standard and scientific calculator", "calc.exe", "Accessories", "🔢"),
-    WindowsAppQuickLaunchItem("Windows Clock", "Retro desktop analog and digital clock", "clock.exe", "Accessories", "⏰"),
-    WindowsAppQuickLaunchItem("Character Map", "Browse Windows unicode symbols & fonts", "charmap.exe", "Accessories", "🔣"),
-    WindowsAppQuickLaunchItem("HTML Help Viewer", "Open CHM and HTML system help files", "hh.exe", "Accessories", "❓"),
-
-    // ── Control Panel Applets ──
-    WindowsAppQuickLaunchItem("Game Controllers", "DirectInput & XInput calibration (joy.cpl)", "control.exe joy.cpl", "Hardware", "🎮"),
-    WindowsAppQuickLaunchItem("Sound & Audio", "PulseAudio playback & recording (mmsys.cpl)", "control.exe mmsys.cpl", "Hardware", "🔊"),
-    WindowsAppQuickLaunchItem("Display Properties", "Screen resolution, colors & themes (desk.cpl)", "control.exe desk.cpl", "Hardware", "🖥️"),
-    WindowsAppQuickLaunchItem("Mouse & Pointer", "Pointer speed, buttons & double-click (main.cpl)", "control.exe main.cpl", "Hardware", "🖱️"),
-    WindowsAppQuickLaunchItem("Date and Time", "System timezone, clock & calendar (timedate.cpl)", "control.exe timedate.cpl", "System", "📅"),
-    WindowsAppQuickLaunchItem("Internet Options", "Security zones, connections & proxy (inetcpl.cpl)", "control.exe inetcpl.cpl", "Network", "🌐"),
-    WindowsAppQuickLaunchItem("Regional & Language", "Locale, date formats & numbers (intl.cpl)", "control.exe intl.cpl", "System", "🌍"),
-    WindowsAppQuickLaunchItem("Fonts Folder", "Installed Windows TrueType fonts manager", "control.exe fonts", "System", "🔤"),
-
-    // ── Diagnostics & Networking ──
-    WindowsAppQuickLaunchItem("DirectX Diagnostics", "Direct3D, DirectSound & hardware check", "dxdiag.exe", "Diagnostics", "✨"),
-    WindowsAppQuickLaunchItem("Web Browser", "Embedded browser and HTML webview engine", "iexplore.exe", "Network", "🌍"),
-    WindowsAppQuickLaunchItem("IP Configuration", "View network adapters, IP & DNS status", "cmd.exe /k ipconfig /all", "Network", "📶"),
-    WindowsAppQuickLaunchItem("Active Network Sockets", "TCP/UDP listening ports and connections", "cmd.exe /k netstat -an", "Network", "🔌"),
-    WindowsAppQuickLaunchItem("Routing Table", "Windows IP routing and gateway routes", "cmd.exe /k route print", "Network", "🛣️"),
-    WindowsAppQuickLaunchItem("Environment Inspector", "Dump all active environment variables", "cmd.exe /k set", "Diagnostics", "📋"),
-    WindowsAppQuickLaunchItem("Ping Network Test", "Test network connectivity and latency", "cmd.exe /k ping 1.1.1.1", "Network", "📡"),
-
-    // ── Games & Hubs ──
-    WindowsAppQuickLaunchItem("Wine Mine", "Classic retro Windows minesweeper puzzle", "winemine.exe", "Games", "💣"),
-    WindowsAppQuickLaunchItem("Xbox Gaming Hub", "XInput calibration & DirectX 12 status", "C:\\SnapVM_Software\\Xbox_Gaming_Hub.bat", "Gaming", "🎯"),
-    WindowsAppQuickLaunchItem("SnapVM Software Hub", "Wine software installer & theme menu", "C:\\SnapVM_Software\\SnapVM_Software_Hub.bat", "SnapVM", "🚀"),
-    WindowsAppQuickLaunchItem("System Diagnostics", "Wine environment specifications & logs", "C:\\SnapVM_Software\\SnapVM_System_Info.bat", "SnapVM", "ℹ️"),
-    WindowsAppQuickLaunchItem("Legacy Compatibility", "Wine version overrides for Win95/98/XP/7", "C:\\SnapVM_Software\\Legacy_App_Compatibility.bat", "Compatibility", "🧙")
-)
+val WINDOWS_DEFAULT_APPS: List<WindowsAppQuickLaunchItem> =
+    WineBuiltinExeCatalog.ALL_EXES.map { spec ->
+        WindowsAppQuickLaunchItem(
+            title = spec.title,
+            subtitle = spec.subtitle,
+            executable = spec.command,
+            category = spec.category,
+            iconEmoji = spec.iconEmoji
+        )
+    }
 
 data class WindowsThemeQuickItem(
     val id: String,
@@ -1815,7 +1780,7 @@ private fun WindowsAppsQuickLaunchSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Run Custom Windows Program / EXE",
+                        text = "Run Custom Windows File (.exe / .msi / .bat / .cpl / .reg / .vbs / .hta / .dll)",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = tokens.primaryAccent
@@ -1828,7 +1793,7 @@ private fun WindowsAppsQuickLaunchSheet(
                         OutlinedTextField(
                             value = customExeDraft,
                             onValueChange = { customExeDraft = it },
-                            placeholder = { Text("e.g. C:\\Games\\Doom.exe or app.exe") },
+                            placeholder = { Text("e.g. D:\\setup.msi, E:\\app.exe, joy.cpl, patch.reg") },
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
@@ -2299,15 +2264,10 @@ private data class StartMenuDiscoveredApp(
     val sourceLabel: String
 )
 
-private val START_MENU_BUILTIN_APPS: List<StartMenuBuiltinApp> = listOf(
-    StartMenuBuiltinApp("File Manager", "winefile.exe", "📁"),
-    StartMenuBuiltinApp("Command Prompt", "cmd.exe", "💻"),
-    StartMenuBuiltinApp("Notepad", "notepad.exe", "📝"),
-    StartMenuBuiltinApp("Task Manager", "taskmgr.exe", "📊"),
-    StartMenuBuiltinApp("Registry Editor", "regedit.exe", "🗃️"),
-    StartMenuBuiltinApp("Control Panel", "control.exe", "🎛️"),
-    StartMenuBuiltinApp("Wine Config", "winecfg.exe", "⚙️")
-)
+private val START_MENU_BUILTIN_APPS: List<StartMenuBuiltinApp> =
+    WineBuiltinExeCatalog.ALL_EXES
+        .filter { it.pinToStartMenu }
+        .map { StartMenuBuiltinApp(it.title, it.command, it.iconEmoji) }
 
 private fun scanInstalledWineStartMenuApps(prefixDir: File): List<StartMenuDiscoveredApp> {
     val driveC = File(prefixDir, "drive_c")
@@ -2317,7 +2277,8 @@ private fun scanInstalledWineStartMenuApps(prefixDir: File): List<StartMenuDisco
     fun isLaunchableBinary(file: File): Boolean {
         if (!file.isFile) return false
         val low = file.name.lowercase(Locale.ROOT)
-        if (!low.endsWith(".exe") && !low.endsWith(".bat")) return false
+        val ext = file.extension.lowercase(Locale.ROOT)
+        if (!WineFileExtensionRegistry.isStartMenuLaunchableExtension(ext)) return false
         if (low.startsWith("unins") || low == "uninstall.exe") return false
         return true
     }
@@ -2326,33 +2287,41 @@ private fun scanInstalledWineStartMenuApps(prefixDir: File): List<StartMenuDisco
         val key = guestPath.lowercase(Locale.ROOT)
         if (!results.containsKey(key)) {
             val cleanTitle = file.nameWithoutExtension.replace('_', ' ').trim().ifBlank { file.name }
+            val extBadge = file.extension.uppercase(Locale.ROOT)
             results[key] = StartMenuDiscoveredApp(
                 title = cleanTitle,
                 guestCommand = guestPath,
-                sourceLabel = sourceLabel
+                sourceLabel = if (extBadge.isNotEmpty()) "$sourceLabel • .$extBadge" else sourceLabel
             )
         }
     }
 
-    // 1. C:\SnapVM_Software
-    val snapVmSoftDir = File(driveC, "SnapVM_Software")
-    if (snapVmSoftDir.isDirectory) {
-        snapVmSoftDir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { file ->
-            if (isLaunchableBinary(file)) {
-                addCandidate(file, "C:\\SnapVM_Software\\${file.name}", "SnapVM Software")
+    // 1. E:\ (C:\SnapVM_Apps) & C:\SnapVM_Software
+    listOf(
+        Triple(File(driveC, "SnapVM_Apps"), "E:", "SnapVM Apps (E:\\)"),
+        Triple(File(driveC, "SnapVM_Software"), "C:\\SnapVM_Software", "SnapVM Software")
+    ).forEach { (dir, winDir, label) ->
+        if (dir.isDirectory) {
+            dir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { file ->
+                if (isLaunchableBinary(file)) {
+                    addCandidate(file, "$winDir\\${file.name}", label)
+                }
             }
         }
     }
 
-    // 2. C:\users\root\Desktop (+ Public Desktop)
-    listOf(
-        File(driveC, "users/root/Desktop") to "C:\\users\\root\\Desktop",
-        File(driveC, "users/Public/Desktop") to "C:\\users\\Public\\Desktop"
-    ).forEach { (dir, winDir) ->
-        if (dir.isDirectory) {
-            dir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { file ->
-                if (isLaunchableBinary(file)) {
-                    addCandidate(file, "$winDir\\${file.name}", "Desktop")
+    // 2. Every real user directory's Downloads & Desktop under C:\users\*
+    val usersDir = File(driveC, "users")
+    if (usersDir.isDirectory) {
+        usersDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { userFolder ->
+            listOf("Downloads" to "Downloads", "Desktop" to "Desktop").forEach { (sub, label) ->
+                val subDir = File(userFolder, sub)
+                if (subDir.isDirectory) {
+                    subDir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { file ->
+                        if (isLaunchableBinary(file)) {
+                            addCandidate(file, "C:\\users\\${userFolder.name}\\$sub\\${file.name}", "$label (${userFolder.name})")
+                        }
+                    }
                 }
             }
         }
@@ -2385,7 +2354,7 @@ private fun scanInstalledWineStartMenuApps(prefixDir: File): List<StartMenuDisco
         }
     }
 
-    return results.values.take(40)
+    return results.values.take(60)
 }
 
 @Composable
@@ -2709,7 +2678,7 @@ private fun WineDesktopStartMenuPopup(
                         onValueChange = { runCommandDraft = it },
                         placeholder = {
                             Text(
-                                text = "Run command (e.g. notepad.exe)",
+                                text = "Run .exe / .msi / .bat / .cpl / .reg",
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -2808,7 +2777,7 @@ private fun WineDesktopStartMenuPopup(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No .exe or .bat apps found in C:\\SnapVM_Software, Desktop, or Program Files yet.",
+                            text = "No .exe, .msi, .bat, .cmd, .reg, or .lnk apps found in E:\\, C:\\SnapVM_Software, Downloads, Desktop, or Program Files yet.",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF94A3B8),
                             modifier = Modifier.padding(10.dp)

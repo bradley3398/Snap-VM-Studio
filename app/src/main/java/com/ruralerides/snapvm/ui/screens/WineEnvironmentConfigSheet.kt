@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
@@ -108,6 +109,7 @@ import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwareManager
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineAudioDriverOption
+import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineDesktopThemeOption
@@ -144,7 +146,8 @@ private val WINE_CONFIG_TABS = listOf(
     WineConfigTab("2. Graphics & DX", Icons.Default.DisplaySettings, "wine_tab_graphics"),
     WineConfigTab("3. Translator & CPU", Icons.Default.Memory, "wine_tab_translator"),
     WineConfigTab("4. Audio & Drives", Icons.Default.VolumeUp, "wine_tab_audio_drives"),
-    WineConfigTab("5. Env Vars", Icons.Default.Code, "wine_tab_env_vars")
+    WineConfigTab("5. Env Vars", Icons.Default.Code, "wine_tab_env_vars"),
+    WineConfigTab("6. DLLs & Extensions", Icons.Default.Extension, "wine_tab_dlls_extensions")
 )
 
 /**
@@ -492,6 +495,12 @@ fun WineEnvironmentConfigSheet(
                             )
 
                             4 -> WineEnvVarsPreviewTab(
+                                config = config,
+                                onChange = { config = it }
+                            )
+
+                            5 -> WineExtensionsAndDllsTab(
+                                vmId = vm.id,
                                 config = config,
                                 onChange = { config = it }
                             )
@@ -989,17 +998,12 @@ internal fun WineGeneralTab(
         )
 
         Text(
-            text = "Quick Windows Tools Target",
+            text = "Quick Windows .EXE Tools Target",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold
         )
         val quickTools = buildList {
-            add("Explorer Desktop" to "")
-            add("winecfg" to "winecfg.exe")
-            add("Task Manager" to "taskmgr.exe")
-            add("CMD Prompt" to "cmd.exe")
-            add("RegEdit" to "regedit.exe")
-            add("Notepad" to "notepad.exe")
+            addAll(WineBuiltinExeCatalog.QUICK_CONFIG_LAUNCH_TARGETS)
             if (config.environmentType == WineEnvironmentType.GAMING || config.steamGamingFixesEnabled) {
                 add("Steam (CEF Fixed)" to "C:\\users\\root\\Desktop\\Launch_Steam_Fixed.bat")
             }
@@ -1026,12 +1030,99 @@ internal fun WineGeneralTab(
         OutlinedTextField(
             value = config.launchExecutablePath,
             onValueChange = { onChange(config.copy(launchExecutablePath = it)) },
-            label = { Text("Default Launch .EXE / .MSI (Optional)") },
+            label = { Text("Default Launch Target (.exe / .msi / .bat / .cpl / .reg)") },
             placeholder = { Text("Leave blank to boot Wine Explorer Desktop") },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("wine_config_exe_path_input")
+        )
+    }
+
+    // 3b. Wine Locale, Debug Logging & Mouse/Window Controls
+    WineSectionCard(title = "Locale, Debug Channels & Window / Mouse Behavior") {
+        Text(
+            text = "Wine Locale & Codepage (LC_ALL / LANG)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.WINE_LOCALE_OPTIONS.forEach { (localeId, label) ->
+                val selected = config.wineLocale == localeId
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(wineLocale = localeId)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_locale_${localeId.lowercase().replace(Regex("[^a-z0-9]"), "_")}")
+                )
+            }
+        }
+
+        Text(
+            text = "Wine Debug Channel Preset (WINEDEBUG)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.WINE_DEBUG_CHANNEL_OPTIONS.forEach { (presetId, label) ->
+                val selected = config.wineDebugChannelPreset == presetId
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(wineDebugChannelPreset = presetId)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_debug_${presetId.lowercase()}")
+                )
+            }
+        }
+
+        Text(
+            text = "DirectInput Mouse Warp Mode (MouseWarpOverride)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.MOUSE_WARP_OPTIONS.forEach { (warpId, label) ->
+                val selected = config.mouseWarpOverride == warpId
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(mouseWarpOverride = warpId)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_mouse_warp_$warpId")
+                )
+            }
+        }
+
+        WineSwitchRow(
+            title = "Capture Mouse in Fullscreen (GrabFullscreen)",
+            subtitle = "Locks mouse pointer inside fullscreen Direct3D games to prevent edge drift",
+            checked = config.captureMouseInFullscreen,
+            testTag = "wine_toggle_grab_fullscreen",
+            onCheckedChange = { onChange(config.copy(captureMouseInFullscreen = it)) }
+        )
+        WineSwitchRow(
+            title = "X11 Window Decorations (Decorated)",
+            subtitle = "Show classic window borders & titlebars when running outside virtual desktop",
+            checked = config.windowDecorationsEnabled,
+            testTag = "wine_toggle_window_decorations",
+            onCheckedChange = { onChange(config.copy(windowDecorationsEnabled = it)) }
         )
     }
 
@@ -1550,6 +1641,87 @@ internal fun WineGraphicsDxTab(
             testTag = "wine_toggle_shader_cache",
             onCheckedChange = { onChange(config.copy(mesaShaderCacheEnabled = it)) }
         )
+
+        Text(
+            text = "WineD3D Renderer Backend (WINE_D3D_CONFIG)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.D3D_RENDERER_OPTIONS.forEach { (id, label) ->
+                val selected = config.d3dRendererBackend == id
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(d3dRendererBackend = id)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_d3d_renderer_$id")
+                )
+            }
+        }
+
+        Text(
+            text = "Anisotropic Texture Filtering (DXVK samplerAnisotropy)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.ANISOTROPIC_OPTIONS.forEach { level ->
+                val selected = config.anisotropicFilteringLevel == level
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(anisotropicFilteringLevel = level)) },
+                    label = { Text(if (level == 0) "App Default" else "${level}x AF", style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_aniso_$level")
+                )
+            }
+        }
+
+        Text(
+            text = "Max Direct3D Shader Model (MaxShaderModelVS/PS)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WineContainerConfig.SHADER_MODEL_OPTIONS.forEach { sm ->
+                val selected = config.maxShaderModel == sm
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(maxShaderModel = sm)) },
+                    label = { Text("SM ${sm}.0", style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_shader_model_$sm")
+                )
+            }
+        }
+
+        WineSwitchRow(
+            title = "Direct3D Multisampling (MSAA)",
+            subtitle = "Allow hardware multisample anti-aliasing in Direct3D render targets",
+            checked = config.multisamplingEnabled,
+            testTag = "wine_toggle_msaa",
+            onCheckedChange = { onChange(config.copy(multisamplingEnabled = it)) }
+        )
+        WineSwitchRow(
+            title = "Always Offscreen Rendering (AlwaysOffscreen)",
+            subtitle = "Keeps Direct3D render targets offscreen to avoid flicker and clipped overlays",
+            checked = config.alwaysOffscreen,
+            testTag = "wine_toggle_always_offscreen",
+            onCheckedChange = { onChange(config.copy(alwaysOffscreen = it)) }
+        )
     }
 }
 
@@ -1760,6 +1932,91 @@ internal fun WineTranslatorCpuTab(
             }
         }
     }
+
+    // 5. Box64 Extended ISA & Wine Memory Tuning
+    WineSectionCard(title = "Box64 ISA Extensions & Wine Memory Tuning") {
+        Text(
+            text = "Box64 AVX Instruction Emulation (BOX64_AVX)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.BOX64_AVX_OPTIONS.forEach { (level, label) ->
+                val selected = config.box64AvxLevel == level
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(box64AvxLevel = level)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_box64_avx_$level")
+                )
+            }
+        }
+
+        Text(
+            text = "Box64 Reported CPU Core Cap (BOX64_MAXCPU)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.BOX64_MAX_CPU_OPTIONS.forEach { (cores, label) ->
+                val selected = config.box64MaxCpuCores == cores
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(box64MaxCpuCores = cores)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_box64_maxcpu_$cores")
+                )
+            }
+        }
+
+        WineSwitchRow(
+            title = "Large Address Aware (WINE_LARGE_ADDRESS_AWARE)",
+            subtitle = "Grants 32-bit Windows .exe apps up to 4 GB virtual address space",
+            checked = config.enableLargeAddressAware,
+            testTag = "wine_toggle_laa",
+            onCheckedChange = { onChange(config.copy(enableLargeAddressAware = it)) }
+        )
+        WineSwitchRow(
+            title = "Box64 32-bit Memory Map (BOX64_MMAP32)",
+            subtitle = "Forces lower 32-bit allocations for older Unity, Steam & .NET apps",
+            checked = config.box64Mmap32,
+            testTag = "wine_toggle_box64_mmap32",
+            onCheckedChange = { onChange(config.copy(box64Mmap32 = it)) }
+        )
+        WineSwitchRow(
+            title = "Simulate Copy-on-Write (WINE_SIMULATE_WRITECOPY)",
+            subtitle = "Improves compatibility with DRM, anti-tamper & self-patching Windows executables",
+            checked = config.enableStagingWriteCopy,
+            testTag = "wine_toggle_writecopy",
+            onCheckedChange = { onChange(config.copy(enableStagingWriteCopy = it)) }
+        )
+        WineSwitchRow(
+            title = "Hide Wine Exports (WINE_HIDE_WINE_EXPORTS)",
+            subtitle = "Hides wine_get_version exports from apps that restrict running under Wine",
+            checked = config.hideWineExports,
+            testTag = "wine_toggle_hide_wine_exports",
+            onCheckedChange = { onChange(config.copy(hideWineExports = it)) }
+        )
+        WineSwitchRow(
+            title = "Heap Delay Free (WINE_HEAP_DELAY_FREE)",
+            subtitle = "Mitigates use-after-free crashes in older 32-bit Windows installers and games",
+            checked = config.heapDelayFree,
+            testTag = "wine_toggle_heap_delay_free",
+            onCheckedChange = { onChange(config.copy(heapDelayFree = it)) }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1793,6 +2050,58 @@ internal fun WineAudioDllDrivesTab(
         }
 
         Text(
+            text = "DirectSound Sample Rate & Channel Layout",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.AUDIO_SAMPLE_RATE_OPTIONS.forEach { rate ->
+                val selected = config.audioSampleRateHz == rate
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(audioSampleRateHz = rate)) },
+                    label = { Text("${rate / 1000.0} kHz", style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_audio_rate_$rate")
+                )
+            }
+            WineContainerConfig.AUDIO_CHANNEL_OPTIONS.forEach { (chanId, label) ->
+                val selected = config.audioChannels == chanId
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(audioChannels = chanId)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.testTag("wine_audio_chan_${chanId.replace('.', '_')}")
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Audio Buffer Latency (PULSE_LATENCY_MSEC): ${config.audioBufferMs} ms",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Slider(
+                value = config.audioBufferMs.toFloat().coerceIn(20f, 200f),
+                onValueChange = { raw ->
+                    val stepped = ((raw / 10f).roundToInt() * 10).coerceIn(20, 200)
+                    onChange(config.copy(audioBufferMs = stepped))
+                },
+                valueRange = 20f..200f,
+                modifier = Modifier.testTag("wine_audio_latency_slider")
+            )
+        }
+
+        Text(
             text = "Wine Startup Selection (Winlator Services)",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold
@@ -1812,14 +2121,20 @@ internal fun WineAudioDllDrivesTab(
     // 2. WinComponents (Native vs Builtin DLL Overrides)
     WineSectionCard(title = "WinComponents (Native vs Builtin DLL Overrides)") {
         val componentLabels = listOf(
-            "direct3d" to "Direct3D (d3d9/10/11)",
+            "direct3d" to "Direct3D (d3d9/10/11/dxgi)",
             "directsound" to "DirectSound (dsound)",
-            "directmusic" to "DirectMusic (dmusic)",
-            "directshow" to "DirectShow (quartz)",
+            "directmusic" to "DirectMusic (dmusic/dmime)",
+            "directshow" to "DirectShow (quartz/qcap)",
             "directplay" to "DirectPlay (dplayx)",
-            "vcrun2010" to "Visual C++ 2010 (msvcr100)",
-            "wmdecoder" to "Windows Media Decoder",
-            "opengl" to "OpenGL (opengl32)"
+            "vcrun2010" to "Visual C++ 2010 (msvcr100/atl100)",
+            "vcrun2022" to "Visual C++ 2015–2022 (vcruntime140/ucrt)",
+            "d3dcompiler" to "Direct3D Shaders (d3dcompiler_43/47)",
+            "xaudio2" to "XAudio2 Game Audio (xaudio2_7/8/9)",
+            "xinput" to "XInput Controllers (xinput1_3/1_4)",
+            "gdiplus" to "GDI+ Vector Graphics (gdiplus)",
+            "riched20" to "Rich Edit Controls (riched20/32)",
+            "wmdecoder" to "Windows Media Decoder (wmvdecod)",
+            "opengl" to "OpenGL Bridge (opengl32)"
         )
         val modes = listOf("builtin", "native", "native,builtin", "disabled")
         componentLabels.forEach { (key, label) ->

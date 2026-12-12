@@ -328,7 +328,8 @@ object WineLaunchSpecBuilder {
         isWinebootInit: Boolean = false,
         disableWineVulkan: Boolean = false,
         isSwLlvmPipe: Boolean? = null,
-        wineDebug: String = WINE_DEBUG_DEFAULT
+        wineDebug: String = WINE_DEBUG_DEFAULT,
+        locale: String = "C.UTF-8"
     ): MutableMap<String, String> {
         STRIPPED_ENV_KEYS.forEach { env.remove(it) }
 
@@ -422,8 +423,9 @@ object WineLaunchSpecBuilder {
             env["TEMP"] = resolvedTmp
             env["XDG_RUNTIME_DIR"] = resolvedTmp
         }
-        env["LC_ALL"] = "C.UTF-8"
-        env["LANG"] = "C.UTF-8"
+        val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
+        env["LC_ALL"] = resolvedLocale
+        env["LANG"] = resolvedLocale
 
         val sysrootBase = bionicSysrootDir(filesDir)
         val fontsConf = File(sysrootBase, "etc/fonts/fonts.conf")
