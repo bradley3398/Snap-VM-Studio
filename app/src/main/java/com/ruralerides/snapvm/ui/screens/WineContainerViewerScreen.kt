@@ -678,20 +678,12 @@ fun WineContainerViewerScreen(
                                     .testTag("wine_x11_live_canvas")
                             )
 
-                            if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE && canvasSize.width > 0 && canvasSize.height > 0) {
+                            if (canvasSize.width > 0 && canvasSize.height > 0) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val cx = (cursorX / frameWidth.coerceAtLeast(1)) * size.width
-                                    val cy = (cursorY / frameHeight.coerceAtLeast(1)) * size.height
-                                    drawCircle(
-                                        color = Color(0xFF10B981),
-                                        radius = 7.dp.toPx(),
-                                        center = Offset(cx, cy)
-                                    )
-                                    drawCircle(
-                                        color = Color.White,
-                                        radius = 3.dp.toPx(),
-                                        center = Offset(cx, cy)
-                                    )
+                                    val dest = computeDestinationRect(canvasSize, frameWidth, frameHeight, scalingMode)
+                                    val screenX = dest.left + (cursorX / frameWidth.coerceAtLeast(1)) * dest.width
+                                    val screenY = dest.top + (cursorY / frameHeight.coerceAtLeast(1)) * dest.height
+                                    drawWindowsArrowCursor(Offset(screenX, screenY))
                                 }
                             }
 
@@ -1492,6 +1484,35 @@ private fun WineControlChip(
     }
 }
 
+private data class RectF(val left: Float, val top: Float, val width: Float, val height: Float)
+
+private fun computeDestinationRect(
+    canvasSize: IntSize,
+    frameWidth: Int,
+    frameHeight: Int,
+    scalingMode: ResolutionScalingMode
+): RectF {
+    if (canvasSize.width <= 0 || canvasSize.height <= 0 || frameWidth <= 0 || frameHeight <= 0) {
+        return RectF(0f, 0f, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+    }
+    if (scalingMode == ResolutionScalingMode.STRETCH_FILL) {
+        return RectF(0f, 0f, canvasSize.width.toFloat(), canvasSize.height.toFloat())
+    }
+    val viewW = canvasSize.width.toFloat()
+    val viewH = canvasSize.height.toFloat()
+    val srcAspect = frameWidth.toFloat() / frameHeight.toFloat()
+    val viewAspect = viewW / viewH
+    return if (viewAspect > srcAspect) {
+        val h = viewH
+        val w = h * srcAspect
+        RectF((viewW - w) / 2f, 0f, w, h)
+    } else {
+        val w = viewW
+        val h = w / srcAspect
+        RectF(0f, (viewH - h) / 2f, w, h)
+    }
+}
+
 private fun mapTouchToWineCoords(
     touch: Offset,
     canvasSize: IntSize,
@@ -1499,30 +1520,26 @@ private fun mapTouchToWineCoords(
     frameHeight: Int,
     scalingMode: ResolutionScalingMode
 ): Pair<Int, Int> {
-    if (canvasSize.width <= 0 || canvasSize.height <= 0 || frameWidth <= 0 || frameHeight <= 0) {
-        return (frameWidth / 2) to (frameHeight / 2)
+    val dest = computeDestinationRect(canvasSize, frameWidth, frameHeight, scalingMode)
+    val normX = ((touch.x - dest.left) / dest.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val normY = ((touch.y - dest.top) / dest.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    return (normX * (frameWidth - 1)).toInt().coerceIn(0, frameWidth - 1) to
+        (normY * (frameHeight - 1)).toInt().coerceIn(0, frameHeight - 1)
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWindowsArrowCursor(tip: Offset) {
+    val path = androidx.compose.ui.graphics.Path().apply {
+        moveTo(tip.x, tip.y)
+        lineTo(tip.x, tip.y + 24f)
+        lineTo(tip.x + 7f, tip.y + 18f)
+        lineTo(tip.x + 13f, tip.y + 26f)
+        lineTo(tip.x + 16f, tip.y + 24f)
+        lineTo(tip.x + 10f, tip.y + 16f)
+        lineTo(tip.x + 18f, tip.y + 16f)
+        close()
     }
-    if (scalingMode == ResolutionScalingMode.STRETCH_FILL) {
-        val x = ((touch.x / canvasSize.width.toFloat()) * frameWidth).toInt().coerceIn(0, frameWidth - 1)
-        val y = ((touch.y / canvasSize.height.toFloat()) * frameHeight).toInt().coerceIn(0, frameHeight - 1)
-        return x to y
-    }
-    val viewW = canvasSize.width.toFloat()
-    val viewH = canvasSize.height.toFloat()
-    val srcAspect = frameWidth.toFloat() / frameHeight.toFloat()
-    val viewAspect = viewW / viewH
-    val (drawW, drawH, offsetX, offsetY) = if (viewAspect > srcAspect) {
-        val h = viewH
-        val w = h * srcAspect
-        QuadF(w, h, (viewW - w) / 2f, 0f)
-    } else {
-        val w = viewW
-        val h = w / srcAspect
-        QuadF(w, h, 0f, (viewH - h) / 2f)
-    }
-    val normX = ((touch.x - offsetX) / drawW.coerceAtLeast(1f)).coerceIn(0f, 1f)
-    val normY = ((touch.y - offsetY) / drawH.coerceAtLeast(1f)).coerceIn(0f, 1f)
-    return (normX * (frameWidth - 1)).toInt() to (normY * (frameHeight - 1)).toInt()
+    drawPath(path, color = Color.Black, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f))
+    drawPath(path, color = Color.White, style = androidx.compose.ui.graphics.drawscope.Fill)
 }
 
 private data class QuadF(

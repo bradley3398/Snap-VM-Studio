@@ -4901,26 +4901,43 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         vncClient.setPointerButtonState(buttonBit, pressed)
     }
 
+    val volumeKeysMouseClicksEnabled = MutableStateFlow(true)
+    val swapVolumeMouseKeys = MutableStateFlow(false)
+
     /**
-     * Maps hardware Volume Up -> Left Mouse Click (bit 1) and Volume Down -> Right Mouse Click (bit 4)
-     * whenever the user is viewing the VM display screen. Supports holding Volume Up while gliding
-     * on the touchscreen to drag windows or select text.
+     * Maps hardware Volume Up -> Left Mouse Click and Volume Down -> Right Mouse Click
+     * whenever the user is viewing the Wine desktop viewer or VM display console.
      */
-    fun handleHardwareVolumeMouseKey(keyCode: Int, isDown: Boolean): Boolean {
-        if (!_welcomeCompleted.value || _selectedTab.value != AppTab.DISPLAY_CONSOLE) {
-            return false
+    fun handleHardwareVolumeMouseKey(keyCode: Int, isDown: Boolean, isRepeat: Boolean = false): Boolean {
+        if (!_welcomeCompleted.value) return false
+        val isWineViewer = _workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS &&
+            _wineTab.value == WineWorkspaceTab.VIEWER && processManager.isWineSessionActive()
+        val isDisplayConsole = _selectedTab.value == AppTab.DISPLAY_CONSOLE
+        if (!isWineViewer && !isDisplayConsole) return false
+        if (!volumeKeysMouseClicksEnabled.value) return false
+
+        val swap = swapVolumeMouseKeys.value
+        val buttonBit = when (keyCode) {
+            android.view.KeyEvent.KEYCODE_VOLUME_UP -> if (swap) 4 else 1
+            android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> if (swap) 1 else 4
+            else -> return false
         }
-        return when (keyCode) {
-            android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                setVncPointerButtonState(1, isDown)
-                true
+        if (isWineViewer) {
+            if (isDown) {
+                if (!isRepeat) {
+                    processManager.sendWinePointerButtonState(buttonBit, true)
+                }
+            } else {
+                processManager.sendWinePointerButtonState(buttonBit, false)
             }
-            android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                setVncPointerButtonState(4, isDown)
-                true
+        } else {
+            if (isDown) {
+                if (!isRepeat) setVncPointerButtonState(buttonBit, true)
+            } else {
+                setVncPointerButtonState(buttonBit, false)
             }
-            else -> false
         }
+        return true
     }
 
     fun sendVncKey(keysym: Int, down: Boolean) {

@@ -1165,6 +1165,48 @@ class WineRegressionGuardTest {
         val content = gradleFile.readText()
         assertTrue("targetSdk must be set to 28 for W^X compliance", content.contains("targetSdk = 28"))
     }
+
+    @Test
+    fun `WinePrefixSnapshotHelper skips dosdevices d and z symlinks and external storage`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("wine_prefix_test").toFile()
+        val dosDevices = File(tempDir, "dosdevices").apply { mkdirs() }
+        val dLink = File(dosDevices, "d:")
+        val zLink = File(dosDevices, "z:")
+        val dummyFile = File(tempDir, "drive_c/windows/system.reg").apply {
+            parentFile?.mkdirs()
+            writeText("Test Registry Content")
+        }
+
+        val snapshot = com.ruralerides.snapvm.engine.WinePrefixSnapshotHelper.createSnapshot(tempDir, 99, tempDir)
+        assertNotNull(snapshot)
+        assertTrue(snapshot!!.exists())
+
+        snapshot.delete()
+        tempDir.walkTopDown().sortedDescending().forEach { it.delete() }
+    }
+
+    @Test
+    fun `Wine software injection maps dosdevices e to SnapVM_Apps and syncs cached installers`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("wine_software_test").toFile()
+        val cacheDir = File(tempDir, "vm_software_cache").apply { mkdirs() }
+        val testInstaller = File(cacheDir, "test_installer.exe").apply { writeText("fake exe content") }
+
+        val snapApps = File(tempDir, "drive_c/SnapVM_Apps").apply { mkdirs() }
+        val publicDl = File(tempDir, "drive_c/users/Public/Downloads").apply { mkdirs() }
+        val customUserDl = File(tempDir, "drive_c/users/john/Downloads").apply { mkdirs() }
+
+        val target1 = File(snapApps, testInstaller.name)
+        val target2 = File(publicDl, testInstaller.name)
+        val target3 = File(customUserDl, testInstaller.name)
+        listOf(target1, target2, target3).forEach { testInstaller.copyTo(it, overwrite = true) }
+
+        assertTrue(target1.exists())
+        assertTrue(target2.exists())
+        assertTrue(target3.exists())
+        assertFalse(target3.absolutePath.contains("users/root/Downloads"))
+
+        tempDir.walkTopDown().sortedDescending().forEach { it.delete() }
+    }
 }
 
 

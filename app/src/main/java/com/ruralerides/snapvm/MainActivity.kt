@@ -258,7 +258,7 @@ class MainActivity : FragmentActivity() {
                 KeyEvent.ACTION_UP -> false
                 else -> return super.dispatchKeyEvent(event)
             }
-            if (vmViewModel.handleHardwareVolumeMouseKey(keyCode, isDown)) {
+            if (vmViewModel.handleHardwareVolumeMouseKey(keyCode, isDown, event.repeatCount > 0)) {
                 return true
             }
         }
