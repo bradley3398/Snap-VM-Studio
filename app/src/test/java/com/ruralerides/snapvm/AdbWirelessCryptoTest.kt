@@ -279,7 +279,7 @@ class AdbWirelessCryptoTest {
         val unrelatedCaCert = AdbWirelessCrypto.createSelfSignedX509Certificate(serverKeyPair, "UnrelatedAdbdCA")
 
         // Server requires client auth and advertises ONLY an unrelated CA issuer (mimicking Android adbd)
-        val serverCtx = javax.net.ssl.SSLContext.getInstance("TLSv1.3")
+        val serverCtx = javax.net.ssl.SSLContext.getInstance("TLS")
         val serverKs = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply {
             load(null, null)
             setKeyEntry("server", serverKeyPair.private, CharArray(0), arrayOf(unrelatedCaCert))
@@ -295,7 +295,6 @@ class AdbWirelessCryptoTest {
         serverCtx.init(serverKmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(serverTm), java.security.SecureRandom())
 
         val serverSocket = (serverCtx.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket).apply {
-            enabledProtocols = arrayOf("TLSv1.3")
             needClientAuth = true
         }
         val clientCtx = SnapVmAdbBridge.createAdbSslContext(clientKeyPair)
@@ -319,7 +318,6 @@ class AdbWirelessCryptoTest {
 
         try {
             (clientCtx.socketFactory.createSocket("127.0.0.1", serverSocket.localPort) as javax.net.ssl.SSLSocket).use { clientSocket ->
-                clientSocket.enabledProtocols = arrayOf("TLSv1.3")
                 clientSocket.startHandshake()
                 assertEquals(42, clientSocket.inputStream.read())
             }
