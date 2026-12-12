@@ -199,6 +199,21 @@ object WineLaunchSpecBuilder {
     fun bionicMachineIdFile(filesDir: File): File =
         File(bionicSysrootDir(filesDir), "etc/machine-id")
 
+    /**
+     * Allocates a short temporary directory inside cacheDir ("cache/t") to guarantee that
+     * wineserver's UNIX domain socket (which appends `/.wine-<uid>/server-<dev>-<ino>/socket`)
+     * always stays safely within Linux's 108-byte sockaddr_un.sun_path limit on all Android devices.
+     */
+    fun shortTmpDir(filesDir: File): File {
+        val cache = File(filesDir.parentFile ?: filesDir, "cache")
+        return File(cache, "t").apply {
+            mkdirs()
+            setReadable(true, false)
+            setWritable(true, false)
+            setExecutable(true, false)
+        }
+    }
+
     fun hasBionicLibGl(filesDir: File): Boolean {
         val libGl = File(bionicArmLibDir(filesDir), "libGL.so.1")
         return libGl.exists() && libGl.length() > 0L
@@ -373,20 +388,39 @@ object WineLaunchSpecBuilder {
             disableWineVulkan = disableWineVulkan || swLlvm
         )
 
+        if (isWinebootInit) {
+            val hasTurnipIcd = File(nativeLibraryDir, "libvulkan_freedreno.so").exists() ||
+                File(bionicArmLibDir(filesDir), "libvulkan_freedreno.so").exists()
+            if (!hasTurnipIcd) {
+                env.remove("MESA_LOADER_DRIVER_OVERRIDE")
+                env.remove("GALLIUM_DRIVER")
+                env.remove("TU_DEBUG")
+                env.remove("SNAPVM_TURNIP_ICD_LIB")
+            }
+        }
+
+        val shortTmp = shortTmpDir(filesDir)
+        val existingTmp = env["TMPDIR"]?.takeIf {
+            !isLegacyGlibcPath(it) && !it.contains("wine_prefix_")
+        }
+        val resolvedTmp = existingTmp ?: shortTmp.absolutePath
+        env["TMPDIR"] = resolvedTmp
+        env["TMP"] = resolvedTmp
+        env["TEMP"] = resolvedTmp
+        env["XDG_RUNTIME_DIR"] = resolvedTmp
+
         if (prefixDir != null) {
-            val prefixTmp = File(prefixDir, "tmp").apply { mkdirs() }
+            File(prefixDir, "tmp").apply { mkdirs() }
             val prefixHome = File(prefixDir, "home").apply { mkdirs() }
-            val existingTmp = env["TMPDIR"]?.takeIf { !isLegacyGlibcPath(it) }
-            val resolvedTmp = existingTmp ?: prefixTmp.absolutePath
             val existingHome = env["HOME"]?.takeIf { !isLegacyGlibcPath(it) }
             val resolvedHome = existingHome ?: prefixHome.absolutePath
             env["WINEPREFIX"] = prefixDir.absolutePath
             env["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
+            env["HOME"] = resolvedHome
             env["TMPDIR"] = resolvedTmp
             env["TMP"] = resolvedTmp
             env["TEMP"] = resolvedTmp
             env["XDG_RUNTIME_DIR"] = resolvedTmp
-            env["HOME"] = resolvedHome
         }
         env["LC_ALL"] = "C.UTF-8"
         env["LANG"] = "C.UTF-8"
@@ -416,6 +450,14 @@ object WineLaunchSpecBuilder {
                         .joinToString(":")
                 }
             }
+            val wineServerBin = File(wineRootfs, "bin/wineserver")
+            if (wineServerBin.exists()) {
+                env["WINESERVER"] = wineServerBin.absolutePath
+            }
+            val wineBin = File(wineRootfs, "bin/wine")
+            if (wineBin.exists()) {
+                env["WINELOADER"] = wineBin.absolutePath
+            }
             if (env["WINEDLLPATH"].isNullOrBlank()) {
                 val dllPath = listOf(
                     File(wineRootfs, "lib/wine"),
@@ -424,6 +466,15 @@ object WineLaunchSpecBuilder {
                 if (!dllPath.isNullOrBlank()) {
                     env["WINEDLLPATH"] = dllPath
                 }
+            }
+        }
+        val currentServer = env["WINESERVER"]
+        if (currentServer != null && (currentServer.endsWith(".sh") || currentServer.contains("/bin/snapvm_translator_"))) {
+            val fallbackServer = wineRootfs?.let { File(it, "bin/wineserver") }?.takeIf { it.exists() }
+            if (fallbackServer != null) {
+                env["WINESERVER"] = fallbackServer.absolutePath
+            } else {
+                env.remove("WINESERVER")
             }
         }
         return env

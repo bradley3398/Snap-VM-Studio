@@ -1580,8 +1580,13 @@ class QemuProcessManager(
                         WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64.name
                     if (!isBundledQemuTranslator && winePrefixDir != null && (systemRegFile == null || systemRegFile.length() < 32_768L) && plan.commandArgs.size >= 2) {
                         val wineLoaderArg = plan.commandArgs[1]
-                        if (wineLoaderArg.endsWith("/wine") || wineLoaderArg.endsWith("/wine64")) {
-                            appendLog("SYSTEM", "[WINE-INIT] First-boot Proton 9.0 prefix setup (wineboot --init on DISPLAY=${WineLaunchSpecBuilder.WINE_DISPLAY}) — building Windows 10 registry...")
+                            val runtimeDisplayLabel = when {
+                                readyWineRootfsForEnv?.name?.contains("vanilla", ignoreCase = true) == true -> "Full Android Bionic Vanilla Wine"
+                                readyWineRootfsForEnv?.name?.contains("proton", ignoreCase = true) == true -> "Android Bionic Proton 9.0"
+                                Box64WineRootfsHelper.getSelectedBionicRuntime(context) == BionicWineRuntimeOption.VANILLA_WINE -> "Full Android Bionic Vanilla Wine"
+                                else -> "Android Bionic Proton 9.0"
+                            }
+                            appendLog("SYSTEM", "[WINE-INIT] First-boot $runtimeDisplayLabel prefix setup (wineboot --init on DISPLAY=${WineLaunchSpecBuilder.WINE_DISPLAY}) — building Windows registry...")
                             runCatching {
                                 val initPb = ProcessBuilder(plan.binaryPath, wineLoaderArg, "wineboot", "--init")
                                 initPb.directory(winePrefixDir)
@@ -1698,7 +1703,6 @@ class QemuProcessManager(
                                 appendLog("STDERR", "[WINE-INIT] Pre-init warning: ${initErr.message}")
                             }
                         }
-                    }
                     // Capture explicit trace+explorer,trace+x11drv lines into the 40-line ring buffer
                     // while suppressing trace: lines from normal UI logs.
                     env["WINEDEBUG"] = WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT
@@ -2277,7 +2281,54 @@ class QemuProcessManager(
                             appendLog("SYSTEM", "[WINE-SESSION] All Wine X11 desktop clients disconnected — closing session.")
                         }
                         val stderrTail = stderrBuffer.filter { it.isNotBlank() }.takeLast(3).joinToString(" | ")
-                        if (exitCode != 0) {
+                        val elapsedExitMs = System.currentTimeMillis() - processLaunchedAtMs
+                        val hasRealErrorText = stderrBuffer.any { line ->
+                            val l = line.lowercase()
+                            l.contains("err:") || l.contains("error") || l.contains("dlopen") || l.contains("wineserver:") || l.contains("sig")
+                        }
+                        if (exitCode != 0 && elapsedExitMs < 8000L && !hasRealErrorText) {
+                            appendLog("STDERR", "[WINE-CRASH-PROBE] Silent early exit detected (code $exitCode after ${elapsedExitMs}ms with zero stderr error lines). Launching 1-shot verbose diagnostic probe...")
+                            runCatching {
+                                val probeBin = plan.binaryPath
+                                val probeArgs = plan.commandArgs.toMutableList()
+                                if (probeArgs.size >= 2) {
+                                    probeArgs[1] = "wineboot"
+                                    probeArgs.add("--init")
+                                }
+                                val probePb = ProcessBuilder(listOf(probeBin) + probeArgs)
+                                                                 val prefixDir = if (isWineSession) File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}") else null
+                                 if (prefixDir != null) probePb.directory(prefixDir)
+                                probePb.redirectErrorStream(true)
+                                val probeEnv = probePb.environment()
+                                probeEnv.putAll(plan.environmentVars)
+                                probeEnv["BOX64_LOG"] = "1"
+                                probeEnv["BOX64_SHOWSEGV"] = "1"
+                                probeEnv["BOX64_SHOWBT"] = "1"
+                                probeEnv["BOX64_DYNAREC_LOG"] = "0"
+                                probeEnv["WINEDEBUG"] = "+server,+process,+loaddll,err+all,fixme-all"
+
+                                val probeProc = probePb.start()
+                                val probeLines = mutableListOf<String>()
+                                BufferedReader(InputStreamReader(probeProc.inputStream, Charsets.UTF_8)).use { br ->
+                                    var pl: String?
+                                    while (br.readLine().also { pl = it } != null) {
+                                        val cleanPl = stripAnsiControlSequences(pl ?: "").trim()
+                                        if (cleanPl.isNotEmpty()) {
+                                            probeLines.add(cleanPl)
+                                            appendLog("STDERR", "[WINE-CRASH-PROBE] $cleanPl")
+                                        }
+                                    }
+                                }
+                                probeProc.waitFor(4L, java.util.concurrent.TimeUnit.SECONDS)
+                                val lastProbeTail = probeLines.takeLast(35).lastOrNull { !isBox64DynarecNoise(it) }
+                                    ?: probeLines.takeLast(1).firstOrNull()
+                                    ?: "Silent exit code $exitCode"
+                                _lastError.value = "[WINE-CRASH-PROBE] $lastProbeTail"
+                            }.onFailure { ex ->
+                                appendLog("STDERR", "[WINE-CRASH-PROBE] Probe failed: ${ex.message}")
+                                _lastError.value = "Wine/Box64 exited with code $exitCode (silent exit)"
+                            }
+                        } else if (exitCode != 0) {
                             _lastError.value = if (stderrTail.isNotBlank()) {
                                 "Wine/Box64 exited (code $exitCode): $stderrTail"
                             } else {
@@ -2993,10 +3044,7 @@ class QemuProcessManager(
             add(wineBin.absolutePath)
             addAll(execTokens)
         }
-        val wineserverWrapper = listOf(
-            File(readyWineRootfs, "bin/snapvm_translator_wineserver.sh"),
-            File(context.filesDir, "bin/snapvm_translator_wineserver.sh")
-        ).firstOrNull { it.exists() } ?: File(readyWineRootfs, "bin/snapvm_translator_wineserver.sh")
+        val realWineServer = File(readyWineRootfs, "bin/wineserver")
         val wineDllPaths = listOf(
             File(readyWineRootfs, "lib/wine/x86_64-unix"),
             File(readyWineRootfs, "lib/wine/x86_64-windows"),
@@ -3014,7 +3062,7 @@ class QemuProcessManager(
                 isWinebootInit = false
             )
             builtEnv["WINELOADER"] = wineBin.absolutePath
-            if (wineserverWrapper.exists()) builtEnv["WINESERVER"] = wineserverWrapper.absolutePath
+            if (realWineServer.exists()) builtEnv["WINESERVER"] = realWineServer.absolutePath
             if (wineDllPaths.isNotBlank()) builtEnv["WINEDLLPATH"] = wineDllPaths
             builtEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
             builtEnv["BOX64_DYNAREC_BIGBLOCK"] = "1"

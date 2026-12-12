@@ -1058,64 +1058,21 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             runCatching { wineServerFile.copyTo(wineServerBackup, overwrite = true) }
         }
         val wineServerElf = wineServerBackup.takeIf { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) } ?: wineServerFile
-
         val translatorServerShim = File(wineBinDir, "snapvm_translator_wineserver.sh")
+        runCatching { translatorServerShim.delete() }
         val resolvedWineLib = File(wineRootfs, "lib/wine").takeIf { it.exists() }
             ?: File(wineRootfs, "lib64/wine").takeIf { it.exists() }
 
-        fun qQuote(v: String): String = "'" + v.replace("'", "'\"'\"'") + "'"
-        val hostLdForShim = WineLaunchSpecBuilder.buildHostLdLibraryPath(
-            filesDir = context.filesDir,
-            nativeLibraryDir = nativeLibraryDir,
-            isSwLlvmPipe = (wineConfig.graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU)
-        )
+        val shortTmp = WineLaunchSpecBuilder.shortTmpDir(context.filesDir)
+        env["TMPDIR"] = shortTmp.absolutePath
+        env["TMP"] = shortTmp.absolutePath
+        env["TEMP"] = shortTmp.absolutePath
+        env["XDG_RUNTIME_DIR"] = shortTmp.absolutePath
+        env["HOME"] = prefixHome.absolutePath
+        env["WINELOADER"] = wineBin.absolutePath
 
         if (wineServerElf.exists()) {
-            val shimText = buildString {
-                appendLine("#!/system/bin/sh")
-                appendLine("cd ${qQuote(prefixDir.absolutePath)}")
-                WineLaunchSpecBuilder.STRIPPED_ENV_KEYS.forEach { k ->
-                    appendLine("unset $k")
-                }
-                appendLine("export LD_LIBRARY_PATH=${qQuote(hostLdForShim)}")
-                appendLine("export WINEPREFIX=${qQuote(prefixDir.absolutePath)}")
-                appendLine("export WINEARCH='win64'")
-                appendLine("export TMPDIR=${qQuote(prefixTmp.absolutePath)}")
-                appendLine("export TMP=${qQuote(prefixTmp.absolutePath)}")
-                appendLine("export TEMP=${qQuote(prefixTmp.absolutePath)}")
-                appendLine("export XDG_RUNTIME_DIR=${qQuote(prefixTmp.absolutePath)}")
-                appendLine("export HOME=${qQuote(prefixHome.absolutePath)}")
-                appendLine("export XMODIFIERS='@im=none'")
-                appendLine("export STAGING_SHARED_MEMORY='0'")
-                appendLine("export BOX64_CPUNAME=${qQuote(WineLaunchSpecBuilder.BOX64_CPU_NAME)}")
-                env.forEach { (k, v) ->
-                    if (k.startsWith("BOX64_") ||
-                        k.startsWith("FEX_") ||
-                        k.startsWith("WINEESYNC") ||
-                        k.startsWith("WINEFSYNC") ||
-                        k.startsWith("WINENTSYNC") ||
-                        k.startsWith("PROTON_") ||
-                        k == "WINEDEBUG" ||
-                        k == "VK_ICD_FILENAMES" ||
-                        k == "WINEDLLOVERRIDES" ||
-                        k == "FONTCONFIG_FILE" ||
-                        k == "DBUS_MACHINE_ID_FILE" ||
-                        k == "DISPLAY"
-                    ) {
-                        appendLine("export $k=${qQuote(v)}")
-                    }
-                }
-                if (resolvedWineLib != null) {
-                    appendLine("export WINEDLLPATH=${qQuote(resolvedWineLib.absolutePath)}")
-                }
-                appendLine("exec ${qQuote(activeTranslator.absolutePath)} ${qQuote(wineServerElf.absolutePath)} \"\$@\"")
-            }
-            runCatching {
-                translatorServerShim.writeText(shimText)
-                translatorServerShim.setReadable(true, false)
-                translatorServerShim.setExecutable(true, false)
-                env["WINESERVER"] = translatorServerShim.absolutePath
-            }
+            env["WINESERVER"] = wineServerElf.absolutePath
         }
 
         if (resolvedWineLib != null) {

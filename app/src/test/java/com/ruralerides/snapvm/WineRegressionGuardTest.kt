@@ -1132,5 +1132,29 @@ class WineRegressionGuardTest {
             configContent.contains("decorFitsSystemWindows = false")
         )
     }
+
+    @Test
+    fun `TMPDIR uses short cache path for AF_UNIX socket length safety and WINESERVER never uses shell scripts`() {
+        val (filesDir, wineRootfs, prefixDir) = createMockWineFilesDir()
+        val shortTmp = WineLaunchSpecBuilder.shortTmpDir(filesDir)
+        assertTrue("shortTmp must be inside cache/t", shortTmp.absolutePath.contains("/cache/t"))
+        assertTrue("shortTmp path length must be short", shortTmp.absolutePath.length < 90)
+
+        val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = prefixDir,
+            isWinebootInit = false
+        )
+        assertEquals(shortTmp.absolutePath, env["TMPDIR"])
+        assertEquals(shortTmp.absolutePath, env["XDG_RUNTIME_DIR"])
+        assertFalse(env["TMPDIR"].orEmpty().contains("wine_prefix_vm_"))
+
+        val wineserverPath = env["WINESERVER"].orEmpty()
+        assertFalse("WINESERVER must never be a shell script (.sh)", wineserverPath.endsWith(".sh"))
+        assertFalse("WINESERVER must never point into files/bin/", wineserverPath.contains("/bin/snapvm_translator_"))
+    }
 }
+
 

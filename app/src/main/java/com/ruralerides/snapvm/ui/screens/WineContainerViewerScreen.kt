@@ -1075,19 +1075,6 @@ private fun WineRuntimeStatusPanel(
             fontWeight = FontWeight.Bold,
             color = Color.White
         )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0x2210B981),
-            border = BorderStroke(1.dp, Color(0x6610B981))
-        ) {
-            Text(
-                text = "SnapVM Studio • Bradley Callison Edition",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF34D399),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-        }
         Text(
             text = "Dedicated Android Bionic Vanilla Wine desktop with branded wallpaper, codecs, and Winlator X11 :0",
             style = MaterialTheme.typography.bodySmall,
