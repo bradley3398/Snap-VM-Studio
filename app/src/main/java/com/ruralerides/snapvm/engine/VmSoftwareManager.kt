@@ -972,10 +972,12 @@ class VmSoftwareManager(
     fun refreshVmSoftware(vmId: Int) {
         val dir = vmSoftwareDir(vmId)
         val updated = _softwareStates.value.toMutableMap()
+        val wineAppsDir = File(context.filesDir, "wine_prefix_vm_$vmId/drive_c/SnapVM_Apps")
         VmSoftwarePackageId.entries.forEach { pkg ->
             val key = "${vmId}_${pkg.name}"
             if (activeJobs[key]?.isActive == true) return@forEach
             val existing = findDownloadedFileForSoftware(dir, pkg)
+                ?: wineAppsDir.takeIf { it.isDirectory }?.let { findDownloadedFileForSoftware(it, pkg) }
             updated[key] = if (existing != null && existing.length() > 1024L) {
                 VmSoftwareDownloadState(
                     softwareId = pkg,
@@ -984,7 +986,11 @@ class VmSoftwareManager(
                     bytesDownloaded = existing.length(),
                     totalBytes = existing.length(),
                     localFilePath = existing.absolutePath,
-                    statusMessage = "Cached (${DiskImageParser.formatSize(existing.length())})"
+                    statusMessage = if (wineAppsDir.isDirectory && File(wineAppsDir, existing.name).isFile) {
+                        "Ready in Wine E:\\ (${DiskImageParser.formatSize(existing.length())})"
+                    } else {
+                        "Cached (${DiskImageParser.formatSize(existing.length())})"
+                    }
                 )
             } else {
                 VmSoftwareDownloadState(
@@ -1163,7 +1169,7 @@ class VmSoftwareManager(
                     totalBytes = finalFile.length(),
                     localFilePath = finalFile.absolutePath,
                     statusMessage = if (isWineEnv) {
-                        "Copying to Wine container Downloads..."
+                        "Injecting into Wine E:\\ & C:\\SnapVM_Apps..."
                     } else {
                         "Packaging into Software CD-ROM ISO..."
                     }
@@ -1172,13 +1178,21 @@ class VmSoftwareManager(
 
             if (isWineEnv) {
                 val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
-                val wineDownloadsDir = File(prefixDir, "drive_c/users/root/Downloads").apply { mkdirs() }
-                val wineHubDir = File(prefixDir, "drive_c/SnapVM_Software").apply { mkdirs() }
-                val destInDownloads = File(wineDownloadsDir, finalFile.name)
-                val destInHub = File(wineHubDir, finalFile.name)
-                runCatching { finalFile.copyTo(destInDownloads, overwrite = true) }
-                runCatching { finalFile.copyTo(destInHub, overwrite = true) }
                 val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
+                runCatching {
+                    WineContainerConfigStore.ensureWineDosDevices(
+                        filesDir = context.filesDir,
+                        prefixDir = prefixDir,
+                        config = wineCfg
+                    )
+                }
+                val syncReport = runCatching {
+                    WineContainerConfigStore.syncCatalogToWinePrefix(
+                        filesDir = context.filesDir,
+                        containerId = vm.id,
+                        prefixDir = prefixDir
+                    )
+                }.getOrNull()
                 runCatching {
                     MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
                         filesDir = context.filesDir,
@@ -1188,15 +1202,18 @@ class VmSoftwareManager(
                         wineConfig = wineCfg
                     )
                 }
+                val injectedFile = File(File(prefixDir, "drive_c/SnapVM_Apps"), finalFile.name)
                 updateSoftwareState(key, softwareId) {
                     it.copy(
                         isPackagingIso = false,
-                        statusMessage = "Ready in Downloads (${DiskImageParser.formatSize(finalFile.length())})"
+                        localFilePath = if (injectedFile.isFile) injectedFile.absolutePath else finalFile.absolutePath,
+                        statusMessage = "Ready in Wine E:\\ (${DiskImageParser.formatSize(finalFile.length())})"
                     )
                 }
+                val syncedCount = syncReport?.inSnapVmAppsCount ?: 1
                 onPackagedIsoReady(
-                    destInDownloads,
-                    "Downloaded '${finalFile.name}' (${DiskImageParser.formatSize(finalFile.length())}) directly into Wine C:\\users\\root\\Downloads!"
+                    if (injectedFile.isFile) injectedFile else finalFile,
+                    "Injected '${finalFile.name}' (${DiskImageParser.formatSize(finalFile.length())}) into Wine E:\\ & C:\\SnapVM_Apps ($syncedCount app(s) ready)!"
                 )
             } else if (finalFile.name.endsWith(".iso", ignoreCase = true)) {
                 _packagedIsos.update {
@@ -1308,7 +1325,24 @@ class VmSoftwareManager(
                     partFile.copyTo(outFile, overwrite = true)
                     partFile.delete()
                 }
-                if (outFile.name.endsWith(".iso", ignoreCase = true)) {
+                if (WineContainerConfigStore.isWineEnvironment(vm)) {
+                    val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+                    val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
+                    runCatching {
+                        WineContainerConfigStore.ensureWineDosDevices(context.filesDir, prefixDir, wineCfg)
+                    }
+                    val report = WineContainerConfigStore.syncCatalogToWinePrefix(
+                        filesDir = context.filesDir,
+                        containerId = vm.id,
+                        prefixDir = prefixDir
+                    )
+                    refreshVmSoftware(vm.id)
+                    val injected = File(File(prefixDir, "drive_c/SnapVM_Apps"), outFile.name)
+                    onComplete(
+                        if (injected.isFile) injected else outFile,
+                        "Injected '${outFile.name}' (${DiskImageParser.formatSize(outFile.length())}) into Wine E:\\ & C:\\SnapVM_Apps (${report.inSnapVmAppsCount} file(s) ready)"
+                    )
+                } else if (outFile.name.endsWith(".iso", ignoreCase = true)) {
                     refreshVmSoftware(vm.id)
                     onComplete(outFile, "Downloaded & mounted custom software ISO '${outFile.name}' (${DiskImageParser.formatSize(outFile.length())})")
                 } else {

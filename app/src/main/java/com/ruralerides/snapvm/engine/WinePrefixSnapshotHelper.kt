@@ -60,7 +60,9 @@ object WinePrefixSnapshotHelper {
                 GZIPOutputStream(fos).use { gzos ->
                     ZipOutputStream(gzos).use { zos ->
                         val prefixPath = prefixDir.toPath().toAbsolutePath()
-                        prefixDir.walkTopDown().forEach { file ->
+                        prefixDir.walkTopDown()
+                            .onEnter { dir -> dir.name != "dosdevices" && !Files.isSymbolicLink(dir.toPath()) }
+                            .forEach { file ->
                             val absPath = file.toPath().toAbsolutePath()
                             val relPath = prefixPath.relativize(absPath).toString().replace('\\', '/')
 
@@ -115,9 +117,9 @@ object WinePrefixSnapshotHelper {
     fun restoreSnapshot(context: Context, containerId: Int, prefixDir: File, snapshotFile: File): Boolean {
         if (!snapshotFile.isFile) return false
         return runCatching {
-            // Safely clear prefix contents
+            // Safely clear prefix contents without following dosdevices symlinks
             if (prefixDir.exists()) {
-                prefixDir.walkTopDown().sortedDescending().forEach { it.delete() }
+                WineContainerConfigStore.deleteDirectorySymlinkSafe(prefixDir)
             }
             prefixDir.mkdirs()
 
@@ -143,22 +145,11 @@ object WinePrefixSnapshotHelper {
                 }
             }
 
-            // Re-apply dosdevices/d: and dosdevices/z: symlinks
-            val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
-            val dLink = File(dosDevices, "d:")
-            val zLink = File(dosDevices, "z:")
-            if (!dLink.exists()) {
-                runCatching {
-                    val downloads = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)?.absolutePath
-                        ?: "/storage/emulated/0/Download"
-                    java.nio.file.Files.createSymbolicLink(dLink.toPath(), File(downloads).toPath())
-                }
-            }
-            if (!zLink.exists()) {
-                runCatching {
-                    java.nio.file.Files.createSymbolicLink(zLink.toPath(), File("/").toPath())
-                }
-            }
+            // Re-apply lowercase POSIX dosdevices symlinks (c:, d:, e:, z:)
+            WineContainerConfigStore.ensureWineDosDevices(
+                filesDir = context.filesDir,
+                prefixDir = prefixDir
+            )
             true
         }.getOrDefault(false)
     }

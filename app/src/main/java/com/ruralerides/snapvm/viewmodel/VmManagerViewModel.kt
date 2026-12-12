@@ -3567,6 +3567,21 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshSoftwareForVm(vmId: Int) {
         softwareManager.refreshVmSoftware(vmId)
+        val vm = virtualMachines.value.firstOrNull { it.id == vmId } ?: return
+        if (WineContainerConfigStore.isWineEnvironment(vm)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val appCtx = getApplication<Application>()
+                val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+                val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(appCtx, vm) }.getOrNull()
+                WineContainerConfigStore.ensureWineDosDevices(appCtx.filesDir, prefixDir, wineCfg)
+                WineContainerConfigStore.syncCatalogToWinePrefix(
+                    filesDir = appCtx.filesDir,
+                    containerId = vm.id,
+                    prefixDir = prefixDir
+                ) { stream, msg -> processManager.appendLog(stream, msg) }
+                softwareManager.refreshVmSoftware(vmId)
+            }
+        }
     }
 
     fun getRecommendedSoftwareIdsForVm(vm: VirtualMachineEntity): Set<VmSoftwarePackageId> =
@@ -3575,15 +3590,82 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun downloadAndAutoPackageVmSoftware(vm: VirtualMachineEntity, softwareId: VmSoftwarePackageId) {
         val isWineEnv = com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(vm)
         _statusBanner.value = if (isWineEnv) {
-            "Downloading '${softwareId.title}' directly into '${vm.name}' Downloads folder..."
+            "Downloading '${softwareId.title}' directly into '${vm.name}' (E:\\ & C:\\SnapVM_Apps)..."
         } else {
             "Downloading '${softwareId.title}' for '${vm.name}'..."
         }
         softwareManager.downloadAndAutoPackageSoftware(vm, softwareId) { fileOrIso, summary ->
             if (isWineEnv) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val appCtx = getApplication<Application>()
+                    val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+                    WineContainerConfigStore.syncCatalogToWinePrefix(
+                        filesDir = appCtx.filesDir,
+                        containerId = vm.id,
+                        prefixDir = prefixDir
+                    ) { stream, msg -> processManager.appendLog(stream, msg) }
+                    softwareManager.refreshVmSoftware(vm.id)
+                }
                 _statusBanner.value = summary
             } else {
                 attachPackagedDriverIsoToVm(vm, fileOrIso, summary)
+            }
+        }
+    }
+
+    fun syncAllCatalogToWineContainer(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+            val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(appCtx, vm) }.getOrNull()
+            val drivesAudit = WineContainerConfigStore.ensureWineDosDevices(appCtx.filesDir, prefixDir, wineCfg)
+            processManager.appendLog("SYSTEM", drivesAudit.logLine)
+            val report = WineContainerConfigStore.syncCatalogToWinePrefix(
+                filesDir = appCtx.filesDir,
+                containerId = vm.id,
+                prefixDir = prefixDir
+            ) { stream, msg -> processManager.appendLog(stream, msg) }
+            softwareManager.refreshVmSoftware(vm.id)
+            _statusBanner.value = if (report.inSnapVmAppsCount > 0) {
+                "Synced ${report.inSnapVmAppsCount} installer(s) into Wine E:\\ (${report.inSnapVmAppsFiles.take(3).joinToString(", ")})"
+            } else {
+                "No cached .exe/.msi installers found yet — tap Download to Wine on any app below."
+            }
+        }
+    }
+
+    fun runCatalogInstallerInWine(vm: VirtualMachineEntity, fileName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cleanName = File(fileName).name
+            if (cleanName.isBlank()) return@launch
+            val appCtx = getApplication<Application>()
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+            val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(appCtx, vm) }.getOrNull()
+            WineContainerConfigStore.ensureWineDosDevices(appCtx.filesDir, prefixDir, wineCfg)
+            WineContainerConfigStore.syncCatalogToWinePrefix(
+                filesDir = appCtx.filesDir,
+                containerId = vm.id,
+                prefixDir = prefixDir
+            ) { stream, msg -> processManager.appendLog(stream, msg) }
+            val winTarget = "E:\\$cleanName"
+            val guestCommand = if (cleanName.endsWith(".msi", ignoreCase = true)) {
+                "msiexec.exe /i $winTarget"
+            } else {
+                winTarget
+            }
+            val isRunning = (processManager.processState.value == QemuProcessState.RUNNING ||
+                processManager.processState.value == QemuProcessState.STARTING) &&
+                processManager.activeVmId.value == vm.id
+            if (isRunning) {
+                val launched = processManager.launchWineExecutableInActiveSession(guestCommand)
+                _statusBanner.value = if (launched) {
+                    "Running $cleanName inside active Wine session ($winTarget)"
+                } else {
+                    "Synced $cleanName to Wine E:\\ — open Start -> Downloaded Installers to launch it."
+                }
+            } else {
+                _statusBanner.value = "Synced $cleanName to Wine E:\\ — launching '${vm.name}' to run $cleanName..."
+                launchWindowsProgramInWine(vm, guestCommand)
             }
         }
     }
@@ -3648,9 +3730,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun downloadCustomSoftwareUrlForVm(vm: VirtualMachineEntity, rawUrl: String) {
-        _statusBanner.value = "Downloading custom software URL & packaging ISO..."
+        val isWineEnv = WineContainerConfigStore.isWineEnvironment(vm)
+        _statusBanner.value = if (isWineEnv) {
+            "Downloading custom software directly into Wine E:\\ & C:\\SnapVM_Apps..."
+        } else {
+            "Downloading custom software URL & packaging ISO..."
+        }
         softwareManager.downloadCustomSoftwareUrlAndPackage(vm, rawUrl) { isoFile, msg ->
-            if (isoFile != null) {
+            if (isWineEnv) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val appCtx = getApplication<Application>()
+                    val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+                    WineContainerConfigStore.syncCatalogToWinePrefix(
+                        filesDir = appCtx.filesDir,
+                        containerId = vm.id,
+                        prefixDir = prefixDir
+                    ) { stream, logMsg -> processManager.appendLog(stream, logMsg) }
+                }
+                _statusBanner.value = msg
+            } else if (isoFile != null) {
                 attachPackagedDriverIsoToVm(vm, isoFile, msg)
             } else {
                 _statusBanner.value = msg

@@ -1666,6 +1666,11 @@ fun SnapVmStudioApp(
                 onClearCache = { vmId -> vmViewModel.clearVmSoftwareCache(vmId) },
                 onRepackageAndMountIso = { vm -> vmViewModel.repackageAndMountVmSoftwareIso(vm) },
                 onDownloadCustomUrl = { vm, url -> vmViewModel.downloadCustomSoftwareUrlForVm(vm, url) },
+                onSyncAllToWine = { vm -> vmViewModel.syncAllCatalogToWineContainer(vm) },
+                onRunInWine = { vm, fileName ->
+                    softwareSheetVmId = null
+                    vmViewModel.runCatalogInstallerInWine(vm, fileName)
+                },
                 onDismiss = { softwareSheetVmId = null }
             )
         }

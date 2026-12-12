@@ -810,27 +810,14 @@ object MicrodroidEl2RootfsBridge {
             WineContainerConfigStore.upsertWineUserReg(winePrefixDir, effectiveCfg)
         }
 
-        // 3. Sync on-demand downloaded per-VM installers from filesDir/vm_software/vm_<id>/
-        //    into BOTH C:\users\root\Downloads\ and C:\SnapVM_Software\
-        val provisionedFiles = mutableListOf<String>()
-        val vmSoftDir = File(File(filesDir, "vm_software"), "vm_${vm.id}")
-        if (vmSoftDir.exists() && vmSoftDir.isDirectory) {
-            vmSoftDir.listFiles()
-                ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".iso", ignoreCase = true) && it.length() > 0L }
-                ?.forEach { installer ->
-                    val destHub = File(softwareHubDir, installer.name)
-                    val destDl = File(downloadsDir, installer.name)
-                    runCatching {
-                        if (!destHub.exists() || destHub.length() != installer.length()) {
-                            installer.copyTo(destHub, overwrite = true)
-                        }
-                        if (!destDl.exists() || destDl.length() != installer.length()) {
-                            installer.copyTo(destDl, overwrite = true)
-                        }
-                        provisionedFiles.add(destHub.name)
-                    }
-                }
-        }
+        // 3. Sync on-demand downloaded per-VM installers from all catalog caches
+        //    into E:\ (C:\SnapVM_Apps), C:\users\Public\Downloads, C:\SnapVM_Software, and user Downloads
+        val syncReport = WineContainerConfigStore.syncCatalogToWinePrefix(
+            filesDir = filesDir,
+            containerId = vm.id,
+            prefixDir = winePrefixDir
+        )
+        val provisionedFiles = syncReport.inSnapVmAppsFiles.toMutableList()
 
         // 4. Generate built-in SnapVM Wine Software Hub, Theme Applicator & Steam / Productivity scripts
         val softwareHubBat = buildString {

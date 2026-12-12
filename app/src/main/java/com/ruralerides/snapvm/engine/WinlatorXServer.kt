@@ -121,6 +121,15 @@ class WinlatorXServer(
     private var pointerButtonMask: Int = 0
 
     @Volatile
+    private var dragWindowId: Int = 0
+
+    @Volatile
+    private var dragOffsetX: Int = 0
+
+    @Volatile
+    private var dragOffsetY: Int = 0
+
+    @Volatile
     var connectedClientCount: Int = 0
         private set
 
@@ -145,6 +154,8 @@ class WinlatorXServer(
         var mapped: Boolean = false,
         var minimized: Boolean = false,
         var overrideRedirect: Boolean = false,
+        var transientFor: Int = 0,
+        var isDialogWindow: Boolean = false,
         var wmName: String = "",
         var netWmName: String = "",
         var title: String = "",
@@ -357,6 +368,60 @@ class WinlatorXServer(
         pointerButtonMask = buttonMask
 
         enqueueInputEvent {
+            val leftWasDown = (prevMask and 1) != 0
+            val leftIsDown = (buttonMask and 1) != 0
+
+            // Handle active SnapVM dialog/window titlebar drag
+            val activeDragId = dragWindowId
+            if (activeDragId != 0) {
+                if (leftIsDown) {
+                    val dragged = windows[activeDragId]
+                    if (dragged != null && dragged.mapped && !dragged.minimized) {
+                        val maxX = (framebuffer.width - 48).coerceAtLeast(0)
+                        val maxY = (framebuffer.height - 32).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT)
+                        dragged.x = (clampedX - dragOffsetX).coerceIn(-dragged.width + 64, maxX)
+                        dragged.y = (clampedY - dragOffsetY).coerceIn(SNAPVM_TITLEBAR_HEIGHT, maxY)
+                        sendEventToWindow(
+                            dragged,
+                            buildConfigureNotifyEvent(
+                                dragged.id,
+                                dragged.id,
+                                0,
+                                dragged.x,
+                                dragged.y,
+                                dragged.width,
+                                dragged.height,
+                                dragged.overrideRedirect
+                            )
+                        )
+                        recompositeVisibleWindows()
+                    } else {
+                        dragWindowId = 0
+                    }
+                    return@enqueueInputEvent
+                } else {
+                    dragWindowId = 0
+                    return@enqueueInputEvent
+                }
+            }
+
+            // Hit-test SnapVM titlebars on top-level dialogs / floating windows (reverse Z-order)
+            if (!leftWasDown && leftIsDown) {
+                val titlebarHit = findTopLevelTitlebarAt(clampedX, clampedY)
+                if (titlebarHit != null) {
+                    val closeBtnLeft = titlebarHit.x + titlebarHit.width - SNAPVM_TITLEBAR_HEIGHT
+                    if (clampedX >= closeBtnLeft) {
+                        closeWindowGracefully(titlebarHit)
+                    } else {
+                        applyFocusAndRaise(titlebarHit.id)
+                        dragWindowId = titlebarHit.id
+                        dragOffsetX = clampedX - titlebarHit.x
+                        dragOffsetY = clampedY - titlebarHit.y
+                    }
+                    return@enqueueInputEvent
+                }
+            }
+
             val (target, absX, absY) = findDeepestWindowAt(clampedX, clampedY)
                 ?: (windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) } ?: return@enqueueInputEvent)
             val xState = vncMaskToX11State(buttonMask)
@@ -384,6 +449,12 @@ class WinlatorXServer(
                 if (wasDown != isDown) {
                     val xButton = bit + 1
                     if (isDown && target.id != ROOT_WINDOW_ID && focusedWindowId != target.id) {
+                        val prevFocus = focusedWindowId
+                        if (prevFocus != ROOT_WINDOW_ID && prevFocus != target.id) {
+                            windows[prevFocus]?.let { prevWin ->
+                                sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+                            }
+                        }
                         focusedWindowId = target.id
                         updateRootActiveWindowProperty(target.id)
                         publishMappedWindowsSnapshot()
@@ -485,6 +556,12 @@ class WinlatorXServer(
 
     private fun applyFocusAndRaise(windowId: Int) {
         val win = windows[windowId] ?: return
+        val prevFocus = focusedWindowId
+        if (prevFocus != ROOT_WINDOW_ID && prevFocus != windowId) {
+            windows[prevFocus]?.let { prevWin ->
+                sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+            }
+        }
         win.minimized = false
         val parent = windows[win.parentId]
         if (parent != null) {
@@ -501,6 +578,92 @@ class WinlatorXServer(
         sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
         recompositeVisibleWindows()
         publishMappedWindowsSnapshot()
+    }
+
+    private fun shouldDrawSnapVmTitlebar(win: XWindow): Boolean {
+        if (win.id == ROOT_WINDOW_ID || win.parentId != ROOT_WINDOW_ID) return false
+        if (!win.mapped || win.minimized || win.inputOnly || win.overrideRedirect) return false
+        if (win.width < 100 || win.height < 40) return false
+        if (isDesktopShellWindowTitle(win.title)) return false
+        val isFloatingSize = win.width < framebuffer.width - 16 && win.height < framebuffer.height - 16
+        return win.transientFor != 0 || win.isDialogWindow || isFloatingSize
+    }
+
+    private fun findTopLevelTitlebarAt(x: Int, y: Int): XWindow? {
+        val root = windows[ROOT_WINDOW_ID] ?: return null
+        for (i in root.children.size - 1 downTo 0) {
+            val win = windows[root.children[i]] ?: continue
+            if (!shouldDrawSnapVmTitlebar(win)) continue
+            val barTop = win.y - SNAPVM_TITLEBAR_HEIGHT
+            if (x >= win.x && x < win.x + win.width && y >= barTop && y < win.y) {
+                return win
+            }
+        }
+        return null
+    }
+
+    private fun closeWindowGracefully(win: XWindow) {
+        val wmProtocolsAtom = atomsByName["WM_PROTOCOLS"] ?: 0
+        val wmDeleteAtom = atomsByName["WM_DELETE_WINDOW"] ?: 0
+        val supportsDelete = if (wmProtocolsAtom > 0 && wmDeleteAtom > 0) {
+            val prop = win.properties[wmProtocolsAtom]
+            if (prop != null && prop.data.size >= 4) {
+                val pbb = ByteBuffer.wrap(prop.data).order(ByteOrder.LITTLE_ENDIAN)
+                var found = false
+                while (pbb.remaining() >= 4) {
+                    if (pbb.int == wmDeleteAtom) {
+                        found = true
+                        break
+                    }
+                }
+                found
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        if (wmProtocolsAtom > 0 && wmDeleteAtom > 0) {
+            val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+            sendEventToWindow(win, buildClientMessageEvent(win.id, wmProtocolsAtom, wmDeleteAtom, ts))
+        }
+        if (!supportsDelete) {
+            win.mapped = false
+            win.minimized = false
+            sendEventToWindow(win, buildUnmapNotifyEvent(win.id, win.id))
+            if (focusedWindowId == win.id) {
+                val nextFocus = windows.values.firstOrNull {
+                    it.id != ROOT_WINDOW_ID && it.id != win.id &&
+                        it.mapped && !it.minimized && !it.inputOnly && !it.overrideRedirect &&
+                        !isDesktopShellWindowTitle(it.title)
+                }?.id ?: ROOT_WINDOW_ID
+                focusedWindowId = nextFocus
+                updateRootActiveWindowProperty(nextFocus)
+            }
+            recompositeVisibleWindows()
+            publishMappedWindowsSnapshot()
+        }
+    }
+
+    private fun cascadeWindowPositionIfNeeded(win: XWindow) {
+        if (!shouldDrawSnapVmTitlebar(win)) return
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val otherDecorated = root.children.mapNotNull { cid ->
+            windows[cid]?.takeIf { it.id != win.id && shouldDrawSnapVmTitlebar(it) }
+        }
+        val collides = otherDecorated.any { other ->
+            kotlin.math.abs(other.x - win.x) <= 12 && kotlin.math.abs(other.y - win.y) <= 12
+        }
+        val needsHeaderClearance = win.y < SNAPVM_TITLEBAR_HEIGHT + 4
+        if (needsHeaderClearance || collides) {
+            val cascadeStep = 28 * ((otherDecorated.size + 1) % 6)
+            val baseX = if (win.x <= 8 || collides) 36 + cascadeStep else win.x
+            val baseY = if (needsHeaderClearance || collides) SNAPVM_TITLEBAR_HEIGHT + 16 + cascadeStep else win.y
+            val maxX = (framebuffer.width - win.width - 8).coerceAtLeast(8)
+            val maxY = (framebuffer.height - win.height - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 8)
+            win.x = baseX.coerceIn(8, maxX)
+            win.y = baseY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, maxY)
+        }
     }
 
     private fun publishMappedWindowsSnapshot() {
@@ -522,14 +685,16 @@ class WinlatorXServer(
                     val cleanTitle = win.title.trim().ifBlank {
                         "Wine Window 0x${win.id.toString(16)}"
                     }
-                    collected.add(
-                        WineWindowSummary(
-                            windowId = win.id,
-                            title = cleanTitle,
-                            isFocused = !win.minimized && win.id == currentFocus,
-                            isMinimized = win.minimized
+                    if (!isDesktopShellWindowTitle(cleanTitle)) {
+                        collected.add(
+                            WineWindowSummary(
+                                windowId = win.id,
+                                title = cleanTitle,
+                                isFocused = !win.minimized && win.id == currentFocus,
+                                isMinimized = win.minimized
+                            )
                         )
-                    )
+                    }
                 }
                 if (win.children.isNotEmpty()) {
                     walk(win, depth + 1)
@@ -706,6 +871,10 @@ class WinlatorXServer(
             if (!win.mapped || win.minimized || win.inputOnly) continue
             val absX = parentAbsX + win.x
             val absY = parentAbsY + win.y
+            val drawTitlebar = parentId == ROOT_WINDOW_ID && shouldDrawSnapVmTitlebar(win)
+            if (drawTitlebar) {
+                drawSnapVmTitlebarDecoration(win, absX, absY)
+            }
             val bmp = win.backingBitmap
             if (bmp != null && !bmp.isRecycled) {
                 fbCanvas.drawBitmap(bmp, absX.toFloat(), absY.toFloat(), null)
@@ -722,10 +891,74 @@ class WinlatorXServer(
                     p
                 )
             }
+            if (drawTitlebar) {
+                val frameBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (win.id == focusedWindowId) Color.rgb(0, 180, 216) else Color.rgb(71, 85, 105)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.5f
+                }
+                fbCanvas.drawRect(
+                    absX.toFloat(),
+                    (absY - SNAPVM_TITLEBAR_HEIGHT).toFloat(),
+                    (absX + win.width).toFloat(),
+                    (absY + win.height).toFloat(),
+                    frameBorderPaint
+                )
+            }
             if (win.children.isNotEmpty()) {
                 compositeWindowTree(win.id, absX, absY)
             }
         }
+    }
+
+    private fun drawSnapVmTitlebarDecoration(win: XWindow, absX: Int, absY: Int) {
+        val barTop = (absY - SNAPVM_TITLEBAR_HEIGHT).toFloat()
+        val barLeft = absX.toFloat()
+        val barRight = (absX + win.width).toFloat()
+        val barBottom = absY.toFloat()
+        val isFocused = win.id == focusedWindowId
+
+        val bgPaint = Paint().apply {
+            color = if (isFocused) Color.rgb(17, 37, 64) else Color.rgb(30, 41, 59)
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRect(barLeft, barTop, barRight, barBottom, bgPaint)
+
+        // Close [X] button on the right edge of the single titlebar
+        val closeLeft = (absX + win.width - SNAPVM_TITLEBAR_HEIGHT).toFloat().coerceAtLeast(barLeft)
+        val closeBgPaint = Paint().apply {
+            color = if (isFocused) Color.rgb(185, 28, 28) else Color.rgb(100, 116, 139)
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRect(closeLeft, barTop + 1f, barRight - 1f, barBottom - 1f, closeBgPaint)
+
+        val closeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 14f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        fbCanvas.drawText(
+            "X",
+            (closeLeft + barRight) / 2f,
+            barTop + SNAPVM_TITLEBAR_HEIGHT * 0.70f,
+            closeTextPaint
+        )
+
+        val titleLabel = win.title.trim().ifBlank { "Wine Dialog" }
+        val maxChars = ((win.width - SNAPVM_TITLEBAR_HEIGHT - 16) / 7).coerceAtLeast(6)
+        val clippedTitle = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.WHITE else Color.rgb(203, 213, 225)
+            textSize = 13f
+            isFakeBoldText = isFocused
+        }
+        fbCanvas.drawText(
+            clippedTitle,
+            barLeft + 8f,
+            barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
+            titlePaint
+        )
     }
 
     private fun findDeepestWindowAt(x: Int, y: Int): Triple<XWindow, Int, Int>? {
@@ -969,7 +1202,19 @@ class WinlatorXServer(
                 val win = windows[wid] ?: return
                 win.mapped = true
                 win.minimized = false
+                cascadeWindowPositionIfNeeded(win)
                 if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
+                    val parent = windows[win.parentId]
+                    if (parent != null) {
+                        parent.children.remove(wid)
+                        parent.children.add(wid)
+                    }
+                    val prevFocus = focusedWindowId
+                    if (prevFocus != ROOT_WINDOW_ID && prevFocus != wid) {
+                        windows[prevFocus]?.let { prevWin ->
+                            sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+                        }
+                    }
                     focusedWindowId = wid
                     updateRootActiveWindowProperty(wid)
                     val mappedCount = windowsMappedLogged.incrementAndGet()
@@ -1162,6 +1407,10 @@ class WinlatorXServer(
                     }
                     win.properties[propertyAtom] = XProperty(typeAtom, format, finalData)
                     val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
+                    val netWmTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE"] ?: -1
+                    val dialogTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_DIALOG"] ?: -1
+                    val utilityTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_UTILITY"] ?: -1
+                    var needsRecomposite = false
                     if (propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom)) {
                         val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
                         val decodedTitle = String(finalData, charset).trimEnd('\u0000').trim()
@@ -1171,7 +1420,31 @@ class WinlatorXServer(
                             win.wmName = decodedTitle
                         }
                         win.title = win.netWmName.ifBlank { win.wmName }
+                        needsRecomposite = true
                         publishMappedWindowsSnapshot()
+                    } else if (propertyAtom == 68 && finalData.size >= 4) { // WM_TRANSIENT_FOR
+                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
+                        win.transientFor = tbb.int
+                        win.isDialogWindow = win.transientFor != 0
+                        needsRecomposite = true
+                    } else if (netWmTypeAtom > 0 && propertyAtom == netWmTypeAtom && finalData.size >= 4) {
+                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
+                        var isDlg = false
+                        while (tbb.remaining() >= 4) {
+                            val a = tbb.int
+                            if ((dialogTypeAtom > 0 && a == dialogTypeAtom) ||
+                                (utilityTypeAtom > 0 && a == utilityTypeAtom)
+                            ) {
+                                isDlg = true
+                                break
+                            }
+                        }
+                        win.isDialogWindow = isDlg || win.transientFor != 0
+                        needsRecomposite = true
+                    }
+                    if (needsRecomposite && win.mapped) {
+                        cascadeWindowPositionIfNeeded(win)
+                        recompositeVisibleWindows()
                     }
                     if ((win.eventMask and (1 shl 22)) != 0) { // PropertyChangeMask
                         sendEventToWindow(win, buildPropertyNotifyEvent(win.id, propertyAtom, deleted = false))
@@ -2560,6 +2833,36 @@ class WinlatorXServer(
         return bb.array()
     }
 
+    private fun buildFocusOutEvent(windowId: Int): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(10) // FocusOut
+        bb.put(1) // NotifyNormal detail
+        bb.putShort(0)
+        bb.putInt(windowId)
+        bb.put(0) // NotifyNormal mode
+        return bb.array()
+    }
+
+    private fun buildClientMessageEvent(
+        windowId: Int,
+        messageTypeAtom: Int,
+        data0: Int,
+        data1: Int = 0
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(33) // ClientMessage
+        bb.put(32) // format = 32-bit
+        bb.putShort(0) // sequence stamped by sendEventToWindow
+        bb.putInt(windowId)
+        bb.putInt(messageTypeAtom)
+        bb.putInt(data0)
+        bb.putInt(data1)
+        bb.putInt(0)
+        bb.putInt(0)
+        bb.putInt(0)
+        return bb.array()
+    }
+
     private fun buildUnmapNotifyEvent(eventWin: Int, windowId: Int): ByteArray {
         val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
         bb.put(18) // UnmapNotify
@@ -2638,7 +2941,8 @@ class WinlatorXServer(
             1 to "PRIMARY", 2 to "SECONDARY", 4 to "ATOM", 5 to "BITMAP", 6 to "CARDINAL",
             7 to "COLORMAP", 8 to "CURSOR", 19 to "INTEGER", 20 to "PIXMAP", 31 to "STRING",
             33 to "WINDOW", 35 to "WM_COMMAND", 36 to "WM_HINTS", 37 to "WM_CLIENT_MACHINE",
-            38 to "WM_ICON_NAME", 39 to "WM_NAME", 40 to "WM_NORMAL_HINTS", 68 to "WM_CLASS"
+            38 to "WM_ICON_NAME", 39 to "WM_NAME", 40 to "WM_NORMAL_HINTS",
+            67 to "WM_CLASS", 68 to "WM_TRANSIENT_FOR"
         )
         for ((id, name) in standard) {
             atomsById[id] = name
@@ -2660,6 +2964,9 @@ class WinlatorXServer(
             "_NET_WM_WINDOW_TYPE",
             "_NET_WM_WINDOW_TYPE_NORMAL",
             "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "_NET_WM_WINDOW_TYPE_DIALOG",
+            "_NET_WM_WINDOW_TYPE_UTILITY",
+            "_MOTIF_WM_HINTS",
             "WM_PROTOCOLS",
             "WM_DELETE_WINDOW",
             "WM_TAKE_FOCUS"
@@ -2931,6 +3238,22 @@ class WinlatorXServer(
         const val SYNC_OPCODE = 138
         const val SYNC_EVENT_BASE = 93
         const val SYNC_ERROR_BASE = 157
+
+        const val SNAPVM_TITLEBAR_HEIGHT = 26
+
+        /**
+         * Returns true when [title] identifies the Wine virtual desktop shell container
+         * (e.g. "SnapVM - Wine desktop") that should be hidden from the taskbar app-tab strip
+         * and excluded from floating dialog titlebar decorations.
+         */
+        fun isDesktopShellWindowTitle(title: String): Boolean {
+            val normalized = title.trim().lowercase(java.util.Locale.ROOT)
+            if (normalized.isEmpty()) return false
+            return normalized == "snapvm - wine desktop" ||
+                normalized == "wine desktop" ||
+                normalized.endsWith(" - wine desktop") ||
+                normalized.endsWith("- wine desktop")
+        }
 
         /**
          * Locates an extracted x86_64 glibc sysroot (containing `lib64/ld-linux-x86-64.so.2` or

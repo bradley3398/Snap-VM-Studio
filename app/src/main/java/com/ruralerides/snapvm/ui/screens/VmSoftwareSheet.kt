@@ -57,6 +57,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.FolderOpen
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.VmPackagedSoftwareIsoInfo
@@ -64,6 +66,8 @@ import com.ruralerides.snapvm.engine.VmSoftwareCategory
 import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwareManager
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +84,8 @@ fun VmSoftwareBottomSheet(
     onClearCache: (Int) -> Unit,
     onRepackageAndMountIso: (VirtualMachineEntity) -> Unit,
     onDownloadCustomUrl: (VirtualMachineEntity, String) -> Unit,
+    onSyncAllToWine: (VirtualMachineEntity) -> Unit = {},
+    onRunInWine: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     LaunchedEffect(vm.id) {
@@ -91,8 +97,16 @@ fun VmSoftwareBottomSheet(
     var searchQuery by remember { mutableStateOf("") }
     var customSoftwareUrl by remember { mutableStateOf("") }
 
+    val isWineEnv = remember(vm.id, vm.engineType, vm.osFamily, vm.customCliFlags, vm.wineEnvironmentType) {
+        WineContainerConfigStore.isWineEnvironment(vm)
+    }
+
     val compatiblePackages = remember(vm.osFamily, vm.architecture, vm.name) {
         VmSoftwareManager.compatibleSoftwareForVm(vm)
+    }
+
+    val downloadedCountForVm = remember(softwareStates, vm.id) {
+        softwareStates.entries.count { (k, st) -> k.startsWith("${vm.id}_") && st.isDownloaded }
     }
 
     val visiblePackages = remember(selectedFilter, recommendedIds, compatiblePackages, searchQuery) {
@@ -166,7 +180,7 @@ fun VmSoftwareBottomSheet(
                 }
             }
 
-            // Per-VM Packaged Software CD-ROM Status Card
+            // Top Status Card: Wine Software Injector (E:\ & C:\SnapVM_Apps) vs QEMU CD-ROM ISO
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -183,14 +197,16 @@ fun VmSoftwareBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Album,
+                            imageVector = if (isWineEnv) Icons.Default.FolderOpen else Icons.Default.Album,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (packagedIsoInfo != null) {
+                                text = if (isWineEnv) {
+                                    "Wine Software Injector (E:\\ & C:\\SnapVM_Apps)"
+                                } else if (packagedIsoInfo != null) {
                                     "Software ISO: ${packagedIsoInfo.isoFileName} (${DiskImageParser.formatSize(packagedIsoInfo.isoSizeBytes)})"
                                 } else {
                                     "Per-VM Software CD-ROM (SNAPVM_APPS)"
@@ -202,7 +218,13 @@ fun VmSoftwareBottomSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (isPackagingIso) {
+                                text = if (isWineEnv) {
+                                    if (downloadedCountForVm > 0) {
+                                        "$downloadedCountForVm cached installer(s) ready — synced directly into Wine E:\\, C:\\SnapVM_Apps & Public Downloads (no ISO needed)."
+                                    } else {
+                                        "Downloads are injected directly into Wine E:\\ & C:\\SnapVM_Apps live without restarting or mounting a CD-ROM ISO."
+                                    }
+                                } else if (isPackagingIso) {
                                     "Building ISO-9660 CD-ROM with downloaded apps for ${vm.name}..."
                                 } else if (packagedIsoInfo != null && packagedIsoInfo.includedFiles.isNotEmpty()) {
                                     "${packagedIsoInfo.includedFiles.size} app(s) bundled: ${packagedIsoInfo.includedFiles.take(3).joinToString(", ")}"
@@ -222,19 +244,32 @@ fun VmSoftwareBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = { onRepackageAndMountIso(vm) },
-                            enabled = !isPackagingIso,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.weight(1f).testTag("repackage_vm_software_iso_button")
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Build & Mount ISO", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        if (isWineEnv) {
+                            FilledTonalButton(
+                                onClick = { onSyncAllToWine(vm) },
+                                enabled = !isPackagingIso,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f).testTag("sync_all_to_wine_button")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Sync All to Wine", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { onRepackageAndMountIso(vm) },
+                                enabled = !isPackagingIso,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f).testTag("repackage_vm_software_iso_button")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Build & Mount ISO", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
                         }
                         OutlinedButton(
                             onClick = { onClearCache(vm.id) },
-                            enabled = !isPackagingIso && packagedIsoInfo != null,
+                            enabled = !isPackagingIso && (if (isWineEnv) downloadedCountForVm > 0 else packagedIsoInfo != null),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier.testTag("clear_vm_software_cache_button")
                         ) {
@@ -313,7 +348,13 @@ fun VmSoftwareBottomSheet(
                         pkg = pkg,
                         state = state,
                         isRecommended = pkg in recommendedIds,
+                        isWineEnv = isWineEnv,
                         onDownloadClick = { onDownloadAndAutoPackage(vm, pkg) },
+                        onRunInWineClick = {
+                            val fileName = state.localFilePath?.let { File(it).name }?.takeIf { it.isNotBlank() }
+                                ?: pkg.fileName
+                            onRunInWine(vm, fileName)
+                        },
                         onCancelClick = { onCancelDownload(vm.id, pkg) },
                         onDeleteClick = { onDeleteSoftware(vm.id, pkg) }
                     )
@@ -337,13 +378,21 @@ fun VmSoftwareBottomSheet(
                             ) {
                                 Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "Custom Software URL -> Auto-Package to VM ISO",
+                                    text = if (isWineEnv) {
+                                        "Custom Software URL -> Inject into Wine E:\\"
+                                    } else {
+                                        "Custom Software URL -> Auto-Package to VM ISO"
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                             Text(
-                                text = "Paste any direct .exe, .msi, .zip, .deb, .AppImage, or .iso link to download and auto-mount it inside ${vm.name}.",
+                                text = if (isWineEnv) {
+                                    "Paste any direct .exe, .msi, .zip, .bat, or .reg link to download and inject directly into ${vm.name}'s E:\\ & C:\\SnapVM_Apps."
+                                } else {
+                                    "Paste any direct .exe, .msi, .zip, .deb, .AppImage, or .iso link to download and auto-mount it inside ${vm.name}."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -366,7 +415,7 @@ fun VmSoftwareBottomSheet(
                             ) {
                                 Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download & Mount to VM CD-ROM")
+                                Text(if (isWineEnv) "Download to Wine E:\\" else "Download & Mount to VM CD-ROM")
                             }
                         }
                     }
@@ -381,7 +430,9 @@ private fun SoftwarePackageCard(
     pkg: VmSoftwarePackageId,
     state: VmSoftwareDownloadState,
     isRecommended: Boolean,
+    isWineEnv: Boolean,
     onDownloadClick: () -> Unit,
+    onRunInWineClick: () -> Unit,
     onCancelClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -512,20 +563,42 @@ private fun SoftwarePackageCard(
                                 )
                             }
                         }
-                        FilledTonalButton(
-                            onClick = onDownloadClick,
-                            enabled = !state.isPackagingIso,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("software_download_${pkg.name.lowercase()}")
-                        ) {
-                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (state.isDownloaded) "Re-Download & Mount" else "Download & Mount",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                        if (isWineEnv && state.isDownloaded) {
+                            Button(
+                                onClick = onRunInWineClick,
+                                enabled = !state.isPackagingIso,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("software_run_wine_${pkg.name.lowercase()}")
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Run / Install in Wine",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onDownloadClick,
+                                enabled = !state.isPackagingIso,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("software_download_${pkg.name.lowercase()}")
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = when {
+                                        isWineEnv -> "Download to Wine"
+                                        state.isDownloaded -> "Re-Download & Mount"
+                                        else -> "Download & Mount"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }

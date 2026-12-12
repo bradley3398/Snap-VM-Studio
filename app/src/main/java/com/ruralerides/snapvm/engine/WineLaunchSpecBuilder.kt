@@ -530,6 +530,56 @@ object WineLaunchSpecBuilder {
             ?: return null
         return listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-k")
     }
+
+    /**
+     * Builds `[<translator>, <wineRootfs>/bin/wineserver(.elf), -w]` so Wine waits cleanly for
+     * `wineboot --init` / `wineboot -u` / `rundll32 setupapi` (`wine.inf`) to finish populating
+     * `system.reg` without terminating it prematurely.
+     */
+    fun buildBox64WineserverWaitCommand(
+        translatorBinary: File,
+        wineRootfs: File
+    ): List<String>? {
+        if (!translatorBinary.exists() || !wineRootfs.isDirectory) return null
+        val wineServerElf = File(wineRootfs, "bin/wineserver.elf")
+            .takeIf { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
+            ?: File(wineRootfs, "bin/wineserver").takeIf { it.isFile }
+            ?: return null
+        return listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-w")
+    }
+
+    /**
+     * Locates `share/wine/wine.inf` inside the active Wine/Proton rootfs.
+     */
+    fun findWineInfFile(wineRootfs: File?): File? {
+        if (wineRootfs == null || !wineRootfs.isDirectory) return null
+        return listOf(
+            File(wineRootfs, "share/wine/wine.inf"),
+            File(wineRootfs, "lib/wine/wine.inf"),
+            File(wineRootfs, "usr/share/wine/wine.inf")
+        ).firstOrNull { it.isFile && it.length() > 1024L }
+    }
+
+    /**
+     * Builds the explicit `rundll32.exe setupapi,InstallHinfSection DefaultInstall 128 Z:\<wine.inf>`
+     * repair command used when an existing prefix has an incomplete `< 100 KB` `system.reg`.
+     */
+    fun buildWineInfInstallCommand(
+        translatorBinary: File,
+        wineElf: File,
+        wineInfFile: File
+    ): List<String> {
+        val winPath = "Z:" + wineInfFile.absolutePath.replace('/', '\\')
+        return listOf(
+            translatorBinary.absolutePath,
+            wineElf.absolutePath,
+            "rundll32.exe",
+            "setupapi,InstallHinfSection",
+            "DefaultInstall",
+            "128",
+            winPath
+        )
+    }
 }
 
 /**

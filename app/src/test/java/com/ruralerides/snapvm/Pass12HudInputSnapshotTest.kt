@@ -189,12 +189,15 @@ class Pass12HudInputSnapshotTest {
             assertTrue(File(prefixDir, "user.reg").exists())
             assertTrue(File(prefixDir, "dxvk.conf").exists())
             assertTrue(File(prefixDir, "drive_c/windows/web/wallpaper/snapvm_cyber_wallpaper.bmp").exists())
-            val hasAnyQemuDiskImage = tempRoot.walkTopDown().any {
-                it.isFile && (it.extension.equals("qcow2", true) || it.extension.equals("img", true))
+            val hasAnyQemuDiskImage = Files.walk(tempRoot.toPath()).use { stream ->
+                stream.anyMatch { path ->
+                    Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                        path.fileName.toString().lowercase().let { it.endsWith(".qcow2") || it.endsWith(".img") }
+                }
             }
             assertFalse(hasAnyQemuDiskImage)
         } finally {
-            tempRoot.deleteRecursively()
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(tempRoot)
         }
     }
 }

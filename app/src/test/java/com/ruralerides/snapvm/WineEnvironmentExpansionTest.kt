@@ -169,4 +169,82 @@ class WineEnvironmentExpansionTest {
         assertTrue(allPkgIds.contains(VmSoftwarePackageId.VKD3D_PROTON_DLL_PACK))
         assertTrue(allPkgIds.contains(VmSoftwarePackageId.VCREDIST_2015_2022_X64))
     }
+
+    @Test
+    fun `Pure-JVM guard verifies system_reg 100KB repair trigger, lowercase dosdevices symlinks, catalog sync, exit 143 suppression, and taskbar filter`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("wine_s25_pure_jvm_guard").toFile()
+        try {
+            // 1. system.reg < 100 KB repair trigger + lowercase dosdevices symlinks
+            val prefixDir = File(tempRoot, "wine_prefix_vm_68").apply { mkdirs() }
+            val systemReg = File(prefixDir, "system.reg")
+            systemReg.writeBytes(ByteArray(16_384) { 'R'.code.toByte() })
+            assertTrue(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
+            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldTriggerSystemRegRepair(16_384L))
+            systemReg.writeBytes(ByteArray(120_000) { 'R'.code.toByte() })
+            assertFalse(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
+
+            val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
+            File(dosDevices, "C:").mkdirs()
+            File(dosDevices, "D:").mkdirs()
+            File(dosDevices, "e:").mkdirs()
+
+            val audit = WineContainerConfigStore.ensureWineDosDevices(tempRoot, prefixDir)
+            assertFalse(File(dosDevices, "C:").exists())
+            assertFalse(File(dosDevices, "D:").exists())
+            assertTrue(java.nio.file.Files.isSymbolicLink(File(dosDevices, "c:").toPath()))
+            assertTrue(java.nio.file.Files.isSymbolicLink(File(dosDevices, "d:").toPath()))
+            assertTrue(java.nio.file.Files.isSymbolicLink(File(dosDevices, "e:").toPath()))
+            assertTrue(java.nio.file.Files.isSymbolicLink(File(dosDevices, "z:").toPath()))
+            assertEquals("../drive_c", java.nio.file.Files.readSymbolicLink(File(dosDevices, "c:").toPath()).toString())
+            assertEquals("../drive_c/SnapVM_Apps", java.nio.file.Files.readSymbolicLink(File(dosDevices, "e:").toPath()).toString())
+            assertEquals("/", java.nio.file.Files.readSymbolicLink(File(dosDevices, "z:").toPath()).toString())
+            assertTrue(audit.logLine.startsWith("[WINE-DRIVES-AUDIT]"))
+
+            val wineRootfs = File(tempRoot, "bionic_proton_x86_64").apply { mkdirs() }
+            val box64File = File(tempRoot, "libbox64.so").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())) }
+            val wineServerBin = File(wineRootfs, "bin/wineserver").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())) }
+            val wineBin = File(wineRootfs, "bin/wine").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())) }
+            val wineInf = File(wineRootfs, "share/wine/wine.inf").apply {
+                parentFile?.mkdirs()
+                writeText("[DefaultInstall]\n" + "; wine.inf test payload\n".repeat(64))
+            }
+            assertEquals(wineInf.absolutePath, com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.findWineInfFile(wineRootfs)?.absolutePath)
+            assertEquals(
+                listOf(box64File.absolutePath, wineServerBin.absolutePath, "-w"),
+                com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.buildBox64WineserverWaitCommand(box64File, wineRootfs)
+            )
+            assertTrue(
+                com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.buildWineInfInstallCommand(box64File, wineBin, wineInf)
+                    .contains("setupapi,InstallHinfSection")
+            )
+
+            // 2. syncCatalogToWinePrefix copies cached .exe/.msi into drive_c/SnapVM_Apps & Public/Downloads
+            assertEquals("C:\\", WineContainerConfigStore.resolveInitialWinefileDrive(prefixDir))
+            val vmSoftDir = File(tempRoot, "vm_software/vm_68").apply { mkdirs() }
+            File(vmSoftDir, "7z2606-x64.exe").writeBytes(ByteArray(4096) { 0x4D })
+            val dlDir = File(tempRoot, "downloads").apply { mkdirs() }
+            File(dlDir, "installer.msi").writeBytes(ByteArray(1024) { 0x50 })
+
+            val syncReport = WineContainerConfigStore.syncCatalogToWinePrefix(tempRoot, 68, prefixDir)
+            assertEquals(2, syncReport.cacheFoundCount)
+            assertTrue(File(prefixDir, "drive_c/SnapVM_Apps/7z2606-x64.exe").exists())
+            assertTrue(File(prefixDir, "drive_c/SnapVM_Apps/installer.msi").exists())
+            assertTrue(File(prefixDir, "drive_c/users/Public/Downloads/7z2606-x64.exe").exists())
+            assertEquals("E:\\", WineContainerConfigStore.resolveInitialWinefileDrive(prefixDir))
+            assertTrue(syncReport.logLine.contains("[WINE-APPS-AUDIT]"))
+
+            // 3. userRequestedStop suppresses code 143 / 137 crash errors
+            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = true))
+            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(137, userRequestedStop = true))
+            assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = false))
+
+            // 4. SnapVM - Wine desktop filtered from taskbar while apps/dialogs stay visible
+            assertTrue(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("SnapVM - Wine desktop"))
+            assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Wine File Manager"))
+            assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Wine configuration"))
+            assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Game Controllers"))
+        } finally {
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(tempRoot)
+        }
+    }
 }

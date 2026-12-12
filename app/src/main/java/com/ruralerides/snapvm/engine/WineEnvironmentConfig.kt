@@ -8,6 +8,13 @@ import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironme
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.Locale
 
 /**
  * Winlator / Mobox / FEX-Emu / Horizon-inspired Wine Userspace Environment Configuration Engine.
@@ -1806,6 +1813,297 @@ object WineContainerConfigStore {
         return file
     }
 
+    const val MIN_HEALTHY_SYSTEM_REG_BYTES: Long = 100_000L
+
+    data class WineDosDevicesAudit(
+        val cTarget: String,
+        val dTarget: String,
+        val eTarget: String,
+        val zTarget: String,
+        val systemRegKb: Long,
+        val logLine: String
+    )
+
+    data class WineCatalogSyncReport(
+        val prefixName: String,
+        val cacheFoundCount: Int,
+        val inSnapVmAppsCount: Int,
+        val inSnapVmAppsFiles: List<String>,
+        val copiedFiles: List<String>,
+        val logLine: String
+    )
+
+    fun isSystemRegHealthy(prefixDir: File): Boolean {
+        val sysReg = File(prefixDir, "system.reg")
+        return sysReg.isFile && sysReg.length() >= MIN_HEALTHY_SYSTEM_REG_BYTES
+    }
+
+    fun needsSystemRegRepair(prefixDir: File): Boolean = !isSystemRegHealthy(prefixDir)
+
+    /**
+     * Recursively deletes [target] WITHOUT EVER following POSIX symlinks (such as `dosdevices/z: -> /`
+     * or `dosdevices/d: -> /storage/emulated/0/Download`). Symlinks are unlinked directly.
+     */
+    fun deleteDirectorySymlinkSafe(target: File) {
+        val rootPath = target.toPath()
+        if (!Files.exists(rootPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
+        if (Files.isSymbolicLink(rootPath) || !Files.isDirectory(rootPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            runCatching { Files.deleteIfExists(rootPath) }
+            return
+        }
+        runCatching {
+            Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (Files.isSymbolicLink(dir)) {
+                        runCatching { Files.deleteIfExists(dir) }
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    runCatching { Files.deleteIfExists(file) }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
+                    runCatching { Files.deleteIfExists(file) }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    runCatching { Files.deleteIfExists(dir) }
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+    }
+
+    private fun removeDosDeviceEntrySafely(entry: File) {
+        val path = entry.toPath()
+        if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
+        if (Files.isSymbolicLink(path) || !Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            runCatching { Files.deleteIfExists(path) }
+                .onFailure { runCatching { Os.remove(entry.absolutePath) } }
+        } else {
+            deleteDirectorySymlinkSafe(entry)
+        }
+    }
+
+    private fun readSymlinkTargetOrMissing(linkFile: File): String {
+        val path = linkFile.toPath()
+        if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return "MISSING"
+        val osRead = runCatching { Os.readlink(linkFile.absolutePath) }.getOrNull()
+        if (!osRead.isNullOrBlank()) return osRead
+        val nioRead = runCatching {
+            if (Files.isSymbolicLink(path)) Files.readSymbolicLink(path).toString() else "NOT_SYMLINK"
+        }.getOrNull()
+        return nioRead ?: "UNREADABLE"
+    }
+
+    /**
+     * Enforces real lowercase POSIX symlinks in `<prefixDir>/dosdevices/` on every Wine startup:
+     * - Cleans any uppercase (`C:`, `D:`, `E:`, `Z:`) or non-symlink entries without following symlinks.
+     * - Creates `c: -> ../drive_c`, `e: -> ../drive_c/SnapVM_Apps`, `d: -> <readable Downloads or shared_downloads>`,
+     *   and `z: -> /` via `android.system.Os.symlink` (with NIO fallback on JVM).
+     */
+    fun ensureWineDosDevices(
+        filesDir: File,
+        prefixDir: File,
+        config: WineContainerConfig? = null,
+        externalDownloadsOverride: File? = null
+    ): WineDosDevicesAudit {
+        prefixDir.mkdirs()
+        val driveCDir = File(prefixDir, "drive_c").apply { mkdirs() }
+        File(driveCDir, "SnapVM_Apps").mkdirs()
+        File(driveCDir, "SnapVM_Software").mkdirs()
+        File(driveCDir, "users/Public/Downloads").mkdirs()
+        File(driveCDir, "users/Public/Desktop").mkdirs()
+        val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
+
+        // Remove any uppercase drive letters or accidental non-symlink regular directories/files
+        listOf("C:", "D:", "E:", "Z:", "c", "d", "e", "z").forEach { stale ->
+            removeDosDeviceEntrySafely(File(dosDevices, stale))
+        }
+        dosDevices.listFiles()?.forEach { child ->
+            val name = child.name
+            val isUpperDrive = name.length == 2 && name[1] == ':' && name[0] in 'A'..'Z'
+            val isBrokenOrNonSymlinkCore = name in setOf("c:", "d:", "e:", "z:") &&
+                !Files.isSymbolicLink(child.toPath())
+            if (isUpperDrive || isBrokenOrNonSymlinkCore) {
+                removeDosDeviceEntrySafely(child)
+            }
+        }
+
+        val fallbackSharedDownloads = File(filesDir, "shared_downloads").apply { mkdirs() }
+        val candidateExternalDownloads = externalDownloadsOverride
+            ?: runCatching {
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            }.getOrNull()
+            ?: File("/storage/emulated/0/Download")
+        val resolvedDPath = if (
+            candidateExternalDownloads.exists() &&
+            candidateExternalDownloads.isDirectory &&
+            candidateExternalDownloads.canRead() &&
+            runCatching { candidateExternalDownloads.list() != null }.getOrDefault(false)
+        ) {
+            candidateExternalDownloads.absolutePath
+        } else {
+            fallbackSharedDownloads.absolutePath
+        }
+
+        ensureSymlink(File(dosDevices, "c:"), "../drive_c")
+        ensureSymlink(File(dosDevices, "e:"), "../drive_c/SnapVM_Apps")
+        ensureSymlink(File(dosDevices, "d:"), resolvedDPath)
+        ensureSymlink(File(dosDevices, "z:"), "/")
+
+        // Preserve any custom user drives (F:..Y:) without clobbering core c:/d:/e:/z:
+        config?.drives?.forEach { mapping ->
+            val letter = mapping.letter.trim().lowercase(Locale.ROOT).take(1)
+            if (letter.length == 1 && letter[0] in 'f'..'y' && mapping.hostPath.isNotBlank()) {
+                ensureSymlink(File(dosDevices, "$letter:"), mapping.hostPath.trim())
+            }
+        }
+
+        val cTarget = readSymlinkTargetOrMissing(File(dosDevices, "c:"))
+        val dTarget = readSymlinkTargetOrMissing(File(dosDevices, "d:"))
+        val eTarget = readSymlinkTargetOrMissing(File(dosDevices, "e:"))
+        val zTarget = readSymlinkTargetOrMissing(File(dosDevices, "z:"))
+        val sysRegKb = File(prefixDir, "system.reg").takeIf { it.isFile }?.let { it.length() / 1024L } ?: 0L
+        val logLine = "[WINE-DRIVES-AUDIT] c:=$cTarget d:=$dTarget e:=$eTarget z:=$zTarget | system.reg=$sysRegKb KB"
+        return WineDosDevicesAudit(
+            cTarget = cTarget,
+            dTarget = dTarget,
+            eTarget = eTarget,
+            zTarget = zTarget,
+            systemRegKb = sysRegKb,
+            logLine = logLine
+        )
+    }
+
+    /**
+     * Scans ALL SnapVM Software Catalog download/cache directories for `.exe`, `.msi`, `.zip`,
+     * `.bat`, and `.reg` installers and copies any missing or updated files directly into the
+     * active Wine container's `drive_c/SnapVM_Apps` (`E:\`), `drive_c/users/Public/Downloads`,
+     * `drive_c/SnapVM_Software`, and any existing real user `Downloads` folders.
+     */
+    fun syncCatalogToWinePrefix(
+        filesDir: File,
+        containerId: Int,
+        prefixDir: File,
+        onLog: ((String, String) -> Unit)? = null
+    ): WineCatalogSyncReport {
+        val allowedExts = setOf("exe", "msi", "zip", "bat", "reg")
+        val driveC = File(prefixDir, "drive_c").apply { mkdirs() }
+        val snapVmAppsDir = File(driveC, "SnapVM_Apps").apply { mkdirs() }
+        val publicDownloadsDir = File(driveC, "users/Public/Downloads").apply { mkdirs() }
+        val legacySoftwareHubDir = File(driveC, "SnapVM_Software").apply { mkdirs() }
+
+        // Gather all candidate cache directories (container-specific first, then shared/all-VM caches)
+        val scanDirs = LinkedHashSet<File>()
+        val vmSoftwareRoot = File(filesDir, "vm_software")
+        scanDirs.add(File(vmSoftwareRoot, "vm_$containerId"))
+        scanDirs.add(vmSoftwareRoot)
+        vmSoftwareRoot.listFiles()?.filter { it.isDirectory && it.name.startsWith("vm_") }?.sortedBy { it.name }?.forEach {
+            scanDirs.add(it)
+        }
+        scanDirs.add(File(filesDir, "vm_software_cache"))
+        scanDirs.add(File(filesDir, "software_cache"))
+        scanDirs.add(File(filesDir, "downloads"))
+        scanDirs.add(File(filesDir, "shared_downloads"))
+        scanDirs.add(File(filesDir, "wine_software"))
+
+        // Deduplicate by lowercase filename, keeping the container's own file or largest/newest copy
+        val discoveredByLowerName = LinkedHashMap<String, File>()
+        for (dir in scanDirs) {
+            if (!dir.isDirectory) continue
+            dir.listFiles()
+                ?.filter { f ->
+                    f.isFile &&
+                        f.length() > 0L &&
+                        !f.name.endsWith(".part", ignoreCase = true) &&
+                        !f.name.startsWith(".") &&
+                        f.extension.lowercase(Locale.ROOT) in allowedExts
+                }
+                ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+                ?.forEach { candidate ->
+                    val key = candidate.name.lowercase(Locale.ROOT)
+                    val existing = discoveredByLowerName[key]
+                    if (existing == null || (candidate.length() > existing.length() && dir.name == "vm_$containerId")) {
+                        discoveredByLowerName[key] = candidate
+                    }
+                }
+        }
+
+        // Collect all existing real user Downloads directories under drive_c/users/*/Downloads
+        val extraUserDownloadDirs = mutableListOf<File>()
+        val usersDir = File(driveC, "users")
+        if (usersDir.isDirectory) {
+            usersDir.listFiles()?.filter { it.isDirectory && !it.name.equals("Public", ignoreCase = true) }?.forEach { uDir ->
+                extraUserDownloadDirs.add(File(uDir, "Downloads").apply { mkdirs() })
+            }
+        }
+
+        val copiedFiles = mutableListOf<String>()
+        discoveredByLowerName.values.forEach { src ->
+            val targets = buildList {
+                add(File(snapVmAppsDir, src.name))
+                add(File(publicDownloadsDir, src.name))
+                add(File(legacySoftwareHubDir, src.name))
+                extraUserDownloadDirs.forEach { add(File(it, src.name)) }
+            }
+            var copiedThis = false
+            targets.forEach { dst ->
+                runCatching {
+                    if (!dst.exists() || dst.length() != src.length() || src.lastModified() > dst.lastModified()) {
+                        dst.parentFile?.mkdirs()
+                        src.copyTo(dst, overwrite = true)
+                        dst.setReadable(true, false)
+                        copiedThis = true
+                    }
+                }
+            }
+            if (copiedThis) {
+                copiedFiles.add(src.name)
+            }
+        }
+
+        val appsFiles = snapVmAppsDir.listFiles()
+            ?.filter { f ->
+                f.isFile &&
+                    f.length() > 0L &&
+                    !f.name.startsWith(".") &&
+                    !f.name.endsWith(".part", ignoreCase = true) &&
+                    f.extension.lowercase(Locale.ROOT) in allowedExts
+            }
+            ?.map { it.name }
+            ?.sortedBy { it.lowercase(Locale.ROOT) }
+            .orEmpty()
+
+        val logLine = "[WINE-APPS-AUDIT] prefix=${prefixDir.name} | cacheFound=${discoveredByLowerName.size} | inSnapVM_Apps=${appsFiles.size}:${appsFiles.joinToString(",")}"
+        onLog?.invoke("SYSTEM", logLine)
+        return WineCatalogSyncReport(
+            prefixName = prefixDir.name,
+            cacheFoundCount = discoveredByLowerName.size,
+            inSnapVmAppsCount = appsFiles.size,
+            inSnapVmAppsFiles = appsFiles,
+            copiedFiles = copiedFiles,
+            logLine = logLine
+        )
+    }
+
+    /**
+     * Resolves the initial directory passed to `winefile.exe` so it opens `E:\` whenever downloaded
+     * installers exist in `drive_c/SnapVM_Apps`, and `C:\` otherwise (never bare unreadable `Z:\`).
+     */
+    fun resolveInitialWinefileDrive(prefixDir: File): String {
+        val snapApps = File(prefixDir, "drive_c/SnapVM_Apps")
+        val hasApps = snapApps.isDirectory && (snapApps.listFiles()?.any {
+            it.isFile && it.length() > 0L && !it.name.startsWith(".")
+        } == true)
+        return if (hasApps) "E:\\" else "C:\\"
+    }
+
     /**
      * Applies Winlator-style Wine prefix files directly to disk (`dxvk.conf`, `user.reg` Direct3D
      * GPU spoof / VRAM / DPI / Windows version, and `dosdevices/` drive letter symlinks).
@@ -1815,43 +2113,22 @@ object WineContainerConfigStore {
         prefixDir: File,
         config: WineContainerConfig,
         context: Context? = null,
-        virtualDesktopEnabled: Boolean = true
+        virtualDesktopEnabled: Boolean = true,
+        writeUserReg: Boolean = true
     ) {
         prefixDir.mkdirs()
         val driveCDir = File(prefixDir, "drive_c").apply { mkdirs() }
         File(driveCDir, "windows/system32").mkdirs()
         val wallpaperDir = File(driveCDir, "windows/web/wallpaper").apply { mkdirs() }
         val softwareHubDir = File(driveCDir, "SnapVM_Software").apply { mkdirs() }
-        File(driveCDir, "users/root/Downloads").mkdirs()
+        File(driveCDir, "SnapVM_Apps").mkdirs()
+        File(driveCDir, "users/Public/Downloads").mkdirs()
         if (config.virtualPdfPrinterEnabled) {
-            File(driveCDir, "users/root/Documents/Printed_PDFs").mkdirs()
+            File(driveCDir, "users/Public/Documents/Printed_PDFs").mkdirs()
         }
-        val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
 
-        // 1. Materialize C:, Z:, Android storage (D:/E:), and custom drive letters as real symlinks
-        ensureSymlink(File(dosDevices, "c:"), "../drive_c")
-        ensureSymlink(File(dosDevices, "z:"), "/")
-        val configuredLetters = config.drives.map { it.letter.trim().lowercase().take(1) }.toSet()
-        if (config.autoMountAndroidStorage) {
-            if ("d" !in configuredLetters) {
-                val downloads = runCatching {
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0/Download"
-                ensureSymlink(File(dosDevices, "d:"), downloads)
-            }
-            if ("e" !in configuredLetters) {
-                val docs = runCatching {
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)?.absolutePath
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0/Documents"
-                ensureSymlink(File(dosDevices, "e:"), docs)
-            }
-        }
-        config.drives.forEach { mapping ->
-            val letter = mapping.letter.trim().lowercase().take(1)
-            if (letter.length == 1 && letter[0] in 'd'..'y' && mapping.hostPath.isNotBlank()) {
-                ensureSymlink(File(dosDevices, "$letter:"), mapping.hostPath.trim())
-            }
-        }
+        // 1. Materialize lowercase POSIX symlinks (c:, d:, e:, z:, and custom f:..y:)
+        ensureWineDosDevices(filesDir = filesDir, prefixDir = prefixDir, config = config)
 
         // 1b. Write Branded SnapVM App-Icon Wallpaper BMP + Branded Theme REG
         val wallpaperFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
@@ -2065,8 +2342,10 @@ object WineContainerConfigStore {
         File(prefixDir, "snapvm_wine_env.reg").writeText(regContent)
 
         // 3b. Automatically write/merge Branded Wallpaper, Theme, Dark Mode, Controller & Workstation keys
-        //     directly into Wine's live native `user.reg` so they are active immediately on first boot!
-        upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled)
+        //     directly into Wine's live native `user.reg` when allowed (skipped prior to first-boot wineboot --init).
+        if (writeUserReg) {
+            upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled)
+        }
 
         // 4. Write container.json copy alongside prefix for easy inspection/export
         save(filesDir, config)
@@ -2094,7 +2373,7 @@ object WineContainerConfigStore {
             palette.spoofVersion
         }
 
-        val hasInitializedSystemReg = File(prefixDir, "system.reg").let { it.isFile && it.length() > 32_768L }
+        val hasInitializedSystemReg = isSystemRegHealthy(prefixDir)
         val writeVirtualDesktopKeys = virtualDesktopEnabled && hasInitializedSystemReg
 
         val card = config.gpuSpoofCard()
@@ -2287,7 +2566,11 @@ object WineContainerConfigStore {
             sections.forEach { (sectionPath, entries) ->
                 appendLine("[$sectionPath] $epochSec")
                 entries.forEach { (k, v) ->
-                    appendLine("\"$k\"=$v")
+                    if (k == "@" || k.isEmpty()) {
+                        appendLine("@=$v")
+                    } else {
+                        appendLine("\"$k\"=$v")
+                    }
                 }
                 appendLine()
             }
@@ -2321,14 +2604,19 @@ object WineContainerConfigStore {
     ): WinePrefixRepairReport {
         var removedLocks = 0
         if (prefixDir.exists()) {
-            prefixDir.walkTopDown().maxDepth(3).forEach { f ->
-                val n = f.name.lowercase()
-                if (f.isFile && (n.endsWith(".lock") || n.endsWith(".sock") || n.startsWith(".wineserver") || n.endsWith(".part"))) {
-                    if (runCatching { f.delete() }.getOrDefault(false)) {
-                        removedLocks++
+            prefixDir.walkTopDown()
+                .onEnter { dir -> dir.name != "dosdevices" && !Files.isSymbolicLink(dir.toPath()) }
+                .maxDepth(3)
+                .forEach { f ->
+                    val n = f.name.lowercase()
+                    if (!Files.isSymbolicLink(f.toPath()) && f.isFile &&
+                        (n.endsWith(".lock") || n.endsWith(".sock") || n.startsWith(".wineserver") || n.endsWith(".part"))
+                    ) {
+                        if (runCatching { f.delete() }.getOrDefault(false)) {
+                            removedLocks++
+                        }
                     }
                 }
-            }
         }
         applyConfigToPrefix(filesDir, prefixDir, config, context)
         val provisioned = MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
@@ -2369,8 +2657,14 @@ object WineContainerConfigStore {
 
     private fun ensureSymlink(linkFile: File, targetPath: String) {
         runCatching {
-            if (linkFile.exists()) linkFile.delete()
-            Os.symlink(targetPath, linkFile.absolutePath)
+            removeDosDeviceEntrySafely(linkFile)
+            val osOk = runCatching {
+                Os.symlink(targetPath, linkFile.absolutePath)
+                true
+            }.getOrDefault(false)
+            if (!osOk) {
+                Files.createSymbolicLink(linkFile.toPath(), File(targetPath).toPath())
+            }
         }
     }
 

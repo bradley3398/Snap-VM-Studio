@@ -297,7 +297,7 @@ class ExampleRobolectricTest {
                 com.ruralerides.snapvm.engine.WineContainerConfigStore.configFile(context.filesDir, 42).exists()
             )
         } finally {
-            prefixDir.deleteRecursively()
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.deleteDirectorySymlinkSafe(prefixDir)
         }
     }
 
@@ -359,7 +359,7 @@ class ExampleRobolectricTest {
             org.junit.Assert.assertTrue(java.io.File(desktopDir, "Run_Task_Manager.bat").exists())
             org.junit.Assert.assertTrue(java.io.File(prefixDir, "drive_c/windows/web/wallpaper/snapvm_cyber_wallpaper.bmp").exists())
         } finally {
-            prefixDir.deleteRecursively()
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.deleteDirectorySymlinkSafe(prefixDir)
         }
     }
 
@@ -421,7 +421,7 @@ class ExampleRobolectricTest {
             val dxvkConf = java.io.File(prefixDir, "dxvk.conf").readText()
             org.junit.Assert.assertTrue(dxvkConf.contains("dxgi.maxFrameRate = 90"))
         } finally {
-            prefixDir.deleteRecursively()
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.deleteDirectorySymlinkSafe(prefixDir)
         }
     }
 }

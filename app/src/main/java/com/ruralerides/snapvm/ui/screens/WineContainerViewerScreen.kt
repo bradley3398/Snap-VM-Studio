@@ -219,6 +219,17 @@ fun WineContainerViewerScreen(
     val containerPrefixDir = remember(context, activeVm.id) {
         File(context.filesDir, "wine_prefix_vm_${activeVm.id}")
     }
+    val downloadedInstallers by produceState<List<StartMenuDiscoveredApp>>(
+        initialValue = emptyList(),
+        activeVm.id,
+        showStartMenu
+    ) {
+        if (showStartMenu) {
+            value = withContext(Dispatchers.IO) {
+                scanDownloadedWineInstallers(containerPrefixDir)
+            }
+        }
+    }
     val discoveredStartMenuApps by produceState<List<StartMenuDiscoveredApp>>(
         initialValue = emptyList(),
         activeVm.id,
@@ -735,6 +746,7 @@ fun WineContainerViewerScreen(
                                 containerName = activeVm.name,
                                 ownerName = readiness.config?.wallpaperOwnerName?.ifBlank { "Lord Bradley Callison" }
                                     ?: "Lord Bradley Callison",
+                                downloadedInstallers = downloadedInstallers,
                                 installedApps = discoveredStartMenuApps,
                                 onLaunchApp = { cmd ->
                                     showStartMenu = false
@@ -2269,6 +2281,32 @@ private val START_MENU_BUILTIN_APPS: List<StartMenuBuiltinApp> =
         .filter { it.pinToStartMenu }
         .map { StartMenuBuiltinApp(it.title, it.command, it.iconEmoji) }
 
+private fun scanDownloadedWineInstallers(prefixDir: File): List<StartMenuDiscoveredApp> {
+    val snapVmAppsDir = File(prefixDir, "drive_c/SnapVM_Apps")
+    if (!snapVmAppsDir.isDirectory) return emptyList()
+    return snapVmAppsDir.listFiles()
+        ?.filter { file ->
+            file.isFile && file.length() > 0L &&
+                file.extension.lowercase(Locale.ROOT) in setOf("exe", "msi")
+        }
+        ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+        ?.map { file ->
+            val ext = file.extension.lowercase(Locale.ROOT)
+            val guestCmd = if (ext == "msi") {
+                "msiexec.exe /i E:\\${file.name}"
+            } else {
+                "E:\\${file.name}"
+            }
+            val cleanTitle = file.nameWithoutExtension.replace('_', ' ').trim().ifBlank { file.name }
+            StartMenuDiscoveredApp(
+                title = cleanTitle,
+                guestCommand = guestCmd,
+                sourceLabel = "E:\\${file.name} • .${ext.uppercase(Locale.ROOT)}"
+            )
+        }
+        .orEmpty()
+}
+
 private fun scanInstalledWineStartMenuApps(prefixDir: File): List<StartMenuDiscoveredApp> {
     val driveC = File(prefixDir, "drive_c")
     if (!driveC.isDirectory) return emptyList()
@@ -2431,7 +2469,10 @@ private fun WineDesktopTaskbar(
                 }
             }
 
-            // Center: Horizontally Scrollable Open Window Pills
+            // Center: Horizontally Scrollable Open Window Pills (never show desktop shell window)
+            val visibleWindowTabs = remember(mappedWindows) {
+                mappedWindows.filterNot { WinlatorXServer.isDesktopShellWindowTitle(it.title) }
+            }
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -2439,7 +2480,7 @@ private fun WineDesktopTaskbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                mappedWindows.forEach { win ->
+                visibleWindowTabs.forEach { win ->
                     val pillBg = when {
                         win.isFocused && !win.isMinimized -> Color(0xFF132C44)
                         win.isMinimized -> Color(0xFF0F172A)
@@ -2584,6 +2625,7 @@ private fun TaskbarTrayIconButton(
 private fun WineDesktopStartMenuPopup(
     containerName: String,
     ownerName: String,
+    downloadedInstallers: List<StartMenuDiscoveredApp>,
     installedApps: List<StartMenuDiscoveredApp>,
     onLaunchApp: (String) -> Unit,
     onOpenLogs: () -> Unit,
@@ -2756,6 +2798,80 @@ private fun WineDesktopStartMenuPopup(
                                     fontFamily = FontFamily.Monospace,
                                     color = Color(0xFF64748B)
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Downloaded Installers (drive_c/SnapVM_Apps -> E:\)
+                Text(
+                    text = "DOWNLOADED INSTALLERS (E:\\)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF34D399),
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                if (downloadedInstallers.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFF0F172A),
+                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No .exe or .msi installers in E:\\ (drive_c/SnapVM_Apps) yet. Download or tap Sync All to Wine in Software Catalog.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF94A3B8),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        downloadedInstallers.forEach { installer ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF0F2520),
+                                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onLaunchApp(installer.guestCommand) }
+                                    .testTag("wine_start_installer_${installer.title.lowercase(Locale.ROOT).replace(' ', '_')}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = null,
+                                        tint = Color(0xFF34D399),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = installer.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = installer.sourceLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF6EE7B7),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Run installer in Wine",
+                                        tint = Color(0xFF34D399),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }

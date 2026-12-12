@@ -1182,30 +1182,32 @@ class WineRegressionGuardTest {
         assertTrue(snapshot!!.exists())
 
         snapshot.delete()
-        tempDir.walkTopDown().sortedDescending().forEach { it.delete() }
+        WineContainerConfigStore.deleteDirectorySymlinkSafe(tempDir)
     }
 
     @Test
     fun `Wine software injection maps dosdevices e to SnapVM_Apps and syncs cached installers`() {
         val tempDir = java.nio.file.Files.createTempDirectory("wine_software_test").toFile()
-        val cacheDir = File(tempDir, "vm_software_cache").apply { mkdirs() }
-        val testInstaller = File(cacheDir, "test_installer.exe").apply { writeText("fake exe content") }
+        try {
+            val cacheDir = File(tempDir, "vm_software_cache").apply { mkdirs() }
+            val testInstaller = File(cacheDir, "test_installer.exe").apply { writeText("fake exe content") }
 
-        val snapApps = File(tempDir, "drive_c/SnapVM_Apps").apply { mkdirs() }
-        val publicDl = File(tempDir, "drive_c/users/Public/Downloads").apply { mkdirs() }
-        val customUserDl = File(tempDir, "drive_c/users/john/Downloads").apply { mkdirs() }
+            val snapApps = File(tempDir, "drive_c/SnapVM_Apps").apply { mkdirs() }
+            val publicDl = File(tempDir, "drive_c/users/Public/Downloads").apply { mkdirs() }
+            val customUserDl = File(tempDir, "drive_c/users/john/Downloads").apply { mkdirs() }
 
-        val target1 = File(snapApps, testInstaller.name)
-        val target2 = File(publicDl, testInstaller.name)
-        val target3 = File(customUserDl, testInstaller.name)
-        listOf(target1, target2, target3).forEach { testInstaller.copyTo(it, overwrite = true) }
+            val target1 = File(snapApps, testInstaller.name)
+            val target2 = File(publicDl, testInstaller.name)
+            val target3 = File(customUserDl, testInstaller.name)
+            listOf(target1, target2, target3).forEach { testInstaller.copyTo(it, overwrite = true) }
 
-        assertTrue(target1.exists())
-        assertTrue(target2.exists())
-        assertTrue(target3.exists())
-        assertFalse(target3.absolutePath.contains("users/root/Downloads"))
-
-        tempDir.walkTopDown().sortedDescending().forEach { it.delete() }
+            assertTrue(target1.exists())
+            assertTrue(target2.exists())
+            assertTrue(target3.exists())
+            assertFalse(target3.absolutePath.contains("users/root/Downloads"))
+        } finally {
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(tempDir)
+        }
     }
 
     @Test
@@ -1272,6 +1274,113 @@ class WineRegressionGuardTest {
         assertFalse(parsed.box64Mmap32)
         assertEquals(6, parsed.box64MaxCpuCores)
         assertEquals(original.customDllOverrides, parsed.customDllOverrides)
+    }
+
+    @Test
+    fun `Incomplete system_reg below 100KB triggers auto-repair and ensureWineDosDevices creates lowercase POSIX symlinks`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("wine_s25_drives_guard").toFile()
+        try {
+            val prefixDir = File(tempRoot, "wine_prefix_vm_68").apply { mkdirs() }
+            val systemReg = File(prefixDir, "system.reg")
+
+            // Missing or 16 KB system.reg must trigger repair
+            assertTrue(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
+            systemReg.writeBytes(ByteArray(16_384) { 'R'.code.toByte() })
+            assertTrue(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
+            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldTriggerSystemRegRepair(systemReg.length()))
+
+            // Healthy >= 100 KB system.reg must NOT trigger repair
+            systemReg.writeBytes(ByteArray(128_000) { 'R'.code.toByte() })
+            assertFalse(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
+            assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldTriggerSystemRegRepair(systemReg.length()))
+
+            // Plant accidental uppercase dirs and non-symlink lowercase directories inside dosdevices/
+            val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
+            File(dosDevices, "C:").mkdirs()
+            File(dosDevices, "E:").mkdirs()
+            File(dosDevices, "c:").mkdirs()
+            File(dosDevices, "z:").writeText("bad regular file")
+
+            val audit = WineContainerConfigStore.ensureWineDosDevices(tempRoot, prefixDir)
+            assertFalse("Uppercase C: must be removed", File(dosDevices, "C:").exists())
+            assertFalse("Uppercase E: must be removed", File(dosDevices, "E:").exists())
+            assertTrue("c: must be a real POSIX symlink", java.nio.file.Files.isSymbolicLink(File(dosDevices, "c:").toPath()))
+            assertTrue("d: must be a real POSIX symlink", java.nio.file.Files.isSymbolicLink(File(dosDevices, "d:").toPath()))
+            assertTrue("e: must be a real POSIX symlink", java.nio.file.Files.isSymbolicLink(File(dosDevices, "e:").toPath()))
+            assertTrue("z: must be a real POSIX symlink", java.nio.file.Files.isSymbolicLink(File(dosDevices, "z:").toPath()))
+            assertEquals("../drive_c", java.nio.file.Files.readSymbolicLink(File(dosDevices, "c:").toPath()).toString())
+            assertEquals("../drive_c/SnapVM_Apps", java.nio.file.Files.readSymbolicLink(File(dosDevices, "e:").toPath()).toString())
+            assertEquals("/", java.nio.file.Files.readSymbolicLink(File(dosDevices, "z:").toPath()).toString())
+            assertTrue(audit.logLine.startsWith("[WINE-DRIVES-AUDIT]"))
+            assertTrue(audit.logLine.contains("system.reg=125 KB"))
+
+            // Verify wineserver -w and wine.inf fallback commands
+            val wineRootfs = File(tempRoot, "bionic_proton_x86_64").apply { mkdirs() }
+            val box64File = File(tempRoot, "libbox64.so").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())) }
+            val wineServerBin = File(wineRootfs, "bin/wineserver").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())) }
+            val wineBin = File(wineRootfs, "bin/wine").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())) }
+            val wineInf = File(wineRootfs, "share/wine/wine.inf").apply {
+                parentFile?.mkdirs()
+                writeText("[DefaultInstall]\n" + "; wine.inf test payload\n".repeat(64))
+            }
+            assertEquals(wineInf.absolutePath, WineLaunchSpecBuilder.findWineInfFile(wineRootfs)?.absolutePath)
+            val waitCmd = WineLaunchSpecBuilder.buildBox64WineserverWaitCommand(box64File, wineRootfs)
+            assertEquals(listOf(box64File.absolutePath, wineServerBin.absolutePath, "-w"), waitCmd)
+            val infCmd = WineLaunchSpecBuilder.buildWineInfInstallCommand(box64File, wineBin, wineInf)
+            assertTrue(infCmd.contains("rundll32.exe"))
+            assertTrue(infCmd.contains("setupapi,InstallHinfSection"))
+            assertTrue(infCmd.last().startsWith("Z:\\"))
+        } finally {
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(tempRoot)
+        }
+    }
+
+    @Test
+    fun `syncCatalogToWinePrefix copies cached exe and msi into drive_c SnapVM_Apps and sets initial winefile drive to E`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("wine_s25_sync_guard").toFile()
+        try {
+            val prefixDir = File(tempRoot, "wine_prefix_vm_15").apply { mkdirs() }
+            assertEquals("C:\\", WineContainerConfigStore.resolveInitialWinefileDrive(prefixDir))
+
+            val vmSoft = File(tempRoot, "vm_software/vm_15").apply { mkdirs() }
+            val globalCache = File(tempRoot, "vm_software_cache").apply { mkdirs() }
+            File(vmSoft, "7z2606-x64.exe").writeBytes(ByteArray(2048) { 0x5A })
+            File(globalCache, "python-3.12.msi").writeBytes(ByteArray(1024) { 0x4D })
+
+            val report = WineContainerConfigStore.syncCatalogToWinePrefix(
+                filesDir = tempRoot,
+                containerId = 15,
+                prefixDir = prefixDir
+            )
+            assertEquals(2, report.cacheFoundCount)
+            assertTrue(File(prefixDir, "drive_c/SnapVM_Apps/7z2606-x64.exe").exists())
+            assertTrue(File(prefixDir, "drive_c/SnapVM_Apps/python-3.12.msi").exists())
+            assertTrue(File(prefixDir, "drive_c/users/Public/Downloads/7z2606-x64.exe").exists())
+            assertEquals("E:\\", WineContainerConfigStore.resolveInitialWinefileDrive(prefixDir))
+            assertTrue(report.logLine.startsWith("[WINE-APPS-AUDIT]"))
+            assertTrue(report.logLine.contains("7z2606-x64.exe"))
+        } finally {
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(tempRoot)
+        }
+    }
+
+    @Test
+    fun `Manual Wine Shut Down suppresses code 143 and 137 red crash errors while real crashes still surface`() {
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = true))
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(137, userRequestedStop = true))
+        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(0, userRequestedStop = true))
+        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = false))
+        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(139, userRequestedStop = false))
+    }
+
+    @Test
+    fun `WinlatorXServer filters SnapVM Wine desktop from taskbar while keeping real apps and dialogs`() {
+        assertTrue(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("SnapVM - Wine desktop"))
+        assertTrue(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("snapvm - wine desktop"))
+        assertTrue(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Default - Wine desktop"))
+        assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Wine File Manager"))
+        assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Wine configuration"))
+        assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Game Controllers"))
     }
 }
 

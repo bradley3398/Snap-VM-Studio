@@ -1383,6 +1383,8 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
                 .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
                 ?: File(wineRootfs, "bin/wine64")
+            WineContainerConfigStore.ensureWineDosDevices(context.filesDir, prefixDir, wineConfig)
+            WineContainerConfigStore.syncCatalogToWinePrefix(context.filesDir, vm.id, prefixDir)
             val guestArgs = mutableListOf<String>()
             if (primaryImagePath.isNotBlank() && Box64WineRootfsHelper.isWindowsBinary(primaryImagePath)) {
                 guestArgs.add(primaryImagePath)
@@ -1395,6 +1397,9 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                     else -> "C:\\windows\\system32\\explorer.exe"
                 }
                 guestArgs.add(primaryApp)
+                if (primaryApp.endsWith("winefile.exe", ignoreCase = true)) {
+                    guestArgs.add(WineContainerConfigStore.resolveInitialWinefileDrive(prefixDir))
+                }
             }
             val extraFlags = QemuCommandBuilder.tokenizeCustomFlags(vm.customCliFlags)
                 .filterNot { it.equals("--snapvm-force-userspace-x86", ignoreCase = true) }

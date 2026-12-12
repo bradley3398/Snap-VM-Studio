@@ -301,50 +301,54 @@ class WinlatorXServerProtocolTest {
 
     @Test
     fun `Desktop registry and WINEDLLOVERRIDES set UseXRandR=N and keep services_exe enabled`() {
-        val filesDir = tempFolder.newFolder("files_cfg")
-        val prefixDir = File(filesDir, "wine_prefix_test").apply { mkdirs() }
-        // Simulate initialized system.reg (> 32 KB)
-        File(prefixDir, "system.reg").writeBytes(ByteArray(40_960) { 'X'.code.toByte() })
+        val filesDir = java.nio.file.Files.createTempDirectory("winlator_cfg_test").toFile()
+        try {
+            val prefixDir = File(filesDir, "wine_prefix_test").apply { mkdirs() }
+            // Simulate initialized system.reg (>= 100 KB)
+            File(prefixDir, "system.reg").writeBytes(ByteArray(120_000) { 'X'.code.toByte() })
 
-        val cfg = WineContainerConfig(
-            containerId = 12,
-            name = "Explorer Desktop Guard",
-            startupSelection = WineStartupSelectionOption.AGGRESSIVE,
-            customEnvVars = mapOf("WINEDLLOVERRIDES" to "services.exe=d;explorer.exe=d;winemenubuilder.exe=d")
-        )
-        WineContainerConfigStore.applyConfigToPrefix(
-            filesDir = filesDir,
-            prefixDir = prefixDir,
-            config = cfg,
-            virtualDesktopEnabled = true
-        )
+            val cfg = WineContainerConfig(
+                containerId = 12,
+                name = "Explorer Desktop Guard",
+                startupSelection = WineStartupSelectionOption.AGGRESSIVE,
+                customEnvVars = mapOf("WINEDLLOVERRIDES" to "services.exe=d;explorer.exe=d;winemenubuilder.exe=d")
+            )
+            WineContainerConfigStore.applyConfigToPrefix(
+                filesDir = filesDir,
+                prefixDir = prefixDir,
+                config = cfg,
+                virtualDesktopEnabled = true
+            )
 
-        val userReg = File(prefixDir, "user.reg").readText()
-        assertTrue(userReg.contains("\"Graphics\"=\"x11\""))
-        assertTrue(userReg.contains("\"UseXRandR\"=\"N\""))
-        assertFalse(userReg.contains("\"UseXRandR\"=\"Y\""))
+            val userReg = File(prefixDir, "user.reg").readText()
+            assertTrue(userReg.contains("\"Graphics\"=\"x11\""))
+            assertTrue(userReg.contains("\"UseXRandR\"=\"N\""))
+            assertFalse(userReg.contains("\"UseXRandR\"=\"Y\""))
 
-        val env = cfg.buildRuntimeEnvironment(
-            baseEnv = linkedMapOf(),
-            cacheDir = File(filesDir, "cache").apply { mkdirs() },
-            nativeLibraryDir = "/data/app/lib/arm64"
-        )
-        val overrides = env["WINEDLLOVERRIDES"].orEmpty()
-        assertFalse("services.exe must NEVER be disabled for explorer desktop launches", overrides.contains("services.exe=d"))
-        assertFalse("explorer.exe must NEVER be disabled for explorer desktop launches", overrides.contains("explorer.exe=d"))
-        assertEquals("127.0.0.1:0", env["DISPLAY"])
+            val env = cfg.buildRuntimeEnvironment(
+                baseEnv = linkedMapOf(),
+                cacheDir = File(filesDir, "cache").apply { mkdirs() },
+                nativeLibraryDir = "/data/app/lib/arm64"
+            )
+            val overrides = env["WINEDLLOVERRIDES"].orEmpty()
+            assertFalse("services.exe must NEVER be disabled for explorer desktop launches", overrides.contains("services.exe=d"))
+            assertFalse("explorer.exe must NEVER be disabled for explorer desktop launches", overrides.contains("explorer.exe=d"))
+            assertEquals("127.0.0.1:0", env["DISPLAY"])
 
-        val wineRootfs = File(filesDir, "bionic_proton_x86_64").apply { mkdirs() }
-        val builtInit = WineLaunchSpecBuilder.buildWineProcessEnv(
-            baseEnv = mapOf("WINEDLLOVERRIDES" to "services.exe=d;winegstreamer=n"),
-            filesDir = filesDir,
-            wineRootfs = wineRootfs,
-            nativeLibraryDir = "/data/app/lib/arm64",
-            prefixDir = prefixDir,
-            isWinebootInit = false
-        )
-        val builtOverrides = builtInit["WINEDLLOVERRIDES"].orEmpty()
-        assertFalse(builtOverrides.contains("services.exe=d"))
-        assertTrue(builtOverrides.contains("winegstreamer=d"))
+            val wineRootfs = File(filesDir, "bionic_proton_x86_64").apply { mkdirs() }
+            val builtInit = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mapOf("WINEDLLOVERRIDES" to "services.exe=d;winegstreamer=n"),
+                filesDir = filesDir,
+                wineRootfs = wineRootfs,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                prefixDir = prefixDir,
+                isWinebootInit = false
+            )
+            val builtOverrides = builtInit["WINEDLLOVERRIDES"].orEmpty()
+            assertFalse(builtOverrides.contains("services.exe=d"))
+            assertTrue(builtOverrides.contains("winegstreamer=d"))
+        } finally {
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(filesDir)
+        }
     }
 }

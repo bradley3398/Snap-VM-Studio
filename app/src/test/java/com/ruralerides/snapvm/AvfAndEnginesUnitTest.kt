@@ -1289,7 +1289,7 @@ class AvfAndEnginesUnitTest {
             val recSoft = com.ruralerides.snapvm.engine.VmSoftwareManager.recommendedSoftwareIdsForVm(vm)
             assertTrue(recSoft.contains(com.ruralerides.snapvm.engine.VmSoftwarePackageId.SEVEN_ZIP_WIN_X64))
         } finally {
-            tempDir.deleteRecursively()
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.deleteDirectorySymlinkSafe(tempDir)
         }
     }
 
