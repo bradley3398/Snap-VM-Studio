@@ -1578,8 +1578,7 @@ class QemuProcessManager(
                     val systemRegFile = winePrefixDir?.let { File(it, "system.reg") }
                     val isBundledQemuTranslator = translatorKindName ==
                         WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64.name
-                    if (!isBundledQemuTranslator && winePrefixDir != null && (systemRegFile == null || systemRegFile.length() < 32_768L) && plan.commandArgs.size >= 2) {
-                        val wineLoaderArg = plan.commandArgs[1]
+                    if (!isBundledQemuTranslator && winePrefixDir != null && (systemRegFile == null || systemRegFile.length() < 32_768L)) {
                             val runtimeDisplayLabel = when {
                                 readyWineRootfsForEnv?.name?.contains("vanilla", ignoreCase = true) == true -> "Full Android Bionic Vanilla Wine"
                                 readyWineRootfsForEnv?.name?.contains("proton", ignoreCase = true) == true -> "Android Bionic Proton 9.0"
@@ -1588,7 +1587,11 @@ class QemuProcessManager(
                             }
                             appendLog("SYSTEM", "[WINE-INIT] First-boot $runtimeDisplayLabel prefix setup (wineboot --init on DISPLAY=${WineLaunchSpecBuilder.WINE_DISPLAY}) — building Windows registry...")
                             runCatching {
-                                val initPb = ProcessBuilder(plan.binaryPath, wineLoaderArg, "wineboot", "--init")
+                                val wineElfInit = readyWineRootfsForEnv?.let { rfs ->
+                                    listOf(File(rfs, "bin/wine"), File(rfs, "bin/wine64"))
+                                        .firstOrNull { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
+                                } ?: File(readyWineRootfsForEnv, "bin/wine")
+                                val initPb = ProcessBuilder(listOf(plan.binaryPath, wineElfInit.absolutePath, "wineboot", "--init"))
                                 initPb.directory(winePrefixDir)
                                 initPb.redirectErrorStream(true)
                                 val initEnv = initPb.environment()
@@ -2290,14 +2293,17 @@ class QemuProcessManager(
                             appendLog("STDERR", "[WINE-CRASH-PROBE] Silent early exit detected (code $exitCode after ${elapsedExitMs}ms with zero stderr error lines). Launching 1-shot verbose diagnostic probe...")
                             runCatching {
                                 val probeBin = plan.binaryPath
-                                val probeArgs = plan.commandArgs.toMutableList()
-                                if (probeArgs.size >= 2) {
-                                    probeArgs[1] = "wineboot"
-                                    probeArgs.add("--init")
-                                }
-                                val probePb = ProcessBuilder(listOf(probeBin) + probeArgs)
-                                                                 val prefixDir = if (isWineSession) File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}") else null
-                                 if (prefixDir != null) probePb.directory(prefixDir)
+                                val probeWineElf = activeWineRootfsDir?.let { rfs ->
+                                    listOf(File(rfs, "bin/wine"), File(rfs, "bin/wine64"))
+                                        .firstOrNull { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
+                                } ?: Box64WineRootfsHelper.findReadyWineRootfs(context)?.let { rfs ->
+                                    listOf(File(rfs, "bin/wine"), File(rfs, "bin/wine64"))
+                                        .firstOrNull { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
+                                } ?: File(context.filesDir, "wine_rootfs/bin/wine")
+                                val probeArgs = listOf(probeBin, probeWineElf.absolutePath, "wineboot", "--init")
+                                val probePb = ProcessBuilder(probeArgs)
+                                val prefixDir = if (isWineSession) File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}") else null
+                                if (prefixDir != null) probePb.directory(prefixDir)
                                 probePb.redirectErrorStream(true)
                                 val probeEnv = probePb.environment()
                                 probeEnv.putAll(plan.environmentVars)
@@ -2305,7 +2311,7 @@ class QemuProcessManager(
                                 probeEnv["BOX64_SHOWSEGV"] = "1"
                                 probeEnv["BOX64_SHOWBT"] = "1"
                                 probeEnv["BOX64_DYNAREC_LOG"] = "0"
-                                probeEnv["WINEDEBUG"] = "+server,+process,+loaddll,err+all,fixme-all"
+                                probeEnv["WINEDEBUG"] = "err+all,+server,+process,+loaddll,fixme-all"
 
                                 val probeProc = probePb.start()
                                 val probeLines = mutableListOf<String>()

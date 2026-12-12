@@ -103,7 +103,7 @@ class WineRegressionGuardTest {
             assertEquals("0", env["BOX64_NOBANNER"])
             assertEquals("0", env["STAGING_SHARED_MEMORY"])
             assertEquals("@im=none", env["XMODIFIERS"])
-            assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", env["WINEDEBUG"])
+            assertEquals("err+all,fixme-all,warn-all", env["WINEDEBUG"])
         }
     }
 
@@ -140,7 +140,7 @@ class WineRegressionGuardTest {
         assertEquals("1", cfgEnv["PROTON_NO_ESYNC"])
         assertEquals("1", cfgEnv["PROTON_NO_FSYNC"])
         assertEquals("0", cfgEnv["STAGING_SHARED_MEMORY"])
-        assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", cfgEnv["WINEDEBUG"])
+        assertEquals("err+all,fixme-all,warn-all", cfgEnv["WINEDEBUG"])
         assertTrue(
             "winegstreamer must be disabled when libGL.so.1 is absent",
             cfgEnv["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d")
@@ -155,7 +155,7 @@ class WineRegressionGuardTest {
             isWinebootInit = true
         )
         assertTrue(initEnv["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d"))
-        assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", initEnv["WINEDEBUG"])
+        assertEquals("err+all,fixme-all,warn-all", initEnv["WINEDEBUG"])
     }
 
     @Test
@@ -827,7 +827,7 @@ class WineRegressionGuardTest {
 
     @Test
     fun `Wine diagnostic filter silences harmless ARM64 relocation OLE COMDLG and lscpu lines while keeping real errors`() {
-        assertEquals("err+all,err-virtual,warn+x11drv,fixme-all", WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT)
+        assertEquals("err+all,fixme-all,warn-all", WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT)
         assertEquals("SnapVM Virtual x86_64 CPU", WineLaunchSpecBuilder.BOX64_CPU_NAME)
 
         val benignSamples = listOf(
