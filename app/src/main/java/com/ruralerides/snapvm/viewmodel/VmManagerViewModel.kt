@@ -513,6 +513,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val wineX11Framebuffer: StateFlow<ImageBitmap?> = processManager.wineX11Framebuffer
     val wineMappedWindowCount: StateFlow<Int> = processManager.wineMappedWindowCount
     val wineMappedWindows: StateFlow<List<WineWindowSummary>> = processManager.wineMappedWindows
+    val wineLivePerfMetrics: StateFlow<com.ruralerides.snapvm.engine.WineLivePerfMetrics> = processManager.wineLivePerfMetrics
 
     fun focusWineWindow(windowId: Int) {
         processManager.focusWineWindow(windowId)
@@ -520,6 +521,20 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleMinimizeWineWindow(windowId: Int) {
         processManager.toggleMinimizeWineWindow(windowId)
+    }
+
+    fun closeWineWindow(windowId: Int) {
+        processManager.closeWineWindow(windowId)
+    }
+
+    fun restartActiveWineserver(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val prefixDir = File(app.filesDir, "wine_prefix_vm_${vm.id}")
+            processManager.restartActiveWineserver(prefixDir)
+            _statusBanner.value = "Restarted wineserver for ${vm.name}. Re-launching Wine desktop…"
+            launchVm(vm)
+        }
     }
     val secondaryVncFramebuffer: StateFlow<ImageBitmap?> = secondaryVncClient.framebuffer
     @Volatile
@@ -4854,6 +4869,102 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val cfg = WineContainerConfigStore.loadOrCreate(app, vm)
             WineContainerConfigStore.save(app.filesDir, cfg.copy(launchExecutablePath = executablePath))
             launchVm(vm)
+        }
+    }
+
+    fun cloneWineContainer(sourceVm: VirtualMachineEntity, cloneNameInput: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val cloneName = cloneNameInput.trim().ifBlank { "${sourceVm.name} (Clone)" }
+            _statusBanner.value = "Cloning Wine container '${sourceVm.name}' → '$cloneName'…"
+            val newEntity = sourceVm.copy(
+                id = 0,
+                name = cloneName,
+                createdAt = System.currentTimeMillis()
+            )
+            val newId = repository.insertVm(newEntity).toInt()
+            val insertedVm = newEntity.copy(id = newId)
+            val srcCfg = WineContainerConfigStore.loadOrCreate(app, sourceVm)
+            val clonedCfg = srcCfg.copy(containerId = newId, name = cloneName)
+            WineContainerConfigStore.save(app.filesDir, clonedCfg)
+            val srcPrefix = File(app.filesDir, "wine_prefix_vm_${sourceVm.id}")
+            val dstPrefix = File(app.filesDir, "wine_prefix_vm_$newId")
+            val ok = com.ruralerides.snapvm.engine.WinePrefixSnapshotHelper.clonePrefixDirectory(
+                filesDir = app.filesDir,
+                sourceContainerId = sourceVm.id,
+                sourcePrefixDir = srcPrefix,
+                targetContainerId = newId,
+                targetPrefixDir = dstPrefix
+            )
+            _statusBanner.value = if (ok) {
+                "Cloned '${sourceVm.name}' → '${insertedVm.name}' (including drive_c, registry & shortcuts)."
+            } else {
+                "Created '${insertedVm.name}', but prefix copy reported an issue."
+            }
+        }
+    }
+
+    fun updateWineAudioQuickSettings(
+        vm: VirtualMachineEntity,
+        audioDriver: com.ruralerides.snapvm.engine.WineAudioDriverOption,
+        sampleRateHz: Int,
+        bufferMs: Int
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val existing = WineContainerConfigStore.loadOrCreate(app, vm)
+            val updated = existing.copy(
+                audioDriver = audioDriver,
+                audioSampleRateHz = sampleRateHz,
+                audioBufferMs = bufferMs
+            )
+            WineContainerConfigStore.save(app.filesDir, updated)
+            val prefixDir = File(app.filesDir, "wine_prefix_vm_${vm.id}")
+            if (prefixDir.isDirectory) {
+                runCatching {
+                    val userReg = File(prefixDir, "user.reg")
+                    val text = if (userReg.isFile) userReg.readText() else "WINE REGISTRY Version 2\n"
+                    val marker = "[Software\\\\Wine\\\\Drivers]"
+                    val driverVal = when (audioDriver) {
+                        com.ruralerides.snapvm.engine.WineAudioDriverOption.PULSE_AAUDIO -> "pulse"
+                        com.ruralerides.snapvm.engine.WineAudioDriverOption.ALSA -> "alsa"
+                        com.ruralerides.snapvm.engine.WineAudioDriverOption.DISABLED -> ""
+                    }
+                    val block = "\n$marker\n\"Audio\"=\"$driverVal\"\n"
+                    if (!text.contains(marker)) {
+                        userReg.writeText(text + block)
+                    } else {
+                        val updatedReg = text.replace(Regex("\"Audio\"=\"[^\"]*\""), "\"Audio\"=\"$driverVal\"")
+                        userReg.writeText(updatedReg)
+                    }
+                }
+            }
+            _statusBanner.value = "Updated Wine audio for '${vm.name}': ${audioDriver.label} • ${sampleRateHz / 1000} kHz • ${bufferMs} ms."
+        }
+    }
+
+    fun pinWineContainerHomeShortcut(vm: VirtualMachineEntity) {
+        val app = getApplication<Application>()
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(app)) {
+            _statusBanner.value = "Launcher does not support pinned home-screen shortcuts."
+            return
+        }
+        runCatching {
+            val launchIntent = Intent(app, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                putExtra(MainActivity.EXTRA_LAUNCH_VM_ID, vm.id)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val shortcut = ShortcutInfoCompat.Builder(app, "snapvm_wine_${vm.id}")
+                .setShortLabel(vm.name.take(18))
+                .setLongLabel("Wine: ${vm.name}")
+                .setIcon(IconCompat.createWithResource(app, R.mipmap.ic_launcher))
+                .setIntent(launchIntent)
+                .build()
+            ShortcutManagerCompat.requestPinShortcut(app, shortcut, null)
+            _statusBanner.value = "Requested home-screen shortcut for '${vm.name}'."
+        }.onFailure {
+            _statusBanner.value = "Could not pin shortcut: ${it.message}"
         }
     }
 

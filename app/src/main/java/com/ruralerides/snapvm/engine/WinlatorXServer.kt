@@ -59,6 +59,15 @@ data class WineWindowSummary(
     val isMinimized: Boolean
 )
 
+data class WineLivePerfMetrics(
+    val fps: Float = 0f,
+    val frameTimeMs: Float = 0f,
+    val totalFrames: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val mappedWindows: Int = 0
+)
+
 class WinlatorXServer(
     val screenWidth: Int,
     val screenHeight: Int,
@@ -217,6 +226,13 @@ class WinlatorXServer(
 
     private val _mappedWindows = MutableStateFlow<List<WineWindowSummary>>(emptyList())
     val mappedWindows: StateFlow<List<WineWindowSummary>> = _mappedWindows.asStateFlow()
+
+    private val _livePerfMetrics = MutableStateFlow(WineLivePerfMetrics(width = screenWidth, height = screenHeight))
+    val livePerfMetrics: StateFlow<WineLivePerfMetrics> = _livePerfMetrics.asStateFlow()
+    private val frameTimestampLock = Any()
+    private val recentFrameTimestampsNs = ArrayDeque<Long>()
+    private var totalPresentedFrames: Long = 0L
+    private var lastPerfPublishNs: Long = 0L
 
     fun hasMappedWindow(): Boolean = windowsMappedLogged.get() > 0
 
@@ -518,6 +534,17 @@ class WinlatorXServer(
     fun focusAndRaiseWindow(windowId: Int) {
         val block = {
             applyFocusAndRaise(windowId)
+        }
+        if (running.get()) {
+            enqueueInputEvent(block)
+        } else {
+            block()
+        }
+    }
+
+    fun closeWindowById(windowId: Int) {
+        val block: () -> Unit = {
+            windows[windowId]?.let { win -> closeWindowGracefully(win) }
         }
         if (running.get()) {
             enqueueInputEvent(block)
@@ -851,6 +878,34 @@ class WinlatorXServer(
         } ?: return
         val w = frameCopy.width
         val h = frameCopy.height
+        val prevFrameNs = lastFrameTimeNs
+        synchronized(frameTimestampLock) {
+            totalPresentedFrames++
+            recentFrameTimestampsNs.addLast(now)
+            val cutoff = now - 1_000_000_000L
+            while (recentFrameTimestampsNs.isNotEmpty() && recentFrameTimestampsNs.first() < cutoff) {
+                recentFrameTimestampsNs.removeFirst()
+            }
+            if ((now - lastPerfPublishNs) >= 250_000_000L || totalPresentedFrames <= 2L) {
+                lastPerfPublishNs = now
+                val fps = recentFrameTimestampsNs.size.toFloat()
+                val frameMs = if (fps > 0.1f) {
+                    1000f / fps
+                } else if (prevFrameNs > 0L) {
+                    ((now - prevFrameNs) / 1_000_000f).coerceIn(0f, 999f)
+                } else {
+                    0f
+                }
+                _livePerfMetrics.value = WineLivePerfMetrics(
+                    fps = fps,
+                    frameTimeMs = frameMs,
+                    totalFrames = totalPresentedFrames,
+                    width = w,
+                    height = h,
+                    mappedWindows = _mappedWindowCount.value
+                )
+            }
+        }
         for (listener in snapshotListeners) {
             runCatching { listener.onFrameUpdated(frameCopy, w, h) }
         }

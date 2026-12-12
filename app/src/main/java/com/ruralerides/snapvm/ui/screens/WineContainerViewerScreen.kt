@@ -45,7 +45,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -56,11 +58,14 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
@@ -84,6 +89,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -114,17 +120,28 @@ import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
 import com.ruralerides.snapvm.engine.ConsoleLogLine
 import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
+import com.ruralerides.snapvm.engine.PerfHudDisplayMode
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuProcessState
+import com.ruralerides.snapvm.engine.WineAudioDriverOption
 import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineFileExtensionRegistry
+import com.ruralerides.snapvm.engine.WineLivePerfMetrics
+import com.ruralerides.snapvm.engine.WineShortcutPin
+import com.ruralerides.snapvm.engine.WineShortcutStore
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.engine.GamepadOverlayConfig
 import com.ruralerides.snapvm.ui.components.EditableTouchGamepadOverlay
+import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
+import com.ruralerides.snapvm.ui.components.WineAudioQuickSwitcherSheet
+import com.ruralerides.snapvm.ui.components.WineLivePerformanceHudOverlay
+import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
+import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
+import com.ruralerides.snapvm.ui.components.WineTaskManagerSheet
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.nestedPanelShape
@@ -185,7 +202,16 @@ fun WineContainerViewerScreen(
     onToggleAudioMute: () -> Unit = {},
     isLandscapeWidescreen: Boolean = false,
     onToggleOrientation: () -> Unit = {},
-    onBackToContainers: () -> Unit = {}
+    onBackToContainers: () -> Unit = {},
+    wineLivePerfMetrics: WineLivePerfMetrics = WineLivePerfMetrics(),
+    telemetryCpuPercent: Float = 0f,
+    telemetryRamRssMb: Int = 0,
+    batteryTempC: Float = 0f,
+    onCloseWineWindow: (Int) -> Unit = {},
+    onRestartWineserver: () -> Unit = {},
+    onCloneContainer: (String) -> Unit = {},
+    onUpdateAudioSettings: (WineAudioDriverOption, Int, Int) -> Unit = { _, _, _ -> },
+    onPinHomeShortcut: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -209,6 +235,13 @@ fun WineContainerViewerScreen(
     var showStartMenu by remember(activeVm.id) { mutableStateOf(false) }
     var showGamepadOverlay by remember { mutableStateOf(false) }
     var gamepadConfig by remember { mutableStateOf(GamepadOverlayConfig()) }
+    var showTaskManagerSheet by remember { mutableStateOf(false) }
+    var showFileBrowserSheet by remember { mutableStateOf(false) }
+    var showSnapshotsSheet by remember { mutableStateOf(false) }
+    var showAppProfilesSheet by remember { mutableStateOf(false) }
+    var showAudioSwitcherSheet by remember { mutableStateOf(false) }
+    var pinnedRefreshTick by remember { mutableIntStateOf(0) }
+    var configRefreshTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(isRunningForAutoSwitch, showLogsView) {
         if (!isRunningForAutoSwitch || showLogsView) {
@@ -218,6 +251,16 @@ fun WineContainerViewerScreen(
 
     val containerPrefixDir = remember(context, activeVm.id) {
         File(context.filesDir, "wine_prefix_vm_${activeVm.id}")
+    }
+    val pinnedShortcuts by produceState<List<WineShortcutPin>>(
+        initialValue = emptyList(),
+        activeVm.id,
+        showStartMenu,
+        pinnedRefreshTick
+    ) {
+        value = withContext(Dispatchers.IO) {
+            WineShortcutStore.loadPinnedShortcuts(context.filesDir, activeVm.id)
+        }
     }
     val downloadedInstallers by produceState<List<StartMenuDiscoveredApp>>(
         initialValue = emptyList(),
@@ -243,7 +286,7 @@ fun WineContainerViewerScreen(
     }
 
     // Probe live Wine readiness using the exact same resolver as the launch pipeline
-    val readiness = remember(activeVm.id, processState, nativeLibraryDir) {
+    val readiness = remember(activeVm.id, processState, nativeLibraryDir, configRefreshTick) {
         val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
         val resolvedTranslator = com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline.resolveTranslator(
             nativeLibraryDir = nativeLibraryDir,
@@ -333,6 +376,11 @@ fun WineContainerViewerScreen(
                 else -> "Initializes automatically on first container launch"
             },
             config = wineCfg
+        )
+    }
+    var hudDisplayMode by remember(activeVm.id) {
+        mutableStateOf(
+            if (readiness.config?.showFpsOverlay == true) PerfHudDisplayMode.COMPACT else PerfHudDisplayMode.OFF
         )
     }
     val wineOnlyLogs = remember(consoleLogs) { filterWineOnlyLogs(consoleLogs) }
@@ -719,6 +767,26 @@ fun WineContainerViewerScreen(
                                 }
                             }
 
+                            WineLivePerformanceHudOverlay(
+                                mode = hudDisplayMode,
+                                perfMetrics = wineLivePerfMetrics,
+                                cpuPercent = telemetryCpuPercent,
+                                ramRssMb = telemetryRamRssMb,
+                                batteryTempC = batteryTempC,
+                                wineConfig = readiness.config,
+                                onCycleMode = {
+                                    hudDisplayMode = when (hudDisplayMode) {
+                                        PerfHudDisplayMode.OFF -> PerfHudDisplayMode.COMPACT
+                                        PerfHudDisplayMode.COMPACT -> PerfHudDisplayMode.FULL
+                                        PerfHudDisplayMode.FULL -> PerfHudDisplayMode.OFF
+                                    }
+                                },
+                                onHide = { hudDisplayMode = PerfHudDisplayMode.OFF },
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(10.dp)
+                            )
+
                             if (showGamepadOverlay) {
                                 EditableTouchGamepadOverlay(
                                     initialConfig = gamepadConfig,
@@ -746,11 +814,49 @@ fun WineContainerViewerScreen(
                                 containerName = activeVm.name,
                                 ownerName = readiness.config?.wallpaperOwnerName?.ifBlank { "Lord Bradley Callison" }
                                     ?: "Lord Bradley Callison",
+                                pinnedShortcuts = pinnedShortcuts,
                                 downloadedInstallers = downloadedInstallers,
                                 installedApps = discoveredStartMenuApps,
                                 onLaunchApp = { cmd ->
                                     showStartMenu = false
                                     onLaunchWindowsApp(cmd)
+                                },
+                                onPinShortcut = { title, cmd ->
+                                    scope.launch(Dispatchers.IO) {
+                                        WineShortcutStore.pinShortcut(
+                                            context.filesDir,
+                                            activeVm.id,
+                                            WineShortcutPin(
+                                                id = "pin_${cmd.hashCode()}",
+                                                title = title,
+                                                guestCommand = cmd,
+                                                sourceLabel = cmd
+                                            )
+                                        )
+                                        pinnedRefreshTick++
+                                    }
+                                },
+                                onUnpinShortcut = { pinId ->
+                                    scope.launch(Dispatchers.IO) {
+                                        WineShortcutStore.unpinShortcut(context.filesDir, activeVm.id, pinId)
+                                        pinnedRefreshTick++
+                                    }
+                                },
+                                onOpenTaskManager = {
+                                    showStartMenu = false
+                                    showTaskManagerSheet = true
+                                },
+                                onOpenFileBrowser = {
+                                    showStartMenu = false
+                                    showFileBrowserSheet = true
+                                },
+                                onOpenAudioSwitcher = {
+                                    showStartMenu = false
+                                    showAudioSwitcherSheet = true
+                                },
+                                onPinHomeShortcut = {
+                                    showStartMenu = false
+                                    onPinHomeShortcut()
                                 },
                                 onOpenLogs = {
                                     showStartMenu = false
@@ -982,9 +1088,49 @@ fun WineContainerViewerScreen(
                 )
                 WineControlChip(
                     label = "TaskMgr",
-                    icon = Icons.Default.Terminal,
+                    icon = Icons.Default.Memory,
                     testTag = "wine_viewer_taskmgr_btn",
-                    onClick = { onSendKeyWithModifiers(0xFF1B, true, false, true, false) }
+                    onClick = { showTaskManagerSheet = true }
+                )
+                WineControlChip(
+                    label = "Files",
+                    icon = Icons.Default.FolderOpen,
+                    testTag = "wine_viewer_files_btn",
+                    onClick = { showFileBrowserSheet = true }
+                )
+                WineControlChip(
+                    label = when (hudDisplayMode) {
+                        PerfHudDisplayMode.OFF -> "HUD"
+                        PerfHudDisplayMode.COMPACT -> "HUD: FPS"
+                        PerfHudDisplayMode.FULL -> "HUD: Full"
+                    },
+                    icon = Icons.Default.Speed,
+                    testTag = "wine_viewer_hud_btn",
+                    onClick = {
+                        hudDisplayMode = when (hudDisplayMode) {
+                            PerfHudDisplayMode.OFF -> PerfHudDisplayMode.COMPACT
+                            PerfHudDisplayMode.COMPACT -> PerfHudDisplayMode.FULL
+                            PerfHudDisplayMode.FULL -> PerfHudDisplayMode.OFF
+                        }
+                    }
+                )
+                WineControlChip(
+                    label = "Audio",
+                    icon = if (audioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    testTag = "wine_viewer_audio_btn",
+                    onClick = { showAudioSwitcherSheet = true }
+                )
+                WineControlChip(
+                    label = "Backup",
+                    icon = Icons.Default.Backup,
+                    testTag = "wine_viewer_backup_btn",
+                    onClick = { showSnapshotsSheet = true }
+                )
+                WineControlChip(
+                    label = "Profiles",
+                    icon = Icons.Default.Tune,
+                    testTag = "wine_viewer_profiles_btn",
+                    onClick = { showAppProfilesSheet = true }
                 )
                 WineControlChip(
                     label = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) "Fill" else "Fit",
@@ -1013,6 +1159,79 @@ fun WineContainerViewerScreen(
                     onOpenSoftwareCatalog()
                 },
                 onDismiss = { showWindowsAppsSheet = false }
+            )
+        }
+
+        if (showTaskManagerSheet) {
+            WineTaskManagerSheet(
+                vm = activeVm,
+                prefixDir = containerPrefixDir,
+                mappedWindows = wineMappedWindows,
+                onFocusWindow = { wid ->
+                    showTaskManagerSheet = false
+                    onFocusWineWindow(wid)
+                },
+                onToggleMinimizeWindow = onToggleMinimizeWineWindow,
+                onCloseWindow = onCloseWineWindow,
+                onRestartWineserver = onRestartWineserver,
+                onLaunchTaskmgrExe = {
+                    showTaskManagerSheet = false
+                    onLaunchWindowsApp("taskmgr.exe")
+                },
+                onDismiss = { showTaskManagerSheet = false }
+            )
+        }
+
+        if (showFileBrowserSheet) {
+            WinePrefixFileBrowserSheet(
+                vm = activeVm,
+                filesDir = context.filesDir,
+                prefixDir = containerPrefixDir,
+                onRunInWine = { cmd ->
+                    showFileBrowserSheet = false
+                    onLaunchWindowsApp(cmd)
+                },
+                onPinnedChanged = { pinnedRefreshTick++ },
+                onDismiss = { showFileBrowserSheet = false }
+            )
+        }
+
+        if (showSnapshotsSheet) {
+            WineSnapshotsAndCloneSheet(
+                vm = activeVm,
+                isContainerRunning = isRunning,
+                filesDir = context.filesDir,
+                prefixDir = containerPrefixDir,
+                onStopBeforeRestore = onStopWine,
+                onCloneContainer = onCloneContainer,
+                onDismiss = { showSnapshotsSheet = false }
+            )
+        }
+
+        if (showAppProfilesSheet) {
+            WineAppProfilesSheet(
+                vm = activeVm,
+                filesDir = context.filesDir,
+                prefixDir = containerPrefixDir,
+                onDismiss = { showAppProfilesSheet = false }
+            )
+        }
+
+        if (showAudioSwitcherSheet) {
+            WineAudioQuickSwitcherSheet(
+                vm = activeVm,
+                currentConfig = readiness.config,
+                audioMuted = audioMuted,
+                onToggleMute = onToggleAudioMute,
+                onApplyAudioSettings = { drv, rate, buf ->
+                    onUpdateAudioSettings(drv, rate, buf)
+                    configRefreshTick++
+                },
+                onLaunchAudioTest = {
+                    showAudioSwitcherSheet = false
+                    onLaunchWindowsApp("winecfg.exe")
+                },
+                onDismiss = { showAudioSwitcherSheet = false }
             )
         }
     }
@@ -2621,13 +2840,21 @@ private fun TaskbarTrayIconButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WineDesktopStartMenuPopup(
     containerName: String,
     ownerName: String,
+    pinnedShortcuts: List<WineShortcutPin>,
     downloadedInstallers: List<StartMenuDiscoveredApp>,
     installedApps: List<StartMenuDiscoveredApp>,
     onLaunchApp: (String) -> Unit,
+    onPinShortcut: (String, String) -> Unit,
+    onUnpinShortcut: (String) -> Unit,
+    onOpenTaskManager: () -> Unit,
+    onOpenFileBrowser: () -> Unit,
+    onOpenAudioSwitcher: () -> Unit,
+    onPinHomeShortcut: () -> Unit,
     onOpenLogs: () -> Unit,
     onRestartPrefix: () -> Unit,
     onShutDown: () -> Unit,
@@ -2759,6 +2986,96 @@ private fun WineDesktopStartMenuPopup(
                     }
                 }
 
+                // Quick Wine Studio Tools Row
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StartMenuPowerAction(
+                        label = "Task Mgr",
+                        icon = Icons.Default.Memory,
+                        tint = Color(0xFF38BDF8),
+                        testTag = "wine_start_tool_taskmgr",
+                        onClick = onOpenTaskManager
+                    )
+                    StartMenuPowerAction(
+                        label = "Files",
+                        icon = Icons.Default.FolderOpen,
+                        tint = Color(0xFF34D399),
+                        testTag = "wine_start_tool_files",
+                        onClick = onOpenFileBrowser
+                    )
+                    StartMenuPowerAction(
+                        label = "Audio",
+                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        tint = Color(0xFFA78BFA),
+                        testTag = "wine_start_tool_audio",
+                        onClick = onOpenAudioSwitcher
+                    )
+                    StartMenuPowerAction(
+                        label = "Pin Home",
+                        icon = Icons.Default.PushPin,
+                        tint = Color(0xFFFBBF24),
+                        testTag = "wine_start_tool_pin_home",
+                        onClick = onPinHomeShortcut
+                    )
+                }
+
+                // Pinned Desktop Shortcuts
+                if (pinnedShortcuts.isNotEmpty()) {
+                    Text(
+                        text = "PINNED SHORTCUTS (${pinnedShortcuts.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF38BDF8)
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        pinnedShortcuts.forEach { pin ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF102438),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clickable { onLaunchApp(pin.guestCommand) }
+                                    .testTag("wine_start_pinned_${pin.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PushPin,
+                                        contentDescription = null,
+                                        tint = Color(0xFF38BDF8),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = pin.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 120.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Unpin ${pin.title}",
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clickable { onUnpinShortcut(pin.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Built-in Windows Apps
                 Text(
                     text = "BUILT-IN WINDOWS APPS",
@@ -2865,6 +3182,17 @@ private fun WineDesktopStartMenuPopup(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    IconButton(
+                                        onClick = { onPinShortcut(installer.title, installer.guestCommand) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PushPin,
+                                            contentDescription = "Pin ${installer.title}",
+                                            tint = Color(0xFF38BDF8),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                     Icon(
                                         imageVector = Icons.Default.PlayArrow,
                                         contentDescription = "Run installer in Wine",
@@ -2936,6 +3264,17 @@ private fun WineDesktopStartMenuPopup(
                                             color = Color(0xFF94A3B8),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onPinShortcut(app.title, app.guestCommand) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PushPin,
+                                            contentDescription = "Pin ${app.title}",
+                                            tint = Color(0xFF38BDF8),
+                                            modifier = Modifier.size(15.dp)
                                         )
                                     }
                                 }

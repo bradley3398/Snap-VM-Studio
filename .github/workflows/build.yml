@@ -79,7 +79,32 @@ jobs:
         run: bash scripts/check_16kb_alignment.sh
 
       - name: Run JVM unit tests
-        run: gradle :app:testDebugUnitTest --stacktrace
+        run: gradle :app:testDebugUnitTest --console=plain --stacktrace
+
+      - name: Print JUnit Test Failure Details
+        if: failure()
+        run: |
+          python3 - <<'PYEOF'
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          for path in files:
+              root = ET.parse(path).getroot()
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      node = tc.find(tag)
+                      if node is not None:
+                          print(f"=== FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')} ===")
+                          print((node.attrib.get("message") or "")[:400])
+                          print((node.text or "")[:1200])
+          PYEOF
+
+      - name: Upload JUnit Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-junit-test-reports
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
 
       - name: Determine release version tag
         id: version

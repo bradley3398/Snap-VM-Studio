@@ -463,6 +463,7 @@ fun SnapVmStudioApp(
     val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
     val wineMappedWindowCount by vmViewModel.wineMappedWindowCount.collectAsStateWithLifecycle()
     val wineMappedWindows by vmViewModel.wineMappedWindows.collectAsStateWithLifecycle()
+    val wineLivePerfMetrics by vmViewModel.wineLivePerfMetrics.collectAsStateWithLifecycle()
     val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context as? Activity }
@@ -1150,6 +1151,24 @@ fun SnapVmStudioApp(
                                 val next = !isLandscapeWidescreen
                                 isLandscapeWidescreen = next
                                 hostActivity?.requestedOrientation = if (next) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            },
+                            wineLivePerfMetrics = wineLivePerfMetrics,
+                            telemetryCpuPercent = processTelemetry.cpuPercent,
+                            telemetryRamRssMb = processTelemetry.ramRssMb,
+                            batteryTempC = batteryState.temperatureC,
+                            onCloseWineWindow = { wid -> vmViewModel.closeWineWindow(wid) },
+                            onRestartWineserver = { targetVm -> vmViewModel.restartActiveWineserver(targetVm) },
+                            onCloneWineContainer = { targetVm, cloneName ->
+                                vmViewModel.cloneWineContainer(targetVm, cloneName)
+                            },
+                            onUpdateWineAudioSettings = { targetVm, drv, rate, buf ->
+                                vmViewModel.updateWineAudioQuickSettings(targetVm, drv, rate, buf)
+                            },
+                            onPinWineHomeShortcut = { targetVm ->
+                                vmViewModel.pinWineContainerHomeShortcut(targetVm)
+                            },
+                            onLaunchWineAppForContainer = { targetVm, cmd ->
+                                vmViewModel.launchWindowsProgramInWine(targetVm, cmd)
                             }
                         )
                     } else {

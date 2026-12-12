@@ -24,11 +24,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
@@ -57,8 +61,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,12 +94,19 @@ import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
+import com.ruralerides.snapvm.engine.WineAudioDriverOption
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineLivePerfMetrics
+import com.ruralerides.snapvm.engine.WineShortcutPin
+import com.ruralerides.snapvm.engine.WineShortcutStore
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
+import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
+import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
+import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.cardShape
@@ -105,6 +119,9 @@ import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
 import com.ruralerides.snapvm.viewmodel.CursorInputMode
 import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import com.ruralerides.snapvm.viewmodel.WineWorkspaceTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -187,12 +204,27 @@ fun WineWorkspaceScreen(
     onFocusWineWindow: (Int) -> Unit = {},
     onToggleMinimizeWineWindow: (Int) -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
-    onToggleOrientation: () -> Unit = {}
+    onToggleOrientation: () -> Unit = {},
+    wineLivePerfMetrics: WineLivePerfMetrics = WineLivePerfMetrics(),
+    telemetryCpuPercent: Float = 0f,
+    telemetryRamRssMb: Int = 0,
+    batteryTempC: Float = 0f,
+    onCloseWineWindow: (Int) -> Unit = {},
+    onRestartWineserver: (VirtualMachineEntity) -> Unit = {},
+    onCloneWineContainer: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
+    onUpdateWineAudioSettings: (VirtualMachineEntity, WineAudioDriverOption, Int, Int) -> Unit = { _, _, _, _ -> },
+    onPinWineHomeShortcut: (VirtualMachineEntity) -> Unit = {},
+    onLaunchWineAppForContainer: (VirtualMachineEntity, String) -> Unit = { _, app -> onLaunchWindowsApp(app) }
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var createPresetType by remember { mutableStateOf<WineEnvironmentType?>(null) }
     var editingWineContainer by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var filesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var snapshotsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var profilesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var pinnedRefreshTick by remember { mutableIntStateOf(0) }
 
     val activeViewerVm = remember(wineContainers, selectedWineVmId, activeVmId) {
         wineContainers.firstOrNull { it.id == activeVmId }
@@ -209,6 +241,7 @@ fun WineWorkspaceScreen(
                     processState = processState,
                     nativeLibraryDir = nativeLibraryDir,
                     managedAssets = managedAssets,
+                    pinnedRefreshTick = pinnedRefreshTick,
                     onCreateNew = { envType -> createPresetType = envType },
                     onOpenBinaries = { onSelectWineTab(WineWorkspaceTab.BINARIES) },
                     onLaunch = { vm ->
@@ -222,6 +255,20 @@ fun WineWorkspaceScreen(
                     onStop = onStopWine,
                     onConfigure = { vm -> editingWineContainer = vm },
                     onOpenSoftware = onOpenSoftwareCatalog,
+                    onOpenFiles = { vm -> filesSheetTarget = vm },
+                    onOpenBackupClone = { vm -> snapshotsSheetTarget = vm },
+                    onOpenProfiles = { vm -> profilesSheetTarget = vm },
+                    onPinHomeShortcut = onPinWineHomeShortcut,
+                    onLaunchPinnedApp = { vm, cmd ->
+                        onSelectWineContainer(vm.id)
+                        onLaunchWineAppForContainer(vm, cmd)
+                    },
+                    onUnpinShortcut = { vm, pinId ->
+                        scope.launch(Dispatchers.IO) {
+                            WineShortcutStore.unpinShortcut(context.filesDir, vm.id, pinId)
+                            pinnedRefreshTick++
+                        }
+                    },
                     onDelete = { vm -> deleteConfirmTarget = vm }
                 )
             }
@@ -264,7 +311,18 @@ fun WineWorkspaceScreen(
                         onToggleAudioMute = onToggleAudioMute,
                         isLandscapeWidescreen = isLandscapeWidescreen,
                         onToggleOrientation = onToggleOrientation,
-                        onBackToContainers = { onSelectWineTab(WineWorkspaceTab.CONTAINERS) }
+                        onBackToContainers = { onSelectWineTab(WineWorkspaceTab.CONTAINERS) },
+                        wineLivePerfMetrics = if (activeVmId == activeViewerVm.id) wineLivePerfMetrics else WineLivePerfMetrics(),
+                        telemetryCpuPercent = telemetryCpuPercent,
+                        telemetryRamRssMb = telemetryRamRssMb,
+                        batteryTempC = batteryTempC,
+                        onCloseWineWindow = onCloseWineWindow,
+                        onRestartWineserver = { onRestartWineserver(activeViewerVm) },
+                        onCloneContainer = { cloneName -> onCloneWineContainer(activeViewerVm, cloneName) },
+                        onUpdateAudioSettings = { drv, rate, buf ->
+                            onUpdateWineAudioSettings(activeViewerVm, drv, rate, buf)
+                        },
+                        onPinHomeShortcut = { onPinWineHomeShortcut(activeViewerVm) }
                     )
                 } else {
                     WineViewerEmptyState(
@@ -397,6 +455,44 @@ fun WineWorkspaceScreen(
                 }
             )
         }
+
+        filesSheetTarget?.let { target ->
+            WinePrefixFileBrowserSheet(
+                vm = target,
+                filesDir = context.filesDir,
+                prefixDir = File(context.filesDir, "wine_prefix_vm_${target.id}"),
+                onRunInWine = { cmd ->
+                    filesSheetTarget = null
+                    onSelectWineContainer(target.id)
+                    onLaunchWineAppForContainer(target, cmd)
+                },
+                onPinnedChanged = { pinnedRefreshTick++ },
+                onDismiss = { filesSheetTarget = null }
+            )
+        }
+
+        snapshotsSheetTarget?.let { target ->
+            val targetRunning = activeVmId == target.id &&
+                (processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING)
+            WineSnapshotsAndCloneSheet(
+                vm = target,
+                isContainerRunning = targetRunning,
+                filesDir = context.filesDir,
+                prefixDir = File(context.filesDir, "wine_prefix_vm_${target.id}"),
+                onStopBeforeRestore = onStopWine,
+                onCloneContainer = { cloneName -> onCloneWineContainer(target, cloneName) },
+                onDismiss = { snapshotsSheetTarget = null }
+            )
+        }
+
+        profilesSheetTarget?.let { target ->
+            WineAppProfilesSheet(
+                vm = target,
+                filesDir = context.filesDir,
+                prefixDir = File(context.filesDir, "wine_prefix_vm_${target.id}"),
+                onDismiss = { profilesSheetTarget = null }
+            )
+        }
     }
 }
 
@@ -408,6 +504,7 @@ private fun WineContainersListTab(
     processState: QemuProcessState,
     nativeLibraryDir: String,
     managedAssets: Map<VmAssetId, ManagedVmAssetState>,
+    pinnedRefreshTick: Int,
     onCreateNew: (WineEnvironmentType) -> Unit,
     onOpenBinaries: () -> Unit,
     onLaunch: (VirtualMachineEntity) -> Unit,
@@ -415,6 +512,12 @@ private fun WineContainersListTab(
     onStop: () -> Unit,
     onConfigure: (VirtualMachineEntity) -> Unit,
     onOpenSoftware: (VirtualMachineEntity) -> Unit,
+    onOpenFiles: (VirtualMachineEntity) -> Unit,
+    onOpenBackupClone: (VirtualMachineEntity) -> Unit,
+    onOpenProfiles: (VirtualMachineEntity) -> Unit,
+    onPinHomeShortcut: (VirtualMachineEntity) -> Unit,
+    onLaunchPinnedApp: (VirtualMachineEntity, String) -> Unit,
+    onUnpinShortcut: (VirtualMachineEntity, String) -> Unit,
     onDelete: (VirtualMachineEntity) -> Unit
 ) {
     val context = LocalContext.current
@@ -584,14 +687,30 @@ private fun WineContainersListTab(
             items(wineContainers, key = { it.id }) { vm ->
                 val isRunningThis = activeVmId == vm.id &&
                     (processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING)
+                val pinnedShortcuts by produceState<List<WineShortcutPin>>(
+                    initialValue = emptyList(),
+                    vm.id,
+                    pinnedRefreshTick
+                ) {
+                    value = withContext(Dispatchers.IO) {
+                        WineShortcutStore.loadPinnedShortcuts(context.filesDir, vm.id)
+                    }
+                }
                 WineContainerCard(
                     vm = vm,
                     isRunning = isRunningThis,
+                    pinnedShortcuts = pinnedShortcuts,
                     onLaunch = { onLaunch(vm) },
                     onOpenViewer = { onOpenViewer(vm) },
                     onStop = onStop,
                     onConfigure = { onConfigure(vm) },
                     onOpenSoftware = { onOpenSoftware(vm) },
+                    onOpenFiles = { onOpenFiles(vm) },
+                    onOpenBackupClone = { onOpenBackupClone(vm) },
+                    onOpenProfiles = { onOpenProfiles(vm) },
+                    onPinHomeShortcut = { onPinHomeShortcut(vm) },
+                    onLaunchPinnedApp = { cmd -> onLaunchPinnedApp(vm, cmd) },
+                    onUnpinShortcut = { pinId -> onUnpinShortcut(vm, pinId) },
                     onDelete = { onDelete(vm) }
                 )
             }
@@ -604,11 +723,18 @@ private fun WineContainersListTab(
 private fun WineContainerCard(
     vm: VirtualMachineEntity,
     isRunning: Boolean,
+    pinnedShortcuts: List<WineShortcutPin>,
     onLaunch: () -> Unit,
     onOpenViewer: () -> Unit,
     onStop: () -> Unit,
     onConfigure: () -> Unit,
     onOpenSoftware: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenBackupClone: () -> Unit,
+    onOpenProfiles: () -> Unit,
+    onPinHomeShortcut: () -> Unit,
+    onLaunchPinnedApp: (String) -> Unit,
+    onUnpinShortcut: (String) -> Unit,
     onDelete: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
@@ -738,6 +864,112 @@ private fun WineContainerCard(
                 Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Windows Apps")
+            }
+
+            OutlinedButton(
+                onClick = onOpenFiles,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_files_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Files")
+            }
+
+            OutlinedButton(
+                onClick = onOpenBackupClone,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_backup_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Backup / Clone")
+            }
+
+            OutlinedButton(
+                onClick = onOpenProfiles,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_profiles_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("App Profiles")
+            }
+
+            OutlinedButton(
+                onClick = onPinHomeShortcut,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_pin_home_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.PushPin, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Pin Home")
+            }
+        }
+
+        if (pinnedShortcuts.isNotEmpty()) {
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+            Text(
+                text = "PINNED LAUNCHER TILES (${pinnedShortcuts.size})",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = tokens.secondaryAccent
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                pinnedShortcuts.forEach { pin ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = tokens.primaryAccent.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { onLaunchPinnedApp(pin.guestCommand) }
+                            .testTag("wine_card_pin_${vm.id}_${pin.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = null,
+                                tint = tokens.primaryAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = pin.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = { onUnpinShortcut(pin.id) },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Unpin ${pin.title}",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

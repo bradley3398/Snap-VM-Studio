@@ -1,0 +1,749 @@
+package com.ruralerides.snapvm.ui.components
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.PerfHudDisplayMode
+import com.ruralerides.snapvm.engine.PerformanceHudLogic
+import com.ruralerides.snapvm.engine.PrefixSnapshotMeta
+import com.ruralerides.snapvm.engine.ThermalWarningLevel
+import com.ruralerides.snapvm.engine.WineAppProfileOverride
+import com.ruralerides.snapvm.engine.WineAppProfileStore
+import com.ruralerides.snapvm.engine.WineContainerConfig
+import com.ruralerides.snapvm.engine.WineDxWrapperOption
+import com.ruralerides.snapvm.engine.WineLivePerfMetrics
+import com.ruralerides.snapvm.engine.WinePrefixSnapshotHelper
+import com.ruralerides.snapvm.engine.WineShortcutStore
+import com.ruralerides.snapvm.engine.WinlatorBox64Preset
+import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
+import com.ruralerides.snapvm.ui.theme.buttonShape
+import com.ruralerides.snapvm.ui.theme.nestedPanelShape
+import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
+import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun WineSnapshotsAndCloneSheet(
+    vm: VirtualMachineEntity,
+    isContainerRunning: Boolean,
+    filesDir: File,
+    prefixDir: File,
+    onStopBeforeRestore: () -> Unit,
+    onCloneContainer: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var snapshots by remember { mutableStateOf<List<PrefixSnapshotMeta>>(emptyList()) }
+    var prefixBytes by remember { mutableStateOf(0L) }
+    var sysRegKb by remember { mutableStateOf(0L) }
+    var busyMessage by remember { mutableStateOf<String?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var cloneNameDraft by remember(vm.name) { mutableStateOf("${vm.name} (Clone)") }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var pendingExportSnap by remember { mutableStateOf<PrefixSnapshotMeta?>(null) }
+
+    LaunchedEffect(vm.id, prefixDir, refreshTick) {
+        withContext(Dispatchers.IO) {
+            snapshots = WinePrefixSnapshotHelper.listSnapshots(filesDir, vm.id)
+            prefixBytes = WinePrefixSnapshotHelper.calculatePrefixDiskUsageBytes(prefixDir)
+            sysRegKb = File(prefixDir, "system.reg").takeIf { it.isFile }?.length()?.div(1024L) ?: 0L
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/gzip")
+    ) { uri: Uri? ->
+        val snap = pendingExportSnap
+        pendingExportSnap = null
+        if (uri != null && snap != null) {
+            scope.launch(Dispatchers.IO) {
+                busyMessage = "Exporting ${snap.name}…"
+                val ok = context.contentResolver.openOutputStream(uri)?.use { out ->
+                    WinePrefixSnapshotHelper.exportSnapshotToStream(snap.file, out)
+                } == true
+                withContext(Dispatchers.Main) {
+                    busyMessage = null
+                    statusMessage = if (ok) "Exported snapshot to Android storage." else "Snapshot export failed."
+                }
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                busyMessage = "Importing snapshot archive…"
+                val imported = context.contentResolver.openInputStream(uri)?.use { input ->
+                    WinePrefixSnapshotHelper.importSnapshotFromStream(filesDir, vm.id, input)
+                }
+                withContext(Dispatchers.Main) {
+                    busyMessage = null
+                    statusMessage = if (imported != null) "Imported snapshot '${imported.name}'." else "Import failed."
+                    refreshTick++
+                }
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.surfaceColor,
+        modifier = Modifier.testTag("wine_snapshots_clone_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Backup, Clone & Snapshot Restore",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = tokens.textPrimary
+            )
+            Text(
+                text = "${vm.name} • Prefix %.1f MB • system.reg ${sysRegKb} KB".format(
+                    Locale.US,
+                    prefixBytes / (1024.0 * 1024.0)
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = tokens.secondaryAccent
+            )
+
+            busyMessage?.let { msg ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = tokens.textPrimary)
+                }
+            }
+            statusMessage?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFF34D399))
+            }
+
+            // Clone Container Section
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = tokens.backgroundColor,
+                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "CLONE CONTAINER (DEEP COPY)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.primaryAccent
+                    )
+                    OutlinedTextField(
+                        value = cloneNameDraft,
+                        onValueChange = { cloneNameDraft = it },
+                        label = { Text("New cloned container name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("wine_clone_name_input")
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            onCloneContainer(cloneNameDraft.trim().ifBlank { "${vm.name} (Clone)" })
+                            statusMessage = "Started cloning '${vm.name}'…"
+                        },
+                        enabled = busyMessage == null,
+                        colors = snapVmTonalButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wine_clone_confirm_btn")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clone Container (drive_c + Registry + Shortcuts)")
+                    }
+                }
+            }
+
+            // Snapshot Actions
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            busyMessage = "Creating compressed prefix snapshot…"
+                            val created = WinePrefixSnapshotHelper.createSnapshot(filesDir, vm.id, prefixDir)
+                            withContext(Dispatchers.Main) {
+                                busyMessage = null
+                                statusMessage = if (created != null) {
+                                    "Saved snapshot '${created.name}' (%.1f MB).".format(
+                                        Locale.US,
+                                        created.length() / (1024.0 * 1024.0)
+                                    )
+                                } else {
+                                    "Snapshot failed — initialize prefix first."
+                                }
+                                refreshTick++
+                            }
+                        }
+                    },
+                    enabled = busyMessage == null,
+                    colors = snapVmPrimaryButtonColors(tokens),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("wine_create_snapshot_btn")
+                ) {
+                    Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Create Snapshot")
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("*/*")) },
+                    enabled = busyMessage == null,
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("wine_import_snapshot_btn")
+                ) {
+                    Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import .tar.gz")
+                }
+            }
+
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+            Text(
+                text = "SAVED SNAPSHOTS (${snapshots.size})",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = tokens.secondaryAccent
+            )
+            if (snapshots.isEmpty()) {
+                Text(
+                    text = "No snapshots saved yet. Create a snapshot before installing drivers or mods for instant rollback.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    snapshots.forEach { snap ->
+                        Surface(
+                            shape = tokens.nestedPanelShape(),
+                            color = tokens.backgroundColor,
+                            border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = snap.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${snap.formattedDate} • %.1f MB".format(
+                                            Locale.US,
+                                            snap.sizeBytes / (1024.0 * 1024.0)
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (isContainerRunning) onStopBeforeRestore()
+                                        scope.launch(Dispatchers.IO) {
+                                            busyMessage = "Restoring ${snap.name}…"
+                                            val ok = WinePrefixSnapshotHelper.restoreSnapshotWithFilesDir(
+                                                filesDir = filesDir,
+                                                containerId = vm.id,
+                                                prefixDir = prefixDir,
+                                                snapshotFile = snap.file
+                                            )
+                                            withContext(Dispatchers.Main) {
+                                                busyMessage = null
+                                                statusMessage = if (ok) "Restored '${snap.name}' cleanly." else "Restore failed."
+                                                refreshTick++
+                                            }
+                                        }
+                                    },
+                                    enabled = busyMessage == null,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.Restore, contentDescription = "Restore ${snap.name}", tint = Color(0xFF34D399))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        pendingExportSnap = snap
+                                        exportLauncher.launch(snap.name)
+                                    },
+                                    enabled = busyMessage == null,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "Export ${snap.name}", tint = tokens.primaryAccent)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            WinePrefixSnapshotHelper.deleteSnapshot(snap.file)
+                                            withContext(Dispatchers.Main) { refreshTick++ }
+                                        }
+                                    },
+                                    enabled = busyMessage == null,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete ${snap.name}", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.heightIn(min = 18.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun WineAppProfilesSheet(
+    vm: VirtualMachineEntity,
+    filesDir: File,
+    prefixDir: File,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var profiles by remember { mutableStateOf<List<WineAppProfileOverride>>(emptyList()) }
+    var discoveredExes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var exeInput by remember { mutableStateOf("") }
+    var selectedDpi by remember { mutableStateOf<Int?>(null) }
+    var selectedRes by remember { mutableStateOf<String?>(null) }
+    var selectedBox64 by remember { mutableStateOf<WinlatorBox64Preset?>(null) }
+    var selectedDx by remember { mutableStateOf<WineDxWrapperOption?>(null) }
+    var selectedFpsCap by remember { mutableStateOf<Int?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(vm.id, prefixDir, refreshTick) {
+        withContext(Dispatchers.IO) {
+            profiles = WineAppProfileStore.loadProfiles(filesDir, vm.id)
+            discoveredExes = WineShortcutStore.discoverPrefixShortcuts(prefixDir)
+                .map { WineAppProfileOverride.normalizeExecutableKey(it.guestCommand) }
+                .filter { it.endsWith(".exe") }
+                .distinct()
+                .take(12)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.surfaceColor,
+        modifier = Modifier.testTag("wine_app_profiles_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Per-App DPI, Resolution & Box64 Profiles",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = tokens.textPrimary
+            )
+            Text(
+                text = "Override DPI, resolution (user.reg AppDefaults), Box64 Dynarec preset, DX wrapper, and FPS cap per .exe.",
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.textSecondary
+            )
+
+            OutlinedTextField(
+                value = exeInput,
+                onValueChange = { exeInput = it },
+                label = { Text("Executable name (e.g. game.exe, firefox.exe)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("wine_profile_exe_input")
+            )
+
+            if (discoveredExes.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    discoveredExes.forEach { exe ->
+                        FilterChip(
+                            selected = exeInput.equals(exe, ignoreCase = true),
+                            onClick = { exeInput = exe },
+                            label = { Text(exe) }
+                        )
+                    }
+                }
+            }
+
+            Text("DPI OVERRIDE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf<Pair<Int?, String>>(null to "Default", 96 to "96 DPI", 120 to "120 DPI", 144 to "144 DPI", 192 to "192 DPI").forEach { (dpi, label) ->
+                    FilterChip(selected = selectedDpi == dpi, onClick = { selectedDpi = dpi }, label = { Text(label) })
+                }
+            }
+
+            Text("VIRTUAL DESKTOP RESOLUTION", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf<Pair<String?, String>>(null to "Container Default", "800x600" to "800×600", "1280x720" to "1280×720", "1600x900" to "1600×900", "1920x1080" to "1920×1080").forEach { (res, label) ->
+                    FilterChip(selected = selectedRes == res, onClick = { selectedRes = res }, label = { Text(label) })
+                }
+            }
+
+            Text("BOX64 DYNAREC PRESET", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = selectedBox64 == null, onClick = { selectedBox64 = null }, label = { Text("Default") })
+                WinlatorBox64Preset.entries.forEach { preset ->
+                    FilterChip(selected = selectedBox64 == preset, onClick = { selectedBox64 = preset }, label = { Text(preset.label) })
+                }
+            }
+
+            Text("DIRECTX WRAPPER", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = selectedDx == null, onClick = { selectedDx = null }, label = { Text("Default") })
+                WineDxWrapperOption.entries.forEach { dx ->
+                    FilterChip(selected = selectedDx == dx, onClick = { selectedDx = dx }, label = { Text(dx.label.substringBefore(" (")) })
+                }
+            }
+
+            Text("DXVK FPS LIMIT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf<Pair<Int?, String>>(null to "Uncapped", 30 to "30 FPS", 60 to "60 FPS", 90 to "90 FPS", 120 to "120 FPS").forEach { (cap, label) ->
+                    FilterChip(selected = selectedFpsCap == cap, onClick = { selectedFpsCap = cap }, label = { Text(label) })
+                }
+            }
+
+            Button(
+                onClick = {
+                    val key = WineAppProfileOverride.normalizeExecutableKey(exeInput)
+                    if (key.isBlank()) {
+                        statusMessage = "Enter an executable name (e.g. notepad.exe)."
+                        return@Button
+                    }
+                    scope.launch(Dispatchers.IO) {
+                        val updated = WineAppProfileStore.upsertProfile(
+                            filesDir,
+                            vm.id,
+                            WineAppProfileOverride(
+                                executableKey = key,
+                                displayName = key,
+                                dpiScale = selectedDpi,
+                                resolution = selectedRes,
+                                box64Preset = selectedBox64,
+                                dxWrapper = selectedDx,
+                                fpsLimit = selectedFpsCap
+                            )
+                        )
+                        WineAppProfileStore.applyProfilesToUserReg(prefixDir, updated)
+                        withContext(Dispatchers.Main) {
+                            statusMessage = "Saved per-app override for '$key' & synced to user.reg."
+                            exeInput = ""
+                            refreshTick++
+                        }
+                    }
+                },
+                colors = snapVmPrimaryButtonColors(tokens),
+                shape = tokens.buttonShape(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wine_profile_save_btn")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Save Per-App Override", fontWeight = FontWeight.Bold)
+            }
+
+            statusMessage?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.labelSmall, color = Color(0xFF34D399))
+            }
+
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+            Text(
+                text = "ACTIVE PER-APP OVERRIDES (${profiles.size})",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = tokens.secondaryAccent
+            )
+            if (profiles.isEmpty()) {
+                Text(
+                    text = "No per-app overrides configured yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    profiles.forEach { p ->
+                        Surface(
+                            shape = tokens.nestedPanelShape(),
+                            color = tokens.backgroundColor,
+                            border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = p.displayName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
+                                    val summary = listOfNotNull(
+                                        p.dpiScale?.let { "${it} DPI" },
+                                        p.resolution,
+                                        p.box64Preset?.label?.let { "Box64: $it" },
+                                        p.dxWrapper?.label?.substringBefore(" ("),
+                                        p.fpsLimit?.let { "${it} FPS" }
+                                    ).joinToString(" • ").ifBlank { "Container defaults" }
+                                    Text(
+                                        text = summary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            val remaining = WineAppProfileStore.deleteProfile(filesDir, vm.id, p.executableKey)
+                                            WineAppProfileStore.applyProfilesToUserReg(prefixDir, remaining)
+                                            withContext(Dispatchers.Main) { refreshTick++ }
+                                        }
+                                    },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete ${p.displayName}", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.heightIn(min = 18.dp))
+        }
+    }
+}
+
+@Composable
+fun WineLivePerformanceHudOverlay(
+    mode: PerfHudDisplayMode,
+    perfMetrics: WineLivePerfMetrics,
+    cpuPercent: Float,
+    ramRssMb: Int,
+    batteryTempC: Float,
+    wineConfig: WineContainerConfig?,
+    onCycleMode: () -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (mode == PerfHudDisplayMode.OFF) return
+    val thermal = PerformanceHudLogic.classifyThermalWarning(batteryTempC, isThrottled = false)
+    val thermalLabel = when (thermal) {
+        ThermalWarningLevel.NORMAL -> "Normal"
+        ThermalWarningLevel.ELEVATED -> "Warm"
+        ThermalWarningLevel.THROTTLING -> "Hot"
+    }
+    val thermalColor = when (thermal) {
+        ThermalWarningLevel.NORMAL -> Color(0xFF34D399)
+        ThermalWarningLevel.ELEVATED -> Color(0xFFFBBF24)
+        ThermalWarningLevel.THROTTLING -> Color(0xFFF87171)
+    }
+    val fpsColor = when {
+        perfMetrics.fps >= 45f -> Color(0xFF34D399)
+        perfMetrics.fps >= 24f -> Color(0xFFFBBF24)
+        else -> Color(0xFF38BDF8)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xCC060B14),
+        border = BorderStroke(1.dp, fpsColor.copy(alpha = 0.55f)),
+        modifier = modifier
+            .clickable(onClick = onCycleMode)
+            .testTag("wine_live_perf_hud")
+    ) {
+        if (mode == PerfHudDisplayMode.COMPACT) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(fpsColor)
+                )
+                Text(
+                    text = String.format(Locale.US, "%.0f FPS", perfMetrics.fps),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = fpsColor
+                )
+                Text(
+                    text = String.format(Locale.US, "%.1f ms", perfMetrics.frameTimeMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = Color(0xFFE2E8F0)
+                )
+                if (ramRssMb > 0) {
+                    Text(
+                        text = "${ramRssMb} MB",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color(0xFF94A3B8)
+                    )
+                }
+            }
+        } else {
+            val gpuBadge = wineConfig?.graphicsDriver?.label?.substringBefore(" (") ?: "Turnip"
+            val dxBadge = wineConfig?.dxWrapper?.label?.substringBefore(" (") ?: "DXVK"
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "SNAPVM WINE HUD • $gpuBadge / $dxBadge",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF38BDF8)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Hide Performance HUD",
+                        tint = Color(0xFF94A3B8),
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clickable(onClick = onHide)
+                    )
+                }
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%.1f FPS (%.1f ms) • %dx%d • %d win",
+                        perfMetrics.fps,
+                        perfMetrics.frameTimeMs,
+                        perfMetrics.width,
+                        perfMetrics.height,
+                        perfMetrics.mappedWindows
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    color = fpsColor
+                )
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "CPU %.0f%% • RAM %d MB • Temp %.1f°C (%s)",
+                        cpuPercent,
+                        ramRssMb,
+                        batteryTempC,
+                        thermalLabel
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = thermalColor
+                )
+            }
+        }
+    }
+}

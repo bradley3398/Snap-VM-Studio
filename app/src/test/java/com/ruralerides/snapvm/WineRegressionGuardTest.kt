@@ -957,19 +957,31 @@ class WineRegressionGuardTest {
                 assertFalse(initialList.first { it.windowId == wid1 }.isFocused)
 
                 xServer.focusAndRaiseWindow(wid1)
-                Thread.sleep(100)
+                var waitTicks = 0
+                while (xServer.mappedWindows.value.firstOrNull { it.windowId == wid1 }?.isFocused != true && waitTicks < 40) {
+                    Thread.sleep(50)
+                    waitTicks++
+                }
                 val focusedList = xServer.mappedWindows.value
                 assertTrue(focusedList.first { it.windowId == wid1 }.isFocused)
                 assertFalse(focusedList.first { it.windowId == wid2 }.isFocused)
 
                 xServer.toggleMinimizeWindow(wid1)
-                Thread.sleep(100)
+                waitTicks = 0
+                while (xServer.mappedWindows.value.firstOrNull { it.windowId == wid1 }?.isMinimized != true && waitTicks < 40) {
+                    Thread.sleep(50)
+                    waitTicks++
+                }
                 val minimizedList = xServer.mappedWindows.value
                 assertTrue(minimizedList.first { it.windowId == wid1 }.isMinimized)
                 assertFalse(minimizedList.first { it.windowId == wid1 }.isFocused)
 
                 xServer.toggleMinimizeWindow(wid1)
-                Thread.sleep(100)
+                waitTicks = 0
+                while (xServer.mappedWindows.value.firstOrNull { it.windowId == wid1 }?.isMinimized != false && waitTicks < 40) {
+                    Thread.sleep(50)
+                    waitTicks++
+                }
                 val restoredList = xServer.mappedWindows.value
                 assertFalse(restoredList.first { it.windowId == wid1 }.isMinimized)
                 assertTrue(restoredList.first { it.windowId == wid1 }.isFocused)

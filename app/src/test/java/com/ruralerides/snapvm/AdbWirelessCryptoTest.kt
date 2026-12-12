@@ -316,17 +316,20 @@ class AdbWirelessCryptoTest {
         }
         serverThread.start()
 
+        var clientErr: Throwable? = null
         try {
             (clientCtx.socketFactory.createSocket("127.0.0.1", serverSocket.localPort) as javax.net.ssl.SSLSocket).use { clientSocket ->
                 clientSocket.startHandshake()
                 assertEquals(42, clientSocket.inputStream.read())
             }
-            serverThread.join(5000)
+        } catch (t: Throwable) {
+            clientErr = t
         } finally {
+            serverThread.join(5000)
             serverSocket.close()
         }
 
-        assertNull("TLS server should accept our client certificate without error: $serverErr", serverErr)
+        assertNull("TLS server error: $serverErr | client error: $clientErr", serverErr ?: clientErr)
         assertEquals(clientKeyPair.public, receivedPeerPublicKey)
     }
 

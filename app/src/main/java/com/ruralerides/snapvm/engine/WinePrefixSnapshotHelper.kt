@@ -4,7 +4,14 @@ import android.content.Context
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,21 +40,19 @@ object WinePrefixSnapshotHelper {
             ?: return emptyList()
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         return files.sortedByDescending { it.lastModified() }.map { f ->
-            val size = f.length()
-            val dateStr = fmt.format(Date(f.lastModified()))
             PrefixSnapshotMeta(
                 file = f,
                 name = f.name,
-                sizeBytes = size,
-                formattedDate = dateStr,
+                sizeBytes = f.length(),
+                formattedDate = fmt.format(Date(f.lastModified())),
                 containerId = containerId
             )
         }
     }
 
     /**
-     * Creates a gzipped tar/zip snapshot of [prefixDir], explicitly skipping dosdevices/d:,
-     * dosdevices/z:, symlinks pointing to external storage, and temp/lock files.
+     * Creates a gzipped zip snapshot of [prefixDir], explicitly skipping `dosdevices/`,
+     * `prefix_snapshots/`, external storage symlinks, and temp/lock files.
      */
     fun createSnapshot(filesDir: File, containerId: Int, prefixDir: File): File? {
         if (!prefixDir.isDirectory) return null
@@ -59,50 +64,50 @@ object WinePrefixSnapshotHelper {
             FileOutputStream(snapshotFile).use { fos ->
                 GZIPOutputStream(fos).use { gzos ->
                     ZipOutputStream(gzos).use { zos ->
-                        val prefixPath = prefixDir.toPath().toAbsolutePath()
-                        prefixDir.walkTopDown()
-                            .onEnter { dir -> dir.name != "dosdevices" && !Files.isSymbolicLink(dir.toPath()) }
-                            .forEach { file ->
-                            val absPath = file.toPath().toAbsolutePath()
-                            val relPath = prefixPath.relativize(absPath).toString().replace('\\', '/')
-
-                            // Skip root itself
-                            if (relPath.isBlank() || relPath == ".") return@forEach
-
-                            // Exclude dosdevices/d:, dosdevices/z:, and external storage symlinks
-                            if (relPath.startsWith("dosdevices/d:") || relPath.startsWith("dosdevices/z:") ||
-                                relPath.equals("dosdevices/d", ignoreCase = true) || relPath.equals("dosdevices/z", ignoreCase = true)) {
-                                return@forEach
-                            }
-
-                            // Check if file is a symlink pointing outside or to external storage
-                            if (Files.isSymbolicLink(absPath)) {
-                                val target = runCatching { Files.readSymbolicLink(absPath) }.getOrNull()?.toString().orEmpty()
-                                if (target.contains("/storage/emulated") || target.contains("/sdcard") || target.startsWith("/")) {
-                                    return@forEach
+                        val prefixPath = prefixDir.toPath().toAbsolutePath().normalize()
+                        Files.walkFileTree(prefixPath, object : SimpleFileVisitor<Path>() {
+                            override fun preVisitDirectory(subDir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                                if (subDir == prefixPath) return FileVisitResult.CONTINUE
+                                val name = subDir.fileName?.toString().orEmpty()
+                                if (attrs.isSymbolicLink || name == "dosdevices" || name == "prefix_snapshots") {
+                                    return FileVisitResult.SKIP_SUBTREE
                                 }
-                            }
-
-                            // Skip temp and lock files
-                            if (relPath.contains("/tmp/") || relPath.startsWith("tmp/") ||
-                                file.name.endsWith(".lock", ignoreCase = true) ||
-                                file.name.endsWith("~", ignoreCase = true)) {
-                                return@forEach
-                            }
-
-                            if (file.isFile) {
-                                val entryName = relPath
-                                zos.putNextEntry(ZipEntry(entryName))
-                                FileInputStream(file).use { fis ->
-                                    fis.copyTo(zos)
+                                val relPath = prefixPath.relativize(subDir).toString().replace('\\', '/')
+                                if (relPath.startsWith("tmp/") || relPath.contains("/tmp/")) {
+                                    return FileVisitResult.SKIP_SUBTREE
                                 }
-                                zos.closeEntry()
-                            } else if (file.isDirectory) {
                                 val entryName = if (relPath.endsWith("/")) relPath else "$relPath/"
                                 zos.putNextEntry(ZipEntry(entryName))
                                 zos.closeEntry()
+                                return FileVisitResult.CONTINUE
                             }
-                        }
+
+                            override fun visitFile(filePath: Path, attrs: BasicFileAttributes): FileVisitResult {
+                                if (attrs.isSymbolicLink) return FileVisitResult.CONTINUE
+                                val relPath = prefixPath.relativize(filePath).toString().replace('\\', '/')
+                                if (relPath.isBlank() ||
+                                    relPath.startsWith("dosdevices/") ||
+                                    relPath.startsWith("prefix_snapshots/") ||
+                                    relPath.startsWith("tmp/") ||
+                                    relPath.contains("/tmp/")
+                                ) {
+                                    return FileVisitResult.CONTINUE
+                                }
+                                val file = filePath.toFile()
+                                if (file.name.endsWith(".lock", ignoreCase = true) ||
+                                    file.name.endsWith("~", ignoreCase = true) ||
+                                    file.canonicalPath == snapshotFile.canonicalPath
+                                ) {
+                                    return FileVisitResult.CONTINUE
+                                }
+                                if (file.isFile) {
+                                    zos.putNextEntry(ZipEntry(relPath))
+                                    FileInputStream(file).use { fis -> fis.copyTo(zos) }
+                                    zos.closeEntry()
+                                }
+                                return FileVisitResult.CONTINUE
+                            }
+                        })
                     }
                 }
             }
@@ -112,30 +117,38 @@ object WinePrefixSnapshotHelper {
 
     /**
      * Restores a prefix snapshot into [prefixDir], safely clearing existing contents
-     * and re-applying dosdevices d: and z: symlinks.
+     * without following symlinks, enforcing Zip-Slip protection, and re-applying dosdevices.
      */
-    fun restoreSnapshot(context: Context, containerId: Int, prefixDir: File, snapshotFile: File): Boolean {
+    fun restoreSnapshot(context: Context, containerId: Int, prefixDir: File, snapshotFile: File): Boolean =
+        restoreSnapshotWithFilesDir(context.filesDir, containerId, prefixDir, snapshotFile)
+
+    fun restoreSnapshotWithFilesDir(
+        filesDir: File,
+        containerId: Int,
+        prefixDir: File,
+        snapshotFile: File
+    ): Boolean {
         if (!snapshotFile.isFile) return false
         return runCatching {
-            // Safely clear prefix contents without following dosdevices symlinks
             if (prefixDir.exists()) {
                 WineContainerConfigStore.deleteDirectorySymlinkSafe(prefixDir)
             }
             prefixDir.mkdirs()
+            val canonicalPrefix = prefixDir.canonicalPath
 
-            // Extract snapshot
             FileInputStream(snapshotFile).use { fis ->
                 GZIPInputStream(fis).use { gzis ->
                     ZipInputStream(gzis).use { zis ->
                         var entry = zis.nextEntry
                         while (entry != null) {
                             val newFile = File(prefixDir, entry.name)
-                            if (entry.isDirectory) {
-                                newFile.mkdirs()
-                            } else {
-                                newFile.parentFile?.mkdirs()
-                                FileOutputStream(newFile).use { fos ->
-                                    zis.copyTo(fos)
+                            val newCanonical = newFile.canonicalPath
+                            if (newCanonical == canonicalPrefix || newCanonical.startsWith(canonicalPrefix + File.separator)) {
+                                if (entry.isDirectory) {
+                                    newFile.mkdirs()
+                                } else {
+                                    newFile.parentFile?.mkdirs()
+                                    FileOutputStream(newFile).use { fos -> zis.copyTo(fos) }
                                 }
                             }
                             zis.closeEntry()
@@ -145,13 +158,120 @@ object WinePrefixSnapshotHelper {
                 }
             }
 
-            // Re-apply lowercase POSIX dosdevices symlinks (c:, d:, e:, z:)
             WineContainerConfigStore.ensureWineDosDevices(
-                filesDir = context.filesDir,
+                filesDir = filesDir,
                 prefixDir = prefixDir
             )
             true
         }.getOrDefault(false)
+    }
+
+    /**
+     * Symlink-safe deep clone of an existing Wine container prefix (files, registry hives,
+     * `drive_c`, pinned shortcuts, and per-app profile overrides) into a fresh target container.
+     * Never follows symlinks (`dosdevices/z:` -> `/` is skipped and recreated freshly).
+     */
+    fun clonePrefixDirectory(
+        filesDir: File,
+        sourceContainerId: Int,
+        sourcePrefixDir: File,
+        targetContainerId: Int,
+        targetPrefixDir: File
+    ): Boolean {
+        return runCatching {
+            if (targetPrefixDir.exists()) {
+                WineContainerConfigStore.deleteDirectorySymlinkSafe(targetPrefixDir)
+            }
+            targetPrefixDir.mkdirs()
+
+            if (sourcePrefixDir.isDirectory) {
+                val srcRoot = sourcePrefixDir.toPath().toAbsolutePath().normalize()
+                val dstRoot = targetPrefixDir.toPath().toAbsolutePath().normalize()
+                Files.walkFileTree(srcRoot, object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (dir == srcRoot) return FileVisitResult.CONTINUE
+                        val name = dir.fileName?.toString().orEmpty()
+                        if (attrs.isSymbolicLink || name == "dosdevices" || name == "prefix_snapshots") {
+                            return FileVisitResult.SKIP_SUBTREE
+                        }
+                        val rel = srcRoot.relativize(dir)
+                        Files.createDirectories(dstRoot.resolve(rel))
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (attrs.isSymbolicLink) return FileVisitResult.CONTINUE
+                        val name = file.fileName?.toString().orEmpty()
+                        if (name.endsWith(".lock", ignoreCase = true)) return FileVisitResult.CONTINUE
+                        val rel = srcRoot.relativize(file)
+                        val dest = dstRoot.resolve(rel)
+                        dest.parent?.let { Files.createDirectories(it) }
+                        Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING)
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+            }
+
+            // Clone pinned shortcuts and per-app overrides alongside the prefix
+            val srcPins = WineShortcutStore.loadPinnedShortcuts(filesDir, sourceContainerId)
+            if (srcPins.isNotEmpty()) {
+                WineShortcutStore.savePinnedShortcuts(filesDir, targetContainerId, srcPins)
+            }
+            val srcProfiles = WineAppProfileStore.loadProfiles(filesDir, sourceContainerId)
+            if (srcProfiles.isNotEmpty()) {
+                WineAppProfileStore.saveProfiles(filesDir, targetContainerId, srcProfiles)
+            }
+
+            // Re-create clean lowercase dosdevices symlinks for the cloned container
+            WineContainerConfigStore.ensureWineDosDevices(
+                filesDir = filesDir,
+                prefixDir = targetPrefixDir
+            )
+            true
+        }.getOrDefault(false)
+    }
+
+    fun exportSnapshotToStream(snapshotFile: File, output: OutputStream): Boolean {
+        if (!snapshotFile.isFile) return false
+        return runCatching {
+            FileInputStream(snapshotFile).use { fis -> fis.copyTo(output) }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun importSnapshotFromStream(filesDir: File, containerId: Int, input: InputStream): File? {
+        val dir = snapshotDir(filesDir, containerId)
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(dir, "${containerId}_imported_${timestamp}.tar.gz")
+        return runCatching {
+            FileOutputStream(outFile).use { fos -> input.copyTo(fos) }
+            if (outFile.exists() && outFile.length() > 0L) outFile else null
+        }.getOrNull()
+    }
+
+    fun calculatePrefixDiskUsageBytes(prefixDir: File): Long {
+        if (!prefixDir.isDirectory) return 0L
+        var total = 0L
+        runCatching {
+            val root = prefixDir.toPath().toAbsolutePath().normalize()
+            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    val name = dir.fileName?.toString().orEmpty()
+                    if (dir != root && (attrs.isSymbolicLink || name == "dosdevices" || name == "prefix_snapshots")) {
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (!attrs.isSymbolicLink && attrs.isRegularFile) {
+                        total += attrs.size()
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+        return total
     }
 
     fun deleteSnapshot(snapshotFile: File): Boolean {

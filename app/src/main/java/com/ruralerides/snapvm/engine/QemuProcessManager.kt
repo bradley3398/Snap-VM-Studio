@@ -195,6 +195,8 @@ class QemuProcessManager(
     val wineMappedWindowCount: StateFlow<Int> = _wineMappedWindowCount.asStateFlow()
     private val _wineMappedWindows = MutableStateFlow<List<WineWindowSummary>>(emptyList())
     val wineMappedWindows: StateFlow<List<WineWindowSummary>> = _wineMappedWindows.asStateFlow()
+    private val _wineLivePerfMetrics = MutableStateFlow(WineLivePerfMetrics())
+    val wineLivePerfMetrics: StateFlow<WineLivePerfMetrics> = _wineLivePerfMetrics.asStateFlow()
     private var wineMappedWindowObserverJob: Job? = null
     private val _activeH264DisplayBridge = MutableStateFlow<HardwareH264DisplayBridge?>(null)
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
@@ -228,6 +230,26 @@ class QemuProcessManager(
 
     fun toggleMinimizeWineWindow(windowId: Int) {
         activeWinlatorXServer?.toggleMinimizeWindow(windowId)
+    }
+
+    fun closeWineWindow(windowId: Int) {
+        activeWinlatorXServer?.closeWindowById(windowId)
+    }
+
+    fun restartActiveWineserver(prefixDir: File): Boolean {
+        val translatorPath = activeWineTranslatorPath
+        val wineRootfs = activeWineRootfsDir ?: Box64WineRootfsHelper.findReadyWineRootfs(context)
+        val envSnap = activeWineEnvSnapshot
+        return runCatching {
+            killWinePrefixProcesses(
+                translatorPath = translatorPath,
+                wineRootfs = wineRootfs,
+                prefixDir = prefixDir,
+                env = envSnap,
+                reason = "taskmgr-restart-wineserver"
+            )
+            true
+        }.getOrDefault(false)
     }
 
     init {
@@ -1353,6 +1375,13 @@ class QemuProcessManager(
                             xServer.mappedWindows.collect { list ->
                                 if (activeWinlatorXServer === xServer) {
                                     _wineMappedWindows.value = list
+                                }
+                            }
+                        }
+                        launch {
+                            xServer.livePerfMetrics.collect { perf ->
+                                if (activeWinlatorXServer === xServer) {
+                                    _wineLivePerfMetrics.value = perf
                                 }
                             }
                         }
@@ -3138,6 +3167,15 @@ class QemuProcessManager(
             builtEnv.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "1")
             builtEnv.putIfAbsent("BOX64_DYNAREC_BIGBLOCK", "1")
             builtEnv.putIfAbsent("BOX64_DYNAREC_SAFEFLAGS", "1")
+            val appProfiles = WineAppProfileStore.loadProfiles(context.filesDir, vm.id)
+            WineAppProfileStore.findOverrideForCommand(appProfiles, guestExecutable)?.let { overrideProfile ->
+                WineAppProfileStore.applyProfileToLaunchEnv(builtEnv, overrideProfile)
+                WineAppProfileStore.applyProfilesToUserReg(prefixDir, appProfiles)
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-APP-PROFILE] Applied per-app override for ${overrideProfile.displayName} (${overrideProfile.normalizedKey()})"
+                )
+            }
             val doctor = WineRuntimeDoctor.runPreFlightSelfHeal(
                 filesDir = context.filesDir,
                 env = builtEnv,
@@ -3724,6 +3762,7 @@ class QemuProcessManager(
         }
         _wineMappedWindowCount.value = 0
         _wineMappedWindows.value = emptyList()
+        _wineLivePerfMetrics.value = WineLivePerfMetrics()
         _wineX11Framebuffer.value = null
         currentProcess = null
         _activePid.value = null

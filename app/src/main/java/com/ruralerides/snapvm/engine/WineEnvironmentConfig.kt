@@ -2125,6 +2125,7 @@ object WineContainerConfigStore {
         File(driveCDir, "users/Public/Downloads").mkdirs()
         if (config.virtualPdfPrinterEnabled) {
             File(driveCDir, "users/Public/Documents/Printed_PDFs").mkdirs()
+            File(driveCDir, "users/root/Documents/Printed_PDFs").mkdirs()
         }
 
         // 1. Materialize lowercase POSIX symlinks (c:, d:, e:, z:, and custom f:..y:)
