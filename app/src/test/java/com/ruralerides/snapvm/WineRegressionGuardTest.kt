@@ -1155,6 +1155,16 @@ class WineRegressionGuardTest {
         assertFalse("WINESERVER must never be a shell script (.sh)", wineserverPath.endsWith(".sh"))
         assertFalse("WINESERVER must never point into files/bin/", wineserverPath.contains("/bin/snapvm_translator_"))
     }
+
+    @Test
+    fun `app build gradle sets targetSdk 28 for Wine PE PROT_EXEC compatibility`() {
+        val gradleFile = File("../app/build.gradle.kts").takeIf { it.isFile }
+            ?: File("app/build.gradle.kts").takeIf { it.isFile }
+            ?: File("build.gradle.kts")
+        assertTrue("app/build.gradle.kts must exist", gradleFile.isFile)
+        val content = gradleFile.readText()
+        assertTrue("targetSdk must be set to 28 for W^X compliance", content.contains("targetSdk = 28"))
+    }
 }
 
 

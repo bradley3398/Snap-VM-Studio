@@ -15,9 +15,9 @@ android {
   defaultConfig {
     applicationId = "com.aistudio.snapvmstudio.kxmpzq"
     minSdk = 24
-    targetSdk = 36
-    versionCode = 67
-    versionName = "67.0"
+    targetSdk = 28
+    versionCode = 68
+    versionName = "68.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk { abiFilters += "arm64-v8a" }
@@ -69,6 +69,7 @@ android {
   lint {
     checkReleaseBuilds = false
     abortOnError = false
+    disable += "ExpiredTargetSdkVersion"
   }
   packaging {
     jniLibs {
