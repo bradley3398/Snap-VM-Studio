@@ -798,41 +798,30 @@ object MicrodroidEl2RootfsBridge {
             }
         }
         runCatching {
-            val effectiveCfg = wineConfig ?: WineContainerConfig.presetFor(
-                containerId = vm.id,
-                name = vm.name,
-                envType = if (isGamingContainer) {
-                    SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
-                } else {
-                    SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
-                }
-            ).copy(wineDesktopTheme = themeId)
-            WineContainerConfigStore.upsertWineUserReg(winePrefixDir, effectiveCfg)
+            if (WineContainerConfigStore.isSystemRegHealthy(winePrefixDir)) {
+                val effectiveCfg = wineConfig ?: WineContainerConfig.presetFor(
+                    containerId = vm.id,
+                    name = vm.name,
+                    envType = if (isGamingContainer) {
+                        SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
+                    } else {
+                        SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
+                    }
+                ).copy(wineDesktopTheme = themeId)
+                WineContainerConfigStore.upsertWineUserReg(winePrefixDir, effectiveCfg)
+            }
         }
 
-        // 3. Sync on-demand downloaded per-VM installers from filesDir/vm_software/vm_<id>/
-        //    into BOTH C:\users\root\Downloads\ and C:\SnapVM_Software\
-        val provisionedFiles = mutableListOf<String>()
-        val vmSoftDir = File(File(filesDir, "vm_software"), "vm_${vm.id}")
-        if (vmSoftDir.exists() && vmSoftDir.isDirectory) {
-            vmSoftDir.listFiles()
-                ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".iso", ignoreCase = true) && it.length() > 0L }
-                ?.forEach { installer ->
-                    val destHub = File(softwareHubDir, installer.name)
-                    val destDl = File(downloadsDir, installer.name)
-                    runCatching {
-                        if (!destHub.exists() || destHub.length() != installer.length()) {
-                            installer.copyTo(destHub, overwrite = true)
-                        }
-                        if (!destDl.exists() || destDl.length() != installer.length()) {
-                            installer.copyTo(destDl, overwrite = true)
-                        }
-                        provisionedFiles.add(destHub.name)
-                    }
-                }
-        }
+        // 3. Unify catalog download cache -> active Wine prefix injection (E:\SnapVM_Apps, Public Downloads & Desktop)
+        val syncReport = WineContainerConfigStore.syncCatalogToWinePrefix(
+            filesDir = filesDir,
+            containerId = vm.id,
+            prefixDir = winePrefixDir
+        )
+        val provisionedFiles = syncReport.inSnapVmAppsNames.toMutableList()
 
         // 4. Generate built-in SnapVM Wine Software Hub, Theme Applicator & Steam / Productivity scripts
+        val initialDrive = WineContainerConfigStore.resolveInitialWinefileDrive(winePrefixDir)
         val softwareHubBat = buildString {
             append("@echo off\r\n")
             append("title SnapVM Studio — Wine Environment Software Hub\r\n")
@@ -841,13 +830,13 @@ object MicrodroidEl2RootfsBridge {
             append("if exist C:\\..\\snapvm_wine_env.reg regedit /S C:\\..\\snapvm_wine_env.reg 2>nul\r\n")
             append("echo ==================================================================\r\n")
             append("echo   SNAPVM STUDIO — WINE ENVIRONMENT (${if (isGamingContainer) "3D GAMING + STEAM" else "PRODUCTIVITY PRO"})\r\n")
-            append("echo   Branded Theme: $themeId  ^|  Downloads: C:\\users\\root\\Downloads\r\n")
+            append("echo   Branded Theme: $themeId  ^|  Apps Drive: E:\\ (C:\\SnapVM_Apps)\r\n")
             append("echo ==================================================================\r\n")
             append("echo.\r\n")
-            append("echo On-Demand Installers Ready in Downloads & C:\\SnapVM_Software:\r\n")
-            append("dir /b C:\\users\\root\\Downloads\\*.exe C:\\users\\root\\Downloads\\*.msi 2>nul\r\n")
+            append("echo On-Demand Installers Ready in E:\\ (C:\\SnapVM_Apps):\r\n")
+            append("dir /b E:\\*.exe E:\\*.msi 2>nul\r\n")
             append("echo.\r\n")
-            append("start winefile C:\\users\\root\\Downloads\r\n")
+            append("start winefile $initialDrive\r\n")
         }
         val sysInfoBat = buildString {
             append("@echo off\r\n")

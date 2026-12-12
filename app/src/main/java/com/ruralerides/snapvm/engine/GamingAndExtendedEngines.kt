@@ -829,7 +829,18 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
                 it.equals("--snapvm-wine-direct-safe", ignoreCase = true)
         }
 
-        val isSystemRegInitialized = File(prefixDir, "system.reg").let { it.isFile && it.length() > 32_768L }
+        val isSystemRegInitialized = WineContainerConfigStore.isSystemRegHealthy(prefixDir) &&
+            File(prefixDir, "system.reg").length() > 32_768L
+        WineContainerConfigStore.ensureWineDosDevices(
+            filesDir = context.filesDir,
+            prefixDir = prefixDir,
+            config = wineConfig
+        )
+        WineContainerConfigStore.syncCatalogToWinePrefix(
+            filesDir = context.filesDir,
+            containerId = vm.id,
+            prefixDir = prefixDir
+        )
         WineContainerConfigStore.applyConfigToPrefix(
             filesDir = context.filesDir,
             prefixDir = prefixDir,
@@ -838,14 +849,25 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             virtualDesktopEnabled = !isWineDirectSafe && isSystemRegInitialized
         )
 
+        val initialWinefileDrive = WineContainerConfigStore.resolveInitialWinefileDrive(prefixDir)
         val res = wineConfig.screenSize.ifBlank { vm.displayResolution.ifBlank { "1280x720" } }
         val guestWineArgs = mutableListOf<String>()
         if (isWineDirectSafe) {
-            guestWineArgs.add(effectiveTargetPath.ifBlank { "C:\\windows\\system32\\winefile.exe" })
+            if (effectiveTargetPath.isNotBlank()) {
+                guestWineArgs.add(effectiveTargetPath)
+            } else {
+                guestWineArgs.add("C:\\windows\\system32\\winefile.exe")
+                guestWineArgs.add(initialWinefileDrive)
+            }
         } else {
             guestWineArgs.add("explorer.exe")
             guestWineArgs.add("/desktop=SnapVM,$res")
-            guestWineArgs.add(if (isExeTarget && effectiveTargetPath.isNotBlank()) effectiveTargetPath else "winefile.exe")
+            if (isExeTarget && effectiveTargetPath.isNotBlank()) {
+                guestWineArgs.add(effectiveTargetPath)
+            } else {
+                guestWineArgs.add("winefile.exe")
+                guestWineArgs.add(initialWinefileDrive)
+            }
         }
         guestWineArgs.addAll(extraUserFlags)
 

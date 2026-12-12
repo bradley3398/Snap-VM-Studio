@@ -143,22 +143,11 @@ object WinePrefixSnapshotHelper {
                 }
             }
 
-            // Re-apply dosdevices/d: and dosdevices/z: symlinks
-            val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
-            val dLink = File(dosDevices, "d:")
-            val zLink = File(dosDevices, "z:")
-            if (!dLink.exists()) {
-                runCatching {
-                    val downloads = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)?.absolutePath
-                        ?: "/storage/emulated/0/Download"
-                    java.nio.file.Files.createSymbolicLink(dLink.toPath(), File(downloads).toPath())
-                }
-            }
-            if (!zLink.exists()) {
-                runCatching {
-                    java.nio.file.Files.createSymbolicLink(zLink.toPath(), File("/").toPath())
-                }
-            }
+            // Re-apply lowercase POSIX dosdevices symlinks (c:, d:, e:, z:) with Downloads fallback
+            WineContainerConfigStore.ensureWineDosDevices(
+                filesDir = prefixDir.parentFile ?: prefixDir,
+                prefixDir = prefixDir
+            )
             true
         }.getOrDefault(false)
     }

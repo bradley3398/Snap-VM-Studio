@@ -53,9 +53,62 @@ object WineDllCatalog {
         else -> "b"
     }
 
+    /**
+     * Foundational Wine/Windows core modules that MUST NEVER be set to `disabled` or `native`-only
+     * (doing so breaks Wine drive enumeration, explorer, shell file associations, or process startup).
+     */
+    val PROTECTED_CORE_DLLS: Set<String> = setOf(
+        "ntdll",
+        "kernel32",
+        "kernelbase",
+        "user32",
+        "gdi32",
+        "advapi32",
+        "shell32",
+        "ole32",
+        "rpcrt4",
+        "mountmgr",
+        "explorer",
+        "winebrowser"
+    )
+
     fun normalizeOverrideKey(rawName: String): String {
         val trimmed = rawName.trim().lowercase(Locale.ROOT)
-        return if (trimmed.endsWith(".dll")) trimmed.removeSuffix(".dll") else trimmed
+        return when {
+            trimmed.endsWith(".dll") -> trimmed.removeSuffix(".dll")
+            else -> trimmed
+        }
+    }
+
+    fun isProtectedCoreDll(rawName: String): Boolean {
+        val base = rawName.trim().lowercase(Locale.ROOT)
+            .removeSuffix(".dll")
+            .removeSuffix(".sys")
+            .removeSuffix(".exe")
+            .removeSuffix(".drv")
+        return base in PROTECTED_CORE_DLLS
+    }
+
+    /**
+     * Prevents foundational Wine core DLLs (`ntdll`, `kernel32`, `shell32`, `mountmgr`,
+     * `winebrowser`, etc.) from ever being disabled or forced native-only.
+     */
+    fun sanitizeOverrideMode(rawDllName: String, requestedMode: String): String {
+        val normalized = requestedMode.trim().lowercase(Locale.ROOT)
+        if (!isProtectedCoreDll(rawDllName)) {
+            return when (normalized) {
+                "native,builtin", "n,b" -> "native,builtin"
+                "builtin,native", "b,n" -> "builtin,native"
+                "native", "n" -> "native"
+                "builtin", "b" -> "builtin"
+                "disabled", "d", "" -> "disabled"
+                else -> "builtin"
+            }
+        }
+        return when (normalized) {
+            "builtin,native", "b,n" -> "builtin,native"
+            else -> "builtin"
+        }
     }
 
     val ALL_DLLS: List<WineDllSpec> = listOf(
@@ -281,7 +334,7 @@ object WineBuiltinExeCatalog {
 
     val ALL_EXES: List<WineBuiltinExeSpec> = listOf(
         // System & Management
-        WineBuiltinExeSpec("File Explorer", "Browse D:\\ Downloads, E:\\ Apps, C:\\ & virtual drives", "winefile.exe D:\\", "System", "📁", pinToStartMenu = true),
+        WineBuiltinExeSpec("File Explorer", "Browse E:\\ Apps, C:\\ Drive, D:\\ Downloads & virtual drives", "winefile.exe C:\\", "System", "📁", pinToStartMenu = true),
         WineBuiltinExeSpec("Wine Desktop Shell", "Launch Wine Explorer shell & desktop window", "explorer.exe", "System", "🪟", pinToStartMenu = true),
         WineBuiltinExeSpec("Wine Configuration", "Windows version, DPI scaling, drives, audio & DLLs", "winecfg.exe", "System", "⚙️", pinToStartMenu = true),
         WineBuiltinExeSpec("Task Manager", "Monitor running Windows processes & CPU/RAM", "taskmgr.exe", "System", "📊", pinToStartMenu = true),
@@ -353,7 +406,8 @@ object WineBuiltinExeCatalog {
 
     val QUICK_CONFIG_LAUNCH_TARGETS: List<Pair<String, String>> = listOf(
         "Explorer Desktop" to "",
-        "File Manager (D:\\)" to "winefile.exe D:\\",
+        "File Manager (C:\\)" to "winefile.exe C:\\",
+        "SnapVM Apps (E:\\)" to "winefile.exe E:\\",
         "winecfg.exe" to "winecfg.exe",
         "dxdiag.exe" to "dxdiag.exe",
         "taskmgr.exe" to "taskmgr.exe",
@@ -618,9 +672,9 @@ object WineFileExtensionRegistry {
         )
         bindings.forEach { (ext, progId, cmd) ->
             val escapedCmd = cmd.replace("\\", "\\\\").replace("\"", "\\\"")
-            sections["Software\\\\Classes\\\\$ext"] = linkedMapOf("" to "\"$progId\"")
+            sections["Software\\\\Classes\\\\$ext"] = linkedMapOf("@" to "\"$progId\"")
             sections["Software\\\\Classes\\\\$progId\\\\shell\\\\open\\\\command"] =
-                linkedMapOf("" to "\"$escapedCmd\"")
+                linkedMapOf("@" to "\"$escapedCmd\"")
         }
         return sections
     }

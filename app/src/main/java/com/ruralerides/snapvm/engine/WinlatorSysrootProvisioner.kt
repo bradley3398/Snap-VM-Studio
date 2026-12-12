@@ -1785,16 +1785,11 @@ object WinlatorSysrootProvisioner {
             }
         }
 
-        // Ensure Wine dosdevices drive links (c: -> ../drive_c, z: -> /) exist before first boot
-        val dosDevicesDir = File(prefixDir, "dosdevices").apply { mkdirs() }
-        val driveCLink = File(dosDevicesDir, "c:")
-        if (!driveCLink.exists() && !Files.isSymbolicLink(driveCLink.toPath())) {
-            runCatching { Os.symlink("../drive_c", driveCLink.absolutePath) }
-        }
-        val driveZLink = File(dosDevicesDir, "z:")
-        if (!driveZLink.exists() && !Files.isSymbolicLink(driveZLink.toPath())) {
-            runCatching { Os.symlink("/", driveZLink.absolutePath) }
-        }
+        // Ensure lowercase POSIX dosdevices drive symlinks (c:, d:, e:, z:) exist before first boot
+        WineContainerConfigStore.ensureWineDosDevices(
+            filesDir = prefixDir.parentFile ?: prefixDir,
+            prefixDir = prefixDir
+        )
 
         // Link Wine's share/wine/fonts AND Android TrueType system fonts into C:\windows\Fonts
         val wineShareFonts = File(wineRootfs, "share/wine/fonts")
