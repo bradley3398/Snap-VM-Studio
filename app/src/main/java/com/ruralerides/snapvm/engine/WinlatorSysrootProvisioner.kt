@@ -1824,51 +1824,6 @@ object WinlatorSysrootProvisioner {
             }
         }
 
-        // Only write minimal stub system.reg for non-Bionic QEMU-user fallback;
-        // Android Bionic Proton runs real wineboot --init (wine.inf) to build a complete Windows 10 registry!
-        val systemReg = File(prefixDir, "system.reg")
-        if (!isBionicProton && (!systemReg.exists() || systemReg.length() == 0L)) {
-            val epochSec = System.currentTimeMillis() / 1000L
-            runCatching {
-                systemReg.writeText(
-                    buildString {
-                        appendLine("WINE REGISTRY Version 2")
-                        appendLine(";; SnapVM Studio Pre-Seeded Wine System Registry")
-                        appendLine()
-                        appendLine("#arch=win64")
-                        appendLine()
-                        appendLine("[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion] $epochSec")
-                        appendLine("\"CurrentBuild\"=\"19045\"")
-                        appendLine("\"CurrentBuildNumber\"=\"19045\"")
-                        appendLine("\"CurrentMajorVersionNumber\"=dword:0000000a")
-                        appendLine("\"CurrentMinorVersionNumber\"=dword:00000000")
-                        appendLine("\"CurrentVersion\"=\"6.3\"")
-                        appendLine("\"ProductName\"=\"Windows 10 Pro\"")
-                        appendLine("\"SystemRoot\"=\"C:\\\\windows\"")
-                        appendLine()
-                        appendLine("[System\\\\CurrentControlSet\\\\Control\\\\Session Manager\\\\Environment] $epochSec")
-                        appendLine("\"ComSpec\"=\"C:\\\\windows\\\\system32\\\\cmd.exe\"")
-                        appendLine("\"NUMBER_OF_PROCESSORS\"=\"8\"")
-                        appendLine("\"OS\"=\"Windows_NT\"")
-                        appendLine("\"PATH\"=str(2):\"C:\\\\windows\\\\system32;C:\\\\windows;C:\\\\windows\\\\system32\\\\wbem\"")
-                        appendLine("\"PATHEXT\"=\".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH\"")
-                        appendLine("\"PROCESSOR_ARCHITECTURE\"=\"AMD64\"")
-                        appendLine("\"SystemDrive\"=\"C:\"")
-                        appendLine("\"SystemRoot\"=\"C:\\\\windows\"")
-                        appendLine("\"TEMP\"=\"C:\\\\users\\\\root\\\\Temp\"")
-                        appendLine("\"TMP\"=\"C:\\\\users\\\\root\\\\Temp\"")
-                        appendLine("\"windir\"=\"C:\\\\windows\"")
-                        appendLine()
-                    }
-                )
-            }
-        }
-        val userDefReg = File(prefixDir, "userdef.reg")
-        if (!isBionicProton && (!userDefReg.exists() || userDefReg.length() == 0L)) {
-            runCatching {
-                userDefReg.writeText("WINE REGISTRY Version 2\n#arch=win64\n\n")
-            }
-        }
         File(driveC, "users/root/Temp").mkdirs()
 
         if (explorerInSys32.exists() && winebootInSys32.exists() && vulkanInSys32.exists()) {

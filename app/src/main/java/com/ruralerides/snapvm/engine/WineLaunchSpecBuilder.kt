@@ -536,6 +536,27 @@ object WineLaunchSpecBuilder {
             LEGACY_QEMU_USERSPACE_TOKENS.any { token -> low.contains(token) }
         }
 
+    fun resolveWineserverBinary(wineRoot: File?): File? {
+        if (wineRoot == null || !wineRoot.isDirectory) return null
+        val candidates = listOf(
+            File(wineRoot, "bin/wineserver"),
+            File(wineRoot, "bin/wineserver.elf")
+        )
+        for (cand in candidates) {
+            if (cand.isFile && QemuVirtualizationEngine.isValidElfBinary(cand)) {
+                runCatching { cand.setExecutable(true, false) }
+                return cand
+            }
+        }
+        for (cand in candidates) {
+            if (cand.isFile) {
+                runCatching { cand.setExecutable(true, false) }
+                return cand
+            }
+        }
+        return null
+    }
+
     /**
      * Builds `[<translator>, <wineRootfs>/bin/wineserver(.elf), -k]` so `wineserver -k`
      * ALWAYS runs through `libbox64.so` / translator instead of directly executing an x86_64 ELF.
@@ -545,10 +566,7 @@ object WineLaunchSpecBuilder {
         wineRootfs: File
     ): List<String>? {
         if (!translatorBinary.exists() || !wineRootfs.isDirectory) return null
-        val wineServerElf = File(wineRootfs, "bin/wineserver.elf")
-            .takeIf { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
-            ?: File(wineRootfs, "bin/wineserver").takeIf { it.isFile }
-            ?: return null
+        val wineServerElf = resolveWineserverBinary(wineRootfs) ?: return null
         return listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-k")
     }
 
@@ -562,10 +580,7 @@ object WineLaunchSpecBuilder {
         wineRootfs: File
     ): List<String>? {
         if (!translatorBinary.exists() || !wineRootfs.isDirectory) return null
-        val wineServerElf = File(wineRootfs, "bin/wineserver.elf")
-            .takeIf { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
-            ?: File(wineRootfs, "bin/wineserver").takeIf { it.isFile }
-            ?: return null
+        val wineServerElf = resolveWineserverBinary(wineRootfs) ?: return null
         return listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-w")
     }
 
