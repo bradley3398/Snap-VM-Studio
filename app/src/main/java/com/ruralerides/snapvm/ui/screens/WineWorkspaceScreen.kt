@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
@@ -104,10 +105,12 @@ import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
+import com.ruralerides.snapvm.ui.components.SoLinkerInitialTab
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
 import com.ruralerides.snapvm.ui.components.WineDxToolsAndFixesSheet
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
+import com.ruralerides.snapvm.ui.components.WineSoLibrariesLinkerSheet
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.cardShape
@@ -229,6 +232,7 @@ fun WineWorkspaceScreen(
     var snapshotsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var profilesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var dxToolsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var showSoLinkerSheet by remember { mutableStateOf(false) }
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
 
     val activeViewerVm = remember(wineContainers, selectedWineVmId, activeVmId) {
@@ -351,7 +355,8 @@ fun WineWorkspaceScreen(
                     onCancelAssetDownload = onCancelAssetDownload,
                     onDeleteAsset = onDeleteAsset,
                     onImportTranslatorBinary = onImportTranslatorBinary,
-                    onImportLocalWineWcp = onImportLocalWineWcp
+                    onImportLocalWineWcp = onImportLocalWineWcp,
+                    onOpenSoLinker = { showSoLinkerSheet = true }
                 )
             }
 
@@ -523,6 +528,16 @@ fun WineWorkspaceScreen(
                 },
                 onConfigUpdated = { pinnedRefreshTick++ },
                 onDismiss = { dxToolsSheetTarget = null }
+            )
+        }
+
+        if (showSoLinkerSheet) {
+            WineSoLibrariesLinkerSheet(
+                filesDir = context.filesDir,
+                nativeLibraryDir = nativeLibraryDir,
+                isAdvancedMode = true,
+                initialTab = SoLinkerInitialTab.AUTOFIX,
+                onDismiss = { showSoLinkerSheet = false }
             )
         }
     }
@@ -1088,7 +1103,8 @@ private fun WineBinariesTab(
     onCancelAssetDownload: (VmAssetId) -> Unit,
     onDeleteAsset: (VmAssetId) -> Unit,
     onImportTranslatorBinary: (String) -> Unit,
-    onImportLocalWineWcp: (BionicWineRuntimeOption) -> Unit
+    onImportLocalWineWcp: (BionicWineRuntimeOption) -> Unit,
+    onOpenSoLinker: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -1259,6 +1275,54 @@ private fun WineBinariesTab(
             style = MaterialTheme.typography.bodySmall,
             color = tokens.textSecondary
         )
+
+        // Bionic .so Dependency Scanner & Termux / GitHub Library Linker
+        Surface(
+            shape = tokens.cardShape(),
+            color = tokens.surfaceColor,
+            border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("wine_bin_so_linker_card")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Extension,
+                    contentDescription = null,
+                    tint = tokens.primaryAccent,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Bionic .so Library Linker & Termux Repo",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = "Scan missing ARM64 .so dependencies, pull live Termux / GitHub libraries, and auto-heal symlinks.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenSoLinker,
+                    shape = tokens.buttonShape(),
+                    colors = snapVmTonalButtonColors(tokens),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("open_wine_so_linker_button")
+                ) {
+                    Text("Open Linker", maxLines = 1, softWrap = false)
+                }
+            }
+        }
 
         // 0. Active Userspace x86_64 Translator Status (Bundled W^X or Installed Bionic Box64/FEX)
         val activeTranslatorReady = bundledUserspaceFile != null || box64Ok || fexOk

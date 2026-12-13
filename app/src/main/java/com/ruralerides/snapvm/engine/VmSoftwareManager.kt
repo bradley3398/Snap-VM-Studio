@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -109,10 +110,11 @@ enum class VmSoftwarePackageId(
     ),
     KMELEON_BROWSER_WIN(
         title = "K-Meleon Browser (Goanna • Blazing Fast on Box64)",
-        subtitle = "Ultra-lightweight native Win32 Goanna browser tailored for Wine & Box64.",
-        fileName = "K-Meleon76.4.7.exe",
+        subtitle = "Ultra-lightweight native Win32 browser tailored for Wine & Box64.",
+        fileName = "K-Meleon-Setup.exe",
         category = VmSoftwareCategory.BROWSERS,
-        primaryUrl = "https://sourceforge.net/projects/kmeleon/files/k-meleon/76.4.7/K-Meleon76.4.7.exe/download",
+        primaryUrl = "https://sourceforge.net/projects/kmeleon/files/k-meleon/75.1/K-Meleon75.1.exe/download",
+        fallbackUrl = "https://sourceforge.net/projects/kmeleon/files/latest/download",
         approxSizeLabel = "~38 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine",
         supportedOsFamilies = setOf("Windows"),
@@ -120,10 +122,11 @@ enum class VmSoftwarePackageId(
     ),
     PALEMOON_BROWSER_WIN64(
         title = "Pale Moon Web Browser (x64 • Fast on Box64)",
-        subtitle = "Efficient Goanna-based browser with modern TLS 1.3 and low RAM overhead.",
+        subtitle = "Efficient Goanna-based browser with modern TLS 1.3 and low RAM overhead (live latest release).",
         fileName = "palemoon-win64.installer.exe",
         category = VmSoftwareCategory.BROWSERS,
-        primaryUrl = "https://rm-us.palemoon.org/release/palemoon-33.5.0.win64.installer.exe",
+        primaryUrl = "https://rm-us.palemoon.org/release/palemoon-35.1.0.win64.installer.exe",
+        fallbackUrl = "https://rm-eu.palemoon.org/release/palemoon-35.1.0.win64.installer.exe",
         approxSizeLabel = "~42 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -134,7 +137,8 @@ enum class VmSoftwarePackageId(
         subtitle = "Open-source FTP, FTPS, and SFTP file transfer manager for Windows & Wine.",
         fileName = "FileZilla_win64-setup.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://download.filezilla-project.org/client/FileZilla_3.68.1_win64-setup.exe",
+        primaryUrl = "https://sourceforge.net/projects/filezilla/files/latest/download",
+        fallbackUrl = "https://sourceforge.net/projects/filezilla/files/FileZilla_Client/",
         approxSizeLabel = "~12 MB",
         targetOsHint = "Windows 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -145,7 +149,8 @@ enum class VmSoftwarePackageId(
         subtitle = "Portable ZIP automatically extracted to C:\\Program Files\\CPU-Z\\ for instant Start Menu launch.",
         fileName = "cpu-z_portable.zip",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://download.cpuid.com/cpu-z/cpu-z_2.12-en.zip",
+        primaryUrl = "https://download.cpuid.com/cpu-z/cpu-z_2.15-en.zip",
+        fallbackUrl = "https://download.cpuid.com/cpu-z/cpu-z_2.12-en.zip",
         approxSizeLabel = "~3 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine",
         supportedOsFamilies = setOf("Windows"),
@@ -156,7 +161,8 @@ enum class VmSoftwarePackageId(
         subtitle = "GPU OpenGL / Vulkan / DirectX 3D benchmark and framerate verifier.",
         fileName = "FurMark_Setup.exe",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://geeks3d.com/dl/get/738",
+        primaryUrl = "https://www.geeks3d.com/dl/get/738",
+        fallbackUrl = "https://geeks3d.com/dl/get/738",
         approxSizeLabel = "~18 MB",
         targetOsHint = "Windows 10 / 11 & Wine Vulkan",
         supportedOsFamilies = setOf("Windows"),
@@ -167,9 +173,10 @@ enum class VmSoftwarePackageId(
     SEVEN_ZIP_WIN_X64(
         title = "7-Zip File Archiver (x64)",
         subtitle = "Official Igor Pavlov 7-Zip installer for .7z, .zip, .rar, .tar, and .iso archive extraction.",
-        fileName = "7z2409-x64.exe",
+        fileName = "7z2606-x64.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://www.7-zip.org/a/7z2409-x64.exe",
+        primaryUrl = "https://www.7-zip.org/a/7z2606-x64.exe",
+        fallbackUrl = "https://www.7-zip.org/a/7z2409-x64.exe",
         githubLatestApiRepo = "ip7z/7zip",
         githubAssetPattern = "-x64.exe",
         approxSizeLabel = "~1.6 MB",
@@ -180,9 +187,10 @@ enum class VmSoftwarePackageId(
     SEVEN_ZIP_WIN_X86(
         title = "7-Zip File Archiver (32-bit x86)",
         subtitle = "Official 32-bit 7-Zip installer for Windows XP / Vista / 7 x86.",
-        fileName = "7z2409.exe",
+        fileName = "7z2606.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://www.7-zip.org/a/7z2409.exe",
+        primaryUrl = "https://www.7-zip.org/a/7z2606.exe",
+        fallbackUrl = "https://www.7-zip.org/a/7z2409.exe",
         approxSizeLabel = "~1.3 MB",
         targetOsHint = "Windows XP / 7 32-bit",
         supportedOsFamilies = setOf("Windows"),
@@ -191,9 +199,10 @@ enum class VmSoftwarePackageId(
     SEVEN_ZIP_WIN_ARM64(
         title = "7-Zip File Archiver (Windows ARM64)",
         subtitle = "Official native ARM64 7-Zip installer for Windows 11 ARM64.",
-        fileName = "7z2409-arm64.exe",
+        fileName = "7z2606-arm64.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://www.7-zip.org/a/7z2409-arm64.exe",
+        primaryUrl = "https://www.7-zip.org/a/7z2606-arm64.exe",
+        fallbackUrl = "https://www.7-zip.org/a/7z2409-arm64.exe",
         githubLatestApiRepo = "ip7z/7zip",
         githubAssetPattern = "-arm64.exe",
         approxSizeLabel = "~1.6 MB",
@@ -217,9 +226,10 @@ enum class VmSoftwarePackageId(
     EVERYTHING_SEARCH_X64(
         title = "Everything Instant File Search (x64)",
         subtitle = "Instant NTFS file and folder search utility by Voidtools with minimal RAM usage.",
-        fileName = "Everything-1.4.1.1026.x64-Setup.exe",
+        fileName = "Everything-1.4.1.1032.x64-Setup.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://www.voidtools.com/Everything-1.4.1.1026.x64-Setup.exe",
+        primaryUrl = "https://www.voidtools.com/Everything-1.4.1.1032.x64-Setup.exe",
+        fallbackUrl = "https://www.voidtools.com/Everything-1.4.1.1026.x64-Setup.exe",
         approxSizeLabel = "~1.8 MB",
         targetOsHint = "Windows 7 / 10 / 11 x64",
         supportedOsFamilies = setOf("Windows"),
@@ -253,10 +263,11 @@ enum class VmSoftwarePackageId(
     // ── Media & Players ────────────────────────────────────────────────────────────────────
     VLC_MEDIA_PLAYER_WIN64(
         title = "VLC Media Player (64-bit)",
-        subtitle = "Official VideoLAN VLC 3.0.21 offline installer playing virtually any video, DVD, or audio format.",
-        fileName = "vlc-3.0.21-win64.exe",
+        subtitle = "Official VideoLAN VLC offline installer playing virtually any video, DVD, or audio format.",
+        fileName = "vlc-3.0.24-win64.exe",
         category = VmSoftwareCategory.MEDIA,
-        primaryUrl = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe",
+        primaryUrl = "https://get.videolan.org/vlc/3.0.24/win64/vlc-3.0.24-win64.exe",
+        fallbackUrl = "https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe",
         approxSizeLabel = "~43 MB",
         targetOsHint = "Windows 7 / 10 / 11 x64",
         supportedOsFamilies = setOf("Windows"),
@@ -264,10 +275,11 @@ enum class VmSoftwarePackageId(
     ),
     VLC_MEDIA_PLAYER_WIN32(
         title = "VLC Media Player (32-bit)",
-        subtitle = "Official 32-bit VideoLAN VLC 3.0.21 offline installer for Windows XP / Vista / 7 x86.",
-        fileName = "vlc-3.0.21-win32.exe",
+        subtitle = "Official 32-bit VideoLAN VLC offline installer for Windows XP / Vista / 7 x86.",
+        fileName = "vlc-3.0.24-win32.exe",
         category = VmSoftwareCategory.MEDIA,
-        primaryUrl = "https://get.videolan.org/vlc/3.0.21/win32/vlc-3.0.21-win32.exe",
+        primaryUrl = "https://get.videolan.org/vlc/3.0.24/win32/vlc-3.0.24-win32.exe",
+        fallbackUrl = "https://get.videolan.org/vlc/3.0.21/win32/vlc-3.0.21-win32.exe",
         approxSizeLabel = "~41 MB",
         targetOsHint = "Windows XP / 7 32-bit",
         supportedOsFamilies = setOf("Windows"),
@@ -378,11 +390,11 @@ enum class VmSoftwarePackageId(
     ),
     LIBREOFFICE_WIN_X64(
         title = "LibreOffice Office Suite (Writer, Calc, Impress x64)",
-        subtitle = "Official Document Foundation full offline Office suite MSI installer for Windows & Wine.",
-        fileName = "LibreOffice_24.8.4_Win_x86-64.msi",
+        subtitle = "Official Document Foundation full offline Office suite MSI installer (resolved live from stable mirror).",
+        fileName = "LibreOffice_Win_x86-64.msi",
         category = VmSoftwareCategory.OFFICE_GRAPHICS,
-        primaryUrl = "https://download.documentfoundation.org/libreoffice/stable/24.8.4/win/x86_64/LibreOffice_24.8.4_Win_x86-64.msi",
-        fallbackUrl = "https://download.documentfoundation.org/libreoffice/stable/25.2.0/win/x86_64/LibreOffice_25.2.0_Win_x86-64.msi",
+        primaryUrl = "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
+        fallbackUrl = "https://downloadarchive.documentfoundation.org/libreoffice/old/24.8.4.2/win/x86_64/LibreOffice_24.8.4.2_Win_x86-64.msi",
         approxSizeLabel = "~345 MB",
         targetOsHint = "Windows 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -413,9 +425,10 @@ enum class VmSoftwarePackageId(
     GIMP_WIN_X64(
         title = "GIMP Photo & Image Editor (x64)",
         subtitle = "Official GNU Image Manipulation Program full desktop photo retouching & compositing suite.",
-        fileName = "gimp-2.10.38-setup-1.exe",
+        fileName = "gimp-setup-x64.exe",
         category = VmSoftwareCategory.OFFICE_GRAPHICS,
-        primaryUrl = "https://download.gimp.org/gimp/v2.10/windows/gimp-2.10.38-setup-1.exe",
+        primaryUrl = "https://download.gimp.org/gimp/v3.2/windows/gimp-3.2.4-setup.exe",
+        fallbackUrl = "https://download.gimp.org/gimp/v2.10/windows/gimp-2.10.38-setup-1.exe",
         approxSizeLabel = "~295 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -427,6 +440,7 @@ enum class VmSoftwarePackageId(
         fileName = "inkscape-1.4-x64.msi",
         category = VmSoftwareCategory.OFFICE_GRAPHICS,
         primaryUrl = "https://media.inkscape.org/dl/resources/file/inkscape-1.4-x64.msi",
+        fallbackUrl = "https://inkscape.org/gallery/item/53469/inkscape-1.4-x64.msi",
         approxSizeLabel = "~130 MB",
         targetOsHint = "Windows 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -434,21 +448,23 @@ enum class VmSoftwarePackageId(
     ),
     KRITA_WIN_X64(
         title = "Krita Digital Painting & Illustration Studio (x64)",
-        subtitle = "Official KDE Krita professional painting, concept art, and animation studio for Windows.",
-        fileName = "krita-x64-5.2.6-setup.exe",
+        subtitle = "Official KDE Krita professional painting, concept art, and animation studio (resolved live from KDE stable).",
+        fileName = "krita-x64-setup.exe",
         category = VmSoftwareCategory.OFFICE_GRAPHICS,
-        primaryUrl = "https://download.kde.org/stable/krita/5.2.6/krita-x64-5.2.6-setup.exe",
+        primaryUrl = "https://download.kde.org/stable/krita/5.3.5/krita-x64-5.3.5-setup.exe",
+        fallbackUrl = "https://download.kde.org/Attic/krita/5.2.6/krita-x64-5.2.6-setup.exe",
         approxSizeLabel = "~150 MB",
         targetOsHint = "Windows 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("x86_64")
     ),
     BLENDER_WIN_X64(
-        title = "Blender 3D Modeling & Animation Suite (x64)",
-        subtitle = "Official Blender 4.2 LTS Windows x64 MSI installer for 3D sculpting, modeling, and rendering.",
-        fileName = "blender-4.2.3-windows-x64.msi",
+        title = "Blender 3D Modeling & Animation Suite (x64 LTS)",
+        subtitle = "Official Blender LTS Windows x64 MSI installer for 3D sculpting, modeling, and rendering.",
+        fileName = "blender-windows-x64.msi",
         category = VmSoftwareCategory.MEDIA,
-        primaryUrl = "https://download.blender.org/release/Blender4.2/blender-4.2.3-windows-x64.msi",
+        primaryUrl = "https://download.blender.org/release/Blender4.5/blender-4.5.17-windows-x64.msi",
+        fallbackUrl = "https://download.blender.org/release/Blender4.2/blender-4.2.3-windows-x64.msi",
         approxSizeLabel = "~330 MB",
         targetOsHint = "Windows 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -542,10 +558,11 @@ enum class VmSoftwarePackageId(
     ),
     RETROARCH_WIN_X64(
         title = "RetroArch Multi-Console Emulator Suite (x64)",
-        subtitle = "Official Libretro RetroArch Windows 64-bit setup with full gamepad & shader support.",
+        subtitle = "Official Libretro RetroArch Windows 64-bit setup with full gamepad & shader support (resolved live).",
         fileName = "RetroArch-Win64-setup.exe",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://buildbot.libretro.com/stable/1.19.1/windows/x86_64/RetroArch-Win64-setup.exe",
+        primaryUrl = "https://buildbot.libretro.com/stable/1.22.2/windows/x86_64/RetroArch-Win64-setup.exe",
+        fallbackUrl = "https://buildbot.libretro.com/stable/1.19.1/windows/x86_64/RetroArch-Win64-setup.exe",
         approxSizeLabel = "~260 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming x64",
         supportedOsFamilies = setOf("Windows"),
@@ -554,9 +571,10 @@ enum class VmSoftwarePackageId(
     PPSSPP_WIN_X64(
         title = "PPSSPP Portable Emulator (Windows x64)",
         subtitle = "Official Henrik Rydgård PPSSPP portable Windows 64-bit ZIP with Vulkan & controller support.",
-        fileName = "PPSSPPWindows64.zip",
+        fileName = "ppsspp_win.zip",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://www.ppsspp.org/files/1_17_1/PPSSPPWindows64.zip",
+        primaryUrl = "https://www.ppsspp.org/files/1_18_1/ppsspp_win.zip",
+        fallbackUrl = "https://www.ppsspp.org/files/1_17_1/PPSSPPWindows64.zip",
         approxSizeLabel = "~28 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming x64",
         supportedOsFamilies = setOf("Windows"),
@@ -581,18 +599,20 @@ enum class VmSoftwarePackageId(
         fileName = "oalinst.zip",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
         primaryUrl = "https://www.openal.org/downloads/oalinst.zip",
+        fallbackUrl = "https://openal-soft.org/openal-binaries/openal-soft-1.24.2-bin.zip",
         approxSizeLabel = "~0.8 MB",
         targetOsHint = "Windows XP / 7 / 10 / 11 & Wine Gaming",
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("x86_64", "i386")
     ),
     WINE_MONO_RUNTIME(
-        title = "Wine Mono 9.3.0 (.NET Framework / C# / Unity Runtime)",
+        title = "Wine Mono (.NET Framework / C# / Unity Runtime)",
         subtitle = "Official WineHQ .NET runtime MSI fixing C#, WPF, Unity, and Windows app dependencies inside Wine.",
-        fileName = "wine-mono-9.3.0-x86.msi",
+        fileName = "wine-mono-x86.msi",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://dl.winehq.org/wine/wine-mono/9.3.0/wine-mono-9.3.0-x86.msi",
-        approxSizeLabel = "~52 MB",
+        primaryUrl = "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.msi",
+        fallbackUrl = "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi",
+        approxSizeLabel = "~54 MB",
         targetOsHint = "Wine Productivity & Gaming Containers",
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("x86_64", "i386")
@@ -637,10 +657,10 @@ enum class VmSoftwarePackageId(
     FOOBAR2000_WIN64(
         title = "Foobar2000 Hi-Fi Audio Player (x64)",
         subtitle = "Advanced freeware audio player with customizable interface, gapless playback, and low RAM usage.",
-        fileName = "foobar2000_v2.1.6_x64.exe",
+        fileName = "foobar2000-x64.exe",
         category = VmSoftwareCategory.MEDIA,
-        primaryUrl = "https://www.foobar2000.org/files/foobar2000_v2.1.6_x64.exe",
-        fallbackUrl = "https://files.foobar2000.org/foobar2000_v2.1.6_x64.exe",
+        primaryUrl = "https://www.foobar2000.org/files/foobar2000-x64_v2.24.1.exe",
+        fallbackUrl = "https://www.foobar2000.org/files/foobar2000_v2.1.6_x64.exe",
         approxSizeLabel = "~6.5 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -649,10 +669,10 @@ enum class VmSoftwarePackageId(
     IRFANVIEW_WIN64(
         title = "IrfanView Graphic & Image Viewer (x64)",
         subtitle = "Fast and compact graphic viewer for BMP, JPEG, PNG, GIF, ICO, and RAW with batch conversion.",
-        fileName = "iview467_x64_setup.exe",
+        fileName = "irfanview_x64_setup.exe",
         category = VmSoftwareCategory.OFFICE_GRAPHICS,
-        primaryUrl = "https://www.irfanview.info/files/iview467_x64_setup.exe",
-        fallbackUrl = "https://files.irfanview.com/iview467_x64_setup.exe",
+        primaryUrl = "https://www.irfanview.info/files/iview470_x64_setup.exe",
+        fallbackUrl = "https://www.irfanview.info/files/iview467_x64_setup.exe",
         approxSizeLabel = "~6.0 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -661,7 +681,7 @@ enum class VmSoftwarePackageId(
     GZDOOM_WIN64(
         title = "GZDoom Modern 3D Retro FPS Engine (x64)",
         subtitle = "Enhanced port of the original Doom engine with OpenGL/Vulkan 3D rendering, freelook, and high-res modding.",
-        fileName = "gzdoom-bin-4-13-1-Windows-64bit.zip",
+        fileName = "gzdoom-bin-Windows-64bit.zip",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
         primaryUrl = "https://github.com/ZDoom/gzdoom/releases",
         githubLatestApiRepo = "ZDoom/gzdoom",
@@ -700,7 +720,8 @@ enum class VmSoftwarePackageId(
         subtitle = "Popular open-source SFTP, FTP, WebDAV, and S3 client for secure file transfer.",
         fileName = "WinSCP-Setup.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://winscp.net/download/WinSCP-Setup.exe",
+        primaryUrl = "https://sourceforge.net/projects/winscp/files/latest/download",
+        fallbackUrl = "https://sourceforge.net/projects/winscp/files/WinSCP/6.7.2/WinSCP-6.7.2-Setup.exe/download",
         approxSizeLabel = "~11 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -839,12 +860,11 @@ enum class VmSoftwarePackageId(
     ),
     OPENAL_SOFT_DLL_PACK(
         title = "OpenAL Soft 3D Audio DLL Pack (soft_oal.dll / OpenAL32.dll)",
-        subtitle = "Official kcat/openal-soft Windows binary archive with 32-bit & 64-bit OpenAL DLLs.",
-        fileName = "openal-soft-bin.zip",
+        subtitle = "Official OpenAL Soft Windows binary archive with 32-bit & 64-bit OpenAL DLLs.",
+        fileName = "openal-soft-1.24.2-bin.zip",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://github.com/kcat/openal-soft/releases",
-        githubLatestApiRepo = "kcat/openal-soft",
-        githubAssetPattern = "-bin.zip",
+        primaryUrl = "https://openal-soft.org/openal-binaries/openal-soft-1.24.2-bin.zip",
+        fallbackUrl = "https://openal-soft.org/openal-binaries/openal-soft-1.23.1-bin.zip",
         approxSizeLabel = "~2.5 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming",
         supportedOsFamilies = setOf("Windows"),
@@ -889,11 +909,12 @@ enum class VmSoftwarePackageId(
         supportedArchs = setOf("x86_64", "i386")
     ),
     DXVK_NVAPI_DLL_PACK(
-        title = "DXVK-NVAPI 0.8.0 (nvapi64.dll / nvapi.dll)",
+        title = "DXVK-NVAPI (nvapi64.dll / nvapi.dll)",
         subtitle = "Official jp7677/dxvk-nvapi DLL pack enabling NVIDIA NVAPI spoofing for AAA DirectX titles.",
-        fileName = "dxvk-nvapi-v0.8.0.tar.gz",
+        fileName = "dxvk-nvapi-v0.9.0.tar.gz",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.8.0/dxvk-nvapi-v0.8.0.tar.gz",
+        primaryUrl = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.9.0/dxvk-nvapi-v0.9.0.tar.gz",
+        fallbackUrl = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.8.0/dxvk-nvapi-v0.8.0.tar.gz",
         githubLatestApiRepo = "jp7677/dxvk-nvapi",
         githubAssetPattern = ".tar.gz",
         approxSizeLabel = "~2 MB",
@@ -906,7 +927,7 @@ enum class VmSoftwarePackageId(
         subtitle = "Portable ZIP fixing classic 1995–2004 DirectDraw 2D games with crisp integer scaling & vsync.",
         fileName = "cnc-ddraw.zip",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/download/v6.6.0.0/cnc-ddraw.zip",
+        primaryUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest/download/cnc-ddraw.zip",
         githubLatestApiRepo = "FunkyFr3sh/cnc-ddraw",
         githubAssetPattern = "cnc-ddraw.zip",
         approxSizeLabel = "~2 MB",
@@ -919,18 +940,22 @@ enum class VmSoftwarePackageId(
         subtitle = "Geeks3D live GPU capabilities viewer showing Vulkan/OpenGL extensions & built-in 3D stress tests.",
         fileName = "GPU_Caps_Viewer_Setup.exe",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://geeks3d.com/dl/get/734",
+        primaryUrl = "https://www.geeks3d.com/dl/get/734",
+        fallbackUrl = "https://geeks3d.com/dl/get/734",
         approxSizeLabel = "~14 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine Vulkan",
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("x86_64", "i386")
     ),
     HWINFO_PORTABLE_ZIP(
-        title = "HWiNFO Portable Hardware & DirectX Inspector (.zip)",
-        subtitle = "Portable ZIP extracted to C:\\Program Files\\HWiNFO\\ inspecting CPU, GPU, memory & DirectX APIs.",
+        title = "HWiNFO / LibreHardwareMonitor Portable Diagnostics (.zip)",
+        subtitle = "Portable ZIP extracted to C:\\Program Files\\ inspecting CPU, GPU, sensors & DirectX APIs.",
         fileName = "hwinfo_portable.zip",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://www.sac.sk/download/utildiag/hwi_816.zip",
+        primaryUrl = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases",
+        fallbackUrl = "https://www.hwinfo.com/files/hwi_846.zip",
+        githubLatestApiRepo = "LibreHardwareMonitor/LibreHardwareMonitor",
+        githubAssetPattern = ".zip",
         approxSizeLabel = "~10 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine",
         supportedOsFamilies = setOf("Windows"),
@@ -985,7 +1010,8 @@ enum class VmSoftwarePackageId(
         subtitle = "Lightweight, ad-free Qt BitTorrent client with full IPv4/IPv6 & magnet link support.",
         fileName = "qbittorrent_x64_setup.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://sourceforge.net/projects/qbittorrent/files/qbittorrent-win32/qbittorrent-5.0.3/qbittorrent_5.0.3_x64_setup.exe/download",
+        primaryUrl = "https://sourceforge.net/projects/qbittorrent/files/latest/download",
+        fallbackUrl = "https://sourceforge.net/projects/qbittorrent/files/qbittorrent-win32/qbittorrent-5.0.3/qbittorrent_5.0.3_x64_setup.exe/download",
         approxSizeLabel = "~36 MB",
         targetOsHint = "Windows 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -1061,7 +1087,8 @@ enum class VmSoftwarePackageId(
         subtitle = "Portable ZIP benchmark measuring live sequential & random I/O speeds on C:\\ and D:\\.",
         fileName = "CrystalDiskMark_Portable.zip",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://sourceforge.net/projects/crystaldiskmark/files/8.0.6/CrystalDiskMark8_0_6.zip/download",
+        primaryUrl = "https://sourceforge.net/projects/crystaldiskmark/files/latest/download",
+        fallbackUrl = "https://sourceforge.net/projects/crystaldiskmark/files/9.0.3/CrystalDiskMark9_0_3.zip/download",
         approxSizeLabel = "~5 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine",
         supportedOsFamilies = setOf("Windows"),
@@ -1315,6 +1342,10 @@ class VmSoftwareManager(
             }
 
             val resolvedCandidates = mutableListOf<Pair<String, String>>()
+            val liveResolved = resolveLiveUpstreamCandidates(softwareId)
+            if (liveResolved.isNotEmpty()) {
+                resolvedCandidates.addAll(liveResolved)
+            }
             if (softwareId.githubLatestApiRepo != null && softwareId.githubAssetPattern != null) {
                 val ghAsset = resolveGithubReleaseAsset(
                     repo = softwareId.githubLatestApiRepo,
@@ -1324,15 +1355,17 @@ class VmSoftwareManager(
                     resolvedCandidates.add(ghAsset)
                 }
             }
-            if (!softwareId.primaryUrl.endsWith("/releases")) {
+            if (!softwareId.primaryUrl.endsWith("/releases") && !softwareId.primaryUrl.endsWith("/")) {
                 resolvedCandidates.add(softwareId.primaryUrl to softwareId.fileName)
             }
-            if (!softwareId.fallbackUrl.isNullOrBlank()) {
-                val fbName = softwareId.fallbackUrl.substringAfterLast('/').substringBefore('?').ifBlank { softwareId.fileName }
+            if (!softwareId.fallbackUrl.isNullOrBlank() && !softwareId.fallbackUrl.endsWith("/")) {
+                val fbName = extractSafeCandidateFileName(softwareId.fallbackUrl, softwareId.fileName)
                 resolvedCandidates.add(softwareId.fallbackUrl to fbName)
             }
 
-            if (resolvedCandidates.isEmpty()) {
+            val dedupedCandidates = resolvedCandidates.distinctBy { it.first }
+
+            if (dedupedCandidates.isEmpty()) {
                 updateSoftwareState(key, softwareId) {
                     it.copy(
                         isDownloading = false,
@@ -1345,18 +1378,26 @@ class VmSoftwareManager(
             var downloadedFile: File? = null
             var lastError = "Download failed"
 
-            for ((url, targetName) in resolvedCandidates) {
+            for ((url, targetName) in dedupedCandidates) {
                 val safeName = sanitizeFileName(targetName)
                 val outFile = File(dir, safeName)
                 val partFile = File(dir, "$safeName.part")
                 try {
-                    val req = Request.Builder()
+                    val reqBuilder = Request.Builder()
                         .url(url)
-                        .header("User-Agent", "SnapVMStudio-Android/1.0")
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
+                        .header("User-Agent", DOWNLOAD_BROWSER_UA)
+                        .header("Accept", "*/*")
+                    if (url.contains("geeks3d.com", ignoreCase = true)) {
+                        reqBuilder.header("Referer", "https://www.geeks3d.com/")
+                    }
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             lastError = "HTTP ${resp.code}"
+                            return@use
+                        }
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                        if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
+                            lastError = "Mirror returned HTML webpage instead of binary"
                             return@use
                         }
                         val body = resp.body ?: run {
@@ -1372,6 +1413,10 @@ class VmSoftwareManager(
                                 while (true) {
                                     val n = input.read(buf)
                                     if (n < 0) break
+                                    if (copied == 0L && looksLikeHtmlPayload(buf, n)) {
+                                        lastError = "Mirror returned HTML instead of installer binary"
+                                        return@use
+                                    }
                                     fos.write(buf, 0, n)
                                     copied += n
                                     val now = System.currentTimeMillis()
@@ -1396,13 +1441,15 @@ class VmSoftwareManager(
                                 fos.flush()
                             }
                         }
-                        if (partFile.exists() && partFile.length() > 1024L) {
+                        if (partFile.exists() && partFile.length() > 1024L && copied > 1024L) {
                             if (outFile.exists()) outFile.delete()
                             if (!partFile.renameTo(outFile)) {
                                 partFile.copyTo(outFile, overwrite = true)
                                 partFile.delete()
                             }
                             downloadedFile = outFile
+                        } else {
+                            partFile.delete()
                         }
                     }
                     if (downloadedFile != null) break
@@ -1593,11 +1640,17 @@ class VmSoftwareManager(
 
                 val req = Request.Builder()
                     .url(trimmed)
-                    .header("User-Agent", "SnapVMStudio-Android/1.0")
+                    .header("User-Agent", DOWNLOAD_BROWSER_UA)
+                    .header("Accept", "*/*")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         onComplete(null, "Custom software download failed (HTTP ${resp.code}).")
+                        return@launch
+                    }
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.contains("text/html") || contentType.contains("application/xhtml")) {
+                        onComplete(null, "Custom software URL returned an HTML webpage instead of a downloadable binary.")
                         return@launch
                     }
                     val body = resp.body ?: run {
@@ -1721,43 +1774,288 @@ class VmSoftwareManager(
         }
     }
 
-    private fun resolveGithubReleaseAsset(repo: String, pattern: String): Pair<String, String>? {
+    private fun extractSafeCandidateFileName(url: String, fallbackFileName: String): String {
+        val raw = url.substringAfterLast('/').substringBefore('?').substringBefore('#').trim()
+        val low = raw.lowercase()
+        if (raw.isBlank() || low == "download" || low == "latest" || low == "stable" || !raw.contains('.')) {
+            return fallbackFileName
+        }
+        return raw
+    }
+
+    private fun looksLikeHtmlPayload(buf: ByteArray, length: Int): Boolean {
+        if (length <= 0) return false
+        val sample = String(buf, 0, length.coerceAtMost(256), Charsets.UTF_8).trimStart().lowercase()
+        return sample.startsWith("<!doctype html") ||
+            sample.startsWith("<html") ||
+            sample.startsWith("<head") ||
+            sample.startsWith("<?xml") && sample.contains("<html")
+    }
+
+    private fun fetchSmallTextPage(url: String): String? {
         return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", DOWNLOAD_BROWSER_UA)
+                .header("Accept", "text/html,application/xhtml+xml,*/*")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body?.string()?.take(512_000)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun pickHighestSemver(matches: Sequence<String>): String? =
+        matches.distinct().maxWithOrNull { a, b ->
+            val pa = a.split('.').map { it.toIntOrNull() ?: 0 }
+            val pb = b.split('.').map { it.toIntOrNull() ?: 0 }
+            val n = maxOf(pa.size, pb.size)
+            for (i in 0 until n) {
+                val cmp = pa.getOrElse(i) { 0 }.compareTo(pb.getOrElse(i) { 0 })
+                if (cmp != 0) return@maxWithOrNull cmp
+            }
+            0
+        }
+
+    /**
+     * Resolves live, version-agnostic direct installer URLs from official upstream download pages
+     * and directory indexes so version-rotating vendors (Pale Moon, LibreOffice, Krita, VLC, GIMP,
+     * Blender, RetroArch, PPSSPP, Everything, Foobar2000, IrfanView, CPU-Z, Wine Mono, OpenAL Soft)
+     * never fail with HTTP 404 when a new point release supersedes the pinned version.
+     */
+    private fun resolveLiveUpstreamCandidates(pkg: VmSoftwarePackageId): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        when (pkg) {
+            VmSoftwarePackageId.PALEMOON_BROWSER_WIN64 -> {
+                fetchSmallTextPage("https://www.palemoon.org/download.shtml")?.let { html ->
+                    Regex("""https?://[^"'\s<>]+/palemoon-([0-9.]+)\.win64\.installer\.exe""", RegexOption.IGNORE_CASE)
+                        .findAll(html)
+                        .forEach { m ->
+                            val u = m.value
+                            val fname = u.substringAfterLast('/')
+                            out.add(u to fname)
+                        }
+                }
+            }
+            VmSoftwarePackageId.LIBREOFFICE_WIN_X64 -> {
+                fetchSmallTextPage("https://download.documentfoundation.org/libreoffice/stable/")?.let { html ->
+                    val latest = pickHighestSemver(Regex("""href="(\d+\.\d+\.\d+)/"""").findAll(html).map { it.groupValues[1] })
+                    if (latest != null) {
+                        val fname = "LibreOffice_${latest}_Win_x86-64.msi"
+                        out.add("https://download.documentfoundation.org/libreoffice/stable/$latest/win/x86_64/$fname" to fname)
+                    }
+                }
+            }
+            VmSoftwarePackageId.KRITA_WIN_X64 -> {
+                fetchSmallTextPage("https://download.kde.org/stable/krita/")?.let { html ->
+                    val latest = pickHighestSemver(Regex("""href="(\d+\.\d+\.\d+)/"""").findAll(html).map { it.groupValues[1] })
+                    if (latest != null) {
+                        val fname = "krita-x64-$latest-setup.exe"
+                        out.add("https://download.kde.org/stable/krita/$latest/$fname" to fname)
+                    }
+                }
+            }
+            VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64 -> {
+                fetchSmallTextPage("https://get.videolan.org/vlc/last/win64/")?.let { html ->
+                    val fname = Regex("""href="(vlc-[0-9.]+-win64\.exe)"""").find(html)?.groupValues?.get(1)
+                    if (fname != null) {
+                        out.add("https://get.videolan.org/vlc/last/win64/$fname" to fname)
+                    }
+                }
+            }
+            VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN32 -> {
+                fetchSmallTextPage("https://get.videolan.org/vlc/last/win32/")?.let { html ->
+                    val fname = Regex("""href="(vlc-[0-9.]+-win32\.exe)"""").find(html)?.groupValues?.get(1)
+                    if (fname != null) {
+                        out.add("https://get.videolan.org/vlc/last/win32/$fname" to fname)
+                    }
+                }
+            }
+            VmSoftwarePackageId.GIMP_WIN_X64 -> {
+                fetchSmallTextPage("https://www.gimp.org/downloads/")?.let { html ->
+                    Regex("""https?://download\.gimp\.org/[^"'\s<>]+/gimp-[0-9.]+-setup(?:-\d+)?\.exe""", RegexOption.IGNORE_CASE)
+                        .find(html)?.value?.let { u ->
+                            out.add(u to u.substringAfterLast('/'))
+                        }
+                }
+            }
+            VmSoftwarePackageId.BLENDER_WIN_X64 -> {
+                fetchSmallTextPage("https://download.blender.org/release/Blender4.5/")?.let { html ->
+                    val latest = pickHighestSemver(
+                        Regex("""href="blender-(4\.5\.\d+)-windows-x64\.msi"""").findAll(html).map { it.groupValues[1] }
+                    )
+                    if (latest != null) {
+                        val fname = "blender-$latest-windows-x64.msi"
+                        out.add("https://download.blender.org/release/Blender4.5/$fname" to fname)
+                    }
+                }
+            }
+            VmSoftwarePackageId.RETROARCH_WIN_X64 -> {
+                fetchSmallTextPage("https://buildbot.libretro.com/stable/")?.let { html ->
+                    val latest = pickHighestSemver(Regex("""href="(\d+\.\d+\.\d+)/"""").findAll(html).map { it.groupValues[1] })
+                    if (latest != null) {
+                        out.add("https://buildbot.libretro.com/stable/$latest/windows/x86_64/RetroArch-Win64-setup.exe" to "RetroArch-Win64-setup.exe")
+                    }
+                }
+            }
+            VmSoftwarePackageId.PPSSPP_WIN_X64 -> {
+                fetchSmallTextPage("https://www.ppsspp.org/downloads/")?.let { html ->
+                    Regex("""https?://[^"'\s<>]+ppsspp_win[^"'\s<>]*\.zip""", RegexOption.IGNORE_CASE)
+                        .find(html)?.value?.let { u ->
+                            out.add(u to u.substringAfterLast('/'))
+                        }
+                }
+            }
+            VmSoftwarePackageId.EVERYTHING_SEARCH_X64 -> {
+                fetchSmallTextPage("https://www.voidtools.com/downloads/")?.let { html ->
+                    Regex("""/?(Everything-[0-9.]+\.x64-Setup\.exe)""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.get(1)?.let { fname ->
+                            out.add("https://www.voidtools.com/$fname" to fname)
+                        }
+                }
+            }
+            VmSoftwarePackageId.FOOBAR2000_WIN64 -> {
+                fetchSmallTextPage("https://www.foobar2000.org/download")?.let { html ->
+                    Regex("""/(files/foobar2000[-_]x64[^"'\s<>]*\.exe)""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.get(1)?.let { rel ->
+                            out.add("https://www.foobar2000.org/$rel" to rel.substringAfterLast('/'))
+                        }
+                }
+            }
+            VmSoftwarePackageId.IRFANVIEW_WIN64 -> {
+                fetchSmallTextPage("https://www.irfanview.info/")?.let { html ->
+                    Regex("""https?://[^"'\s<>]+/iview\d+_x64_setup\.exe""", RegexOption.IGNORE_CASE)
+                        .find(html)?.value?.let { u ->
+                            out.add(u to u.substringAfterLast('/'))
+                        }
+                }
+            }
+            VmSoftwarePackageId.CPUZ_PORTABLE_ZIP -> {
+                fetchSmallTextPage("https://www.cpuid.com/softwares/cpu-z.html")?.let { html ->
+                    Regex("""https?://download\.cpuid\.com/cpu-z/cpu-z_[0-9.]+-en\.zip""", RegexOption.IGNORE_CASE)
+                        .find(html)?.value?.let { u ->
+                            out.add(u to u.substringAfterLast('/'))
+                        }
+                }
+            }
+            VmSoftwarePackageId.WINE_MONO_RUNTIME -> {
+                fetchSmallTextPage("https://dl.winehq.org/wine/wine-mono/")?.let { html ->
+                    val latest = pickHighestSemver(Regex("""href="(\d+\.\d+\.\d+)/"""").findAll(html).map { it.groupValues[1] })
+                    if (latest != null) {
+                        val fname = "wine-mono-$latest-x86.msi"
+                        out.add("https://dl.winehq.org/wine/wine-mono/$latest/$fname" to fname)
+                    }
+                }
+            }
+            VmSoftwarePackageId.OPENAL_SOFT_DLL_PACK -> {
+                fetchSmallTextPage("https://openal-soft.org/openal-binaries/")?.let { html ->
+                    val latest = pickHighestSemver(
+                        Regex("""href="openal-soft-(\d+\.\d+\.\d+)-bin\.zip"""").findAll(html).map { it.groupValues[1] }
+                    )
+                    if (latest != null) {
+                        val fname = "openal-soft-$latest-bin.zip"
+                        out.add("https://openal-soft.org/openal-binaries/$fname" to fname)
+                    }
+                }
+            }
+            VmSoftwarePackageId.LIBREWOLF_WIN64 -> {
+                fetchSmallTextPage("https://librewolf.net/installation/windows/")?.let { html ->
+                    Regex("""https?://[^"'\s<>]+librewolf-[^"'\s<>]+windows-x86_64-setup\.exe""", RegexOption.IGNORE_CASE)
+                        .find(html)?.value?.let { u ->
+                            out.add(u to u.substringAfterLast('/'))
+                        }
+                }
+            }
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X86,
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_ARM64 -> {
+                val pattern = when (pkg) {
+                    VmSoftwarePackageId.SEVEN_ZIP_WIN_X64 -> Regex("""href="a/(7z\d+-x64\.exe)"""")
+                    VmSoftwarePackageId.SEVEN_ZIP_WIN_ARM64 -> Regex("""href="a/(7z\d+-arm64\.exe)"""")
+                    else -> Regex("""href="a/(7z\d+\.exe)"""")
+                }
+                fetchSmallTextPage("https://www.7-zip.org/download.html")?.let { html ->
+                    pattern.find(html)?.groupValues?.get(1)?.let { fname ->
+                        out.add("https://www.7-zip.org/a/$fname" to fname)
+                    }
+                }
+            }
+            else -> Unit
+        }
+        return out
+    }
+
+    private fun resolveGithubReleaseAsset(repo: String, pattern: String): Pair<String, String>? {
+        fun extractAsset(releaseJson: JSONObject): Pair<String, String>? {
+            val assets = releaseJson.optJSONArray("assets") ?: return null
+            var fallbackPair: Pair<String, String>? = null
+            for (i in 0 until assets.length()) {
+                val obj = assets.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "")
+                val dlUrl = obj.optString("browser_download_url", "")
+                if (name.isBlank() || dlUrl.isBlank()) continue
+                if (name.endsWith(".sha256", ignoreCase = true) ||
+                    name.endsWith(".sha512", ignoreCase = true) ||
+                    name.endsWith(".sig", ignoreCase = true) ||
+                    name.endsWith(".asc", ignoreCase = true) ||
+                    name.endsWith(".blockmap", ignoreCase = true)
+                ) continue
+                if (name.contains(pattern, ignoreCase = true)) {
+                    return dlUrl to name
+                }
+                if (fallbackPair == null && (
+                        name.endsWith(".exe", ignoreCase = true) ||
+                            name.endsWith(".msi", ignoreCase = true) ||
+                            name.endsWith(".zip", ignoreCase = true) ||
+                            name.endsWith(".tar.gz", ignoreCase = true) ||
+                            name.endsWith(".tar.zst", ignoreCase = true) ||
+                            name.endsWith(".deb", ignoreCase = true) ||
+                            name.endsWith(".AppImage", ignoreCase = true)
+                        )
+                ) {
+                    fallbackPair = dlUrl to name
+                }
+            }
+            return fallbackPair
+        }
+
+        // 1. Try /releases/latest first
+        try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "SnapVMStudio-Android/1.0")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string() ?: return null
-                val json = JSONObject(body)
-                val assets = json.optJSONArray("assets") ?: return null
-                var fallbackPair: Pair<String, String>? = null
-                for (i in 0 until assets.length()) {
-                    val obj = assets.optJSONObject(i) ?: continue
-                    val name = obj.optString("name", "")
-                    val dlUrl = obj.optString("browser_download_url", "")
-                    if (name.isBlank() || dlUrl.isBlank()) continue
-                    if (name.endsWith(".sha256", ignoreCase = true) ||
-                        name.endsWith(".sig", ignoreCase = true) ||
-                        name.endsWith(".asc", ignoreCase = true)
-                    ) continue
-                    if (name.contains(pattern, ignoreCase = true)) {
-                        return dlUrl to name
-                    }
-                    if (fallbackPair == null && (
-                            name.endsWith(".exe", ignoreCase = true) ||
-                                name.endsWith(".msi", ignoreCase = true) ||
-                                name.endsWith(".zip", ignoreCase = true) ||
-                                name.endsWith(".deb", ignoreCase = true) ||
-                                name.endsWith(".AppImage", ignoreCase = true)
-                            )
-                    ) {
-                        fallbackPair = dlUrl to name
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string()
+                    if (!body.isNullOrBlank()) {
+                        extractAsset(JSONObject(body))?.let { return it }
                     }
                 }
-                fallbackPair
+            }
+        } catch (_: Exception) {
+        }
+
+        // 2. Fallback to /releases?per_page=5 (handles repos with prereleases or no "latest" flag)
+        return try {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/$repo/releases?per_page=5")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "SnapVMStudio-Android/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string() ?: return null
+                val arr = JSONArray(body)
+                for (i in 0 until arr.length()) {
+                    val rel = arr.optJSONObject(i) ?: continue
+                    extractAsset(rel)?.let { return it }
+                }
+                null
             }
         } catch (_: Exception) {
             null
@@ -1773,14 +2071,38 @@ class VmSoftwareManager(
                 files.firstOrNull { it.name.contains("supermium", ignoreCase = true) && it.name.contains("64", ignoreCase = true) }
             VmSoftwarePackageId.SUPERMIUM_WIN7_X86 ->
                 files.firstOrNull { it.name.contains("supermium", ignoreCase = true) && it.name.contains("32", ignoreCase = true) }
+            VmSoftwarePackageId.KMELEON_BROWSER_WIN ->
+                files.firstOrNull { it.name.contains("k-meleon", ignoreCase = true) || it.name.contains("kmeleon", ignoreCase = true) }
+            VmSoftwarePackageId.PALEMOON_BROWSER_WIN64 ->
+                files.firstOrNull { it.name.contains("palemoon", ignoreCase = true) }
+            VmSoftwarePackageId.LIBREWOLF_WIN64 ->
+                files.firstOrNull { it.name.contains("librewolf", ignoreCase = true) }
+            VmSoftwarePackageId.FILEZILLA_CLIENT_WIN64 ->
+                files.firstOrNull { it.name.contains("filezilla", ignoreCase = true) }
+            VmSoftwarePackageId.CPUZ_PORTABLE_ZIP ->
+                files.firstOrNull { it.name.contains("cpu-z", ignoreCase = true) || it.name.contains("cpuz", ignoreCase = true) }
+            VmSoftwarePackageId.FURMARK_3D_TEST ->
+                files.firstOrNull { it.name.contains("furmark", ignoreCase = true) }
+            VmSoftwarePackageId.GPU_CAPS_VIEWER_WIN ->
+                files.firstOrNull { it.name.contains("gpu_caps", ignoreCase = true) || it.name.contains("gpucaps", ignoreCase = true) }
+            VmSoftwarePackageId.HWINFO_PORTABLE_ZIP ->
+                files.firstOrNull { it.name.contains("hwinfo", ignoreCase = true) || it.name.contains("hwi_", ignoreCase = true) || it.name.contains("librehardwaremonitor", ignoreCase = true) }
             VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64 ->
                 files.firstOrNull { it.name.contains("npp", ignoreCase = true) }
+            VmSoftwarePackageId.EVERYTHING_SEARCH_X64 ->
+                files.firstOrNull { it.name.contains("everything", ignoreCase = true) }
             VmSoftwarePackageId.SEVEN_ZIP_WIN_X64 ->
                 files.firstOrNull { it.name.contains("7z", ignoreCase = true) && it.name.contains("x64", ignoreCase = true) }
+            VmSoftwarePackageId.SEVEN_ZIP_WIN_X86 ->
+                files.firstOrNull { it.name.contains("7z", ignoreCase = true) && !it.name.contains("x64", ignoreCase = true) && !it.name.contains("arm64", ignoreCase = true) }
             VmSoftwarePackageId.SEVEN_ZIP_WIN_ARM64 ->
                 files.firstOrNull { it.name.contains("7z", ignoreCase = true) && it.name.contains("arm64", ignoreCase = true) }
             VmSoftwarePackageId.SHAREX_SCREENSHOT ->
                 files.firstOrNull { it.name.contains("sharex", ignoreCase = true) }
+            VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64 ->
+                files.firstOrNull { it.name.contains("vlc", ignoreCase = true) && it.name.contains("win64", ignoreCase = true) }
+            VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN32 ->
+                files.firstOrNull { it.name.contains("vlc", ignoreCase = true) && it.name.contains("win32", ignoreCase = true) }
             VmSoftwarePackageId.AUDACITY_WIN64 ->
                 files.firstOrNull { it.name.contains("audacity", ignoreCase = true) }
             VmSoftwarePackageId.GIT_FOR_WINDOWS_X64 ->
@@ -1791,16 +2113,54 @@ class VmSoftwareManager(
                 files.firstOrNull { it.name.contains("keepassxc", ignoreCase = true) && it.name.endsWith(".msi", ignoreCase = true) }
             VmSoftwarePackageId.ONLYOFFICE_WIN_X64 ->
                 files.firstOrNull { it.name.contains("desktopeditors", ignoreCase = true) && it.name.endsWith(".exe", ignoreCase = true) }
+            VmSoftwarePackageId.LIBREOFFICE_WIN_X64 ->
+                files.firstOrNull { it.name.contains("libreoffice", ignoreCase = true) }
+            VmSoftwarePackageId.GIMP_WIN_X64 ->
+                files.firstOrNull { it.name.contains("gimp", ignoreCase = true) }
+            VmSoftwarePackageId.INKSCAPE_WIN_X64 ->
+                files.firstOrNull { it.name.contains("inkscape", ignoreCase = true) }
+            VmSoftwarePackageId.KRITA_WIN_X64 ->
+                files.firstOrNull { it.name.contains("krita", ignoreCase = true) }
+            VmSoftwarePackageId.BLENDER_WIN_X64 ->
+                files.firstOrNull { it.name.contains("blender", ignoreCase = true) }
+            VmSoftwarePackageId.OBS_STUDIO_WIN_X64 ->
+                files.firstOrNull { it.name.contains("obs-studio", ignoreCase = true) }
             VmSoftwarePackageId.STEAM_CLIENT_WIN ->
                 files.firstOrNull { it.name.contains("steamsetup", ignoreCase = true) && it.name.endsWith(".exe", ignoreCase = true) }
+            VmSoftwarePackageId.HEROIC_GAMES_LAUNCHER_WIN ->
+                files.firstOrNull { it.name.contains("heroic", ignoreCase = true) }
+            VmSoftwarePackageId.PLAYNITE_GAME_LAUNCHER_WIN ->
+                files.firstOrNull { it.name.contains("playnite", ignoreCase = true) }
+            VmSoftwarePackageId.MOD_ORGANIZER_2_WIN ->
+                files.firstOrNull { it.name.contains("mod.organizer", ignoreCase = true) || it.name.contains("modorganizer", ignoreCase = true) }
+            VmSoftwarePackageId.RETROARCH_WIN_X64 ->
+                files.firstOrNull { it.name.contains("retroarch", ignoreCase = true) }
+            VmSoftwarePackageId.PPSSPP_WIN_X64 ->
+                files.firstOrNull { it.name.contains("ppsspp", ignoreCase = true) }
             VmSoftwarePackageId.WINE_MONO_RUNTIME ->
                 files.firstOrNull { it.name.contains("wine-mono", ignoreCase = true) && it.name.endsWith(".msi", ignoreCase = true) }
             VmSoftwarePackageId.WINE_GECKO_X64 ->
-                files.firstOrNull { it.name.contains("wine-gecko", ignoreCase = true) && it.name.endsWith(".msi", ignoreCase = true) }
+                files.firstOrNull { it.name.contains("wine-gecko", ignoreCase = true) && it.name.contains("x86_64", ignoreCase = true) }
+            VmSoftwarePackageId.WINE_GECKO_X86 ->
+                files.firstOrNull { it.name.contains("wine-gecko", ignoreCase = true) && !it.name.contains("x86_64", ignoreCase = true) }
+            VmSoftwarePackageId.OPENAL_SOFT_DLL_PACK ->
+                files.firstOrNull { it.name.contains("openal-soft", ignoreCase = true) }
+            VmSoftwarePackageId.DXVK_OFFICIAL_DLL_PACK ->
+                files.firstOrNull { it.name.startsWith("dxvk-", ignoreCase = true) && !it.name.contains("gplasync", ignoreCase = true) && !it.name.contains("nvapi", ignoreCase = true) }
+            VmSoftwarePackageId.DXVK_GPLASYNC_DLL_PACK ->
+                files.firstOrNull { it.name.contains("gplasync", ignoreCase = true) }
+            VmSoftwarePackageId.DXVK_NVAPI_DLL_PACK ->
+                files.firstOrNull { it.name.contains("nvapi", ignoreCase = true) }
+            VmSoftwarePackageId.VKD3D_PROTON_DLL_PACK ->
+                files.firstOrNull { it.name.contains("vkd3d-proton", ignoreCase = true) }
+            VmSoftwarePackageId.CNC_DDRAW_WIN_ZIP ->
+                files.firstOrNull { it.name.contains("cnc-ddraw", ignoreCase = true) }
             VmSoftwarePackageId.VCREDIST_AIO_WIN ->
                 files.firstOrNull { it.name.contains("visualcppredist", ignoreCase = true) || it.name.contains("vcredist", ignoreCase = true) }
             VmSoftwarePackageId.DOSBOX_STAGING_WIN ->
                 files.firstOrNull { it.name.contains("dosbox-staging", ignoreCase = true) }
+            VmSoftwarePackageId.DOSBOX_X_WIN64_ZIP ->
+                files.firstOrNull { it.name.contains("dosbox-x", ignoreCase = true) }
             VmSoftwarePackageId.FOOBAR2000_WIN64 ->
                 files.firstOrNull { it.name.contains("foobar2000", ignoreCase = true) }
             VmSoftwarePackageId.IRFANVIEW_WIN64 ->
@@ -1815,6 +2175,32 @@ class VmSoftwareManager(
                 files.firstOrNull { it.name.contains("winscp", ignoreCase = true) }
             VmSoftwarePackageId.HXD_HEX_EDITOR ->
                 files.firstOrNull { it.name.contains("hxd", ignoreCase = true) }
+            VmSoftwarePackageId.DEPENDENCIES_DLL_INSPECTOR ->
+                files.firstOrNull { it.name.contains("dependencies", ignoreCase = true) }
+            VmSoftwarePackageId.PEAZIP_WIN_X64 ->
+                files.firstOrNull { it.name.contains("peazip", ignoreCase = true) }
+            VmSoftwarePackageId.WINDIRSTAT_WIN_X64 ->
+                files.firstOrNull { it.name.contains("windirstat", ignoreCase = true) }
+            VmSoftwarePackageId.SQLITESTUDIO_WIN64 ->
+                files.firstOrNull { it.name.contains("sqlitestudio", ignoreCase = true) }
+            VmSoftwarePackageId.GODOT_ENGINE_WIN64 ->
+                files.firstOrNull { it.name.contains("godot", ignoreCase = true) }
+            VmSoftwarePackageId.QBITTORRENT_WIN64 ->
+                files.firstOrNull { it.name.contains("qbittorrent", ignoreCase = true) }
+            VmSoftwarePackageId.OBSIDIAN_WIN64 ->
+                files.firstOrNull { it.name.contains("obsidian", ignoreCase = true) }
+            VmSoftwarePackageId.MPCHC_WIN64 ->
+                files.firstOrNull { it.name.contains("mpc-hc", ignoreCase = true) }
+            VmSoftwarePackageId.HANDBRAKE_WIN64 ->
+                files.firstOrNull { it.name.contains("handbrake", ignoreCase = true) }
+            VmSoftwarePackageId.LAZPAINT_PORTABLE_ZIP ->
+                files.firstOrNull { it.name.contains("lazpaint", ignoreCase = true) }
+            VmSoftwarePackageId.DOUBLE_COMMANDER_PORTABLE_ZIP ->
+                files.firstOrNull { it.name.contains("doublecmd", ignoreCase = true) }
+            VmSoftwarePackageId.CRYSTALDISKMARK_PORTABLE_ZIP ->
+                files.firstOrNull { it.name.contains("crystaldiskmark", ignoreCase = true) }
+            VmSoftwarePackageId.AUTOHOTKEY_V2_WIN64 ->
+                files.firstOrNull { it.name.contains("autohotkey", ignoreCase = true) }
             VmSoftwarePackageId.LINUX_NEOVIM_X64 ->
                 files.firstOrNull { it.name.contains("nvim", ignoreCase = true) && it.name.contains("x86_64", ignoreCase = true) }
             VmSoftwarePackageId.LINUX_NEOVIM_ARM64 ->
@@ -1851,6 +2237,9 @@ class VmSoftwareManager(
         Companion.recommendedSoftwareIdsForVm(vm)
 
     companion object {
+        private const val DOWNLOAD_BROWSER_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
         fun compatibleSoftwareForVm(vm: VirtualMachineEntity): List<VmSoftwarePackageId> {
             val isBox64OrWine = MicrodroidEl2RootfsBridge.isBox64WineEl2Profile(vm) ||
                 vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||

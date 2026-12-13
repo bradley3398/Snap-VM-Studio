@@ -279,7 +279,8 @@ class AdbWirelessCryptoTest {
         val unrelatedCaCert = AdbWirelessCrypto.createSelfSignedX509Certificate(serverKeyPair, "UnrelatedAdbdCA")
 
         // Server requires client auth and advertises ONLY an unrelated CA issuer (mimicking Android adbd)
-        val serverCtx = javax.net.ssl.SSLContext.getInstance("TLS")
+        val serverCtx = runCatching { javax.net.ssl.SSLContext.getInstance("TLS", "SunJSSE") }
+            .getOrElse { javax.net.ssl.SSLContext.getInstance("TLS") }
         val serverKs = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType()).apply {
             load(null, null)
             setKeyEntry("server", serverKeyPair.private, CharArray(0), arrayOf(unrelatedCaCert))

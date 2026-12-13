@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -233,8 +234,8 @@ enum class VmDriverPackageId(
         subtitle = "Official VMware Tools 11.0.6 Windows 7 ISO (includes VMXNET3 10GbE NIC, vmmouse & SVGA-II XPDM). Note: skip WDDM SVGA 3D in QEMU to avoid Code 43.",
         fileName = "VMware-tools-windows-11.0.6.iso",
         category = VmDriverCategory.GUEST_TOOLS,
-        primaryUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/VMware-tools-windows-11.0.6-15940789.iso",
-        fallbackUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/x64/VMware-tools-11.0.6-15940789-x86_64.exe",
+        primaryUrl = "https://packages-prod.broadcom.com/tools/releases/11.0.6/windows/VMware-tools-windows-11.0.6-15940789.iso",
+        fallbackUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/VMware-tools-windows-11.0.6-15940789.iso",
         approxSizeLabel = "~140 MB",
         targetOsHint = "Windows 7 / 8.1 (x64 & x86)",
         supportedArchs = setOf("x86_64", "i386")
@@ -244,8 +245,8 @@ enum class VmDriverPackageId(
         subtitle = "Official VMware Tools 11.3.5 ISO. NOTE: QEMU's vmware-svga is 2D SVGA-II (PCI 15AD:0405, no 3D FIFO / no SVGA3 15AD:0406), so VMware WDDM vm3d throws Code 43. Use VirGL 3D (viogpu3d) or QXL + Mesa3D for real 3D.",
         fileName = "VMware-tools-windows-11.3.5.iso",
         category = VmDriverCategory.GRAPHICS_AERO,
-        primaryUrl = "https://packages.vmware.com/tools/releases/11.3.5/windows/VMware-tools-windows-11.3.5-18557794.iso",
-        fallbackUrl = "https://packages.vmware.com/tools/releases/11.0.6/windows/VMware-tools-windows-11.0.6-15940789.iso",
+        primaryUrl = "https://packages-prod.broadcom.com/tools/releases/11.3.5/windows/VMware-tools-windows-11.3.5-18557794.iso",
+        fallbackUrl = "https://packages.vmware.com/tools/releases/11.3.5/windows/VMware-tools-windows-11.3.5-18557794.iso",
         approxSizeLabel = "~145 MB",
         targetOsHint = "VMXNET3/XPDM Only (Avoid vm3d WDDM in QEMU)",
         supportedArchs = setOf("x86_64", "i386")
@@ -268,7 +269,8 @@ enum class VmDriverPackageId(
         subtitle = "Official VMware Tools 12.4.0 Windows ISO for VMXNET3 10Gbps network, PVSCSI storage, and mouse drivers.",
         fileName = "VMware-tools-windows-12.4.0.iso",
         category = VmDriverCategory.GUEST_TOOLS,
-        primaryUrl = "https://packages.vmware.com/tools/releases/12.4.0/windows/VMware-tools-windows-12.4.0-23259341.iso",
+        primaryUrl = "https://packages-prod.broadcom.com/tools/releases/12.4.0/windows/VMware-tools-windows-12.4.0-23259341.iso",
+        fallbackUrl = "https://packages.vmware.com/tools/releases/12.4.0/windows/VMware-tools-windows-12.4.0-23259341.iso",
         approxSizeLabel = "~150 MB",
         targetOsHint = "Windows 10 / 11 x64",
         supportedArchs = setOf("x86_64")
@@ -686,6 +688,11 @@ class VmDriverManager(
                         onResult(null, "Custom driver download failed: HTTP ${resp.code}")
                         return@launch
                     }
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.contains("text/html")) {
+                        onResult(null, "URL returned an HTML webpage instead of a direct driver binary")
+                        return@launch
+                    }
                     val body = resp.body ?: run {
                         onResult(null, "Empty response from URL")
                         return@launch
@@ -855,33 +862,58 @@ class VmDriverManager(
     }
 
     private fun resolveGitHubLatestReleaseAsset(repo: String, pattern: String?): Pair<String, String>? {
-        return try {
+        fun matchFromRelease(root: JSONObject): Pair<String, String>? {
+            val assets = root.optJSONArray("assets") ?: return null
+            var fallbackPair: Pair<String, String>? = null
+            for (i in 0 until assets.length()) {
+                val item = assets.getJSONObject(i)
+                val name = item.optString("name", "")
+                val url = item.optString("browser_download_url", "")
+                if (url.isBlank() || name.isBlank()) continue
+                if (fallbackPair == null) fallbackPair = url to name
+                if (pattern == null || name.contains(pattern, ignoreCase = true)) {
+                    return url to name
+                }
+            }
+            return fallbackPair
+        }
+
+        // 1. Try /releases/latest first
+        runCatching {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "SnapVM-Studio/11.1.4")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val jsonText = resp.body?.string() ?: return null
-                val root = JSONObject(jsonText)
-                val assets = root.optJSONArray("assets") ?: return null
-                var fallbackPair: Pair<String, String>? = null
-                for (i in 0 until assets.length()) {
-                    val item = assets.getJSONObject(i)
-                    val name = item.optString("name", "")
-                    val url = item.optString("browser_download_url", "")
-                    if (url.isBlank() || name.isBlank()) continue
-                    if (fallbackPair == null) fallbackPair = url to name
-                    if (pattern == null || name.contains(pattern, ignoreCase = true)) {
-                        return url to name
+                if (resp.isSuccessful) {
+                    val jsonText = resp.body?.string()
+                    if (!jsonText.isNullOrBlank()) {
+                        matchFromRelease(JSONObject(jsonText))?.let { return it }
                     }
                 }
-                fallbackPair
             }
-        } catch (_: Exception) {
-            null
         }
+
+        // 2. Fallback to /releases?per_page=5 (covers repos with prereleases or non-latest tags)
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/$repo/releases?per_page=5")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "SnapVM-Studio/11.1.4")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val jsonText = resp.body?.string()?.trim().orEmpty()
+                if (!jsonText.startsWith("[")) return null
+                val arr = JSONArray(jsonText)
+                for (r in 0 until arr.length()) {
+                    val rel = arr.optJSONObject(r) ?: continue
+                    matchFromRelease(rel)?.let { return it }
+                }
+                null
+            }
+        }.getOrNull()
     }
 
     private fun findDownloadedFileForDriver(dir: File, driver: VmDriverPackageId): File? {

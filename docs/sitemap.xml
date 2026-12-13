@@ -54,7 +54,7 @@
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/09_vm_download_catalog.jpg</image:loc>
       <image:title>Curated OS, Wine RootFS &amp; Pre-Built VM Catalog</image:title>
-      <image:caption>Direct links to Linux, BSD, Windows VirtIO drivers, Winlator glibc sysroots, and open-source ISO images.</image:caption>
+      <image:caption>Direct links to Linux, BSD, Windows VirtIO drivers, Android Bionic ARM64 sysroots, and open-source ISO images.</image:caption>
     </image:image>
     <image:image>
       <image:loc>https://bradley3398.github.io/SnapVM/screenshots/10_boot_firmware_uefi.jpg</image:loc>

@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm
 
 import com.ruralerides.snapvm.engine.VmAssetId
+import com.ruralerides.snapvm.engine.VmDriverPackageId
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineAppCompatShims
 import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
@@ -310,5 +311,84 @@ class WineDxToolsAndCatalogTest {
         val retro = WineAppCompatShims.applyShims("retroarch.exe", prefixDir, emptyList())
         assertEquals("Media & Emulator Runtime", retro.profileName)
         assertFalse(retro.extraEnv.isEmpty())
+    }
+
+    @Test
+    fun `all app download catalogs use valid HTTPS URLs with zero known-404 links and synced mirrors`() {
+        val knownDeadSubstrings = listOf(
+            "K-Meleon76.4.7.exe",
+            "palemoon-33.5.0",
+            "FileZilla_3.68.1",
+            "/stable/24.8.4/",
+            "/stable/krita/5.2.6/",
+            "kali-2024.4",
+            "ubuntu-24.04.2",
+            "debian-live-12.9.0",
+            "kolibrios.org/en/download",
+            "hwi_816.zip"
+        )
+
+        fun assertValidCatalogUrl(label: String, url: String) {
+            assertTrue("$label URL must use HTTPS: $url", url.startsWith("https://"))
+            assertFalse("$label URL must not contain whitespace: $url", url.any { it.isWhitespace() })
+            knownDeadSubstrings.forEach { dead ->
+                assertFalse(
+                    "$label still contains known-404 substring '$dead': $url",
+                    url.contains(dead, ignoreCase = true)
+                )
+            }
+        }
+
+        // 1. VmSoftwarePackageId
+        VmSoftwarePackageId.entries.forEach { pkg ->
+            assertTrue("${pkg.name} must have non-blank fileName", pkg.fileName.isNotBlank())
+            assertValidCatalogUrl("VmSoftwarePackageId.${pkg.name}.primaryUrl", pkg.primaryUrl)
+            pkg.fallbackUrl?.let { assertValidCatalogUrl("VmSoftwarePackageId.${pkg.name}.fallbackUrl", it) }
+        }
+
+        // 2. WineSoftwareHubCatalog
+        WineSoftwareHubCatalog.items.forEach { item ->
+            assertTrue("${item.id} must have non-blank name", item.name.isNotBlank())
+            assertTrue("${item.id} must have non-blank fileName", item.fileName.isNotBlank())
+            assertValidCatalogUrl("WineSoftwareHubCatalog.${item.id}.downloadUrl", item.downloadUrl)
+        }
+
+        // 3. VmAssetId
+        VmAssetId.entries.forEach { asset ->
+            assertTrue("${asset.name} must have non-blank fileName", asset.fileName.isNotBlank())
+            assertValidCatalogUrl("VmAssetId.${asset.name}.defaultUrl", asset.defaultUrl)
+            asset.fallbackUrl?.let { assertValidCatalogUrl("VmAssetId.${asset.name}.fallbackUrl", it) }
+        }
+
+        // 4. VmDriverPackageId
+        VmDriverPackageId.entries.forEach { drv ->
+            assertTrue("${drv.name} must have non-blank fileName", drv.fileName.isNotBlank())
+            assertValidCatalogUrl("VmDriverPackageId.${drv.name}.primaryUrl", drv.primaryUrl)
+            drv.fallbackUrl?.let { assertValidCatalogUrl("VmDriverPackageId.${drv.name}.fallbackUrl", it) }
+        }
+
+        // 5. Verify key mirrored packages between VmSoftwarePackageId and WineSoftwareHubCatalog stay in sync
+        val hubById = WineSoftwareHubCatalog.items.associateBy { it.id }
+        val syncedPairs = listOf(
+            "k_meleon" to VmSoftwarePackageId.KMELEON_BROWSER_WIN,
+            "pale_moon" to VmSoftwarePackageId.PALEMOON_BROWSER_WIN64,
+            "wine_mono" to VmSoftwarePackageId.WINE_MONO_RUNTIME,
+            "seven_zip" to VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
+            "vlc" to VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64,
+            "gimp" to VmSoftwarePackageId.GIMP_WIN_X64,
+            "libreoffice_win64" to VmSoftwarePackageId.LIBREOFFICE_WIN_X64,
+            "krita_win64" to VmSoftwarePackageId.KRITA_WIN_X64,
+            "blender_lts_win64" to VmSoftwarePackageId.BLENDER_WIN_X64,
+            "retroarch_win64" to VmSoftwarePackageId.RETROARCH_WIN_X64
+        )
+        syncedPairs.forEach { (hubId, vmPkg) ->
+            val hubItem = hubById[hubId]
+            assertNotNull("Expected WineSoftwareHubCatalog item '$hubId'", hubItem)
+            assertEquals(
+                "WineSoftwareHubCatalog.$hubId and VmSoftwarePackageId.${vmPkg.name} URLs drifted out of sync",
+                vmPkg.primaryUrl,
+                hubItem!!.downloadUrl
+            )
+        }
     }
 }

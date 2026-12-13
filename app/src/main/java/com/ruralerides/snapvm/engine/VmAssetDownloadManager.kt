@@ -151,7 +151,7 @@ enum class VmAssetId(
         title = "KolibriOS Instant GUI",
         subtitle = "Assembly-written graphical OS (~15 MB) with instant boot",
         defaultUrl = "https://builds.kolibrios.org/eng/latest-iso.7z",
-        fallbackUrl = "https://kolibrios.org/en/download",
+        fallbackUrl = "https://builds.kolibrios.org/eng/latest-img.7z",
         category = VmAssetCategory.GUI_FAST,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -195,9 +195,10 @@ enum class VmAssetId(
     // ── ARM64 Native Desktops ────────────────────────────────────────────────────────────────────
     FEDORA_LXQT_ARM64_ISO(
         fileName = "Fedora-LXQt-Live-aarch64.iso",
-        title = "Fedora 41 LXQt Live (ARM64)",
-        subtitle = "Native ARM64 Fedora desktop with lightweight LXQt UI",
-        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-LXQt-Live-aarch64-41-1.4.iso",
+        title = "Fedora LXQt Live (ARM64)",
+        subtitle = "Native ARM64 Fedora desktop with lightweight LXQt UI (auto-resolves latest release)",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Spins/aarch64/iso/Fedora-LXQt-Live-45-1.4.aarch64.iso",
+        fallbackUrl = "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-LXQt-Live-aarch64-41-1.4.iso",
         category = VmAssetCategory.ARM64_FULL_GUI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -206,9 +207,10 @@ enum class VmAssetId(
     ),
     FEDORA_XFCE_ARM64_ISO(
         fileName = "Fedora-Xfce-Live-aarch64.iso",
-        title = "Fedora 41 XFCE Live (ARM64)",
-        subtitle = "Native ARM64 Fedora desktop with XFCE",
-        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-Xfce-Live-aarch64-41-1.4.iso",
+        title = "Fedora XFCE Live (ARM64)",
+        subtitle = "Native ARM64 Fedora desktop with XFCE (auto-resolves latest release)",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Spins/aarch64/iso/Fedora-Xfce-Live-45-1.4.aarch64.iso",
+        fallbackUrl = "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-Xfce-Live-aarch64-41-1.4.iso",
         category = VmAssetCategory.ARM64_FULL_GUI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -217,9 +219,10 @@ enum class VmAssetId(
     ),
     FEDORA_KDE_PLASMA_ARM64_ISO(
         fileName = "Fedora-KDE-Live-aarch64.iso",
-        title = "Fedora 41 KDE Plasma Live (ARM64)",
-        subtitle = "Full KDE Plasma desktop running natively on ARM64",
-        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-KDE-Live-aarch64-41-1.4.iso",
+        title = "Fedora KDE Plasma Live (ARM64)",
+        subtitle = "Full KDE Plasma desktop running natively on ARM64 (auto-resolves latest release)",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/KDE/aarch64/iso/Fedora-KDE-Desktop-Live-45-1.4.aarch64.iso",
+        fallbackUrl = "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Spins/aarch64/iso/Fedora-KDE-Live-aarch64-41-1.4.iso",
         category = VmAssetCategory.ARM64_FULL_GUI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -228,9 +231,10 @@ enum class VmAssetId(
     ),
     FEDORA_WORKSTATION_ARM64_ISO(
         fileName = "Fedora-Workstation-Live-aarch64.iso",
-        title = "Fedora 41 Workstation GNOME (ARM64)",
-        subtitle = "Flagship native ARM64 GNOME desktop live ISO",
-        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Workstation/aarch64/iso/Fedora-Workstation-Live-aarch64-41-1.4.iso",
+        title = "Fedora Workstation GNOME (ARM64)",
+        subtitle = "Flagship native ARM64 GNOME desktop live ISO (auto-resolves latest release)",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Workstation/aarch64/iso/Fedora-Workstation-Live-45-1.4.aarch64.iso",
+        fallbackUrl = "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Workstation/aarch64/iso/Fedora-Workstation-Live-aarch64-41-1.4.iso",
         category = VmAssetCategory.ARM64_FULL_GUI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -238,10 +242,11 @@ enum class VmAssetId(
         desktopEnvironment = "GNOME"
     ),
     UBUNTU_DESKTOP_ARM64_ISO(
-        fileName = "ubuntu-24.04.2-desktop-arm64.iso",
+        fileName = "ubuntu-24.04-desktop-arm64.iso",
         title = "Ubuntu 24.04 LTS Desktop (ARM64)",
-        subtitle = "Official Ubuntu ARM64 graphical desktop installer ISO",
-        defaultUrl = "https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.2-desktop-arm64.iso",
+        subtitle = "Official Ubuntu ARM64 graphical desktop installer ISO (auto-resolves latest point release)",
+        defaultUrl = "https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.5-desktop-arm64.iso",
+        fallbackUrl = "https://old-releases.ubuntu.com/releases/24.04.4/ubuntu-24.04.4-desktop-arm64.iso",
         category = VmAssetCategory.ARM64_FULL_GUI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -273,10 +278,10 @@ enum class VmAssetId(
         desktopEnvironment = "Zorin Desktop"
     ),
     DEBIAN_LIVE_LXQT_X64_ISO(
-        fileName = "debian-live-12-amd64-lxqt.iso",
-        title = "Debian 12 Live LXQt (x64)",
-        subtitle = "Fast Debian Bookworm live desktop with LXQt",
-        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/debian-live-12.9.0-amd64-lxqt.iso",
+        fileName = "debian-live-amd64-lxqt.iso",
+        title = "Debian Live LXQt (x64)",
+        subtitle = "Fast official Debian live desktop with LXQt (auto-resolves current-live ISO)",
+        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/debian-live-13.8.0-amd64-lxqt.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -284,10 +289,10 @@ enum class VmAssetId(
         desktopEnvironment = "LXQt"
     ),
     DEBIAN_LIVE_XFCE_X64_ISO(
-        fileName = "debian-live-12-amd64-xfce.iso",
-        title = "Debian 12 Live XFCE (x64)",
-        subtitle = "Stable Debian Bookworm live XFCE desktop",
-        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/debian-live-12.9.0-amd64-xfce.iso",
+        fileName = "debian-live-amd64-xfce.iso",
+        title = "Debian Live XFCE (x64)",
+        subtitle = "Stable official Debian live XFCE desktop (auto-resolves current-live ISO)",
+        defaultUrl = "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/debian-live-13.8.0-amd64-xfce.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -295,10 +300,11 @@ enum class VmAssetId(
         desktopEnvironment = "XFCE"
     ),
     UBUNTU_DESKTOP_X64_ISO(
-        fileName = "ubuntu-24.04.2-desktop-amd64.iso",
+        fileName = "ubuntu-24.04-desktop-amd64.iso",
         title = "Ubuntu 24.04 LTS Desktop (x64)",
-        subtitle = "Official 64-bit PC Ubuntu GNOME desktop ISO",
-        defaultUrl = "https://releases.ubuntu.com/24.04/ubuntu-24.04.2-desktop-amd64.iso",
+        subtitle = "Official 64-bit PC Ubuntu GNOME desktop ISO (auto-resolves latest point release)",
+        defaultUrl = "https://releases.ubuntu.com/24.04/ubuntu-24.04.5-desktop-amd64.iso",
+        fallbackUrl = "https://old-releases.ubuntu.com/releases/24.04.4/ubuntu-24.04.4-desktop-amd64.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -317,10 +323,11 @@ enum class VmAssetId(
         desktopEnvironment = "XFCE"
     ),
     XUBUNTU_2404_X64_ISO(
-        fileName = "xubuntu-24.04.2-desktop-amd64.iso",
+        fileName = "xubuntu-24.04-desktop-amd64.iso",
         title = "Xubuntu 24.04 LTS (x64)",
-        subtitle = "Ubuntu 24.04 with lightweight XFCE desktop",
-        defaultUrl = "https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.2-desktop-amd64.iso",
+        subtitle = "Ubuntu 24.04 with lightweight XFCE desktop (auto-resolves latest point release)",
+        defaultUrl = "https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.5-desktop-amd64.iso",
+        fallbackUrl = "https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/xubuntu-24.04.4-desktop-amd64.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -328,10 +335,11 @@ enum class VmAssetId(
         desktopEnvironment = "XFCE"
     ),
     LUBUNTU_2404_X64_ISO(
-        fileName = "lubuntu-24.04.2-desktop-amd64.iso",
+        fileName = "lubuntu-24.04-desktop-amd64.iso",
         title = "Lubuntu 24.04 LTS (x64)",
-        subtitle = "Ubuntu 24.04 with ultra-light LXQt desktop",
-        defaultUrl = "https://cdimage.ubuntu.com/lubuntu/releases/24.04/release/lubuntu-24.04.2-desktop-amd64.iso",
+        subtitle = "Ubuntu 24.04 with ultra-light LXQt desktop (auto-resolves latest point release)",
+        defaultUrl = "https://cdimage.ubuntu.com/lubuntu/releases/24.04/release/lubuntu-24.04.5-desktop-amd64.iso",
+        fallbackUrl = "https://cdimage.ubuntu.com/lubuntu/releases/24.04/release/lubuntu-24.04.4-desktop-amd64.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -339,10 +347,11 @@ enum class VmAssetId(
         desktopEnvironment = "LXQt"
     ),
     FREEBSD_14_X64_ISO(
-        fileName = "FreeBSD-14.2-RELEASE-amd64-disc1.iso",
-        title = "FreeBSD 14.2 RELEASE (x64)",
-        subtitle = "Unix workstation & server OS for x86_64 VMs",
-        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.2/FreeBSD-14.2-RELEASE-amd64-disc1.iso",
+        fileName = "FreeBSD-RELEASE-amd64-disc1.iso",
+        title = "FreeBSD RELEASE (x64)",
+        subtitle = "Unix workstation & server OS for x86_64 VMs (auto-resolves latest RELEASE ISO)",
+        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.1/FreeBSD-15.1-RELEASE-amd64-disc1.iso",
+        fallbackUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.3/FreeBSD-14.3-RELEASE-amd64-disc1.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = false,
@@ -374,10 +383,11 @@ enum class VmAssetId(
         desktopEnvironment = "Serial Console"
     ),
     FEDORA_CLOUD_BASE_ARM64_QCOW2(
-        fileName = "Fedora-Cloud-Base-Generic-41.aarch64.qcow2",
-        title = "Fedora 41 Cloud Base (ARM64 QCOW2)",
-        subtitle = "Ready-to-boot Fedora 41 ARM64 QCOW2 disk image",
-        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-41-1.4.aarch64.qcow2",
+        fileName = "Fedora-Cloud-Base-Generic.aarch64.qcow2",
+        title = "Fedora Cloud Base (ARM64 QCOW2)",
+        subtitle = "Ready-to-boot Fedora ARM64 QCOW2 disk image (auto-resolves latest release)",
+        defaultUrl = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-45-1.4.aarch64.qcow2",
+        fallbackUrl = "https://archives.fedoraproject.org/pub/archive/fedora/linux/releases/41/Cloud/aarch64/images/Fedora-Cloud-Base-Generic-41-1.4.aarch64.qcow2",
         category = VmAssetCategory.READY_TO_BOOT_QCOW2,
         targetArch = "aarch64",
         hasGuiDesktop = false,
@@ -407,10 +417,11 @@ enum class VmAssetId(
         desktopEnvironment = "Serial Console"
     ),
     ALPINE_NOCLOUD_ARM64_QCOW2(
-        fileName = "nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
-        title = "Alpine Linux 3.21 UEFI (ARM64 QCOW2)",
-        subtitle = "Ultra-compact instant-boot ARM64 UEFI QCOW2 image (~65 MB)",
-        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/cloud/nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
+        fileName = "nocloud_alpine-aarch64-uefi-tiny.qcow2",
+        title = "Alpine Linux UEFI (ARM64 QCOW2)",
+        subtitle = "Ultra-compact instant-boot ARM64 UEFI QCOW2 image (~65 MB, auto-resolves latest)",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud/nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
+        fallbackUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/cloud/nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
         category = VmAssetCategory.READY_TO_BOOT_QCOW2,
         targetArch = "aarch64",
         hasGuiDesktop = false,
@@ -440,10 +451,11 @@ enum class VmAssetId(
         desktopEnvironment = "Serial Console"
     ),
     FREEBSD_14_ARM64_QCOW2(
-        fileName = "FreeBSD-14.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
-        title = "FreeBSD 14.2 CloudInit (ARM64 QCOW2)",
-        subtitle = "Pre-installed ARM64 FreeBSD disk image",
-        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/14.2-RELEASE/aarch64/Latest/FreeBSD-14.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        fileName = "FreeBSD-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        title = "FreeBSD CloudInit (ARM64 QCOW2)",
+        subtitle = "Pre-installed ARM64 FreeBSD disk image (auto-resolves latest RELEASE)",
+        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/15.1-RELEASE/aarch64/Latest/FreeBSD-15.1-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        fallbackUrl = "https://download.freebsd.org/releases/VM-IMAGES/14.3-RELEASE/aarch64/Latest/FreeBSD-14.3-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
         category = VmAssetCategory.READY_TO_BOOT_QCOW2,
         targetArch = "aarch64",
         hasGuiDesktop = false,
@@ -477,10 +489,10 @@ enum class VmAssetId(
         desktopEnvironment = "Microdroid EL2"
     ),
     AVF_MICRODROID_UBUNTU_PVM(
-        fileName = "ubuntu-base-24.04.2-base-arm64.tar.gz",
+        fileName = "ubuntu-base-24.04-base-arm64.tar.gz",
         title = "AVF Microdroid Ubuntu Base (ARM64 pVM)",
         subtitle = "Official Ubuntu 24.04 ARM64 base rootfs for Microdroid EL2 vsock bridge",
-        defaultUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.2-base-arm64.tar.gz",
+        defaultUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
         fallbackUrl = "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-arm64.tar.gz",
         category = VmAssetCategory.PROTECTED_AVF_PVM,
         targetArch = "aarch64",
@@ -503,10 +515,10 @@ enum class VmAssetId(
 
     // ── Security, Recovery & CLI ─────────────────────────────────────────────────────────────────
     KALI_LINUX_ARM64_ISO(
-        fileName = "kali-linux-2024.4-installer-arm64.iso",
-        title = "Kali Linux 2024.4 (ARM64)",
-        subtitle = "Native ARM64 offensive security & penetration testing distribution",
-        defaultUrl = "https://cdimage.kali.org/kali-2024.4/kali-linux-2024.4-installer-arm64.iso",
+        fileName = "kali-linux-installer-arm64.iso",
+        title = "Kali Linux Current (ARM64)",
+        subtitle = "Native ARM64 offensive security & penetration testing distribution (auto-resolves latest)",
+        defaultUrl = "https://cdimage.kali.org/current/kali-linux-2026.3-installer-arm64.iso",
         category = VmAssetCategory.SERVER_SECURITY_CLI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -514,10 +526,10 @@ enum class VmAssetId(
         desktopEnvironment = "XFCE Security"
     ),
     KALI_LIVE_X64_ISO(
-        fileName = "kali-linux-2024.4-live-amd64.iso",
-        title = "Kali Linux 2024.4 Live (x64)",
-        subtitle = "Bootable x86_64 Kali Live desktop security suite",
-        defaultUrl = "https://cdimage.kali.org/kali-2024.4/kali-linux-2024.4-live-amd64.iso",
+        fileName = "kali-linux-live-amd64.iso",
+        title = "Kali Linux Current Live (x64)",
+        subtitle = "Bootable x86_64 Kali Live desktop security suite (auto-resolves latest)",
+        defaultUrl = "https://cdimage.kali.org/current/kali-linux-2026.3-live-amd64.iso",
         category = VmAssetCategory.SERVER_SECURITY_CLI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -536,10 +548,11 @@ enum class VmAssetId(
         desktopEnvironment = "Arch CLI"
     ),
     ALPINE_VIRT_ARM64_ISO(
-        fileName = "alpine-virt-3.21.3-aarch64.iso",
-        title = "Alpine Linux 3.21 Virt (ARM64)",
-        subtitle = "Lightweight virtualization-optimized ARM64 live ISO (~60 MB)",
-        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-virt-3.21.3-aarch64.iso",
+        fileName = "alpine-virt-aarch64.iso",
+        title = "Alpine Linux Virt (ARM64)",
+        subtitle = "Lightweight virtualization-optimized ARM64 live ISO (~60 MB, auto-resolves latest)",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-virt-3.21.3-aarch64.iso",
+        fallbackUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-virt-3.21.3-aarch64.iso",
         category = VmAssetCategory.SERVER_SECURITY_CLI,
         targetArch = "aarch64",
         hasGuiDesktop = false,
@@ -550,7 +563,8 @@ enum class VmAssetId(
         fileName = "gparted-live-amd64.iso",
         title = "GParted Live Rescue (x64)",
         subtitle = "Partition editor and disk recovery live GUI ISO",
-        defaultUrl = "https://downloads.sourceforge.net/gparted/gparted-live-1.6.0-10-amd64.iso",
+        defaultUrl = "https://sourceforge.net/projects/gparted/files/gparted-live-stable/1.6.0-10/gparted-live-1.6.0-10-amd64.iso/download",
+        fallbackUrl = "https://sourceforge.net/projects/gparted/files/latest/download",
         category = VmAssetCategory.SERVER_SECURITY_CLI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -703,10 +717,11 @@ enum class VmAssetId(
         approximateSizeLabel = "~2 MB"
     ),
     WINE_MONO_PACKAGE(
-        fileName = "wine-mono-9.4.0-x86.msi",
-        title = "Wine Mono 9.4 (.NET Framework Runtime)",
-        subtitle = "Open-source .NET runtime required by C# / WPF Windows apps in Wine",
-        defaultUrl = "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi",
+        fileName = "wine-mono-11.3.0-x86.msi",
+        title = "Wine Mono 11.3 (.NET Framework Runtime)",
+        subtitle = "Open-source .NET runtime required by C# / WPF Windows apps in Wine (auto-resolves latest)",
+        defaultUrl = "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.msi",
+        fallbackUrl = "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~54 MB"
@@ -767,10 +782,11 @@ enum class VmAssetId(
         approximateSizeLabel = "~9 MB"
     ),
     DXVK_NVAPI_PACK(
-        fileName = "dxvk-nvapi-v0.8.0.tar.gz",
-        title = "DXVK-NVAPI 0.8.0 (NVAPI / GPU Feature Spoof DLLs)",
+        fileName = "dxvk-nvapi-v0.9.0.tar.gz",
+        title = "DXVK-NVAPI (NVAPI / GPU Feature Spoof DLLs)",
         subtitle = "Provides native nvapi.dll, nvapi64.dll & nvofapi64.dll for AAA DirectX games probing NVIDIA APIs",
-        defaultUrl = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.8.0/dxvk-nvapi-v0.8.0.tar.gz",
+        defaultUrl = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.9.0/dxvk-nvapi-v0.9.0.tar.gz",
+        fallbackUrl = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.8.0/dxvk-nvapi-v0.8.0.tar.gz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~2 MB"
@@ -779,16 +795,17 @@ enum class VmAssetId(
         fileName = "cnc-ddraw-latest.zip",
         title = "CNC-DDraw Classic DirectDraw 1–7 Wrapper (ddraw.dll)",
         subtitle = "Fixes black screens, palette glitches & scaling in 1995–2004 DirectDraw classics (StarCraft, Red Alert, Diablo II)",
-        defaultUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/download/v6.6.0.0/cnc-ddraw.zip",
+        defaultUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest/download/cnc-ddraw.zip",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~2 MB"
     ),
     FAUDIO_OPENAL_PACK(
         fileName = "openal-soft-1.24.2-bin.zip",
-        title = "OpenAL Soft 1.24.2 3D Audio DLL Pack (OpenAL32.dll)",
+        title = "OpenAL Soft 3D Audio DLL Pack (OpenAL32.dll)",
         subtitle = "Official 32-bit & 64-bit OpenAL Soft spatial audio DLLs fixing missing game & emulator audio",
-        defaultUrl = "https://github.com/kcat/openal-soft/releases/download/1.24.2/openal-soft-1.24.2-bin.zip",
+        defaultUrl = "https://openal-soft.org/openal-binaries/openal-soft-1.24.2-bin.zip",
+        fallbackUrl = "https://openal-soft.org/openal-binaries/openal-soft-1.23.1-bin.zip",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~3 MB"
@@ -796,8 +813,8 @@ enum class VmAssetId(
     TURNIP_MESA_VK_PACK(
         fileName = "turnip-adreno-vulkan.zip",
         title = "Mesa Freedreno Turnip Vulkan ICD Pack (Adreno 6xx/7xx)",
-        subtitle = "Open-source Mesa Turnip Vulkan 1.3 driver package for Qualcomm Adreno Snapdragon devices",
-        defaultUrl = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v25.0.0_r8/Turnip_v25.0.0_R8_Auto.zip",
+        subtitle = "Open-source Mesa Turnip Vulkan 1.3 driver package resolved live from AdrenoTools GitHub releases",
+        defaultUrl = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~4 MB"
@@ -805,7 +822,7 @@ enum class VmAssetId(
     ZINK_MESA_GL_PACK(
         fileName = "mesa3d-opengl-win64.7z",
         title = "Mesa3D OpenGL / Zink & Software GL Pack (opengl32.dll)",
-        subtitle = "Desktop OpenGL 4.6 Mesa3D library pack for Blender, Krita, CAD & OpenGL Windows apps",
+        subtitle = "Desktop OpenGL 4.6 Mesa3D library pack resolved live from mesa-dist-win for Blender, Krita & CAD",
         defaultUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/24.3.2/mesa3d-24.3.2-release-msvc.7z",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
@@ -1246,6 +1263,255 @@ class VmAssetDownloadManager(
                         }
                         resolved
                     }
+                    VmAssetId.TURNIP_MESA_VK_PACK -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live AdrenoTools Turnip Vulkan releases..."
+                            )
+                        )
+                        val resolved = resolveGitHubReleaseAssetUrls(
+                            repos = listOf(
+                                "StevenMXZ/Adreno-Tools-Drivers",
+                                "whitebelyash/AdrenoToolsDrivers",
+                                "K11MCH1/AdrenoToolsDrivers"
+                            ),
+                            perPage = 12,
+                            maxResults = 8
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.endsWith(".zip") &&
+                                (low.contains("turnip") || low.contains("mesa") || low.contains("freedreno") || low.contains("adreno")) &&
+                                !low.contains("source")
+                        }
+                        if (resolved.isEmpty()) {
+                            throw IOException("No live AdrenoTools Turnip .zip release found on GitHub (check internet or GitHub API rate limit)")
+                        }
+                        resolved
+                    }
+                    VmAssetId.ZINK_MESA_GL_PACK -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live Mesa3D Windows OpenGL releases..."
+                            )
+                        )
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("pal1000/mesa-dist-win"),
+                            perPage = 8,
+                            maxResults = 6
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.startsWith("mesa3d-") &&
+                                low.contains("release-msvc") &&
+                                (low.endsWith(".7z") || low.endsWith(".zip"))
+                        }
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.DXVK_NVAPI_PACK -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live DXVK-NVAPI GitHub releases..."
+                            )
+                        )
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("jp7677/dxvk-nvapi"),
+                            perPage = 6,
+                            maxResults = 4
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.startsWith("dxvk-nvapi-") && low.endsWith(".tar.gz")
+                        }
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.D8VK_CNC_DDRAW_PACK -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live CNC-DDraw GitHub releases..."
+                            )
+                        )
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("FunkyFr3sh/cnc-ddraw"),
+                            perPage = 5,
+                            maxResults = 4
+                        ) { name ->
+                            val low = name.lowercase()
+                            low == "cnc-ddraw.zip" || (low.contains("cnc-ddraw") && low.endsWith(".zip"))
+                        }
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FAUDIO_OPENAL_PACK -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying official OpenAL Soft binary releases..."
+                            )
+                        )
+                        val live = resolveOpenAlSoftLiveUrls()
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.DXVK_GPLASYNC_PACK -> {
+                        val liveFallback = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("doitsujin/dxvk"),
+                            perPage = 5,
+                            maxResults = 3
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.startsWith("dxvk-") && low.endsWith(".tar.gz") && !low.contains("native")
+                        }
+                        (listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl) + liveFallback).distinct()
+                    }
+                    VmAssetId.DXVK_VULKAN_D3D_PACK -> {
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("doitsujin/dxvk"),
+                            perPage = 5,
+                            maxResults = 3
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.startsWith("dxvk-") && low.endsWith(".tar.gz") && !low.contains("native")
+                        }
+                        (listOfNotNull(assetId.defaultUrl) + live).distinct()
+                    }
+                    VmAssetId.VKD3D_PROTON_DX12 -> {
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("HansKristian-Work/vkd3d-proton"),
+                            perPage = 5,
+                            maxResults = 3
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.startsWith("vkd3d-proton-") && low.endsWith(".tar.zst")
+                        }
+                        (listOfNotNull(assetId.defaultUrl) + live).distinct()
+                    }
+                    VmAssetId.WINE_MONO_PACKAGE -> {
+                        val live = resolveWineMonoLiveUrls()
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.UBUNTU_DESKTOP_ARM64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.ubuntu.com/releases/24.04/release/",
+                            Regex("""ubuntu-24\.04(?:\.[0-9]+)?-desktop-arm64\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.UBUNTU_DESKTOP_X64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://releases.ubuntu.com/24.04/",
+                            Regex("""ubuntu-24\.04(?:\.[0-9]+)?-desktop-amd64\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.XUBUNTU_2404_X64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.ubuntu.com/xubuntu/releases/24.04/release/",
+                            Regex("""xubuntu-24\.04(?:\.[0-9]+)?-desktop-amd64\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.LUBUNTU_2404_X64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.ubuntu.com/lubuntu/releases/24.04/release/",
+                            Regex("""lubuntu-24\.04(?:\.[0-9]+)?-desktop-amd64\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.AVF_MICRODROID_UBUNTU_PVM -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/",
+                            Regex("""ubuntu-base-24\.04(?:\.[0-9]+)?-base-arm64\.tar\.gz""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.DEBIAN_LIVE_LXQT_X64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/",
+                            Regex("""debian-live-[0-9.]+-amd64-lxqt\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.DEBIAN_LIVE_XFCE_X64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/",
+                            Regex("""debian-live-[0-9.]+-amd64-xfce\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.KALI_LINUX_ARM64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.kali.org/current/",
+                            Regex("""kali-linux-[0-9.]+-installer-arm64\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.KALI_LIVE_X64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://cdimage.kali.org/current/",
+                            Regex("""kali-linux-[0-9.]+-live-amd64\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.ALPINE_VIRT_ARM64_ISO -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/",
+                            Regex("""alpine-virt-[0-9.]+-aarch64\.iso""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.ALPINE_NOCLOUD_ARM64_QCOW2 -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud/",
+                            Regex("""nocloud_alpine-[0-9.]+-aarch64-uefi-tiny-r[0-9]+\.qcow2""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.AVF_MICRODROID_ALPINE_PVM -> {
+                        val live = resolveLiveDirectoryAssetUrls(
+                            "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/",
+                            Regex("""alpine-minirootfs-[0-9.]+-aarch64\.tar\.gz""", RegexOption.IGNORE_CASE)
+                        )
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FEDORA_LXQT_ARM64_ISO -> {
+                        val live = resolveFedoraLatestArm64Urls("Spins", "iso", Regex("""Fedora-LXQt-Live[^"']*aarch64[^"']*\.iso""", RegexOption.IGNORE_CASE))
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FEDORA_XFCE_ARM64_ISO -> {
+                        val live = resolveFedoraLatestArm64Urls("Spins", "iso", Regex("""Fedora-Xfce-Live[^"']*aarch64[^"']*\.iso""", RegexOption.IGNORE_CASE))
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FEDORA_KDE_PLASMA_ARM64_ISO -> {
+                        val live = resolveFedoraLatestArm64Urls("KDE", "iso", Regex("""Fedora-KDE[^"']*Live[^"']*aarch64[^"']*\.iso""", RegexOption.IGNORE_CASE)) +
+                            resolveFedoraLatestArm64Urls("Spins", "iso", Regex("""Fedora-KDE[^"']*Live[^"']*aarch64[^"']*\.iso""", RegexOption.IGNORE_CASE))
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FEDORA_WORKSTATION_ARM64_ISO -> {
+                        val live = resolveFedoraLatestArm64Urls("Workstation", "iso", Regex("""Fedora-Workstation-Live[^"']*aarch64[^"']*\.iso""", RegexOption.IGNORE_CASE))
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FEDORA_CLOUD_BASE_ARM64_QCOW2 -> {
+                        val live = resolveFedoraLatestArm64Urls("Cloud", "images", Regex("""Fedora-Cloud-Base-Generic[^"']*aarch64\.qcow2""", RegexOption.IGNORE_CASE))
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FREEBSD_14_X64_ISO -> {
+                        val live = resolveFreeBsdLiveUrls(isArm64Qcow2 = false)
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.FREEBSD_14_ARM64_QCOW2 -> {
+                        val live = resolveFreeBsdLiveUrls(isArm64Qcow2 = true)
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
                     else -> buildList {
                         val primary = current.downloadUrl.ifBlank { assetId.defaultUrl }
                         add(primary)
@@ -1258,14 +1524,14 @@ class VmAssetDownloadManager(
 
                 for ((urlIdx, url) in urlsToTry.withIndex()) {
                     try {
-                        val isMultiCandidate = urlsToTry.size > 1 && assetId == VmAssetId.BOX64_ARM64_BINARY
+                        val isMultiCandidate = urlsToTry.size > 1
                         val canResume = resumeIfPossible && !isMultiCandidate
                         val existingBytes = if (canResume && partFile.exists()) partFile.length() else 0L
                         if (!canResume && partFile.exists()) {
                             partFile.delete()
                         }
                         if (isMultiCandidate) {
-                            val assetLabel = url.substringAfterLast('/').substringBefore('?').ifBlank { "box64.wcp" }
+                            val assetLabel = url.substringAfterLast('/').substringBefore('?').ifBlank { assetId.fileName }
                             updateState(
                                 assetId,
                                 current.copy(
@@ -1288,6 +1554,10 @@ class VmAssetDownloadManager(
                         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                             if (!resp.isSuccessful && resp.code != 206) {
                                 throw IOException("HTTP ${resp.code} downloading ${assetId.fileName}")
+                            }
+                            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                            if (contentType.contains("text/html")) {
+                                throw IOException("Mirror returned HTML webpage instead of ${assetId.fileName}")
                             }
                             val body = resp.body ?: throw IOException("Empty HTTP response for ${assetId.fileName}")
                             val appendMode = resp.code == 206 && existingBytes > 0L
@@ -1966,6 +2236,228 @@ class VmAssetDownloadManager(
         return (bionicPreferred.toList() + generalBox64.toList()).distinct().take(12)
     }
 
+    /**
+     * Queries GitHub Releases API across [repos] in order and returns live `browser_download_url`
+     * candidates whose asset filename satisfies [assetMatcher]. Eliminates brittle hardcoded tags.
+     */
+    private fun resolveGitHubReleaseAssetUrls(
+        repos: List<String>,
+        perPage: Int = 10,
+        maxResults: Int = 6,
+        assetMatcher: (String) -> Boolean
+    ): List<String> {
+        val urls = LinkedHashSet<String>()
+        for (repo in repos) {
+            if (urls.size >= maxResults) break
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://api.github.com/repos/$repo/releases?per_page=$perPage")
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .header("Accept", "application/vnd.github+json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val releases = JSONArray(text)
+                    for (r in 0 until releases.length()) {
+                        if (urls.size >= maxResults) break
+                        val rel = releases.optJSONObject(r) ?: continue
+                        val assets = rel.optJSONArray("assets") ?: continue
+                        for (a in 0 until assets.length()) {
+                            if (urls.size >= maxResults) break
+                            val asset = assets.optJSONObject(a) ?: continue
+                            val name = asset.optString("name", "")
+                            val dl = asset.optString("browser_download_url", "").trim()
+                            if (dl.startsWith("https://") && assetMatcher(name)) {
+                                urls.add(dl)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return urls.toList()
+    }
+
+    /**
+     * Resolves the newest official prebuilt Windows binary `.zip` packages from
+     * `https://openal-soft.org/openal-binaries/` (OpenAL Soft hosts Windows zips on its own CDN).
+     */
+    private fun resolveOpenAlSoftLiveUrls(): List<String> {
+        val baseUrl = "https://openal-soft.org/openal-binaries/"
+        val found = mutableListOf<String>()
+        runCatching {
+            val req = Request.Builder()
+                .url(baseUrl)
+                .header("User-Agent", "SnapVM-Studio/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val html = resp.body?.string().orEmpty()
+                val regex = Regex("""href="(openal-soft-[0-9]+\.[0-9]+\.[0-9]+-bin\.zip)"""", RegexOption.IGNORE_CASE)
+                regex.findAll(html).forEach { m ->
+                    found.add(baseUrl + m.groupValues[1])
+                }
+            }
+        }
+        return found.distinct().asReversed().take(4)
+    }
+
+    /**
+     * Parses an Apache/Nginx HTML directory index at [directoryUrl] and returns matching absolute
+     * file URLs (newest-first) matching [filenameRegex]. Eliminates 404s when distros rotate point releases.
+     */
+    private fun resolveLiveDirectoryAssetUrls(
+        directoryUrl: String,
+        filenameRegex: Regex
+    ): List<String> {
+        val base = if (directoryUrl.endsWith("/")) directoryUrl else "$directoryUrl/"
+        val found = mutableListOf<String>()
+        runCatching {
+            val req = Request.Builder()
+                .url(base)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/134.0.0.0 Mobile Safari/537.36")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val html = resp.body?.string().orEmpty()
+                val hrefRegex = Regex("""href=["']([^"'?#]+)["']""", RegexOption.IGNORE_CASE)
+                hrefRegex.findAll(html).forEach { m ->
+                    val rawHref = m.groupValues[1].trim()
+                    val candidateName = rawHref.substringAfterLast('/')
+                    if (filenameRegex.matches(candidateName) &&
+                        !candidateName.endsWith(".sha256", ignoreCase = true) &&
+                        !candidateName.endsWith(".sig", ignoreCase = true) &&
+                        !candidateName.endsWith(".torrent", ignoreCase = true) &&
+                        !candidateName.endsWith(".zsync", ignoreCase = true)
+                    ) {
+                        val resolved = when {
+                            rawHref.startsWith("https://") || rawHref.startsWith("http://") -> rawHref
+                            rawHref.startsWith("/") -> base.substringBefore("://") + "://" + base.substringAfter("://").substringBefore('/') + rawHref
+                            else -> base + rawHref
+                        }
+                        found.add(resolved)
+                    }
+                }
+            }
+        }
+        return found.distinct().asReversed().take(3)
+    }
+
+    private fun resolveWineMonoLiveUrls(): List<String> {
+        val base = "https://dl.winehq.org/wine/wine-mono/"
+        val versions = mutableListOf<String>()
+        runCatching {
+            val req = Request.Builder()
+                .url(base)
+                .header("User-Agent", "SnapVM-Studio/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val html = resp.body?.string().orEmpty()
+                Regex("""href=["']([0-9]+\.[0-9]+\.[0-9]+)/["']""").findAll(html).forEach { m ->
+                    versions.add(m.groupValues[1])
+                }
+            }
+        }
+        return versions.distinct()
+            .sortedWith(compareByDescending<String> { v ->
+                val parts = v.split('.').map { it.toIntOrNull() ?: 0 }
+                parts.getOrElse(0) { 0 } * 1_000_000 + parts.getOrElse(1) { 0 } * 1_000 + parts.getOrElse(2) { 0 }
+            })
+            .take(3)
+            .map { v -> "${base}${v}/wine-mono-${v}-x86.msi" }
+    }
+
+    private fun resolveFedoraLatestArm64Urls(
+        variantDir: String,
+        leafDir: String,
+        filenameRegex: Regex
+    ): List<String> {
+        val root = "https://download.fedoraproject.org/pub/fedora/linux/releases/"
+        val releases = mutableListOf<Int>()
+        runCatching {
+            val req = Request.Builder()
+                .url(root)
+                .header("User-Agent", "SnapVM-Studio/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val html = resp.body?.string().orEmpty()
+                Regex("""href=["']([0-9]{2,3})/["']""").findAll(html).forEach { m ->
+                    m.groupValues[1].toIntOrNull()?.let { releases.add(it) }
+                }
+            }
+        }
+        val ordered = releases.distinct().sortedDescending().take(2)
+        val results = mutableListOf<String>()
+        for (rel in ordered) {
+            val dirUrl = "${root}${rel}/${variantDir}/aarch64/${leafDir}/"
+            results.addAll(resolveLiveDirectoryAssetUrls(dirUrl, filenameRegex))
+            if (results.isNotEmpty()) break
+        }
+        return results.distinct().take(3)
+    }
+
+    private fun resolveFreeBsdLiveUrls(isArm64Qcow2: Boolean): List<String> {
+        return if (isArm64Qcow2) {
+            val root = "https://download.freebsd.org/releases/VM-IMAGES/"
+            val rels = mutableListOf<String>()
+            runCatching {
+                val req = Request.Builder().url(root).header("User-Agent", "SnapVM-Studio/1.0").build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val html = resp.body?.string().orEmpty()
+                    Regex("""href=["']([0-9]+\.[0-9]+-RELEASE)/["']""").findAll(html).forEach { m ->
+                        rels.add(m.groupValues[1])
+                    }
+                }
+            }
+            val ordered = rels.distinct().sortedByDescending { rel ->
+                val nums = rel.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+                nums.getOrElse(0) { 0 } * 100 + nums.getOrElse(1) { 0 }
+            }.take(2)
+            val found = mutableListOf<String>()
+            for (rel in ordered) {
+                found.addAll(
+                    resolveLiveDirectoryAssetUrls(
+                        "${root}${rel}/aarch64/Latest/",
+                        Regex("""FreeBSD-[0-9.]+-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs\.qcow2\.xz""", RegexOption.IGNORE_CASE)
+                    )
+                )
+            }
+            found.distinct().take(3)
+        } else {
+            val root = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/"
+            val rels = mutableListOf<String>()
+            runCatching {
+                val req = Request.Builder().url(root).header("User-Agent", "SnapVM-Studio/1.0").build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val html = resp.body?.string().orEmpty()
+                    Regex("""href=["']([0-9]+\.[0-9]+)/["']""").findAll(html).forEach { m ->
+                        rels.add(m.groupValues[1])
+                    }
+                }
+            }
+            val ordered = rels.distinct().sortedByDescending { rel ->
+                val nums = rel.split('.').map { it.toIntOrNull() ?: 0 }
+                nums.getOrElse(0) { 0 } * 100 + nums.getOrElse(1) { 0 }
+            }.take(2)
+            val found = mutableListOf<String>()
+            for (rel in ordered) {
+                found.addAll(
+                    resolveLiveDirectoryAssetUrls(
+                        "${root}${rel}/",
+                        Regex("""FreeBSD-[0-9.]+-RELEASE-amd64-disc1\.iso""", RegexOption.IGNORE_CASE)
+                    )
+                )
+            }
+            found.distinct().take(3)
+        }
+    }
+
     private fun resolveVanillaWineBionicLiveUrls(): List<String> {
         val vanillaBionicPreferred = LinkedHashSet<String>()
         val bionicWineFallback = LinkedHashSet<String>()
@@ -2573,14 +3065,13 @@ class VmAssetDownloadManager(
                         VmAssetId.BOX64_ARM64_BINARY -> n.contains("box64") && !n.contains("wow")
                         VmAssetId.FEX_EMU_ARM64_BINARY -> n.contains("fexinterpreter") || n.contains("fexloader")
                         VmAssetId.BOX86_ARM32_WOW64_BINARY -> n.contains("box86")
-                        else -> false
                     }
                 } ?: throw IOException("Archive ${archiveOrElf.name} did not contain a valid $targetName ELF binary")
 
                 if (assetId == VmAssetId.BOX64_ARM64_BINARY) {
                     val inspection = ExternalEngineBinaryLocator.inspectArm64Executable(match)
                     if (!inspection.isRunnableOnAndroid) {
-                        throw IOException("Box64 binary in ${archiveOrElf.name} is not an Android Bionic ARM64 executable (${inspection.diagnosticReason ?: "incompatible ABI"})")
+                        throw IOException("Box64 binary in ${archiveOrElf.name} is not an Android Bionic ARM64 executable (${inspection.diagnosticReason.ifBlank { "incompatible ABI" }})")
                     }
                 }
 
