@@ -285,7 +285,7 @@ class WineDxToolsAndCatalogTest {
         val (_, prefixDir, _) = setupFakeWineEnv()
 
         val electron = WineAppCompatShims.applyShims("Obsidian.exe", prefixDir, emptyList(), "/etc/ssl/ca.pem")
-        assertEquals("Electron / CEF App", electron.profileName)
+        assertEquals("Electron / Chromium App", electron.profileName)
         assertTrue(electron.extraArgs.contains("--no-sandbox"))
         assertEquals("/etc/ssl/ca.pem", electron.extraEnv["NODE_EXTRA_CA_CERTS"])
 

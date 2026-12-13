@@ -2206,7 +2206,7 @@ class WineRegressionGuardTest {
         assertEquals("regedit.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.REGEDIT.command)
         assertEquals("control.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.CONTROL.command)
         assertEquals("control.exe joy.cpl", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.JOY_CPL.command)
-        assertEquals("cmd.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.CMD.command)
+        assertEquals("wineconsole.exe cmd", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.CMD.command)
         assertEquals("winefile.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.WINEFILE.command)
         assertEquals("dxdiag.exe /t C:\\dxdiag_report.txt", com.ruralerides.snapvm.engine.WineToolsLauncher.DXDIAG_REPORT_CMD)
         assertTrue(com.ruralerides.snapvm.engine.WineToolsLauncher.CORE_DXDIAG_REPAIR_DLLS.contains("dxdiagn.dll"))
