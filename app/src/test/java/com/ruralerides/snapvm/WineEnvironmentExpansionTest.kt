@@ -116,8 +116,8 @@ class WineEnvironmentExpansionTest {
     @Test
     fun `WineFileExtensionRegistry routes all Wine file extensions and scans installed prefix DLLs and EXEs`() {
         val reg = WineFileExtensionRegistry
-        assertEquals(listOf("msiexec.exe", "/i", "E:\\setup.msi"), reg.buildLaunchTokensForTarget("E:\\setup.msi"))
-        assertEquals(listOf("msiexec.exe", "/p", "E:\\patch.msp"), reg.buildLaunchTokensForTarget("E:\\patch.msp"))
+        assertEquals(listOf("msiexec.exe", "/i", "E:\\setup.msi", "/qb", "/norestart"), reg.buildLaunchTokensForTarget("E:\\setup.msi"))
+        assertEquals(listOf("msiexec.exe", "/p", "E:\\patch.msp", "/qb", "/norestart"), reg.buildLaunchTokensForTarget("E:\\patch.msp"))
         assertEquals(listOf("regedit.exe", "/S", "E:\\tweaks.reg"), reg.buildLaunchTokensForTarget("E:\\tweaks.reg"))
         assertEquals(listOf("control.exe", "joy.cpl"), reg.buildLaunchTokensForTarget("joy.cpl"))
         assertEquals(listOf("cmd.exe", "/c", "E:\\run.bat"), reg.buildLaunchTokensForTarget("E:\\run.bat"))

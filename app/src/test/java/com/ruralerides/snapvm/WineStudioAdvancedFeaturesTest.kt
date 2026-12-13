@@ -348,4 +348,28 @@ class WineStudioAdvancedFeaturesTest {
             cleanupSymlinkSafe(root)
         }
     }
+
+    @Test
+    fun wineEnvironmentExpansion_testsThemesPerformanceHubSkinsAndSync() {
+        val theme = com.ruralerides.snapvm.engine.WindowTitlebarTheme.WIN7_AERO
+        assertEquals("Windows 7 Aero Glass", theme.displayName)
+        assertTrue(theme.isGlass)
+
+        val perfConfig = com.ruralerides.snapvm.engine.WinePerformanceConfig(dynarecBigBlock = 2, dxvkHud = "fps")
+        val env = mutableMapOf<String, String>()
+        com.ruralerides.snapvm.engine.WinePerformanceManager.applyToEnvironment(perfConfig, env)
+        assertEquals("1", env["BOX64_DYNAREC"])
+        assertEquals("fps", env["DXVK_HUD"])
+
+        val catalogItems = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.items
+        assertTrue(catalogItems.isNotEmpty())
+        assertTrue(catalogItems.any { it.id == "notepad_plus_plus" })
+
+        val skin = com.ruralerides.snapvm.engine.GamepadSkin.CYBERPUNK
+        assertEquals("Cyberpunk Neo", skin.displayName)
+
+        val hostFolder = com.ruralerides.snapvm.engine.WineFileSyncManager.getSharedHostFolder()
+        assertNotNull(hostFolder)
+    }
 }
+

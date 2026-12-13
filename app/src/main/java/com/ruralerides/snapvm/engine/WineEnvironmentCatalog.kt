@@ -568,8 +568,8 @@ object WineFileExtensionRegistry {
         }
 
         return when (ext) {
-            "msi" -> listOf("msiexec.exe", "/i", targetPath)
-            "msp" -> listOf("msiexec.exe", "/p", targetPath)
+            "msi" -> listOf("msiexec.exe", "/i", targetPath, "/qb", "/norestart")
+            "msp" -> listOf("msiexec.exe", "/p", targetPath, "/qb", "/norestart")
             "reg" -> listOf("regedit.exe", "/S", targetPath)
             "cpl" -> listOf("control.exe", targetPath)
             "bat", "cmd" -> listOf("cmd.exe", "/c", targetPath)
