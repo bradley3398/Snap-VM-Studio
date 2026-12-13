@@ -88,18 +88,97 @@ object WineAppCompatShims {
                 }
             }
 
-            lowName == "code.exe" || lowName == "discord.exe" || lowName == "spotify.exe" -> {
+            lowName == "code.exe" || lowName == "codium.exe" || lowName == "vscodium.exe" ||
+                lowName == "discord.exe" || lowName == "spotify.exe" ||
+                lowName == "obsidian.exe" || lowName == "heroic.exe" ||
+                lowName == "desktopeditors.exe" || lowName == "slack.exe" ||
+                lowName == "notion.exe" || lowName == "element.exe" -> {
                 profileName = "Electron / CEF App"
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
-                val flags = listOf("--no-sandbox", "--disable-gpu", "--disable-gpu-sandbox")
+                extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
+                extraEnv["ELECTRON_DISABLE_SANDBOX"] = "1"
+                if (!caBundlePath.isNullOrBlank()) {
+                    extraEnv["NODE_EXTRA_CA_CERTS"] = caBundlePath
+                    extraEnv["SSL_CERT_FILE"] = caBundlePath
+                }
+                val flags = listOf(
+                    "--no-sandbox",
+                    "--disable-gpu",
+                    "--disable-gpu-sandbox",
+                    "--disable-dev-shm-usage"
+                )
                 flags.forEach { f ->
                     if (!existingArgs.contains(f)) extraArgs.add(f)
                 }
+            }
+
+            lowName == "java.exe" || lowName == "javaw.exe" ||
+                lowName == "prismlauncher.exe" || lowName == "multimc.exe" -> {
+                profileName = "Java / JVM App"
+                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
+                extraEnv["MESA_GL_VERSION_OVERRIDE"] = "4.6"
+                extraEnv["MESA_GLSL_VERSION_OVERRIDE"] = "460"
+                extraEnv["_JAVA_OPTIONS"] = "-Dsun.java2d.d3d=false -Dsun.java2d.noddraw=true"
+            }
+
+            lowName.endsWith("win64-shipping.exe") || lowName.endsWith("win32-shipping.exe") ||
+                lowName == "unrealengine.exe" || lowName == "ue4editor.exe" -> {
+                profileName = "Unreal Engine Title"
+                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                extraEnv["BOX64_DYNAREC_WEAKBARRIER"] = "1"
+                extraEnv["DXVK_ASYNC"] = "1"
+                extraEnv["VKD3D_CONFIG"] = "dxr"
+                if (!existingArgs.contains("-dx11") && !existingArgs.contains("-dx12")) {
+                    extraArgs.add("-dx11")
+                }
+            }
+
+            lowName == "unity.exe" || lowName == "unityhub.exe" ||
+                detectUnityEngineBinary(exeName, prefixDir) -> {
+                profileName = "Unity Engine Title"
+                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
+                extraEnv["DXVK_ASYNC"] = "1"
+                if (!existingArgs.contains("-force-d3d11") && !existingArgs.contains("-force-vulkan")) {
+                    extraArgs.add("-force-d3d11")
+                }
+            }
+
+            lowName == "blender.exe" || lowName == "krita.exe" ||
+                lowName == "inkscape.exe" || lowName == "gimp-2.10.exe" -> {
+                profileName = "Creative 2D/3D Suite"
+                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                extraEnv["MESA_GL_VERSION_OVERRIDE"] = "4.6"
+                extraEnv["MESA_GLSL_VERSION_OVERRIDE"] = "460"
+            }
+
+            lowName == "retroarch.exe" || lowName == "ppssppwindows64.exe" ||
+                lowName == "dosbox-x.exe" || lowName == "gzdoom.exe" ||
+                lowName == "vlc.exe" || lowName == "mpc-hc64.exe" -> {
+                profileName = "Media & Emulator Runtime"
+                extraEnv["BOX64_DYNAREC_SAFEFLAGS"] = "1"
+                extraEnv["DXVK_ASYNC"] = "1"
+                extraEnv["SDL_AUDIODRIVER"] = "pulseaudio"
             }
         }
 
         val logLine = profileName?.let { "[WINE-SHIM] Applied $it workaround for $cleanExeName" }
         return ShimResult(extraArgs, extraEnv, profileName, logLine)
+    }
+
+    private fun detectUnityEngineBinary(exeName: String, prefixDir: File): Boolean {
+        val normalized = exeName.trim().removeSurrounding("\"")
+        val resolvedDir = when {
+            normalized.startsWith("C:\\", ignoreCase = true) || normalized.startsWith("c:/", ignoreCase = true) -> {
+                val rel = normalized.substring(3).replace('\\', '/')
+                File(File(prefixDir, "drive_c"), rel).parentFile
+            }
+            normalized.startsWith("/") -> File(normalized).parentFile
+            else -> null
+        } ?: return false
+        return File(resolvedDir, "UnityPlayer.dll").isFile ||
+            resolvedDir.listFiles()?.any { it.isDirectory && it.name.endsWith("_Data") } == true
     }
 
     fun injectFirefoxUserJs(prefixDir: File): Int {

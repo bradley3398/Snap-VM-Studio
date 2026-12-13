@@ -146,6 +146,7 @@ import com.ruralerides.snapvm.engine.GamepadOverlayConfig
 import com.ruralerides.snapvm.ui.components.EditableTouchGamepadOverlay
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
 import com.ruralerides.snapvm.ui.components.WineAudioQuickSwitcherSheet
+import com.ruralerides.snapvm.ui.components.WineDxToolsAndFixesSheet
 import com.ruralerides.snapvm.ui.components.WineLivePerformanceHudOverlay
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
@@ -251,6 +252,7 @@ fun WineContainerViewerScreen(
     var showSnapshotsSheet by remember { mutableStateOf(false) }
     var showAppProfilesSheet by remember { mutableStateOf(false) }
     var showAudioSwitcherSheet by remember { mutableStateOf(false) }
+    var showDxToolsSheet by remember { mutableStateOf(false) }
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
     var appsRefreshTick by remember { mutableIntStateOf(0) }
     var configRefreshTick by remember { mutableIntStateOf(0) }
@@ -1165,6 +1167,12 @@ fun WineContainerViewerScreen(
                     onClick = { showSnapshotsSheet = true }
                 )
                 WineControlChip(
+                    label = "DX & Fixes",
+                    icon = Icons.Default.Build,
+                    testTag = "wine_viewer_dx_tools_btn",
+                    onClick = { showDxToolsSheet = true }
+                )
+                WineControlChip(
                     label = "Profiles",
                     icon = Icons.Default.Tune,
                     testTag = "wine_viewer_profiles_btn",
@@ -1270,6 +1278,28 @@ fun WineContainerViewerScreen(
                     onLaunchWindowsApp("winecfg.exe")
                 },
                 onDismiss = { showAudioSwitcherSheet = false }
+            )
+        }
+
+        if (showDxToolsSheet) {
+            WineDxToolsAndFixesSheet(
+                vm = activeVm,
+                filesDir = context.filesDir,
+                prefixDir = containerPrefixDir,
+                onRunWineCommand = { cmd ->
+                    showDxToolsSheet = false
+                    onLaunchWindowsApp(cmd)
+                },
+                onOpenSoftwareCatalog = {
+                    showDxToolsSheet = false
+                    onOpenSoftwareCatalog()
+                },
+                onOpenBinariesTab = {
+                    showDxToolsSheet = false
+                    onOpenRequiredLibraries()
+                },
+                onConfigUpdated = { configRefreshTick++ },
+                onDismiss = { showDxToolsSheet = false }
             )
         }
     }
@@ -2066,6 +2096,41 @@ val EXTREME_PATCHES: List<ExtremePatchItem> = listOf(
         command = "taskmgr.exe",
         badge = "Priorities",
         iconEmoji = "📊"
+    ),
+    ExtremePatchItem(
+        title = "📝 Export dxdiag Report (C:\\dxdiag_report.txt)",
+        subtitle = "Run dxdiag.exe /t to generate a real DirectX system & driver report parsed by SnapVM",
+        command = "dxdiag.exe /t C:\\dxdiag_report.txt",
+        badge = "DX Report",
+        iconEmoji = "📝"
+    ),
+    ExtremePatchItem(
+        title = "🖥️ DirectX GPU & VRAM WMI Probe",
+        subtitle = "Query active Windows video controller name, VRAM budget & driver version via WMIC",
+        command = "cmd.exe /k wmic path win32_VideoController get Name,AdapterRAM,DriverVersion",
+        badge = "GPU Probe",
+        iconEmoji = "🖥️"
+    ),
+    ExtremePatchItem(
+        title = "🔊 Sound & Audio Devices (mmsys.cpl)",
+        subtitle = "Inspect active Wine audio endpoints, output devices & ALSA/Pulse/AAudio routing",
+        command = "control.exe mmsys.cpl",
+        badge = "Audio",
+        iconEmoji = "🔊"
+    ),
+    ExtremePatchItem(
+        title = "🗂️ Registry Editor (regedit.exe)",
+        subtitle = "Open Wine Registry Editor to inspect Direct3D, DLL overrides & installed app keys",
+        command = "regedit.exe",
+        badge = "Registry",
+        iconEmoji = "🗂️"
+    ),
+    ExtremePatchItem(
+        title = "🔄 Refresh Wine Prefix (wineboot -u)",
+        subtitle = "Re-sync Wine system DLLs, registry hives & shell folders without wiping installed apps",
+        command = "wineboot.exe -u",
+        badge = "Repair",
+        iconEmoji = "🔄"
     )
 )
 

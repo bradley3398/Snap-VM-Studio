@@ -83,6 +83,16 @@ object WineDllCatalog {
         WineDllSpec("nvapi.dll", "nvapi", WineDllCategory.DIRECTX_GRAPHICS, "NVIDIA 32-bit NVAPI extension bridge (DXVK-NVAPI)", "native,builtin"),
         WineDllSpec("nvapi64.dll", "nvapi64", WineDllCategory.DIRECTX_GRAPHICS, "NVIDIA 64-bit NVAPI extension bridge (DXVK-NVAPI)", "native,builtin"),
         WineDllSpec("nvcuda.dll", "nvcuda", WineDllCategory.DIRECTX_GRAPHICS, "NVIDIA CUDA stub/bridge for apps probing GPU compute", "disabled"),
+        WineDllSpec("d3dx9_42.dll", "d3dx9_42", WineDllCategory.DIRECTX_GRAPHICS, "Direct3D 9 extension utilities (Aug 2009 DirectX SDK)", "native,builtin"),
+        WineDllSpec("d3dx9_39.dll", "d3dx9_39", WineDllCategory.DIRECTX_GRAPHICS, "Direct3D 9 extension utilities (Aug 2008 DirectX SDK)", "native,builtin"),
+        WineDllSpec("d3dx9_36.dll", "d3dx9_36", WineDllCategory.DIRECTX_GRAPHICS, "Direct3D 9 extension utilities (Nov 2007 DirectX SDK)", "native,builtin"),
+        WineDllSpec("d3d11on12.dll", "d3d11on12", WineDllCategory.DIRECTX_GRAPHICS, "Direct3D 11-on-12 translation layer for hybrid DX12 engines", "native,builtin"),
+        WineDllSpec("d3d8to9.dll", "d3d8to9", WineDllCategory.DIRECTX_GRAPHICS, "Direct3D 8-to-9 wrapper bridge for classic DX8 games", "native,builtin"),
+        WineDllSpec("d2d1.dll", "d2d1", WineDllCategory.DIRECTX_GRAPHICS, "Direct2D hardware-accelerated 2D UI & browser canvas API", "builtin"),
+        WineDllSpec("dwrite.dll", "dwrite", WineDllCategory.DIRECTX_GRAPHICS, "DirectWrite subpixel typography & font shaping engine", "builtin"),
+        WineDllSpec("wincodecs.dll", "wincodecs", WineDllCategory.DIRECTX_GRAPHICS, "Windows Imaging Component (PNG/JPEG/TIFF/DDS codecs)", "builtin"),
+        WineDllSpec("dxva2.dll", "dxva2", WineDllCategory.DIRECTX_GRAPHICS, "DirectX Video Acceleration 2.0 video pipeline bridge", "builtin"),
+        WineDllSpec("nvofapi64.dll", "nvofapi64", WineDllCategory.DIRECTX_GRAPHICS, "NVIDIA Optical Flow API bridge (DXVK-NVAPI)", "native,builtin"),
         WineDllSpec("glide2x.dll", "glide2x", WineDllCategory.DIRECTX_GRAPHICS, "3dfx Glide 2.x wrapper for retro 1990s PC titles", "native,builtin"),
         WineDllSpec("glide3x.dll", "glide3x", WineDllCategory.DIRECTX_GRAPHICS, "3dfx Glide 3.x wrapper (dgVoodoo2 / nGlide)", "native,builtin"),
 
@@ -113,12 +123,15 @@ object WineDllCatalog {
         WineDllSpec("dmusic.dll", "dmusic", WineDllCategory.AUDIO_MEDIA, "DirectMusic MIDI & interactive music synthesizer", "builtin"),
         WineDllSpec("dmime.dll", "dmime", WineDllCategory.AUDIO_MEDIA, "DirectMusic Interactive Music Engine", "builtin"),
         WineDllSpec("dmloader.dll", "dmloader", WineDllCategory.AUDIO_MEDIA, "DirectMusic segment & DLS bank loader", "builtin"),
+        WineDllSpec("xaudio2_6.dll", "xaudio2_6", WineDllCategory.AUDIO_MEDIA, "XAudio2 2.6 classic Xbox 360-era game audio (FAudio)", "native,builtin"),
         WineDllSpec("xaudio2_7.dll", "xaudio2_7", WineDllCategory.AUDIO_MEDIA, "XAudio2 2.7 low-latency game audio (FAudio)", "native,builtin"),
         WineDllSpec("xaudio2_8.dll", "xaudio2_8", WineDllCategory.AUDIO_MEDIA, "XAudio2 2.8 Windows 8/10 audio API (FAudio)", "builtin"),
         WineDllSpec("xaudio2_9.dll", "xaudio2_9", WineDllCategory.AUDIO_MEDIA, "XAudio2 2.9 modern redistributable audio API", "builtin"),
         WineDllSpec("x3daudio1_7.dll", "x3daudio1_7", WineDllCategory.AUDIO_MEDIA, "X3DAudio 3D spatial sound positioning math", "native,builtin"),
         WineDllSpec("xapofx1_5.dll", "xapofx1_5", WineDllCategory.AUDIO_MEDIA, "XAudio2 DSP reverb/EQ effects library", "native,builtin"),
         WineDllSpec("openal32.dll", "openal32", WineDllCategory.AUDIO_MEDIA, "OpenAL 3D spatial audio (OpenAL Soft)", "native,builtin"),
+        WineDllSpec("avrt.dll", "avrt", WineDllCategory.AUDIO_MEDIA, "Multimedia Class Scheduler low-latency audio threads", "builtin"),
+        WineDllSpec("evr.dll", "evr", WineDllCategory.AUDIO_MEDIA, "Enhanced Video Renderer DirectShow/MF presenter", "builtin"),
         WineDllSpec("winmm.dll", "winmm", WineDllCategory.AUDIO_MEDIA, "Windows Multimedia API (waveOut, MIDI, timers)", "builtin"),
         WineDllSpec("mmdevapi.dll", "mmdevapi", WineDllCategory.AUDIO_MEDIA, "WASAPI audio endpoint enumeration & routing", "builtin"),
         WineDllSpec("msacm32.dll", "msacm32", WineDllCategory.AUDIO_MEDIA, "Audio Compression Manager (ADPCM/MP3 codecs)", "builtin"),
@@ -217,12 +230,33 @@ object WineDllCatalog {
 
     val AUDIO_MEDIA_BUNDLE: Map<String, String> = linkedMapOf(
         "dsound" to "builtin",
+        "xaudio2_6" to "native,builtin",
         "xaudio2_7" to "native,builtin",
         "xaudio2_8" to "builtin",
         "xaudio2_9" to "builtin",
         "openal32" to "native,builtin",
         "mfplat" to "builtin,native",
         "mfreadwrite" to "builtin,native"
+    )
+
+    val DX12_VKD3D_BUNDLE: Map<String, String> = linkedMapOf(
+        "d3d9" to "native,builtin",
+        "d3d10core" to "native,builtin",
+        "d3d11" to "native,builtin",
+        "d3d12" to "native,builtin",
+        "d3d12core" to "native,builtin",
+        "dxgi" to "native,builtin",
+        "d3dcompiler_47" to "native,builtin",
+        "nvapi64" to "native,builtin"
+    )
+
+    val CLASSIC_DIRECTDRAW_BUNDLE: Map<String, String> = linkedMapOf(
+        "ddraw" to "native,builtin",
+        "d3d8" to "native,builtin",
+        "d3dimm" to "native,builtin",
+        "d3d8to9" to "native,builtin",
+        "d3dx9_43" to "native,builtin",
+        "dinput" to "builtin"
     )
 
     /**
@@ -319,7 +353,12 @@ object WineBuiltinExeCatalog {
 
         // Diagnostics, Scripting & Admin (.exe)
         WineBuiltinExeSpec("DirectX Diagnostics", "Live Direct3D, DXVK, Vulkan & audio report (dxdiag.exe)", "dxdiag.exe", "Diagnostics", "✨", pinToStartMenu = true),
+        WineBuiltinExeSpec("Export dxdiag Report", "Write live DirectX diagnostics text file to C:\\dxdiag_report.txt", "dxdiag.exe /t C:\\dxdiag_report.txt", "Diagnostics", "📝", pinToStartMenu = true),
+        WineBuiltinExeSpec("DirectX GPU Probe", "Query Win32_VideoController adapter name, VRAM & driver", "cmd.exe /k wmic path win32_VideoController get Name,AdapterRAM,DriverVersion", "Diagnostics", "🎮"),
+        WineBuiltinExeSpec("System Information GUI", "Hardware resources, components & software env (msinfo32.exe)", "msinfo32.exe", "Diagnostics", "🖥️"),
         WineBuiltinExeSpec("Wine Debugger", "Inspect crashes, backtraces & symbols (winedbg.exe)", "cmd.exe /k winedbg --help", "Diagnostics", "🐞"),
+        WineBuiltinExeSpec("Active Process List", "List all active Windows PIDs & memory usage (tasklist.exe)", "cmd.exe /k tasklist.exe", "Diagnostics", "📋"),
+        WineBuiltinExeSpec("Process Terminator CLI", "Terminate hung processes by PID or image name (taskkill.exe)", "cmd.exe /k taskkill.exe /?", "Scripting & Admin", "🛑"),
         WineBuiltinExeSpec("DLL / OCX Registrar", "Register or unregister ActiveX .dll / .ocx (regsvr32.exe)", "cmd.exe /k regsvr32 /?", "Scripting & Admin", "🔧"),
         WineBuiltinExeSpec("DLL Entrypoint Runner", "Invoke exported DLL functions (rundll32.exe)", "cmd.exe /k rundll32.exe", "Scripting & Admin", "⚡"),
         WineBuiltinExeSpec("Windows Script Host", "Run .vbs, .js & .wsf automation scripts (wscript.exe)", "wscript.exe", "Scripting & Admin", "📜"),
@@ -327,12 +366,18 @@ object WineBuiltinExeCatalog {
         WineBuiltinExeSpec("HTML Application Host", "Launch Windows .hta desktop apps (mshta.exe)", "mshta.exe", "Scripting & Admin", "🌐"),
         WineBuiltinExeSpec("Registry CLI Tool", "Query, add & export registry keys (reg.exe)", "cmd.exe /k reg query HKCU\\Software\\Wine", "Scripting & Admin", "🔑"),
         WineBuiltinExeSpec("Services Controller", "Query & control Wine background services (sc.exe)", "cmd.exe /k sc query", "Scripting & Admin", "🛠️"),
+        WineBuiltinExeSpec("Cabinet Expander", "Extract DirectX & Windows .cab archives (expand.exe)", "cmd.exe /k expand.exe /?", "Scripting & Admin", "📦"),
+        WineBuiltinExeSpec("Robocopy File Sync", "Robust directory copy & backup tool (robocopy.exe)", "cmd.exe /k robocopy.exe /?", "Scripting & Admin", "📂"),
+        WineBuiltinExeSpec("Extended Copy CLI", "Recursive Windows folder copy utility (xcopy.exe)", "cmd.exe /k xcopy.exe /?", "Scripting & Admin", "📄"),
+        WineBuiltinExeSpec("ACL Permissions Tool", "Inspect file & folder permissions (icacls.exe)", "cmd.exe /k icacls.exe /?", "Scripting & Admin", "🔒"),
         WineBuiltinExeSpec("System Info Report", "Windows build, CPU & memory details (systeminfo.exe)", "cmd.exe /k systeminfo.exe", "Diagnostics", "📋"),
         WineBuiltinExeSpec("WMI Command Line", "Query OS, CPU & GPU via WMI (wmic.exe)", "cmd.exe /k wmic os get Caption,Version,OSArchitecture", "Diagnostics", "🔎"),
         WineBuiltinExeSpec("Certificate Utility", "Inspect & hash files / certs (certutil.exe)", "cmd.exe /k certutil -?", "Scripting & Admin", "🔐"),
         WineBuiltinExeSpec("Drive Letter Mapper", "Map folder paths to virtual drive letters (subst.exe)", "cmd.exe /k subst", "Scripting & Admin", "💾"),
         WineBuiltinExeSpec("Environment Inspector", "Dump active Wine/Box64/DXVK environment variables", "cmd.exe /k set", "Diagnostics", "🧬"),
         WineBuiltinExeSpec("User & Host Identity", "Show active Windows username & hostname", "cmd.exe /k whoami & hostname", "Diagnostics", "👤"),
+        WineBuiltinExeSpec("Power Options", "Configure power & sleep hints (powercfg.cpl)", "control.exe powercfg.cpl", "Hardware", "🔋"),
+        WineBuiltinExeSpec("Simulated Reboot", "Restart Wine session cleanly (wineboot.exe -r)", "wineboot.exe -r", "System", "🔁"),
 
         // Network Utilities
         WineBuiltinExeSpec("Web Browser", "Embedded Wine Gecko webview browser (iexplore.exe)", "iexplore.exe", "Network", "🌍"),
@@ -340,6 +385,8 @@ object WineBuiltinExeCatalog {
         WineBuiltinExeSpec("Active Network Sockets", "View TCP/UDP listening ports (netstat.exe)", "cmd.exe /k netstat -an", "Network", "🔌"),
         WineBuiltinExeSpec("Routing Table", "Inspect IP routing table & gateways (route.exe)", "cmd.exe /k route print", "Network", "🛣️"),
         WineBuiltinExeSpec("Ping Connectivity Test", "Check live ICMP/network latency (ping.exe)", "cmd.exe /k ping 1.1.1.1", "Network", "📡"),
+        WineBuiltinExeSpec("Network Shell (netsh)", "Inspect Winsock & interface status (netsh.exe)", "cmd.exe /k netsh interface ip show config", "Network", "🌐"),
+        WineBuiltinExeSpec("Trace Route", "Trace network hops to remote host (tracert.exe)", "cmd.exe /k tracert 1.1.1.1", "Network", "🧭"),
         WineBuiltinExeSpec("ARP Neighbor Table", "Inspect local ARP table (arp.exe)", "cmd.exe /k arp -a", "Network", "🔗"),
         WineBuiltinExeSpec("Network Services CLI", "Inspect shares, users & services (net.exe)", "cmd.exe /k net help", "Network", "🕸️"),
 
@@ -356,11 +403,16 @@ object WineBuiltinExeCatalog {
         "File Manager (D:\\)" to "winefile.exe D:\\",
         "winecfg.exe" to "winecfg.exe",
         "dxdiag.exe" to "dxdiag.exe",
+        "dxdiag Report (/t)" to "dxdiag.exe /t C:\\dxdiag_report.txt",
+        "GPU Probe (wmic)" to "cmd.exe /k wmic path win32_VideoController get Name,AdapterRAM,DriverVersion",
+        "Gamepads (joy.cpl)" to "control.exe joy.cpl",
+        "Audio (mmsys.cpl)" to "control.exe mmsys.cpl",
         "taskmgr.exe" to "taskmgr.exe",
         "cmd.exe" to "cmd.exe",
         "wineconsole.exe" to "wineconsole.exe cmd",
         "regedit.exe" to "regedit.exe",
         "control.exe" to "control.exe",
+        "oleview.exe" to "oleview.exe",
         "notepad.exe" to "notepad.exe",
         "write.exe" to "write.exe",
         "calc.exe" to "calc.exe",

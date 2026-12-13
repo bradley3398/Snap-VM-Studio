@@ -105,6 +105,7 @@ import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
+import com.ruralerides.snapvm.ui.components.WineDxToolsAndFixesSheet
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
@@ -227,6 +228,7 @@ fun WineWorkspaceScreen(
     var filesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var snapshotsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var profilesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var dxToolsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
 
     val activeViewerVm = remember(wineContainers, selectedWineVmId, activeVmId) {
@@ -261,6 +263,7 @@ fun WineWorkspaceScreen(
                     onOpenFiles = { vm -> filesSheetTarget = vm },
                     onOpenBackupClone = { vm -> snapshotsSheetTarget = vm },
                     onOpenProfiles = { vm -> profilesSheetTarget = vm },
+                    onOpenDxTools = { vm -> dxToolsSheetTarget = vm },
                     onPinHomeShortcut = onPinWineHomeShortcut,
                     onLaunchPinnedApp = { vm, cmd ->
                         onSelectWineContainer(vm.id)
@@ -499,6 +502,29 @@ fun WineWorkspaceScreen(
                 onDismiss = { profilesSheetTarget = null }
             )
         }
+
+        dxToolsSheetTarget?.let { target ->
+            WineDxToolsAndFixesSheet(
+                vm = target,
+                filesDir = context.filesDir,
+                prefixDir = File(context.filesDir, "wine_prefix_vm_${target.id}"),
+                onRunWineCommand = { cmd ->
+                    dxToolsSheetTarget = null
+                    onSelectWineContainer(target.id)
+                    onLaunchWineAppForContainer(target, cmd)
+                },
+                onOpenSoftwareCatalog = {
+                    dxToolsSheetTarget = null
+                    onOpenSoftwareCatalog(target)
+                },
+                onOpenBinariesTab = {
+                    dxToolsSheetTarget = null
+                    onSelectWineTab(WineWorkspaceTab.BINARIES)
+                },
+                onConfigUpdated = { pinnedRefreshTick++ },
+                onDismiss = { dxToolsSheetTarget = null }
+            )
+        }
     }
 }
 
@@ -521,6 +547,7 @@ private fun WineContainersListTab(
     onOpenFiles: (VirtualMachineEntity) -> Unit,
     onOpenBackupClone: (VirtualMachineEntity) -> Unit,
     onOpenProfiles: (VirtualMachineEntity) -> Unit,
+    onOpenDxTools: (VirtualMachineEntity) -> Unit,
     onPinHomeShortcut: (VirtualMachineEntity) -> Unit,
     onLaunchPinnedApp: (VirtualMachineEntity, String) -> Unit,
     onUnpinShortcut: (VirtualMachineEntity, String) -> Unit,
@@ -714,6 +741,7 @@ private fun WineContainersListTab(
                     onOpenFiles = { onOpenFiles(vm) },
                     onOpenBackupClone = { onOpenBackupClone(vm) },
                     onOpenProfiles = { onOpenProfiles(vm) },
+                    onOpenDxTools = { onOpenDxTools(vm) },
                     onPinHomeShortcut = { onPinHomeShortcut(vm) },
                     onLaunchPinnedApp = { cmd -> onLaunchPinnedApp(vm, cmd) },
                     onUnpinShortcut = { pinId -> onUnpinShortcut(vm, pinId) },
@@ -738,6 +766,7 @@ private fun WineContainerCard(
     onOpenFiles: () -> Unit,
     onOpenBackupClone: () -> Unit,
     onOpenProfiles: () -> Unit,
+    onOpenDxTools: () -> Unit,
     onPinHomeShortcut: () -> Unit,
     onLaunchPinnedApp: (String) -> Unit,
     onUnpinShortcut: (String) -> Unit,
@@ -908,6 +937,19 @@ private fun WineContainerCard(
                 Text("App Profiles")
             }
 
+            FilledTonalButton(
+                onClick = onOpenDxTools,
+                colors = snapVmTonalButtonColors(tokens),
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_dx_tools_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("DX & Fixes")
+            }
+
             OutlinedButton(
                 onClick = onPinHomeShortcut,
                 shape = tokens.buttonShape(),
@@ -1058,6 +1100,13 @@ private fun WineBinariesTab(
     val gstreamerState = managedAssets[VmAssetId.GSTREAMER_CODECS_AMD64]
     val dxvkState = managedAssets[VmAssetId.DXVK_VULKAN_D3D_PACK]
     val vkd3dState = managedAssets[VmAssetId.VKD3D_PROTON_DX12]
+    val dxvkGplAsyncState = managedAssets[VmAssetId.DXVK_GPLASYNC_PACK]
+    val dxvkLegacyState = managedAssets[VmAssetId.DXVK_LEGACY_1103_PACK]
+    val dxvkNvapiState = managedAssets[VmAssetId.DXVK_NVAPI_PACK]
+    val d8vkDdrawState = managedAssets[VmAssetId.D8VK_CNC_DDRAW_PACK]
+    val faudioOpenalState = managedAssets[VmAssetId.FAUDIO_OPENAL_PACK]
+    val turnipVkState = managedAssets[VmAssetId.TURNIP_MESA_VK_PACK]
+    val zinkMesaGlState = managedAssets[VmAssetId.ZINK_MESA_GL_PACK]
     val vanillaWineState = managedAssets[VmAssetId.WINE_VANILLA_BIONIC_ROOTFS]
     val wineState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS]
     val sysrootState = managedAssets[VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64]
@@ -1139,10 +1188,54 @@ private fun WineBinariesTab(
                 dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d12.dll", ignoreCase = true) || it.name.equals("d3d12core.dll", ignoreCase = true)) }
             }
     }
+    val dxvkGplAsyncInstalled = remember(dxvkGplAsyncState?.phase, dxvkGplAsyncState?.downloadedBytes, context) {
+        dxvkGplAsyncState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_dxvk_gplasync").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
+            }
+    }
+    val dxvkLegacyInstalled = remember(dxvkLegacyState?.phase, dxvkLegacyState?.downloadedBytes, context) {
+        dxvkLegacyState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_dxvk_legacy").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
+            }
+    }
+    val dxvkNvapiInstalled = remember(dxvkNvapiState?.phase, dxvkNvapiState?.downloadedBytes, context) {
+        dxvkNvapiState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_dxvk_nvapi").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("nvapi64.dll", ignoreCase = true) || it.name.equals("nvapi.dll", ignoreCase = true)) }
+            }
+    }
+    val d8vkDdrawInstalled = remember(d8vkDdrawState?.phase, d8vkDdrawState?.downloadedBytes, context) {
+        d8vkDdrawState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_d8vk_ddraw").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.equals("ddraw.dll", ignoreCase = true) }
+            }
+    }
+    val faudioOpenalInstalled = remember(faudioOpenalState?.phase, faudioOpenalState?.downloadedBytes, context) {
+        faudioOpenalState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_faudio_openal").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }
+            }
+    }
+    val turnipVkInstalled = remember(turnipVkState?.phase, turnipVkState?.downloadedBytes, context) {
+        turnipVkState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_turnip_vk").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".so", ignoreCase = true) || it.name.endsWith(".json", ignoreCase = true)) }
+            }
+    }
+    val zinkMesaGlInstalled = remember(zinkMesaGlState?.phase, zinkMesaGlState?.downloadedBytes, context) {
+        zinkMesaGlState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_zink_mesa").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.length() > 1024L }
+            }
+    }
 
     val wineBinaryInventory = remember(
         nativeLibraryDir, box64Ok, fexOk, box86Ok, wineReady, vanillaWineReady, protonReady,
-        sysrootReady, monoInstalled, geckoInstalled, dxvkInstalled, gstreamerInstalled, vkd3dInstalled
+        sysrootReady, monoInstalled, geckoInstalled, dxvkInstalled, gstreamerInstalled, vkd3dInstalled,
+        dxvkGplAsyncInstalled, dxvkLegacyInstalled, dxvkNvapiInstalled, d8vkDdrawInstalled,
+        faudioOpenalInstalled, turnipVkInstalled, zinkMesaGlInstalled
     ) {
         scanWineOnlyBinaryInventory(context.filesDir, nativeLibraryDir)
     }
@@ -1477,6 +1570,118 @@ private fun WineBinariesTab(
             onDelete = { onDeleteAsset(VmAssetId.VKD3D_PROTON_DX12) }
         )
 
+        // 11. DXVK-GPLAsync 2.5.3 (Zero-Stutter Async DirectX 8–11)
+        WineAssetDownloadCard(
+            title = "DXVK-GPLAsync 2.5.3 (Zero-Stutter Async D3D8–11)",
+            subtitle = if (dxvkGplAsyncInstalled) {
+                "Verified DXVK-GPLAsync DLLs installed in wine_dxvk_gplasync — deploy via DX & Fixes sheet"
+            } else {
+                "Async pipeline-compiling DXVK fork eliminating shader compile stutter on Vulkan 1.3"
+            },
+            state = dxvkGplAsyncState,
+            isInstalledOverride = dxvkGplAsyncInstalled,
+            testTagPrefix = "wine_setup_dxvk_gplasync",
+            onDownload = { onDownloadAsset(VmAssetId.DXVK_GPLASYNC_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_GPLASYNC_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.DXVK_GPLASYNC_PACK) }
+        )
+
+        // 12. DXVK 1.10.3 Legacy (Vulkan 1.1 / Adreno 6xx & Mali)
+        WineAssetDownloadCard(
+            title = "DXVK 1.10.3 Legacy (Vulkan 1.1 / Adreno 6xx & Mali)",
+            subtitle = if (dxvkLegacyInstalled) {
+                "Verified DXVK 1.10.3 Legacy DLLs installed in wine_dxvk_legacy"
+            } else {
+                "Vulkan 1.1-compatible DXVK build for older Snapdragon 6xx/7xx & Mali GPUs"
+            },
+            state = dxvkLegacyState,
+            isInstalledOverride = dxvkLegacyInstalled,
+            testTagPrefix = "wine_setup_dxvk_legacy",
+            onDownload = { onDownloadAsset(VmAssetId.DXVK_LEGACY_1103_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_LEGACY_1103_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.DXVK_LEGACY_1103_PACK) }
+        )
+
+        // 13. DXVK-NVAPI 0.8.0 (NVAPI / GPU Spoofing DLLs)
+        WineAssetDownloadCard(
+            title = "DXVK-NVAPI 0.8.0 (nvapi64.dll / nvapi.dll)",
+            subtitle = if (dxvkNvapiInstalled) {
+                "Verified DXVK-NVAPI DLLs installed in wine_dxvk_nvapi"
+            } else {
+                "Enables NVAPI GPU capability detection for AAA DirectX 11/12 games"
+            },
+            state = dxvkNvapiState,
+            isInstalledOverride = dxvkNvapiInstalled,
+            testTagPrefix = "wine_setup_dxvk_nvapi",
+            onDownload = { onDownloadAsset(VmAssetId.DXVK_NVAPI_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_NVAPI_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.DXVK_NVAPI_PACK) }
+        )
+
+        // 14. CNC-DDraw Classic DirectDraw 1–7 Wrapper
+        WineAssetDownloadCard(
+            title = "CNC-DDraw Classic DirectDraw Wrapper (ddraw.dll)",
+            subtitle = if (d8vkDdrawInstalled) {
+                "Verified CNC-DDraw ddraw.dll installed in wine_d8vk_ddraw"
+            } else {
+                "Fixes black screens & palette bugs in classic 1995–2004 DirectDraw 2D Windows titles"
+            },
+            state = d8vkDdrawState,
+            isInstalledOverride = d8vkDdrawInstalled,
+            testTagPrefix = "wine_setup_cnc_ddraw",
+            onDownload = { onDownloadAsset(VmAssetId.D8VK_CNC_DDRAW_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.D8VK_CNC_DDRAW_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.D8VK_CNC_DDRAW_PACK) }
+        )
+
+        // 15. OpenAL Soft 1.24.2 3D Spatial Audio Pack
+        WineAssetDownloadCard(
+            title = "OpenAL Soft 1.24.2 3D Audio DLL Pack (OpenAL32.dll)",
+            subtitle = if (faudioOpenalInstalled) {
+                "Verified OpenAL Soft x64/x32 DLLs installed in wine_faudio_openal"
+            } else {
+                "Fixes missing 3D positional audio in OpenGL, Unity & classic DirectX Windows games"
+            },
+            state = faudioOpenalState,
+            isInstalledOverride = faudioOpenalInstalled,
+            testTagPrefix = "wine_setup_openal_pack",
+            onDownload = { onDownloadAsset(VmAssetId.FAUDIO_OPENAL_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.FAUDIO_OPENAL_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.FAUDIO_OPENAL_PACK) }
+        )
+
+        // 16. Mesa Freedreno Turnip Vulkan ICD Pack
+        WineAssetDownloadCard(
+            title = "Mesa Freedreno Turnip Vulkan ICD Pack (Adreno)",
+            subtitle = if (turnipVkInstalled) {
+                "Verified Mesa Turnip Vulkan driver pack extracted in wine_turnip_vk"
+            } else {
+                "Open-source Mesa Turnip Vulkan 1.3 driver pack for Qualcomm Snapdragon Adreno GPUs"
+            },
+            state = turnipVkState,
+            isInstalledOverride = turnipVkInstalled,
+            testTagPrefix = "wine_setup_turnip_vk",
+            onDownload = { onDownloadAsset(VmAssetId.TURNIP_MESA_VK_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.TURNIP_MESA_VK_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.TURNIP_MESA_VK_PACK) }
+        )
+
+        // 17. Mesa3D OpenGL / Zink & Software GL Pack
+        WineAssetDownloadCard(
+            title = "Mesa3D OpenGL / Zink Library Pack (opengl32.dll)",
+            subtitle = if (zinkMesaGlInstalled) {
+                "Verified Mesa3D OpenGL pack installed in wine_zink_mesa"
+            } else {
+                "Desktop OpenGL 4.6 Mesa3D library pack for Blender, Krita, CAD & OpenGL Windows apps"
+            },
+            state = zinkMesaGlState,
+            isInstalledOverride = zinkMesaGlInstalled,
+            testTagPrefix = "wine_setup_zink_gl",
+            onDownload = { onDownloadAsset(VmAssetId.ZINK_MESA_GL_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.ZINK_MESA_GL_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.ZINK_MESA_GL_PACK) }
+        )
+
         // 5. Wine-Only Installed Binaries Inventory (Zero QEMU binaries)
         Column(
             modifier = Modifier
@@ -1620,6 +1825,29 @@ private fun scanWineOnlyBinaryInventory(filesDir: File, nativeLibraryDir: String
                 location = "filesDir/bionic_arm64_sysroot/etc/fonts/",
                 sizeLabel = formatBinarySize(fontsConf.length())
             )
+        }
+    }
+    listOf(
+        "wine_dxvk" to "DXVK 2.5.3",
+        "wine_dxvk_gplasync" to "DXVK-GPLAsync 2.5.3",
+        "wine_dxvk_legacy" to "DXVK 1.10.3 Legacy",
+        "wine_vkd3d" to "VKD3D-Proton DX12",
+        "wine_dxvk_nvapi" to "DXVK-NVAPI",
+        "wine_d8vk_ddraw" to "CNC-DDraw",
+        "wine_faudio_openal" to "OpenAL Soft",
+        "wine_turnip_vk" to "Turnip Vulkan ICD",
+        "wine_zink_mesa" to "Mesa3D OpenGL"
+    ).forEach { (dirName, label) ->
+        val dir = File(filesDir, dirName)
+        if (dir.isDirectory) {
+            val packFiles = dir.walkTopDown().filter { it.isFile && it.length() > 1024L }.toList()
+            if (packFiles.isNotEmpty()) {
+                entries += WineInventoryEntry(
+                    name = "$label (${packFiles.size} files)",
+                    location = "filesDir/$dirName/",
+                    sizeLabel = formatBinarySize(packFiles.sumOf { it.length() })
+                )
+            }
         }
     }
     return entries

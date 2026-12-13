@@ -746,6 +746,70 @@ enum class VmAssetId(
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~4 MB"
+    ),
+    DXVK_GPLASYNC_PACK(
+        fileName = "dxvk-gplasync-v2.5.3-1.tar.gz",
+        title = "DXVK-GPLAsync 2.5.3 (Zero-Stutter Async D3D8–11)",
+        subtitle = "Async pipeline-compiling DXVK fork eliminating shader compile stutter on Vulkan 1.3",
+        defaultUrl = "https://gitlab.com/Ph42oN/dxvk-gplasync/-/raw/main/releases/dxvk-gplasync-v2.5.3-1.tar.gz",
+        fallbackUrl = "https://github.com/doitsujin/dxvk/releases/download/v2.5.3/dxvk-2.5.3.tar.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~11 MB"
+    ),
+    DXVK_LEGACY_1103_PACK(
+        fileName = "dxvk-1.10.3.tar.gz",
+        title = "DXVK 1.10.3 Legacy (Vulkan 1.1 / Adreno 6xx & Mali)",
+        subtitle = "Rock-solid DXVK 1.10.3 build requiring only Vulkan 1.1 for older Snapdragon & Mali GPUs",
+        defaultUrl = "https://github.com/doitsujin/dxvk/releases/download/v1.10.3/dxvk-1.10.3.tar.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~9 MB"
+    ),
+    DXVK_NVAPI_PACK(
+        fileName = "dxvk-nvapi-v0.8.0.tar.gz",
+        title = "DXVK-NVAPI 0.8.0 (NVAPI / GPU Feature Spoof DLLs)",
+        subtitle = "Provides native nvapi.dll, nvapi64.dll & nvofapi64.dll for AAA DirectX games probing NVIDIA APIs",
+        defaultUrl = "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.8.0/dxvk-nvapi-v0.8.0.tar.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~2 MB"
+    ),
+    D8VK_CNC_DDRAW_PACK(
+        fileName = "cnc-ddraw-latest.zip",
+        title = "CNC-DDraw Classic DirectDraw 1–7 Wrapper (ddraw.dll)",
+        subtitle = "Fixes black screens, palette glitches & scaling in 1995–2004 DirectDraw classics (StarCraft, Red Alert, Diablo II)",
+        defaultUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/download/v6.6.0.0/cnc-ddraw.zip",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~2 MB"
+    ),
+    FAUDIO_OPENAL_PACK(
+        fileName = "openal-soft-1.24.2-bin.zip",
+        title = "OpenAL Soft 1.24.2 3D Audio DLL Pack (OpenAL32.dll)",
+        subtitle = "Official 32-bit & 64-bit OpenAL Soft spatial audio DLLs fixing missing game & emulator audio",
+        defaultUrl = "https://github.com/kcat/openal-soft/releases/download/1.24.2/openal-soft-1.24.2-bin.zip",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~3 MB"
+    ),
+    TURNIP_MESA_VK_PACK(
+        fileName = "turnip-adreno-vulkan.zip",
+        title = "Mesa Freedreno Turnip Vulkan ICD Pack (Adreno 6xx/7xx)",
+        subtitle = "Open-source Mesa Turnip Vulkan 1.3 driver package for Qualcomm Adreno Snapdragon devices",
+        defaultUrl = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v25.0.0_r8/Turnip_v25.0.0_R8_Auto.zip",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~4 MB"
+    ),
+    ZINK_MESA_GL_PACK(
+        fileName = "mesa3d-opengl-win64.7z",
+        title = "Mesa3D OpenGL / Zink & Software GL Pack (opengl32.dll)",
+        subtitle = "Desktop OpenGL 4.6 Mesa3D library pack for Blender, Krita, CAD & OpenGL Windows apps",
+        defaultUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/24.3.2/mesa3d-24.3.2-release-msvc.7z",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~44 MB"
     );
 
     val isWineTranslatorBinary: Boolean
@@ -762,7 +826,14 @@ enum class VmAssetId(
             this == WINE_GECKO_PACKAGE ||
             this == GSTREAMER_CODECS_AMD64 ||
             this == DXVK_VULKAN_D3D_PACK ||
-            this == VKD3D_PROTON_DX12
+            this == VKD3D_PROTON_DX12 ||
+            this == DXVK_GPLASYNC_PACK ||
+            this == DXVK_LEGACY_1103_PACK ||
+            this == DXVK_NVAPI_PACK ||
+            this == D8VK_CNC_DDRAW_PACK ||
+            this == FAUDIO_OPENAL_PACK ||
+            this == TURNIP_MESA_VK_PACK ||
+            this == ZINK_MESA_GL_PACK
 
     val isDownloadableVm: Boolean
         get() = !isWineAsset && category != VmAssetCategory.FIRMWARE_DRIVERS
@@ -931,6 +1002,35 @@ class VmAssetDownloadManager(
                     File(context.filesDir, "wine_vkd3d").let { dir ->
                         dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d12.dll", ignoreCase = true) || it.name.equals("d3d12core.dll", ignoreCase = true)) }
                     }
+                VmAssetId.DXVK_GPLASYNC_PACK ->
+                    File(context.filesDir, "wine_dxvk_gplasync").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
+                    }
+                VmAssetId.DXVK_LEGACY_1103_PACK ->
+                    File(context.filesDir, "wine_dxvk_legacy").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
+                    }
+                VmAssetId.DXVK_NVAPI_PACK ->
+                    File(context.filesDir, "wine_dxvk_nvapi").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("nvapi64.dll", ignoreCase = true) || it.name.equals("nvapi.dll", ignoreCase = true)) }
+                    }
+                VmAssetId.D8VK_CNC_DDRAW_PACK ->
+                    File(context.filesDir, "wine_d8vk_ddraw").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.equals("ddraw.dll", ignoreCase = true) }
+                    }
+                VmAssetId.FAUDIO_OPENAL_PACK ->
+                    File(context.filesDir, "wine_faudio_openal").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }
+                    }
+                VmAssetId.TURNIP_MESA_VK_PACK ->
+                    File(context.filesDir, "wine_turnip_vk").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".so", ignoreCase = true) || it.name.endsWith(".json", ignoreCase = true)) }
+                    }
+                VmAssetId.ZINK_MESA_GL_PACK ->
+                    (targetFile.exists() && targetFile.length() > 1024L) ||
+                        File(context.filesDir, "wine_zink_mesa").let { dir ->
+                            dir.isDirectory && dir.walkTopDown().any { it.isFile && it.length() > 1024L }
+                        }
                 VmAssetId.GSTREAMER_CODECS_AMD64 ->
                     (targetFile.exists() && targetFile.length() > 0L) ||
                         WinlatorSysrootProvisioner.areWineCodecsAndDriversInstalled(File(context.filesDir, "bionic_arm64_sysroot"))
@@ -1545,6 +1645,62 @@ class VmAssetDownloadManager(
                 WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
             }
 
+            VmAssetId.DXVK_GPLASYNC_PACK,
+            VmAssetId.DXVK_LEGACY_1103_PACK,
+            VmAssetId.DXVK_NVAPI_PACK -> {
+                val destName = when (assetId) {
+                    VmAssetId.DXVK_GPLASYNC_PACK -> "wine_dxvk_gplasync"
+                    VmAssetId.DXVK_LEGACY_1103_PACK -> "wine_dxvk_legacy"
+                    else -> "wine_dxvk_nvapi"
+                }
+                val outDir = File(context.filesDir, destName).apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, outDir)
+                val x64Out = File(outDir, "x64").apply { mkdirs() }
+                val x32Out = File(outDir, "x32").apply { mkdirs() }
+                outDir.walkTopDown().filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }.forEach { dll ->
+                    when (dll.parentFile?.name?.lowercase()) {
+                        "x64" -> if (dll.parentFile != x64Out) runCatching { dll.copyTo(File(x64Out, dll.name), overwrite = true) }
+                        "x32", "x86" -> if (dll.parentFile != x32Out) runCatching { dll.copyTo(File(x32Out, dll.name), overwrite = true) }
+                    }
+                }
+            }
+
+            VmAssetId.D8VK_CNC_DDRAW_PACK -> {
+                val outDir = File(context.filesDir, "wine_d8vk_ddraw").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, outDir)
+            }
+
+            VmAssetId.FAUDIO_OPENAL_PACK -> {
+                val outDir = File(context.filesDir, "wine_faudio_openal").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, outDir)
+                val x64Out = File(outDir, "x64").apply { mkdirs() }
+                val x32Out = File(outDir, "x32").apply { mkdirs() }
+                outDir.walkTopDown().filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }.forEach { dll ->
+                    val p = dll.parentFile?.name?.lowercase().orEmpty()
+                    val targetName = if (dll.name.equals("soft_oal.dll", ignoreCase = true)) "OpenAL32.dll" else dll.name
+                    when {
+                        p.contains("64") -> runCatching { dll.copyTo(File(x64Out, targetName), overwrite = true) }
+                        p.contains("32") || p.contains("86") -> runCatching { dll.copyTo(File(x32Out, targetName), overwrite = true) }
+                    }
+                }
+            }
+
+            VmAssetId.TURNIP_MESA_VK_PACK -> {
+                val outDir = File(context.filesDir, "wine_turnip_vk").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, outDir)
+            }
+
+            VmAssetId.ZINK_MESA_GL_PACK -> {
+                val outDir = File(context.filesDir, "wine_zink_mesa").apply { mkdirs() }
+                targetFile.copyTo(File(outDir, targetFile.name), overwrite = true)
+                if (targetFile.name.endsWith(".zip", ignoreCase = true) ||
+                    targetFile.name.endsWith(".tar.gz", ignoreCase = true) ||
+                    targetFile.name.endsWith(".tar.zst", ignoreCase = true)
+                ) {
+                    runCatching { unpackArchiveToDirectory(targetFile, outDir) }
+                }
+            }
+
             VmAssetId.AVF_FERROCHROME_DEBIAN_PVM,
             VmAssetId.AVF_MICRODROID_ALPINE_PVM,
             VmAssetId.AVF_MICRODROID_UBUNTU_PVM -> {
@@ -1627,6 +1783,27 @@ class VmAssetDownloadManager(
             }
             VmAssetId.VKD3D_PROTON_DX12 -> {
                 runCatching { File(context.filesDir, "wine_vkd3d").deleteRecursively() }
+            }
+            VmAssetId.DXVK_GPLASYNC_PACK -> {
+                runCatching { File(context.filesDir, "wine_dxvk_gplasync").deleteRecursively() }
+            }
+            VmAssetId.DXVK_LEGACY_1103_PACK -> {
+                runCatching { File(context.filesDir, "wine_dxvk_legacy").deleteRecursively() }
+            }
+            VmAssetId.DXVK_NVAPI_PACK -> {
+                runCatching { File(context.filesDir, "wine_dxvk_nvapi").deleteRecursively() }
+            }
+            VmAssetId.D8VK_CNC_DDRAW_PACK -> {
+                runCatching { File(context.filesDir, "wine_d8vk_ddraw").deleteRecursively() }
+            }
+            VmAssetId.FAUDIO_OPENAL_PACK -> {
+                runCatching { File(context.filesDir, "wine_faudio_openal").deleteRecursively() }
+            }
+            VmAssetId.TURNIP_MESA_VK_PACK -> {
+                runCatching { File(context.filesDir, "wine_turnip_vk").deleteRecursively() }
+            }
+            VmAssetId.ZINK_MESA_GL_PACK -> {
+                runCatching { File(context.filesDir, "wine_zink_mesa").deleteRecursively() }
             }
             else -> {
                 if (assetId.category == VmAssetCategory.PROTECTED_AVF_PVM) {

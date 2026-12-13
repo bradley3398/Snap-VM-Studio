@@ -249,12 +249,400 @@ object WineSoftwareHubCatalog {
         CuratedSoftwareItem(
             id = "furmark_d3d_test",
             name = "FurMark / DirectX 3D Graphics Test",
-            category = "Gaming & Benchmarks",
+            category = "DirectX & GPU Tools",
             description = "GPU OpenGL / Vulkan / DirectX 3D stress & framerate verification test.",
             downloadUrl = "https://geeks3d.com/dl/get/738",
             fileName = "FurMark_Setup.exe",
             isMsi = false,
             compatibilityBadge = "Vulkan / DXVK Test"
+        ),
+
+        // ── DirectX & GPU Diagnostics ──────────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "gpu_caps_viewer",
+            name = "GPU Caps Viewer (OpenGL / Vulkan / DX)",
+            category = "DirectX & GPU Tools",
+            description = "Live GPU Vulkan, OpenGL, OpenCL extensions viewer & built-in 3D stress demos.",
+            downloadUrl = "https://geeks3d.com/dl/get/734",
+            fileName = "GPU_Caps_Viewer_Setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Vulkan / GL Diagnostic"
+        ),
+        CuratedSoftwareItem(
+            id = "hwinfo_portable",
+            name = "HWiNFO Portable System Diagnostics",
+            category = "DirectX & GPU Tools",
+            description = "Portable hardware, CPU, GPU, and DirectX capabilities inspector extracted to Program Files.",
+            downloadUrl = "https://www.sac.sk/download/utildiag/hwi_816.zip",
+            fileName = "hwinfo_portable.zip",
+            isPortableZip = true,
+            installFolderName = "HWiNFO",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "dxvk_gplasync_pack",
+            name = "DXVK-GPLAsync DirectX 8–11 DLL Pack",
+            category = "DirectX & GPU Tools",
+            description = "Async shader-compiling DXVK DLLs eliminating frame-time stutter on Vulkan 1.3.",
+            downloadUrl = "https://gitlab.com/Ph42oN/dxvk-gplasync/-/raw/main/releases/dxvk-gplasync-v2.5.3-1.tar.gz",
+            fileName = "dxvk-gplasync-v2.5.3-1.tar.gz",
+            isMsi = false,
+            compatibilityBadge = "Zero-Stutter DXVK"
+        ),
+        CuratedSoftwareItem(
+            id = "cnc_ddraw_pack",
+            name = "CNC-DDraw Classic DirectDraw Wrapper",
+            category = "DirectX & GPU Tools",
+            description = "Drop-in ddraw.dll fixing classic 1995–2004 2D Windows games with integer scaling & vsync.",
+            downloadUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest",
+            fileName = "cnc-ddraw.zip",
+            isPortableZip = true,
+            installFolderName = "CNC-DDraw",
+            compatibilityBadge = "Retro DirectDraw Fix"
+        ),
+
+        // ── Additional Essential Runtimes ──────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "vc_redist_2013_x64",
+            name = "Visual C++ 2013 Redistributable (x64)",
+            category = "Essential Runtimes",
+            description = "Provides msvcr120.dll & msvcp120.dll needed by 2013–2018 PC games and creative tools.",
+            downloadUrl = "https://aka.ms/highdpimfc2013x64enu",
+            fileName = "vcredist_2013_x64.exe",
+            isMsi = false,
+            compatibilityBadge = "Essential Runtime"
+        ),
+        CuratedSoftwareItem(
+            id = "vc_redist_2013_x86",
+            name = "Visual C++ 2013 Redistributable (x86)",
+            category = "Essential Runtimes",
+            description = "32-bit WoW64 msvcr120.dll & msvcp120.dll for classic Windows installers & launchers.",
+            downloadUrl = "https://aka.ms/highdpimfc2013x86enu",
+            fileName = "vcredist_2013_x86.exe",
+            isMsi = false,
+            compatibilityBadge = "Essential Runtime"
+        ),
+        CuratedSoftwareItem(
+            id = "dotnet_desktop_8_x64",
+            name = ".NET 8.0 Desktop Runtime (x64)",
+            category = "Essential Runtimes",
+            description = "Official Microsoft .NET 8 Windows Desktop (WPF & WinForms) runtime for modern C# apps.",
+            downloadUrl = "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe",
+            fileName = "windowsdesktop-runtime-8-win-x64.exe",
+            isMsi = false,
+            compatibilityBadge = "Modern .NET 8"
+        ),
+        CuratedSoftwareItem(
+            id = "openal_soft",
+            name = "OpenAL Soft 3D Spatial Audio Runtime",
+            category = "Essential Runtimes",
+            description = "Open-source OpenAL32.dll audio engine fixing missing 3D sound in OpenGL & DirectX games.",
+            downloadUrl = "https://github.com/kcat/openal-soft/releases/latest",
+            fileName = "openal-soft-bin.zip",
+            isPortableZip = true,
+            installFolderName = "OpenAL-Soft",
+            compatibilityBadge = "3D Audio Fix"
+        ),
+
+        // ── More Browsers & Internet ───────────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "librewolf_win64",
+            name = "LibreWolf Privacy Browser (x64)",
+            category = "Browsers",
+            description = "Hardened privacy-focused Firefox fork with automatic Wine sandbox & WebRender shims.",
+            downloadUrl = "https://gitlab.com/api/v4/projects/44042130/packages/generic/librewolf/133.0.3-1/librewolf-133.0.3-1-windows-x86_64-setup.exe",
+            fileName = "librewolf-setup-x64.exe",
+            isMsi = false,
+            compatibilityBadge = "Browser Shim Auto-Applied"
+        ),
+        CuratedSoftwareItem(
+            id = "thunderbird_win64",
+            name = "Mozilla Thunderbird Email Client (x64)",
+            category = "Browsers",
+            description = "Open-source IMAP/POP3 email, calendar, and RSS desktop suite.",
+            downloadUrl = "https://download.mozilla.org/?product=thunderbird-esr-latest-ssl&os=win64&lang=en-US",
+            fileName = "Thunderbird_ESR_Win64.exe",
+            isMsi = false,
+            compatibilityBadge = "Box64 Verified"
+        ),
+        CuratedSoftwareItem(
+            id = "qbittorrent_win64",
+            name = "qBittorrent Client (x64)",
+            category = "Utilities",
+            description = "Fast, ad-free open-source BitTorrent client built on Qt.",
+            downloadUrl = "https://sourceforge.net/projects/qbittorrent/files/qbittorrent-win32/qbittorrent-5.0.3/qbittorrent_5.0.3_x64_setup.exe/download",
+            fileName = "qbittorrent_x64_setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+
+        // ── Development & Admin Tools ──────────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "git_for_windows",
+            name = "Git for Windows + Git Bash (x64)",
+            category = "Development & Admin",
+            description = "Full Git CLI, Git GUI, and MinGW Bash toolchain for Windows development.",
+            downloadUrl = "https://github.com/git-for-windows/git/releases/latest",
+            fileName = "Git-64-bit.exe",
+            isMsi = false,
+            compatibilityBadge = "Box64 Verified"
+        ),
+        CuratedSoftwareItem(
+            id = "vscodium_win64",
+            name = "VSCodium Open-Source Code IDE (x64)",
+            category = "Development & Admin",
+            description = "Telemetry-free VS Code build with automatic Electron --no-sandbox --disable-gpu shim.",
+            downloadUrl = "https://github.com/VSCodium/vscodium/releases/latest",
+            fileName = "VSCodiumSetup-x64.exe",
+            isMsi = false,
+            compatibilityBadge = "Electron Shim Auto-Applied"
+        ),
+        CuratedSoftwareItem(
+            id = "python_win64",
+            name = "Python 3.12 for Windows (x64)",
+            category = "Development & Admin",
+            description = "Official Python 3.12 interpreter, pip package manager, and IDLE IDE.",
+            downloadUrl = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-amd64.exe",
+            fileName = "python-3.12.8-amd64.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "putty_win64",
+            name = "PuTTY SSH & Serial Client (x64 MSI)",
+            category = "Development & Admin",
+            description = "Classic lightweight SSH, Telnet, and SCP terminal client.",
+            downloadUrl = "https://the.earth.li/~sgtatham/putty/latest/w64/putty-64bit-0.82-installer.msi",
+            fileName = "putty-64bit-installer.msi",
+            isMsi = true,
+            compatibilityBadge = "Blazing Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "winscp_win",
+            name = "WinSCP SFTP & WebDAV Manager",
+            category = "Development & Admin",
+            description = "Dual-pane SFTP, FTP, S3, and WebDAV remote file manager.",
+            downloadUrl = "https://winscp.net/download/WinSCP-Setup.exe",
+            fileName = "WinSCP-Setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "sysinternals_procexp",
+            name = "Sysinternals Process Explorer (Portable)",
+            category = "Development & Admin",
+            description = "Microsoft's advanced process, handle, and loaded DLL inspector extracted to Program Files.",
+            downloadUrl = "https://download.sysinternals.com/files/ProcessExplorer.zip",
+            fileName = "ProcessExplorer.zip",
+            isPortableZip = true,
+            installFolderName = "ProcessExplorer",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "sysinternals_autoruns",
+            name = "Sysinternals Autoruns (Portable)",
+            category = "Development & Admin",
+            description = "Inspect startup entries, shell extensions, and registry hooks in your Wine prefix.",
+            downloadUrl = "https://download.sysinternals.com/files/Autoruns.zip",
+            fileName = "Autoruns.zip",
+            isPortableZip = true,
+            installFolderName = "Autoruns",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "dependencies_pe",
+            name = "Dependencies PE / DLL Analyzer (Portable)",
+            category = "Development & Admin",
+            description = "Modern Dependency Walker showing missing DLL imports for any Windows .exe.",
+            downloadUrl = "https://github.com/lucasg/Dependencies/releases/latest",
+            fileName = "Dependencies_x64_Release.zip",
+            isPortableZip = true,
+            installFolderName = "Dependencies",
+            compatibilityBadge = "DLL Debug Tool"
+        ),
+        CuratedSoftwareItem(
+            id = "hxd_hex_editor",
+            name = "HxD Hex & Binary File Editor",
+            category = "Development & Admin",
+            description = "Ultra-fast hexadecimal editor for inspecting binaries, saves, and memory.",
+            downloadUrl = "https://mh-nexus.de/downloads/HxDSetup.zip",
+            fileName = "HxDSetup.zip",
+            isPortableZip = true,
+            installFolderName = "HxD",
+            compatibilityBadge = "Blazing Fast on Box64"
+        ),
+
+        // ── More Productivity & Office ─────────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "libreoffice_win64",
+            name = "LibreOffice Complete Office Suite (x64 MSI)",
+            category = "Productivity",
+            description = "Full Writer, Calc, Impress, and Draw desktop office suite (.msi).",
+            downloadUrl = "https://download.documentfoundation.org/libreoffice/stable/24.8.4/win/x86_64/LibreOffice_24.8.4_Win_x86-64.msi",
+            fileName = "LibreOffice_Win_x64.msi",
+            isMsi = true,
+            compatibilityBadge = "Box64 Verified"
+        ),
+        CuratedSoftwareItem(
+            id = "keepassxc_win64",
+            name = "KeePassXC Password Vault (x64 MSI)",
+            category = "Productivity",
+            description = "Offline encrypted password manager supporting .kdbx vaults & TOTP.",
+            downloadUrl = "https://github.com/keepassxreboot/keepassxc/releases/latest",
+            fileName = "KeePassXC-Win64.msi",
+            isMsi = true,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "obsidian_win64",
+            name = "Obsidian Markdown Knowledge Base (x64)",
+            category = "Productivity",
+            description = "Local-first linked Markdown notes with automatic Electron Wine compatibility shim.",
+            downloadUrl = "https://github.com/obsidianmd/obsidian-releases/releases/latest",
+            fileName = "Obsidian-Setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Electron Shim Auto-Applied"
+        ),
+
+        // ── More Media, Audio & 3D Graphics ────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "foobar2000_win64",
+            name = "Foobar2000 Audiophile Player (x64)",
+            category = "Media & Graphics",
+            description = "Ultra-lightweight native Win32 FLAC/MP3/Opus player & audio converter.",
+            downloadUrl = "https://www.foobar2000.org/files/foobar2000-x64_v2.24.1.exe",
+            fileName = "foobar2000-x64.exe",
+            isMsi = false,
+            compatibilityBadge = "Blazing Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "mpchc_win64",
+            name = "MPC-HC Lightweight Video Player (x64)",
+            category = "Media & Graphics",
+            description = "Fast, minimal Media Player Classic Home Cinema with built-in LAV codecs.",
+            downloadUrl = "https://github.com/clsid2/mpc-hc/releases/latest",
+            fileName = "MPC-HC-x64.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "krita_win64",
+            name = "Krita Digital Painting Studio (x64)",
+            category = "Media & Graphics",
+            description = "Professional open-source digital illustration, animation & concept art studio.",
+            downloadUrl = "https://download.kde.org/stable/krita/5.2.6/krita-x64-5.2.6-setup.exe",
+            fileName = "krita-x64-setup.exe",
+            isMsi = false,
+            compatibilityBadge = "OpenGL / Zink Ready"
+        ),
+        CuratedSoftwareItem(
+            id = "inkscape_win64",
+            name = "Inkscape Vector Graphics Editor (x64 MSI)",
+            category = "Media & Graphics",
+            description = "Full SVG vector illustration, UI mockup & print layout suite.",
+            downloadUrl = "https://inkscape.org/gallery/item/53469/inkscape-1.4-x64.msi",
+            fileName = "inkscape-1.4-x64.msi",
+            isMsi = true,
+            compatibilityBadge = "Box64 Verified"
+        ),
+        CuratedSoftwareItem(
+            id = "blender_lts_win64",
+            name = "Blender 3.6 LTS 3D Modeling Suite (x64)",
+            category = "Media & Graphics",
+            description = "3D modeling, sculpting & rendering suite paired with Zink OpenGL 4.6 shim.",
+            downloadUrl = "https://download.blender.org/release/Blender3.6/blender-3.6.18-windows-x64.msi",
+            fileName = "blender-3.6-lts-x64.msi",
+            isMsi = true,
+            compatibilityBadge = "Zink OpenGL Shim"
+        ),
+
+        // ── More Utilities ─────────────────────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "double_commander",
+            name = "Double Commander Dual-Pane File Manager",
+            category = "Utilities",
+            description = "Total Commander-inspired dual-pane power file manager extracted to Program Files.",
+            downloadUrl = "https://github.com/doublecmd/doublecmd/releases/latest",
+            fileName = "doublecmd-x86_64-win64.zip",
+            isPortableZip = true,
+            installFolderName = "DoubleCommander",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "crystaldiskmark",
+            name = "CrystalDiskMark Storage Benchmark (Portable)",
+            category = "Utilities",
+            description = "Measure real sequential & random I/O throughput of your Wine C:\\ & D:\\ storage.",
+            downloadUrl = "https://sourceforge.net/projects/crystaldiskmark/files/8.0.6/CrystalDiskMark8_0_6.zip/download",
+            fileName = "CrystalDiskMark_Portable.zip",
+            isPortableZip = true,
+            installFolderName = "CrystalDiskMark",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "autohotkey_v2",
+            name = "AutoHotkey v2 Automation Engine (x64)",
+            category = "Utilities",
+            description = "Scriptable Windows hotkeys, macros, and window automation engine.",
+            downloadUrl = "https://github.com/AutoHotkey/AutoHotkey/releases/latest",
+            fileName = "AutoHotkey_v2_setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+
+        // ── Gaming, Launchers & Emulators ──────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "heroic_games_launcher",
+            name = "Heroic Games Launcher (GOG / Epic / Amazon)",
+            category = "Gaming & Emulators",
+            description = "Open-source PC launcher for GOG, Epic & Amazon libraries with automatic Electron shim.",
+            downloadUrl = "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases/latest",
+            fileName = "Heroic-Setup-x64.exe",
+            isMsi = false,
+            compatibilityBadge = "Electron Shim Auto-Applied"
+        ),
+        CuratedSoftwareItem(
+            id = "retroarch_win64",
+            name = "RetroArch Windows x64 (Portable)",
+            category = "Gaming & Emulators",
+            description = "Multi-system retro emulator frontend with Vulkan/D3D11/GL cores.",
+            downloadUrl = "https://buildbot.libretro.com/stable/1.19.1/windows/x86_64/RetroArch.7z",
+            fileName = "RetroArch_Win64.7z",
+            isMsi = false,
+            compatibilityBadge = "DXVK / Vulkan Ready"
+        ),
+        CuratedSoftwareItem(
+            id = "ppsspp_win64",
+            name = "PPSSPP Portable Emulator (Win64 ZIP)",
+            category = "Gaming & Emulators",
+            description = "High-speed portable PSP emulator supporting Vulkan & Direct3D 11.",
+            downloadUrl = "https://www.ppsspp.org/files/1_18_1/ppsspp_win.zip",
+            fileName = "ppsspp_win.zip",
+            isPortableZip = true,
+            installFolderName = "PPSSPP",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "dosbox_x_win64",
+            name = "DOSBox-X (DOS & Windows 9x Emulator)",
+            category = "Gaming & Emulators",
+            description = "Accurate DOS & classic Win95/98 emulator with Roland/SoundBlaster & Glide support.",
+            downloadUrl = "https://github.com/joncampbell123/dosbox-x/releases/latest",
+            fileName = "dosbox-x-vsbuild-win64.zip",
+            isPortableZip = true,
+            installFolderName = "DOSBox-X",
+            compatibilityBadge = "Portable ZIP • Retro"
+        ),
+        CuratedSoftwareItem(
+            id = "gzdoom_win64",
+            name = "GZDoom Modern Doom Engine (Portable ZIP)",
+            category = "Gaming & Emulators",
+            description = "Hardware-accelerated Vulkan & OpenGL Doom/Heretic/Hexen engine great for testing 3D FPS.",
+            downloadUrl = "https://github.com/ZDoom/gzdoom/releases/latest",
+            fileName = "gzdoom-windows-x64.zip",
+            isPortableZip = true,
+            installFolderName = "GZDoom",
+            compatibilityBadge = "Vulkan 3D Test"
         )
     )
 
