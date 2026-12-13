@@ -128,7 +128,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle :app:testDebugUnitTest :app:bundleRelease --no-configuration-cache --console=plain --stacktrace
+          gradle :app:testDebugUnitTest :app:bundleRelease --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
 
       - name: Print JUnit Test Failure Details

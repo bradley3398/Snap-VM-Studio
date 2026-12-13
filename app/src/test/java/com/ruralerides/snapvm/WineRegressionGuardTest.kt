@@ -366,8 +366,13 @@ class WineRegressionGuardTest {
                 assertEquals("Expected X11 Setup Success (1)", 1, replyHeader[0].toInt() and 0xFF)
             }
 
-            // Wait briefly for server coroutine log flush
-            Thread.sleep(100)
+            // Wait for server coroutine log flush (bounded poll to avoid CI timing flakes)
+            val deadline = System.currentTimeMillis() + 1500L
+            while (System.currentTimeMillis() < deadline &&
+                logs.none { it.contains("Accepted X11 client") && it.contains("TCP 127.0.0.1:${xServer.tcpPort}") }
+            ) {
+                Thread.sleep(25)
+            }
             assertTrue(
                 "Expected TCP client accept log, got: $logs",
                 logs.any { it.contains("Accepted X11 client") && it.contains("TCP 127.0.0.1:${xServer.tcpPort}") }

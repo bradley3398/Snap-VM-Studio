@@ -81,7 +81,15 @@ android {
       keepDebugSymbols += "**/*.so"
     }
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        testTask.maxHeapSize = "1536m"
+        testTask.jvmArgs("-XX:+UseG1GC")
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

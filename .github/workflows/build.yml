@@ -86,7 +86,7 @@ jobs:
         run: bash scripts/check_16kb_alignment.sh
 
       - name: Run JVM unit tests
-        run: gradle :app:testDebugUnitTest --no-configuration-cache --console=plain --stacktrace
+        run: gradle :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
 
       - name: Print JUnit Test Failure Details
         if: failure()

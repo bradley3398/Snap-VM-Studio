@@ -303,12 +303,19 @@ class AdbWirelessCryptoTest {
         var serverErr: Throwable? = null
         val serverThread = Thread {
             try {
+                serverSocket.soTimeout = 5000
                 serverSocket.accept().use { accepted ->
                     val sslAccepted = accepted as javax.net.ssl.SSLSocket
+                    sslAccepted.soTimeout = 5000
                     sslAccepted.startHandshake()
                     receivedPeerPublicKey = sslAccepted.session.peerCertificates.first().publicKey
                     sslAccepted.outputStream.write(42)
                     sslAccepted.outputStream.flush()
+                    // Wait for client ACK before closing so JDK 21 TLS 1.3 never resets mid-flight
+                    val ack = sslAccepted.inputStream.read()
+                    if (ack != 99) {
+                        throw IllegalStateException("Expected client ACK 99, got $ack")
+                    }
                 }
             } catch (t: Throwable) {
                 serverErr = t
@@ -319,8 +326,11 @@ class AdbWirelessCryptoTest {
         var clientErr: Throwable? = null
         try {
             (clientCtx.socketFactory.createSocket("127.0.0.1", serverSocket.localPort) as javax.net.ssl.SSLSocket).use { clientSocket ->
+                clientSocket.soTimeout = 5000
                 clientSocket.startHandshake()
                 assertEquals(42, clientSocket.inputStream.read())
+                clientSocket.outputStream.write(99)
+                clientSocket.outputStream.flush()
             }
         } catch (t: Throwable) {
             clientErr = t
