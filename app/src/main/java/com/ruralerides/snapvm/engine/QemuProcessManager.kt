@@ -1559,6 +1559,30 @@ class QemuProcessManager(
                         prefixDir = winePrefixDir,
                         isWinebootInit = false
                     )
+
+                    // Provision and wire Khronos / System libvulkan.so.1 in strict priority order
+                    val wineContainerConfig = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
+                    if (wineContainerConfig.effectiveGpuDriverSource() != WineGpuDriverSource.SYSTEM_VULKAN) {
+                        if (VulkanLoaderManager.findKhronosLoader(context.filesDir) == null) {
+                            appendLog("SYSTEM", "[WINE-VULKAN] Khronos libvulkan.so.1 missing — attempting automatic download from Termux...")
+                            runCatching {
+                                VulkanLoaderManager.provisionKhronosLoader(
+                                    filesDir = context.filesDir,
+                                    cacheDir = context.cacheDir,
+                                    onProgress = { msg -> appendLog("SYSTEM", "[WINE-VULKAN] $msg") }
+                                ).getOrThrow()
+                            }.onFailure { dlErr ->
+                                appendLog("SYSTEM", "[WINE-VULKAN] Online download unavailable (${dlErr.message}) — proceeding with offline fallback")
+                            }
+                        }
+                    }
+                    VulkanLoaderManager.wireVulkanEnvironment(
+                        filesDir = context.filesDir,
+                        nativeLibraryDir = preFlight.nativeLibraryDir,
+                        config = wineContainerConfig,
+                        env = env,
+                        onLog = { stream, line -> appendLog(stream, line) }
+                    )
                     val xTcpPort = activeWinlatorXServer?.tcpPort ?: 6000
                     val doctorReport = WineRuntimeDoctor.runPreFlightSelfHeal(
                         filesDir = context.filesDir,

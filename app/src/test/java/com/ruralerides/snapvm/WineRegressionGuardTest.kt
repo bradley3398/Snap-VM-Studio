@@ -16,10 +16,14 @@ import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
 import com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline
 import com.ruralerides.snapvm.engine.WinlatorBox64Preset
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.engine.VulkanLoaderManager
+import com.ruralerides.snapvm.engine.VulkanLoaderType
+import com.ruralerides.snapvm.engine.WineGpuDriverSource
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1691,6 +1695,187 @@ class WineRegressionGuardTest {
         assertEquals("1", env["BOX64_DYNAREC_STRONGMEM"])
         assertEquals("1", env["BOX64_DYNAREC_SAFEFLAGS"])
         assertNotNull(env["SNAPVM_GPU_DRIVER_NAME"])
+    }
+
+    private fun writeSyntheticAarch64Elf(target: File): File {
+        target.parentFile?.mkdirs()
+        val buf = java.nio.ByteBuffer.allocate(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buf.put(0, 0x7F.toByte())
+        buf.put(1, 'E'.code.toByte())
+        buf.put(2, 'L'.code.toByte())
+        buf.put(3, 'F'.code.toByte())
+        buf.put(4, 2.toByte()) // 64-bit
+        buf.put(5, 1.toByte()) // Little endian
+        buf.put(6, 1.toByte()) // EV_CURRENT
+        buf.putShort(16, 3.toShort()) // ET_DYN
+        buf.putShort(18, 183.toShort()) // EM_AARCH64 (183 / 0xB7)
+        buf.putInt(20, 1) // EV_CURRENT
+        target.writeBytes(buf.array())
+        return target
+    }
+
+    @Test
+    fun `Turnip mode prepends vulkan_khronos ahead of system lib64 in LD_LIBRARY_PATH and sets both VK_ICD_FILENAMES and VK_DRIVER_FILES`() {
+        val filesDir = tempFolder.newFolder("turnip_loader_test")
+        val nativeDir = "/opt/android/native_libs"
+        val mockSysPath = File(filesDir, "mock_system_vulkan.so").apply {
+            writeSyntheticAarch64Elf(this)
+        }.absolutePath
+
+        // 1. Provision Khronos loader in vulkan_khronos
+        val khronosLib = File(filesDir, "${VulkanLoaderManager.KHRONOS_SUBDIR}/${VulkanLoaderManager.LOADER_SONAME}")
+        writeSyntheticAarch64Elf(khronosLib)
+
+        // 2. Setup custom Turnip driver with valid freedreno_icd.json and .so
+        val driverDir = File(filesDir, "custom_gpu_drivers/test_a8xx")
+        val turnipSo = writeSyntheticAarch64Elf(File(driverDir, "libvulkan_freedreno.so"))
+        val icdFile = com.ruralerides.snapvm.engine.TurnipDriverManager.writeFreedrenoIcdJson(driverDir, turnipSo)
+
+        val cfg = WineContainerConfig(
+            containerId = 1,
+            gpuDriverSource = WineGpuDriverSource.CUSTOM_TURNIP,
+            customTurnipDriverId = "test_a8xx"
+        )
+
+        val env = mutableMapOf(
+            "LD_LIBRARY_PATH" to "/system/lib64:/vendor/lib64",
+            "BOX64_EMULATED_LIBS" to "libvulkan.so.1:libvulkan.so:libother.so"
+        )
+        val logs = mutableListOf<String>()
+
+        val resolved = VulkanLoaderManager.wireVulkanEnvironment(
+            filesDir = filesDir,
+            nativeLibraryDir = nativeDir,
+            config = cfg,
+            env = env,
+            systemVulkanPath = mockSysPath,
+            onLog = { stream, msg -> logs.add("[$stream] $msg") }
+        )
+
+        assertEquals(VulkanLoaderType.KHRONOS, resolved.type)
+        assertFalse(resolved.isFallback)
+
+        val ldParts = env["LD_LIBRARY_PATH"]!!.split(':')
+        val khronosIdx = ldParts.indexOfFirst { it.contains("vulkan_khronos") }
+        val sysIdx = ldParts.indexOfFirst { it == "/system/lib64" }
+
+        assertTrue("vulkan_khronos must exist in LD_LIBRARY_PATH", khronosIdx >= 0)
+        assertEquals("vulkan_khronos must be first in LD_LIBRARY_PATH", 0, khronosIdx)
+        assertTrue("vulkan_khronos must come before /system/lib64", khronosIdx < sysIdx)
+
+        assertEquals(icdFile.absolutePath, env["VK_ICD_FILENAMES"])
+        assertEquals(icdFile.absolutePath, env["VK_DRIVER_FILES"])
+        assertEquals("1", env["BOX64_VULKAN"])
+        assertFalse(env["BOX64_EMULATED_LIBS"]!!.contains("libvulkan.so"))
+        assertTrue(env["BOX64_EMULATED_LIBS"]!!.contains("libother.so"))
+
+        val verifyLog = logs.firstOrNull { it.contains("[WINE-VULKAN] loader=khronos") }
+        assertNotNull("Expected [WINE-VULKAN] loader=khronos log", verifyLog)
+        assertTrue(verifyLog!!.contains("loader=khronos"))
+        assertTrue(verifyLog.contains("path=${khronosLib.absolutePath}"))
+        assertTrue(verifyLog.contains("icd=${icdFile.absolutePath}"))
+    }
+
+    @Test
+    fun `System Vulkan mode prepends vulkan_system and omits VK_ICD_FILENAMES and VK_DRIVER_FILES`() {
+        val filesDir = tempFolder.newFolder("system_loader_test")
+        val mockSysPath = File(filesDir, "mock_system_libvulkan.so").apply {
+            writeSyntheticAarch64Elf(this)
+        }.absolutePath
+
+        val cfg = WineContainerConfig(
+            containerId = 2,
+            gpuDriverSource = WineGpuDriverSource.SYSTEM_VULKAN
+        )
+
+        val env = mutableMapOf(
+            "LD_LIBRARY_PATH" to "/bionic_sysroot/usr/lib:/system/lib64",
+            "VK_ICD_FILENAMES" to "/some/leftover/icd.json",
+            "VK_DRIVER_FILES" to "/some/leftover/icd.json"
+        )
+        val logs = mutableListOf<String>()
+
+        val resolved = VulkanLoaderManager.wireVulkanEnvironment(
+            filesDir = filesDir,
+            nativeLibraryDir = "/native/libs",
+            config = cfg,
+            env = env,
+            systemVulkanPath = mockSysPath,
+            onLog = { stream, msg -> logs.add("[$stream] $msg") }
+        )
+
+        assertEquals(VulkanLoaderType.SYSTEM, resolved.type)
+        assertFalse(resolved.isFallback)
+
+        val ldParts = env["LD_LIBRARY_PATH"]!!.split(':')
+        val systemLoaderIdx = ldParts.indexOfFirst { it.contains("vulkan_system") }
+        assertEquals("vulkan_system must be first in LD_LIBRARY_PATH", 0, systemLoaderIdx)
+
+        assertNull("VK_ICD_FILENAMES must be omitted in System Vulkan mode", env["VK_ICD_FILENAMES"])
+        assertNull("VK_DRIVER_FILES must be omitted in System Vulkan mode", env["VK_DRIVER_FILES"])
+        assertEquals("1", env["BOX64_VULKAN"])
+
+        val verifyLog = logs.firstOrNull { it.contains("[WINE-VULKAN] loader=system") }
+        assertNotNull("Expected [WINE-VULKAN] loader=system log", verifyLog)
+        assertTrue(verifyLog!!.contains("icd=system"))
+    }
+
+    @Test
+    fun `VulkanLoaderManager distinguishes Khronos libvulkan_so_1 from system symlink fallback accurately`() {
+        val filesDir = tempFolder.newFolder("vulkan_classifier_test")
+        val khronosLib = File(filesDir, "${VulkanLoaderManager.KHRONOS_SUBDIR}/${VulkanLoaderManager.LOADER_SONAME}")
+        writeSyntheticAarch64Elf(khronosLib)
+
+        // 1. Genuine Khronos ARM64 Bionic ELF
+        assertTrue(VulkanLoaderManager.isKhronosLoader(khronosLib))
+        assertEquals(khronosLib.absolutePath, VulkanLoaderManager.findKhronosLoader(filesDir)?.absolutePath)
+
+        // 2. Symlink in vulkan_system targeting /system/lib64/libvulkan.so is recognized as NOT Khronos
+        val mockSystemFile = File(filesDir, "mock_system/libvulkan.so").apply {
+            writeSyntheticAarch64Elf(this)
+        }
+        val systemLib = VulkanLoaderManager.ensureSystemLoader(filesDir, mockSystemFile.absolutePath)
+        assertNotNull(systemLib)
+        assertFalse("Symlink in vulkan_system must NOT be classified as Khronos loader", VulkanLoaderManager.isKhronosLoader(systemLib!!))
+
+        // 3. Offline fallback behavior when Khronos loader is deleted
+        khronosLib.delete()
+        val cfg = WineContainerConfig(containerId = 3, gpuDriverSource = WineGpuDriverSource.BUNDLED_TURNIP_A8XX)
+        val env = mutableMapOf("LD_LIBRARY_PATH" to "/system/lib64")
+        val logs = mutableListOf<String>()
+
+        val fallbackResolved = VulkanLoaderManager.wireVulkanEnvironment(
+            filesDir = filesDir,
+            nativeLibraryDir = "/native",
+            config = cfg,
+            env = env,
+            systemVulkanPath = mockSystemFile.absolutePath,
+            onLog = { stream, msg -> logs.add("[$stream] $msg") }
+        )
+
+        assertEquals(VulkanLoaderType.SYSTEM, fallbackResolved.type)
+        assertTrue("Offline Turnip launch must set fallback flag", fallbackResolved.isFallback)
+        assertTrue(
+            "Expected offline fallback warning log",
+            logs.any { it.contains("Khronos libvulkan.so.1 not downloaded yet; temporarily using system libvulkan.so.1 symlink") }
+        )
+    }
+
+    @Test
+    fun `targetSdk equals 28 and snapvm-dev_jks signing and app src main jniLibs remain completely untouched`() {
+        val gradleFile = if (File("build.gradle.kts").isFile) File("build.gradle.kts") else File("app/build.gradle.kts")
+        assertTrue("app/build.gradle.kts must exist", gradleFile.isFile)
+        val gradleContent = gradleFile.readText(Charsets.UTF_8)
+        assertTrue("targetSdk must remain 28", gradleContent.contains("targetSdk = 28"))
+        assertTrue("minSdk must remain 24", gradleContent.contains("minSdk = 24"))
+        assertTrue("signingConfigs block must be intact", gradleContent.contains("signingConfigs"))
+        assertTrue("debugConfig must be defined in build.gradle.kts", gradleContent.contains("debugConfig"))
+        assertTrue("release signing must be defined in build.gradle.kts", gradleContent.contains("release"))
+
+        val jniLibsDir = if (File("src/main/jniLibs/arm64-v8a").isDirectory) File("src/main/jniLibs/arm64-v8a") else File("app/src/main/jniLibs/arm64-v8a")
+        assertTrue("jniLibs/arm64-v8a directory must exist", jniLibsDir.isDirectory)
+        val soCount = jniLibsDir.listFiles { f -> f.isFile && f.name.endsWith(".so") }?.size ?: 0
+        assertTrue("jniLibs/arm64-v8a must contain native shared libraries, found $soCount", soCount >= 100)
     }
 }
 

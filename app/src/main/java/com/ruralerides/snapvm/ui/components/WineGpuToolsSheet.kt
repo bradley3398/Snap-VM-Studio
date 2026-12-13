@@ -83,10 +83,13 @@ import com.ruralerides.snapvm.engine.TurnipDriverManager
 import com.ruralerides.snapvm.engine.TurnipFeedFetchResult
 import com.ruralerides.snapvm.engine.TurnipFeedRepo
 import com.ruralerides.snapvm.engine.UpstreamRepoCacheManager
+import com.ruralerides.snapvm.engine.VulkanLoaderManager
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineDxWrapperOption
 import com.ruralerides.snapvm.engine.WineGpuDriverSource
 import com.ruralerides.snapvm.engine.WineGpuProbeReport
+import com.ruralerides.snapvm.engine.WineGraphicsDriverOption
 import com.ruralerides.snapvm.engine.WineShaderCacheStats
 import com.ruralerides.snapvm.ui.SnapVmUiCopy
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
@@ -317,6 +320,46 @@ fun WineGpuToolsSheet(
         }
     }
 
+    val khronosLib = remember(refreshTick) { VulkanLoaderManager.findKhronosLoader(filesDir) }
+    val vulkanLoaderStatus = remember(khronosLib) {
+        if (khronosLib != null) {
+            "Khronos Bionic loader installed (${khronosLib.parentFile?.name})"
+        } else {
+            "Khronos loader not installed (system fallback active)"
+        }
+    }
+
+    fun installOrRepairVulkanLoader() {
+        isBusy = true
+        cancelRequested = false
+        progressFraction = 0f
+        progressLabel = "Installing Khronos Vulkan loader from Termux..."
+        statusMessage = null
+        scope.launch(Dispatchers.IO) {
+            val r = VulkanLoaderManager.provisionKhronosLoader(
+                filesDir = filesDir,
+                cacheDir = context.cacheDir,
+                onProgress = { p ->
+                    scope.launch(Dispatchers.Main) {
+                        progressLabel = p
+                    }
+                }
+            )
+            withContext(Dispatchers.Main) {
+                isBusy = false
+                r.fold(
+                    onSuccess = { f ->
+                        statusMessage = "Khronos Vulkan loader installed: ${f.name} (ready for Turnip)"
+                        refreshTick++
+                    },
+                    onFailure = { err ->
+                        statusMessage = "Vulkan loader install failed: ${err.message}"
+                    }
+                )
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -460,6 +503,56 @@ fun WineGpuToolsSheet(
                 }
             }
 
+            val hasTurnipWithWineD3D = (currentConfig.gpuDriverSource == WineGpuDriverSource.BUNDLED_TURNIP_A8XX ||
+                currentConfig.gpuDriverSource == WineGpuDriverSource.CUSTOM_TURNIP ||
+                currentConfig.graphicsDriver == WineGraphicsDriverOption.TURNIP_ADRENO ||
+                currentConfig.graphicsDriver == WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN) &&
+                currentConfig.dxWrapper == WineDxWrapperOption.WINED3D_OPENGL
+            if (hasTurnipWithWineD3D) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFFFEF3C7)
+                    ),
+                    shape = tokens.nestedPanelShape(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("turnip_wined3d_mismatch_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = Color(0xFFD97706),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Turnip is a Vulkan driver — switch DirectX renderer to DXVK for hardware 3D acceleration",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF78350F),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                persistConfig(currentConfig.copy(dxWrapper = WineDxWrapperOption.DXVK_GPLASYNC))
+                            },
+                            colors = snapVmPrimaryButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("switch_to_dxvk_button")
+                        ) {
+                            Text("Switch to DXVK")
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             // Main Tab Content
@@ -475,6 +568,8 @@ fun WineGpuToolsSheet(
                             config = currentConfig,
                             customDrivers = customDrivers,
                             isAdvancedMode = isAdvancedMode,
+                            vulkanLoaderStatus = vulkanLoaderStatus,
+                            onInstallOrRepairVulkanLoader = { installOrRepairVulkanLoader() },
                             onSelectSource = { source ->
                                 persistConfig(currentConfig.copy(gpuDriverSource = source))
                             },
@@ -626,6 +721,8 @@ private fun DriversTabContent(
     config: WineContainerConfig,
     customDrivers: List<CustomTurnipDriver>,
     isAdvancedMode: Boolean,
+    vulkanLoaderStatus: String,
+    onInstallOrRepairVulkanLoader: () -> Unit,
     onSelectSource: (WineGpuDriverSource) -> Unit,
     onSelectCustomDriver: (CustomTurnipDriver) -> Unit,
     onImportZip: () -> Unit,
@@ -634,6 +731,44 @@ private fun DriversTabContent(
     val tokens = LocalSnapVmThemeTokens.current
 
     Column(modifier = Modifier.fillMaxWidth()) {
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            ),
+            shape = tokens.nestedPanelShape(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = "Khronos Vulkan Loader (libvulkan.so.1)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = vulkanLoaderStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                FilledTonalButton(
+                    onClick = onInstallOrRepairVulkanLoader,
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 40.dp)
+                        .testTag("gpu_install_vulkan_loader_btn")
+                ) {
+                    Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Install / Repair Vulkan Loader (libvulkan.so.1)")
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
         Text(
             text = if (isAdvancedMode) "Active Vulkan Driver Backend" else "Graphics Driver",
             style = MaterialTheme.typography.titleMedium,

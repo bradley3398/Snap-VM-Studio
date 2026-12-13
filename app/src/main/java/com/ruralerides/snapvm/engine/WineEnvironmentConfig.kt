@@ -1530,6 +1530,7 @@ data class WineContainerConfig(
         env["SNAPVM_GPU_DRIVER_NAME"] = resolvedGpuSpec.driverDisplayName
         if (resolvedGpuSpec.icdJsonPath != null) {
             env["VK_ICD_FILENAMES"] = resolvedGpuSpec.icdJsonPath
+            env["VK_DRIVER_FILES"] = resolvedGpuSpec.icdJsonPath
         }
         if (resolvedGpuSpec.extraLdLibraryPath != null) {
             env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"] = resolvedGpuSpec.extraLdLibraryPath

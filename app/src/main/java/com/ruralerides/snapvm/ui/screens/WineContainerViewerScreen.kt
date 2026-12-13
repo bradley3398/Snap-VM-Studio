@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -134,6 +135,7 @@ import com.ruralerides.snapvm.engine.WineShortcutStore
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.engine.VulkanLoaderManager
 import com.ruralerides.snapvm.engine.GamepadOverlayConfig
 import com.ruralerides.snapvm.ui.components.EditableTouchGamepadOverlay
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
@@ -1267,7 +1269,9 @@ private fun WineRuntimeStatusPanel(
     onOpenLogs: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
-        val allReady = readiness.translatorReady && readiness.wineRuntimeReady && readiness.sysrootReady
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val allReady = readiness.translatorReady && readiness.wineRuntimeReady && readiness.sysrootReady
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1384,6 +1388,10 @@ private fun WineRuntimeStatusPanel(
             }
         }
         if (!lastError.isNullOrBlank()) {
+            val isVulkanLoaderError = lastError.contains("libvulkan.so.1", ignoreCase = true) ||
+                lastError.contains("libvulkan.so", ignoreCase = true)
+            var fixingLoader by remember { mutableStateOf(false) }
+            var fixMessage by remember { mutableStateOf<String?>(null) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1404,6 +1412,39 @@ private fun WineRuntimeStatusPanel(
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFFECACA)
                 )
+                if (isVulkanLoaderError) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    if (!fixMessage.isNullOrBlank()) {
+                        Text(
+                            text = fixMessage.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF34D399)
+                        )
+                    } else {
+                        Button(
+                            onClick = {
+                                fixingLoader = true
+                                scope.launch(Dispatchers.IO) {
+                                    val r = VulkanLoaderManager.provisionKhronosLoader(context)
+                                    withContext(Dispatchers.Main) {
+                                        fixingLoader = false
+                                        fixMessage = if (r.isSuccess) "Khronos Vulkan loader installed! You can now start the container." else "Fix failed: ${r.exceptionOrNull()?.message}"
+                                    }
+                                }
+                            },
+                            enabled = !fixingLoader,
+                            colors = snapVmPrimaryButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("fix_vulkan_loader_button")
+                        ) {
+                            Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (fixingLoader) "Fixing Vulkan Loader..." else "Fix Vulkan Loader Now")
+                        }
+                    }
+                }
             }
         }
 
@@ -1506,6 +1547,8 @@ private fun WineLogsPanel(
     onBackToDesktop: () -> Unit
 ) {
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(consoleLogs.size) {
         if (consoleLogs.isNotEmpty()) {
             runCatching { listState.scrollToItem(consoleLogs.lastIndex) }
@@ -1570,11 +1613,35 @@ private fun WineLogsPanel(
             )
         }
         if (!lastError.isNullOrBlank()) {
-            Text(
-                text = "[ERROR] $lastError",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.error
-            )
+            val isVulkanLoaderError = lastError.contains("libvulkan.so.1", ignoreCase = true) ||
+                lastError.contains("libvulkan.so", ignoreCase = true)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "[ERROR] $lastError",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isVulkanLoaderError) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                VulkanLoaderManager.provisionKhronosLoader(context)
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("fix_vulkan_loader_logs_button")
+                    ) {
+                        Text("Fix Vulkan Loader Now", fontSize = 12.sp)
+                    }
+                }
+            }
         }
         LazyColumn(
             state = listState,

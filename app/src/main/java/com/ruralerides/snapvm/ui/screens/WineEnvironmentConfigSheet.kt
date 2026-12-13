@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -117,6 +118,7 @@ import com.ruralerides.snapvm.engine.WineDeviceAutoDetector
 import com.ruralerides.snapvm.engine.WineDriveMapping
 import com.ruralerides.snapvm.engine.WineDxWrapperOption
 import com.ruralerides.snapvm.engine.WineGameControllerProfile
+import com.ruralerides.snapvm.engine.WineGpuDriverSource
 import com.ruralerides.snapvm.engine.WineGraphicsDriverOption
 import com.ruralerides.snapvm.engine.WineStartupSelectionOption
 import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
@@ -1521,6 +1523,47 @@ internal fun WineGraphicsDxTab(
 
     // 2. DirectX Wrapper (Winlator DXWrapper)
     WineSectionCard(title = "DX Wrapper (DirectX Translation Layer)") {
+        val hasTurnipWithWineD3D = (config.gpuDriverSource == WineGpuDriverSource.BUNDLED_TURNIP_A8XX ||
+            config.gpuDriverSource == WineGpuDriverSource.CUSTOM_TURNIP ||
+            config.graphicsDriver == WineGraphicsDriverOption.TURNIP_ADRENO ||
+            config.graphicsDriver == WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN) &&
+            config.dxWrapper == WineDxWrapperOption.WINED3D_OPENGL
+        if (hasTurnipWithWineD3D) {
+            Surface(
+                color = Color(0xFFFEF3C7),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .testTag("turnip_wined3d_mismatch_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = Color(0xFFD97706),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Turnip is a Vulkan driver — switch DirectX renderer to DXVK for hardware 3D acceleration",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF78350F),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    FilledTonalButton(
+                        onClick = { onChange(config.copy(dxWrapper = WineDxWrapperOption.DXVK_GPLASYNC)) },
+                        modifier = Modifier.testTag("switch_to_dxvk_button")
+                    ) {
+                        Text("Switch to DXVK")
+                    }
+                }
+            }
+        }
         WineDxWrapperOption.entries.forEach { wrapper ->
             val selected = config.dxWrapper == wrapper
             WineSelectableOptionRow(

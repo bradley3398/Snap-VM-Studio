@@ -379,7 +379,15 @@ object WineLaunchSpecBuilder {
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         }
         if (nativeLibraryDir.isNotBlank()) {
-            env["LD_LIBRARY_PATH"] = buildHostLdLibraryPath(filesDir, nativeLibraryDir, swLlvm)
+            val hostLd = buildHostLdLibraryPath(filesDir, nativeLibraryDir, swLlvm)
+            val currentVulkanDir = env["LD_LIBRARY_PATH"]?.split(':')?.firstOrNull {
+                it.contains("vulkan_khronos") || it.contains("vulkan_system")
+            }
+            if (currentVulkanDir != null && !hostLd.startsWith(currentVulkanDir)) {
+                env["LD_LIBRARY_PATH"] = "$currentVulkanDir:$hostLd"
+            } else {
+                env["LD_LIBRARY_PATH"] = hostLd
+            }
         }
 
         env["WINEDLLOVERRIDES"] = buildWineDllOverrides(

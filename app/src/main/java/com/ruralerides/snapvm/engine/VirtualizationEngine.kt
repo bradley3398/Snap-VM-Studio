@@ -1468,6 +1468,12 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 prefixDir = prefixDir,
                 isWinebootInit = false
             )
+            VulkanLoaderManager.wireVulkanEnvironment(
+                filesDir = context.filesDir,
+                nativeLibraryDir = nativeLibraryDir,
+                config = wineConfig,
+                env = env
+            )
             return EngineLaunchPlan(
                 engineId = engineId,
                 binaryPath = binaryPath,
