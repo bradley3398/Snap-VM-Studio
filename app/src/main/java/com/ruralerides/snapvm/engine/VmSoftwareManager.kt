@@ -107,6 +107,61 @@ enum class VmSoftwarePackageId(
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("aarch64")
     ),
+    KMELEON_BROWSER_WIN(
+        title = "K-Meleon Browser (Goanna • Blazing Fast on Box64)",
+        subtitle = "Ultra-lightweight native Win32 Goanna browser tailored for Wine & Box64.",
+        fileName = "K-Meleon76.4.7.exe",
+        category = VmSoftwareCategory.BROWSERS,
+        primaryUrl = "https://sourceforge.net/projects/kmeleon/files/k-meleon/76.4.7/K-Meleon76.4.7.exe/download",
+        approxSizeLabel = "~38 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    PALEMOON_BROWSER_WIN64(
+        title = "Pale Moon Web Browser (x64 • Fast on Box64)",
+        subtitle = "Efficient Goanna-based browser with modern TLS 1.3 and low RAM overhead.",
+        fileName = "palemoon-win64.installer.exe",
+        category = VmSoftwareCategory.BROWSERS,
+        primaryUrl = "https://rm-us.palemoon.org/release/palemoon-33.5.0.win64.installer.exe",
+        approxSizeLabel = "~42 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    FILEZILLA_CLIENT_WIN64(
+        title = "FileZilla FTP / SFTP Client (x64)",
+        subtitle = "Open-source FTP, FTPS, and SFTP file transfer manager for Windows & Wine.",
+        fileName = "FileZilla_win64-setup.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://download.filezilla-project.org/client/FileZilla_3.68.1_win64-setup.exe",
+        approxSizeLabel = "~12 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    CPUZ_PORTABLE_ZIP(
+        title = "CPU-Z Portable Hardware Diagnostics (.zip)",
+        subtitle = "Portable ZIP automatically extracted to C:\\Program Files\\CPU-Z\\ for instant Start Menu launch.",
+        fileName = "cpu-z_portable.zip",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://download.cpuid.com/cpu-z/cpu-z_2.12-en.zip",
+        approxSizeLabel = "~3 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    FURMARK_3D_TEST(
+        title = "FurMark / DirectX 3D Graphics Test",
+        subtitle = "GPU OpenGL / Vulkan / DirectX 3D benchmark and framerate verifier.",
+        fileName = "FurMark_Setup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://geeks3d.com/dl/get/738",
+        approxSizeLabel = "~18 MB",
+        targetOsHint = "Windows 10 / 11 & Wine Vulkan",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
 
     // ── Utilities & System Tools ───────────────────────────────────────────────────────────
     SEVEN_ZIP_WIN_X64(
@@ -1203,17 +1258,36 @@ class VmSoftwareManager(
                     )
                 }
                 val injectedFile = File(File(prefixDir, "drive_c/SnapVM_Apps"), finalFile.name)
+                val extractedPortableDir = if (finalFile.name.endsWith(".zip", ignoreCase = true)) {
+                    val folderName = softwareId.title.substringBefore(" (").substringBefore(" —").trim()
+                        .ifBlank { finalFile.nameWithoutExtension }
+                    WineSoftwareHubCatalog.extractPortableZipToProgramFiles(
+                        zipFile = finalFile,
+                        prefixDir = prefixDir,
+                        appFolderName = folderName
+                    ).getOrNull()
+                } else {
+                    null
+                }
                 updateSoftwareState(key, softwareId) {
                     it.copy(
                         isPackagingIso = false,
                         localFilePath = if (injectedFile.isFile) injectedFile.absolutePath else finalFile.absolutePath,
-                        statusMessage = "Ready in Wine E:\\ (${DiskImageParser.formatSize(finalFile.length())})"
+                        statusMessage = if (extractedPortableDir != null) {
+                            "Extracted to C:\\Program Files\\${extractedPortableDir.name} (${DiskImageParser.formatSize(finalFile.length())})"
+                        } else {
+                            "Ready in Wine E:\\ (${DiskImageParser.formatSize(finalFile.length())})"
+                        }
                     )
                 }
                 val syncedCount = syncReport?.inSnapVmAppsCount ?: 1
                 onPackagedIsoReady(
                     if (injectedFile.isFile) injectedFile else finalFile,
-                    "Injected '${finalFile.name}' (${DiskImageParser.formatSize(finalFile.length())}) into Wine E:\\ & C:\\SnapVM_Apps ($syncedCount app(s) ready)!"
+                    if (extractedPortableDir != null) {
+                        "Extracted portable app '${finalFile.name}' into C:\\Program Files\\${extractedPortableDir.name} & E:\\!"
+                    } else {
+                        "Injected '${finalFile.name}' (${DiskImageParser.formatSize(finalFile.length())}) into Wine E:\\ & C:\\SnapVM_Apps ($syncedCount app(s) ready)!"
+                    }
                 )
             } else if (finalFile.name.endsWith(".iso", ignoreCase = true)) {
                 _packagedIsos.update {

@@ -6,10 +6,12 @@ import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -73,8 +75,11 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -129,6 +134,7 @@ import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineFileExtensionRegistry
+import com.ruralerides.snapvm.engine.WineInstalledAppsScanner
 import com.ruralerides.snapvm.engine.WineLivePerfMetrics
 import com.ruralerides.snapvm.engine.WineShortcutPin
 import com.ruralerides.snapvm.engine.WineShortcutStore
@@ -163,8 +169,8 @@ import java.util.Locale
 /**
  * Dedicated Wine X11R6 Container Viewer — completely separate from the QEMU/AVF VNC Display Console.
  *
- * Connects directly to SnapVM Studio's embedded Winlator X11R6 (:0) display server, Box64/FEX-Emu
- * translator, and Kron4ek Wine 9.21 WoW64 userspace prefix with zero QEMU, BIOS/UEFI, or VNC controls.
+ * Connects directly to SnapVM Studio's embedded SnapVM X11R6 (:0) display server, Box64/FEX-Emu
+ * translator, and Android Bionic Wine userspace prefix with zero QEMU, BIOS/UEFI, or VNC controls.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -179,6 +185,7 @@ fun WineContainerViewerScreen(
     wineX11Frame: ImageBitmap?,
     wineMappedWindowCount: Int = 0,
     wineMappedWindows: List<WineWindowSummary> = emptyList(),
+    wineAppExitTick: Long = 0L,
     audioMuted: Boolean = false,
     nativeLibraryDir: String,
     isImmersiveFullscreen: Boolean,
@@ -201,6 +208,7 @@ fun WineContainerViewerScreen(
     onLaunchWindowsApp: (String) -> Unit = {},
     onFocusWineWindow: (Int) -> Unit = {},
     onToggleMinimizeWineWindow: (Int) -> Unit = {},
+    onToggleMaximizeWineWindow: (Int) -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
     isLandscapeWidescreen: Boolean = false,
     onToggleOrientation: () -> Unit = {},
@@ -210,6 +218,7 @@ fun WineContainerViewerScreen(
     telemetryRamRssMb: Int = 0,
     batteryTempC: Float = 0f,
     onCloseWineWindow: (Int) -> Unit = {},
+    onRepairWineRegistry: () -> Unit = {},
     onRestartWineserver: () -> Unit = {},
     onCloneContainer: (String) -> Unit = {},
     onUpdateAudioSettings: (WineAudioDriverOption, Int, Int) -> Unit = { _, _, _ -> },
@@ -243,6 +252,7 @@ fun WineContainerViewerScreen(
     var showAppProfilesSheet by remember { mutableStateOf(false) }
     var showAudioSwitcherSheet by remember { mutableStateOf(false) }
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
+    var appsRefreshTick by remember { mutableIntStateOf(0) }
     var configRefreshTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(isRunningForAutoSwitch, showLogsView) {
@@ -267,7 +277,9 @@ fun WineContainerViewerScreen(
     val downloadedInstallers by produceState<List<StartMenuDiscoveredApp>>(
         initialValue = emptyList(),
         activeVm.id,
-        showStartMenu
+        showStartMenu,
+        appsRefreshTick,
+        wineAppExitTick
     ) {
         if (showStartMenu) {
             value = withContext(Dispatchers.IO) {
@@ -278,11 +290,19 @@ fun WineContainerViewerScreen(
     val discoveredStartMenuApps by produceState<List<StartMenuDiscoveredApp>>(
         initialValue = emptyList(),
         activeVm.id,
-        showStartMenu
+        showStartMenu,
+        appsRefreshTick,
+        wineAppExitTick
     ) {
         if (showStartMenu) {
             value = withContext(Dispatchers.IO) {
-                scanInstalledWineStartMenuApps(containerPrefixDir)
+                WineInstalledAppsScanner.discoverInstalledApps(containerPrefixDir).map { app ->
+                    StartMenuDiscoveredApp(
+                        title = app.title,
+                        guestCommand = app.guestCommand,
+                        sourceLabel = app.sourceLabel
+                    )
+                }
             }
         }
     }
@@ -618,7 +638,7 @@ fun WineContainerViewerScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(Color(0xFF04070E))
+                .background(Color(0xFF0A141A))
         ) {
             if (showLogsView) {
                 WineLogsPanel(
@@ -860,6 +880,13 @@ fun WineContainerViewerScreen(
                                     showStartMenu = false
                                     onPinHomeShortcut()
                                 },
+                                onRefreshApps = {
+                                    appsRefreshTick++
+                                },
+                                onRepairRegistry = {
+                                    showStartMenu = false
+                                    onRepairWineRegistry()
+                                },
                                 onOpenLogs = {
                                     showStartMenu = false
                                     showLogsView = true
@@ -894,6 +921,15 @@ fun WineContainerViewerScreen(
                             } else {
                                 onToggleMinimizeWineWindow(win.windowId)
                             }
+                        },
+                        onToggleMinimizeWindow = { win ->
+                            onToggleMinimizeWineWindow(win.windowId)
+                        },
+                        onToggleMaximizeWindow = { win ->
+                            onToggleMaximizeWineWindow(win.windowId)
+                        },
+                        onCloseWindow = { win ->
+                            onCloseWineWindow(win.windowId)
                         },
                         onToggleKeyboard = { showSoftKeyboardBar = !showSoftKeyboardBar },
                         onToggleCursorMode = onToggleCursorMode,
@@ -1305,7 +1341,7 @@ private fun WineRuntimeStatusPanel(
             color = Color.White
         )
         Text(
-            text = "Dedicated Android Bionic Vanilla Wine desktop with branded wallpaper, codecs, and Winlator X11 :0",
+            text = "Dedicated Android Bionic Vanilla Wine desktop with branded wallpaper, codecs, and SnapVM X11 :0",
             style = MaterialTheme.typography.bodySmall,
             color = Color(0xFF94A3B8)
         )
@@ -1549,9 +1585,22 @@ private fun WineLogsPanel(
     val listState = rememberLazyListState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(consoleLogs.size) {
-        if (consoleLogs.isNotEmpty()) {
-            runCatching { listState.scrollToItem(consoleLogs.lastIndex) }
+    var hideHarmlessNoise by remember { mutableStateOf(true) }
+    val filteredLogs = remember(consoleLogs, hideHarmlessNoise) {
+        if (!hideHarmlessNoise) {
+            consoleLogs
+        } else {
+            consoleLogs.filterNot { entry ->
+                val low = entry.text.lowercase(Locale.ROOT)
+                low.contains("map_fixed_area") ||
+                    low.contains("try_map_free_area") ||
+                    low.contains("sh: lscpu")
+            }
+        }
+    }
+    LaunchedEffect(filteredLogs.size) {
+        if (filteredLogs.isNotEmpty()) {
+            runCatching { listState.scrollToItem(filteredLogs.lastIndex) }
         }
     }
     Column(
@@ -1605,6 +1654,31 @@ private fun WineLogsPanel(
                 }
             }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            FilterChip(
+                selected = hideHarmlessNoise,
+                onClick = { hideHarmlessNoise = !hideHarmlessNoise },
+                label = {
+                    Text(
+                        text = if (hideHarmlessNoise) "Hide Harmless Wine Noise (On)" else "Hide Harmless Wine Noise (Off)",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                modifier = Modifier.testTag("wine_logs_hide_noise_chip")
+            )
+            val hiddenCount = (consoleLogs.size - filteredLogs.size).coerceAtLeast(0)
+            if (hiddenCount > 0) {
+                Text(
+                    text = "$hiddenCount noise line(s) hidden (full log copied)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF94A3B8)
+                )
+            }
+        }
         if (copiedNotice) {
             Text(
                 text = "Copied Wine diagnostic logs to clipboard.",
@@ -1654,7 +1728,7 @@ private fun WineLogsPanel(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (consoleLogs.isEmpty()) {
+            if (filteredLogs.isEmpty()) {
                 item {
                     Text(
                         text = "No Wine output captured yet. Launch the Wine container to stream Box64/FEX & X11 logs.",
@@ -1663,7 +1737,7 @@ private fun WineLogsPanel(
                     )
                 }
             } else {
-                items(consoleLogs) { entry ->
+                items(filteredLogs) { entry ->
                     Text(
                         text = "[${entry.stream}] ${entry.text}",
                         style = MaterialTheme.typography.bodySmall.copy(
@@ -2681,6 +2755,7 @@ private fun scanInstalledWineStartMenuApps(prefixDir: File): List<StartMenuDisco
     return results.values.take(60)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WineDesktopTaskbar(
     startMenuOpen: Boolean,
@@ -2691,12 +2766,16 @@ private fun WineDesktopTaskbar(
     audioMuted: Boolean,
     onToggleStartMenu: () -> Unit,
     onClickWindowPill: (WineWindowSummary) -> Unit,
+    onToggleMinimizeWindow: (WineWindowSummary) -> Unit = {},
+    onToggleMaximizeWindow: (WineWindowSummary) -> Unit = {},
+    onCloseWindow: (WineWindowSummary) -> Unit = {},
     onToggleKeyboard: () -> Unit,
     onToggleCursorMode: () -> Unit,
     onOpenLogs: () -> Unit,
     onToggleAudioMute: () -> Unit
 ) {
     var clockText by remember { mutableStateOf("") }
+    var menuWindowId by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(Unit) {
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         while (true) {
@@ -2777,48 +2856,79 @@ private fun WineDesktopTaskbar(
                         win.isMinimized -> Color(0xFF334155)
                         else -> Color(0xFF475569)
                     }
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = pillBg,
-                        border = BorderStroke(1.dp, pillBorder),
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clickable { onClickWindowPill(win) }
-                            .testTag("wine_taskbar_window_${win.windowId}")
-                    ) {
-                        Column(
+                    Box {
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = pillBg,
+                            border = BorderStroke(1.dp, pillBorder),
                             modifier = Modifier
-                                .padding(horizontal = 9.dp)
-                                .height(32.dp),
-                            verticalArrangement = Arrangement.Center
+                                .height(32.dp)
+                                .combinedClickable(
+                                    onClick = { onClickWindowPill(win) },
+                                    onLongClick = { menuWindowId = win.windowId }
+                                )
+                                .testTag("wine_taskbar_window_${win.windowId}")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Column(
+                                modifier = Modifier
+                                    .padding(horizontal = 9.dp)
+                                    .height(32.dp),
+                                verticalArrangement = Arrangement.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            when {
-                                                win.isFocused && !win.isMinimized -> Color(0xFF10B981)
-                                                win.isMinimized -> Color(0xFF64748B)
-                                                else -> Color(0xFF38BDF8)
-                                            }
-                                        )
-                                )
-                                Text(
-                                    text = win.title,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (win.isFocused && !win.isMinimized) FontWeight.Bold else FontWeight.Medium,
-                                    fontStyle = if (win.isMinimized) FontStyle.Italic else FontStyle.Normal,
-                                    color = if (win.isMinimized) Color(0xFF94A3B8) else Color(0xFFF1F5F9),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(min = 56.dp, max = 148.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    win.isFocused && !win.isMinimized -> Color(0xFF10B981)
+                                                    win.isMinimized -> Color(0xFF64748B)
+                                                    else -> Color(0xFF38BDF8)
+                                                }
+                                            )
+                                    )
+                                    Text(
+                                        text = win.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (win.isFocused && !win.isMinimized) FontWeight.Bold else FontWeight.Medium,
+                                        fontStyle = if (win.isMinimized) FontStyle.Italic else FontStyle.Normal,
+                                        color = if (win.isMinimized) Color(0xFF94A3B8) else Color(0xFFF1F5F9),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(min = 56.dp, max = 148.dp)
+                                    )
+                                }
                             }
+                        }
+                        DropdownMenu(
+                            expanded = menuWindowId == win.windowId,
+                            onDismissRequest = { menuWindowId = null }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (win.isMaximized) "Restore" else "Maximize") },
+                                onClick = {
+                                    menuWindowId = null
+                                    onToggleMaximizeWindow(win)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (win.isMinimized) "Restore Window" else "Minimize") },
+                                onClick = {
+                                    menuWindowId = null
+                                    onToggleMinimizeWindow(win)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Close", color = Color(0xFFF87171)) },
+                                onClick = {
+                                    menuWindowId = null
+                                    onCloseWindow(win)
+                                }
+                            )
                         }
                     }
                 }
@@ -2922,6 +3032,8 @@ private fun WineDesktopStartMenuPopup(
     onOpenFileBrowser: () -> Unit,
     onOpenAudioSwitcher: () -> Unit,
     onPinHomeShortcut: () -> Unit,
+    onRefreshApps: () -> Unit = {},
+    onRepairRegistry: () -> Unit = {},
     onOpenLogs: () -> Unit,
     onRestartPrefix: () -> Unit,
     onShutDown: () -> Unit,
@@ -3051,6 +3163,27 @@ private fun WineDesktopStartMenuPopup(
                     ) {
                         Text("Run")
                     }
+                    IconButton(
+                        onClick = {
+                            val cmd = runCommandDraft.trim()
+                            if (cmd.isNotEmpty()) {
+                                val title = cmd.substringAfterLast('\\').substringAfterLast('/').substringBeforeLast('.').ifBlank { cmd }
+                                onPinShortcut(title, cmd)
+                                runCommandDraft = ""
+                            } else {
+                                onOpenFileBrowser()
+                            }
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("wine_start_menu_pin_custom_exe_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = "Pin Custom .exe to Start Menu",
+                            tint = Color(0xFF38BDF8)
+                        )
+                    }
                 }
 
                 // Quick Wine Studio Tools Row
@@ -3078,6 +3211,13 @@ private fun WineDesktopStartMenuPopup(
                         tint = Color(0xFFA78BFA),
                         testTag = "wine_start_tool_audio",
                         onClick = onOpenAudioSwitcher
+                    )
+                    StartMenuPowerAction(
+                        label = "Repair Registry",
+                        icon = Icons.Default.Build,
+                        tint = Color(0xFF34D399),
+                        testTag = "wine_start_tool_repair_registry",
+                        onClick = onRepairRegistry
                     )
                     StartMenuPowerAction(
                         label = "Pin Home",
@@ -3272,14 +3412,47 @@ private fun WineDesktopStartMenuPopup(
                     }
                 }
 
-                // Installed & Downloaded Apps Scanner
-                Text(
-                    text = "INSTALLED & DOWNLOADED APPS",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF94A3B8),
-                    modifier = Modifier.padding(top = 4.dp)
-                )
+                // Installed Apps Scanner (Strictly separate from E:\ Installers)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "INSTALLED APPS (${installedApps.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF38BDF8)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color(0xFF102438),
+                        border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .clickable(onClick = onRefreshApps)
+                            .testTag("wine_start_menu_refresh_apps_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh Apps",
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Refresh Apps",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF38BDF8)
+                            )
+                        }
+                    }
+                }
                 if (installedApps.isEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -3288,7 +3461,7 @@ private fun WineDesktopStartMenuPopup(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No .exe, .msi, .bat, .cmd, .reg, or .lnk apps found in E:\\, C:\\SnapVM_Software, Downloads, Desktop, or Program Files yet.",
+                            text = "No installed Windows apps detected yet. Install an app from E:\\ or tap Refresh Apps / Pin Custom .exe.",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF94A3B8),
                             modifier = Modifier.padding(10.dp)

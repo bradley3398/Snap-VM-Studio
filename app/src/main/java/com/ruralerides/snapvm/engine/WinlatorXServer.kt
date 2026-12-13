@@ -56,7 +56,8 @@ data class WineWindowSummary(
     val windowId: Int,
     val title: String,
     val isFocused: Boolean,
-    val isMinimized: Boolean
+    val isMinimized: Boolean,
+    val isMaximized: Boolean = false
 )
 
 data class WineLivePerfMetrics(
@@ -77,7 +78,9 @@ class WinlatorXServer(
     private val ownerName: String = "Lord Bradley Callison",
     private val onLog: (String, String) -> Unit = { _, _ -> },
     private val onClientConnected: ((Int) -> Unit)? = null,
-    private val onZeroMappedWindowsWarning: ((clientId: Int, elapsedSec: Int) -> Unit)? = null
+    private val onZeroMappedWindowsWarning: ((clientId: Int, elapsedSec: Int) -> Unit)? = null,
+    private val clipboardTextProvider: () -> String? = { null },
+    private val onClipboardTextCopied: (String) -> Unit = {}
 ) {
     fun interface FrameListener {
         fun onFrameUpdated(bitmap: Bitmap, width: Int, height: Int)
@@ -139,6 +142,28 @@ class WinlatorXServer(
     private var dragOffsetY: Int = 0
 
     @Volatile
+    private var resizeWindowId: Int = 0
+
+    @Volatile
+    private var resizeStartX: Int = 0
+
+    @Volatile
+    private var resizeStartY: Int = 0
+
+    @Volatile
+    private var resizeOrigW: Int = 0
+
+    @Volatile
+    private var resizeOrigH: Int = 0
+
+    @Volatile
+    private var hostClipboardFallbackText: String = ""
+
+    fun setHostClipboardText(text: String) {
+        hostClipboardFallbackText = text
+    }
+
+    @Volatile
     var connectedClientCount: Int = 0
         private set
 
@@ -165,10 +190,17 @@ class WinlatorXServer(
         var overrideRedirect: Boolean = false,
         var transientFor: Int = 0,
         var isDialogWindow: Boolean = false,
+        var isFullscreen: Boolean = false,
+        var isPopupOrMenu: Boolean = false,
+        var isMaximized: Boolean = false,
+        var savedX: Int = 0,
+        var savedY: Int = 0,
+        var savedWidth: Int = 0,
+        var savedHeight: Int = 0,
         var wmName: String = "",
         var netWmName: String = "",
         var title: String = "",
-        var backgroundPixel: Int = Color.BLACK,
+        var backgroundPixel: Int = Color.rgb(10, 20, 26),
         var eventMask: Int = 0,
         var ownerClient: X11ClientSession? = null,
         val properties: ConcurrentHashMap<Int, XProperty> = ConcurrentHashMap(),
@@ -209,7 +241,7 @@ class WinlatorXServer(
             height = framebuffer.height,
             depth = 24,
             mapped = true,
-            backgroundPixel = Color.rgb(11, 17, 32)
+            backgroundPixel = Color.rgb(10, 20, 26)
         )
         windows[ROOT_WINDOW_ID] = root
         populateRootEwmhProperties(root)
@@ -254,7 +286,7 @@ class WinlatorXServer(
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return true
         val x11ExceptionHandler = CoroutineExceptionHandler { _, throwable ->
-            onLog("STDERR", "[WINLATOR-X11] Caught X11 coroutine exception: ${throwable.message ?: throwable.javaClass.simpleName}")
+            onLog("STDERR", "[SNAPVM-X11] Caught X11 coroutine exception: ${throwable.message ?: throwable.javaClass.simpleName}")
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + x11ExceptionHandler)
         serverScope = scope
@@ -275,7 +307,7 @@ class WinlatorXServer(
             srv.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), tcpPort), 16)
             tcpServerSocket = srv
             tcpBound = true
-            onLog("SYSTEM", "[WINLATOR-X11] Embedded X11R6 Display Server listening on $displayEnvValue (TCP 127.0.0.1:$tcpPort, ${framebuffer.width}x${framebuffer.height})")
+            onLog("SYSTEM", "[SNAPVM-X11] Embedded X11R6 Display Server listening on $displayEnvValue (TCP 127.0.0.1:$tcpPort, ${framebuffer.width}x${framebuffer.height})")
             tcpAcceptJob = scope.launch {
                 while (running.get() && isActive) {
                     try {
@@ -295,7 +327,7 @@ class WinlatorXServer(
                 }
             }
         } catch (e: Exception) {
-            onLog("STDERR", "[WINLATOR-X11] TCP port $tcpPort bind warning: ${e.message}")
+            onLog("STDERR", "[SNAPVM-X11] TCP port $tcpPort bind warning: ${e.message}")
         }
 
         // 2. Bind Linux Abstract Unix Domain Socket "/tmp/.X11-unix/X0" for DISPLAY=:0 (exact Winlator XServer transport)
@@ -303,7 +335,7 @@ class WinlatorXServer(
             val abstractName = "/tmp/.X11-unix/X$displayNumber"
             val lss = LocalServerSocket(abstractName)
             abstractUnixSocket = lss
-            onLog("SYSTEM", "[WINLATOR-X11] Abstract Unix X11 socket bound: @$abstractName (DISPLAY=:$displayNumber)")
+            onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix X11 socket bound: @$abstractName (DISPLAY=:$displayNumber)")
             unixAcceptJob = scope.launch {
                 while (running.get() && isActive) {
                     try {
@@ -323,7 +355,7 @@ class WinlatorXServer(
             }
         } catch (e: Exception) {
             // Abstract Unix sockets may be unavailable on JVM unit tests; TCP 127.0.0.1:6000 remains active.
-            onLog("SYSTEM", "[WINLATOR-X11] Abstract Unix socket skipped (${e.message}); using TCP $displayEnvValue")
+            onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix socket skipped (${e.message}); using TCP $displayEnvValue")
         }
 
         notifyFrameListeners()
@@ -356,7 +388,7 @@ class WinlatorXServer(
             }
             cachedWallpaperBitmap = null
         }
-        onLog("SYSTEM", "[WINLATOR-X11] Embedded X11 Display Server stopped (port $tcpPort released).")
+        onLog("SYSTEM", "[SNAPVM-X11] Embedded X11 Display Server stopped (port $tcpPort released).")
     }
 
     private fun enqueueInputEvent(block: () -> Unit) {
@@ -387,6 +419,39 @@ class WinlatorXServer(
             val leftWasDown = (prevMask and 1) != 0
             val leftIsDown = (buttonMask and 1) != 0
 
+            // Handle active SnapVM bottom-right edge resize
+            val activeResizeId = resizeWindowId
+            if (activeResizeId != 0) {
+                if (leftIsDown) {
+                    val resized = windows[activeResizeId]
+                    if (resized != null && resized.mapped && !resized.minimized) {
+                        val newW = (resizeOrigW + (clampedX - resizeStartX)).coerceIn(220, framebuffer.width - resized.x)
+                        val newH = (resizeOrigH + (clampedY - resizeStartY)).coerceIn(120, framebuffer.height - resized.y)
+                        if (newW != resized.width || newH != resized.height) {
+                            resized.width = newW
+                            resized.height = newH
+                            resized.isMaximized = false
+                            sendEventToWindow(
+                                resized,
+                                buildConfigureNotifyEvent(
+                                    resized.id, resized.id, 0,
+                                    resized.x, resized.y, resized.width, resized.height,
+                                    resized.overrideRedirect
+                                )
+                            )
+                            sendEventToWindow(resized, buildExposeEvent(resized.id, 0, 0, resized.width, resized.height))
+                            recompositeVisibleWindows()
+                        }
+                    } else {
+                        resizeWindowId = 0
+                    }
+                    return@enqueueInputEvent
+                } else {
+                    resizeWindowId = 0
+                    return@enqueueInputEvent
+                }
+            }
+
             // Handle active SnapVM dialog/window titlebar drag
             val activeDragId = dragWindowId
             if (activeDragId != 0) {
@@ -397,6 +462,7 @@ class WinlatorXServer(
                         val maxY = (framebuffer.height - 32).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT)
                         dragged.x = (clampedX - dragOffsetX).coerceIn(-dragged.width + 64, maxX)
                         dragged.y = (clampedY - dragOffsetY).coerceIn(SNAPVM_TITLEBAR_HEIGHT, maxY)
+                        dragged.isMaximized = false
                         sendEventToWindow(
                             dragged,
                             buildConfigureNotifyEvent(
@@ -421,19 +487,36 @@ class WinlatorXServer(
                 }
             }
 
-            // Hit-test SnapVM titlebars on top-level dialogs / floating windows (reverse Z-order)
+            // Hit-test SnapVM titlebars & caption buttons (Minimize / Maximize / Close) + bottom-right resize grip
             if (!leftWasDown && leftIsDown) {
                 val titlebarHit = findTopLevelTitlebarAt(clampedX, clampedY)
                 if (titlebarHit != null) {
-                    val closeBtnLeft = titlebarHit.x + titlebarHit.width - SNAPVM_TITLEBAR_HEIGHT
-                    if (clampedX >= closeBtnLeft) {
-                        closeWindowGracefully(titlebarHit)
-                    } else {
-                        applyFocusAndRaise(titlebarHit.id)
-                        dragWindowId = titlebarHit.id
-                        dragOffsetX = clampedX - titlebarHit.x
-                        dragOffsetY = clampedY - titlebarHit.y
+                    val btnW = SNAPVM_CAPTION_BTN_WIDTH
+                    val rightEdge = titlebarHit.x + titlebarHit.width
+                    val closeBtnLeft = rightEdge - btnW
+                    val maxBtnLeft = closeBtnLeft - btnW
+                    val minBtnLeft = maxBtnLeft - btnW
+                    when {
+                        clampedX >= closeBtnLeft -> closeWindowGracefully(titlebarHit)
+                        !titlebarHit.isDialogWindow && clampedX >= maxBtnLeft -> toggleMaximizeWindowInternal(titlebarHit.id)
+                        !titlebarHit.isDialogWindow && clampedX >= minBtnLeft -> toggleMinimizeWindow(titlebarHit.id)
+                        else -> {
+                            applyFocusAndRaise(titlebarHit.id)
+                            dragWindowId = titlebarHit.id
+                            dragOffsetX = clampedX - titlebarHit.x
+                            dragOffsetY = clampedY - titlebarHit.y
+                        }
                     }
+                    return@enqueueInputEvent
+                }
+                val resizeHit = findTopLevelResizeGripAt(clampedX, clampedY)
+                if (resizeHit != null) {
+                    applyFocusAndRaise(resizeHit.id)
+                    resizeWindowId = resizeHit.id
+                    resizeStartX = clampedX
+                    resizeStartY = clampedY
+                    resizeOrigW = resizeHit.width
+                    resizeOrigH = resizeHit.height
                     return@enqueueInputEvent
                 }
             }
@@ -607,13 +690,41 @@ class WinlatorXServer(
         publishMappedWindowsSnapshot()
     }
 
-    private fun shouldDrawSnapVmTitlebar(win: XWindow): Boolean {
+    fun toggleMaximizeWindow(windowId: Int) {
+        val block = { toggleMaximizeWindowInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    private fun toggleMaximizeWindowInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        if (win.isDialogWindow || win.overrideRedirect) return
+        if (!win.isMaximized) {
+            win.savedX = win.x
+            win.savedY = win.y
+            win.savedWidth = win.width
+            win.savedHeight = win.height
+            win.x = 0
+            win.y = SNAPVM_TITLEBAR_HEIGHT
+            win.width = framebuffer.width
+            win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+            win.isMaximized = true
+        } else {
+            win.x = win.savedX.coerceIn(0, (framebuffer.width - 120).coerceAtLeast(0))
+            win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT))
+            win.width = win.savedWidth.coerceIn(220, framebuffer.width)
+            win.height = win.savedHeight.coerceIn(120, (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120))
+            win.isMaximized = false
+        }
+        applyFocusAndRaise(windowId)
+    }
+
+    internal fun shouldDrawSnapVmTitlebar(win: XWindow): Boolean {
         if (win.id == ROOT_WINDOW_ID || win.parentId != ROOT_WINDOW_ID) return false
         if (!win.mapped || win.minimized || win.inputOnly || win.overrideRedirect) return false
+        if (win.isFullscreen || win.isPopupOrMenu) return false
         if (win.width < 100 || win.height < 40) return false
         if (isDesktopShellWindowTitle(win.title)) return false
-        val isFloatingSize = win.width < framebuffer.width - 16 && win.height < framebuffer.height - 16
-        return win.transientFor != 0 || win.isDialogWindow || isFloatingSize
+        return true
     }
 
     private fun findTopLevelTitlebarAt(x: Int, y: Int): XWindow? {
@@ -623,6 +734,21 @@ class WinlatorXServer(
             if (!shouldDrawSnapVmTitlebar(win)) continue
             val barTop = win.y - SNAPVM_TITLEBAR_HEIGHT
             if (x >= win.x && x < win.x + win.width && y >= barTop && y < win.y) {
+                return win
+            }
+        }
+        return null
+    }
+
+    private fun findTopLevelResizeGripAt(x: Int, y: Int): XWindow? {
+        val root = windows[ROOT_WINDOW_ID] ?: return null
+        val gripSize = 18
+        for (i in root.children.size - 1 downTo 0) {
+            val win = windows[root.children[i]] ?: continue
+            if (!shouldDrawSnapVmTitlebar(win) || win.isDialogWindow || win.isMaximized) continue
+            val right = win.x + win.width
+            val bottom = win.y + win.height
+            if (x in (right - gripSize)..(right + 6) && y in (bottom - gripSize)..(bottom + 6)) {
                 return win
             }
         }
@@ -718,7 +844,8 @@ class WinlatorXServer(
                                 windowId = win.id,
                                 title = cleanTitle,
                                 isFocused = !win.minimized && win.id == currentFocus,
-                                isMinimized = win.minimized
+                                isMinimized = win.minimized,
+                                isMaximized = win.isMaximized
                             )
                         )
                     }
@@ -743,43 +870,24 @@ class WinlatorXServer(
             val h = framebuffer.height
             val cacheBmp = safeCreateBitmap(w, h)
             val targetCanvas = if (cacheBmp != null) Canvas(cacheBmp) else fbCanvas
+            targetCanvas.drawColor(Color.rgb(10, 20, 26)) // #0A141A full-bleed base
             val loadedBmp = wallpaperBmpFile?.takeIf { it.exists() && it.length() > 54L }?.let { file ->
                 runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
             }
             if (loadedBmp != null) {
-                targetCanvas.drawBitmap(loadedBmp, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
+                // Center-crop wallpaper across full viewport width/height to eliminate white sidebars & duplicate text
+                val srcW = loadedBmp.width.toFloat().coerceAtLeast(1f)
+                val srcH = loadedBmp.height.toFloat().coerceAtLeast(1f)
+                val scale = maxOf(w.toFloat() / srcW, h.toFloat() / srcH)
+                val scaledW = srcW * scale
+                val scaledH = srcH * scale
+                val left = ((w - scaledW) / 2f).toInt()
+                val top = ((h - scaledH) / 2f).toInt()
+                val dstRect = Rect(left, top, (left + scaledW).toInt(), (top + scaledH).toInt())
+                targetCanvas.drawBitmap(loadedBmp, null, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
                 loadedBmp.recycle()
-                val safeOwner = ownerName.trim().ifBlank { "Bradley Callison" }
-                val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(170, 6, 11, 20)
-                    style = Paint.Style.FILL
-                }
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(140, 56, 189, 248)
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2f
-                }
-                val namePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    textAlign = Paint.Align.CENTER
-                    textSize = (h * 0.034f).coerceIn(16f, 32f)
-                    isFakeBoldText = true
-                }
-                val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(52, 211, 153)
-                    textAlign = Paint.Align.CENTER
-                    textSize = (h * 0.022f).coerceIn(11f, 20f)
-                }
-                val badgeW = (w * 0.44f).coerceIn(280f, 620f)
-                val badgeH = (h * 0.10f).coerceIn(44f, 84f)
-                val bx = (w - badgeW) / 2f
-                val by = h * 0.84f
-                targetCanvas.drawRoundRect(bx, by, bx + badgeW, by + badgeH, 16f, 16f, badgePaint)
-                targetCanvas.drawRoundRect(bx, by, bx + badgeW, by + badgeH, 16f, 16f, borderPaint)
-                targetCanvas.drawText("SnapVM Studio • $safeOwner", w / 2f, by + badgeH * 0.48f, namePaint)
-                targetCanvas.drawText("Proton 9.0 Wine Desktop • $containerName", w / 2f, by + badgeH * 0.82f, subPaint)
             } else {
-                targetCanvas.drawColor(Color.rgb(7, 17, 29))
+                targetCanvas.drawColor(Color.rgb(10, 20, 26))
                 val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.argb(48, 34, 197, 94)
                     style = Paint.Style.STROKE
@@ -829,7 +937,7 @@ class WinlatorXServer(
         return try {
             Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
-            onLog("STDERR", "[WINLATOR-X11] Skipped ${safeW}x${safeH} bitmap allocation under memory pressure")
+            onLog("STDERR", "[SNAPVM-X11] Skipped ${safeW}x${safeH} bitmap allocation under memory pressure")
             null
         } catch (_: IllegalArgumentException) {
             null
@@ -843,7 +951,7 @@ class WinlatorXServer(
         return try {
             Bitmap.createBitmap(pixels, safeW, safeH, Bitmap.Config.ARGB_8888)
         } catch (_: OutOfMemoryError) {
-            onLog("STDERR", "[WINLATOR-X11] Skipped PutImage ${safeW}x${safeH} patch under memory pressure")
+            onLog("STDERR", "[SNAPVM-X11] Skipped PutImage ${safeW}x${safeH} patch under memory pressure")
             null
         } catch (_: IllegalArgumentException) {
             null
@@ -948,9 +1056,9 @@ class WinlatorXServer(
             }
             if (drawTitlebar) {
                 val frameBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (win.id == focusedWindowId) Color.rgb(0, 180, 216) else Color.rgb(71, 85, 105)
+                    color = if (win.id == focusedWindowId) Color.rgb(38, 166, 154) else Color.rgb(71, 85, 105)
                     style = Paint.Style.STROKE
-                    strokeWidth = 1.5f
+                    strokeWidth = 1f
                 }
                 fbCanvas.drawRect(
                     absX.toFloat(),
@@ -973,35 +1081,56 @@ class WinlatorXServer(
         val barBottom = absY.toFloat()
         val isFocused = win.id == focusedWindowId
 
+        // Flat Windows 10 dark-teal (#0F2933) active titlebar
         val bgPaint = Paint().apply {
-            color = if (isFocused) Color.rgb(17, 37, 64) else Color.rgb(30, 41, 59)
+            color = if (isFocused) Color.rgb(15, 41, 51) else Color.rgb(26, 38, 48)
             style = Paint.Style.FILL
         }
         fbCanvas.drawRect(barLeft, barTop, barRight, barBottom, bgPaint)
 
-        // Close [X] button on the right edge of the single titlebar
-        val closeLeft = (absX + win.width - SNAPVM_TITLEBAR_HEIGHT).toFloat().coerceAtLeast(barLeft)
+        val btnW = SNAPVM_CAPTION_BTN_WIDTH.toFloat()
+        val closeLeft = (barRight - btnW).coerceAtLeast(barLeft)
         val closeBgPaint = Paint().apply {
-            color = if (isFocused) Color.rgb(185, 28, 28) else Color.rgb(100, 116, 139)
+            color = if (isFocused) Color.rgb(196, 43, 28) else Color.rgb(100, 116, 139) // #C42B1C red X
             style = Paint.Style.FILL
         }
         fbCanvas.drawRect(closeLeft, barTop + 1f, barRight - 1f, barBottom - 1f, closeBgPaint)
 
-        val closeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val btnIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 14f
+            textSize = 13f
             textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
-        fbCanvas.drawText(
-            "X",
-            (closeLeft + barRight) / 2f,
-            barTop + SNAPVM_TITLEBAR_HEIGHT * 0.70f,
-            closeTextPaint
-        )
+        fbCanvas.drawText("✕", (closeLeft + barRight) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, btnIconPaint)
 
-        val titleLabel = win.title.trim().ifBlank { "Wine Dialog" }
-        val maxChars = ((win.width - SNAPVM_TITLEBAR_HEIGHT - 16) / 7).coerceAtLeast(6)
+        var reservedRightPx = btnW
+        if (!win.isDialogWindow && win.width >= SNAPVM_CAPTION_BTN_WIDTH * 4) {
+            val maxLeft = (closeLeft - btnW).coerceAtLeast(barLeft)
+            val minLeft = (maxLeft - btnW).coerceAtLeast(barLeft)
+            val subtleBtnBg = Paint().apply {
+                color = if (isFocused) Color.rgb(22, 56, 69) else Color.rgb(34, 48, 60)
+                style = Paint.Style.FILL
+            }
+            fbCanvas.drawRect(maxLeft + 1f, barTop + 1f, closeLeft - 1f, barBottom - 1f, subtleBtnBg)
+            fbCanvas.drawRect(minLeft + 1f, barTop + 1f, maxLeft - 1f, barBottom - 1f, subtleBtnBg)
+            fbCanvas.drawText(
+                if (win.isMaximized) "❐" else "□",
+                (maxLeft + closeLeft) / 2f,
+                barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
+                btnIconPaint
+            )
+            fbCanvas.drawText(
+                "—",
+                (minLeft + maxLeft) / 2f,
+                barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
+                btnIconPaint
+            )
+            reservedRightPx = btnW * 3f
+        }
+
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Wine Dialog" else "Windows App" }
+        val maxChars = ((win.width - reservedRightPx.toInt() - 16) / 7).coerceAtLeast(6)
         val clippedTitle = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (isFocused) Color.WHITE else Color.rgb(203, 213, 225)
@@ -1010,7 +1139,7 @@ class WinlatorXServer(
         }
         fbCanvas.drawText(
             clippedTitle,
-            barLeft + 8f,
+            barLeft + 10f,
             barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
             titlePaint
         )
@@ -1054,7 +1183,7 @@ class WinlatorXServer(
                     return
                 }
             }
-            onLog("SYSTEM", "[WINLATOR-X11] Accepted X11 client #${client.clientId} via ${client.transportLabel}")
+            onLog("SYSTEM", "[SNAPVM-X11] Accepted X11 client #${client.clientId} via ${client.transportLabel}")
             client.byteOrder = order
             dis.readUnsignedByte() // unused pad
             val major = readU16(dis, order)
@@ -1069,7 +1198,7 @@ class WinlatorXServer(
             val resourceIdBase = ((client.clientId + 1) and 0x1FF) shl 21
             val resourceIdMask = 0x001FFFFF
             writeSetupSuccessReply(client, resourceIdBase, resourceIdMask)
-            onLog("SYSTEM", "[WINLATOR-X11] Wine X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
+            onLog("SYSTEM", "[SNAPVM-X11] Wine X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
             onClientConnected?.invoke(client.clientId)
 
             val traceJob = if (client.clientId <= 2) {
@@ -1080,7 +1209,7 @@ class WinlatorXServer(
                         val repSnap = client.snapshotRecentReplies(5)
                         onLog(
                             "SYSTEM",
-                            "[WINLATOR-X11] Client #${client.clientId} status @3.5s: reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, mapped=0, trace=[$snap], replies=[$repSnap]"
+                            "[SNAPVM-X11] Client #${client.clientId} status @3.5s: reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, mapped=0, trace=[$snap], replies=[$repSnap]"
                         )
                     }
                     kotlinx.coroutines.delay(6500L)
@@ -1089,7 +1218,7 @@ class WinlatorXServer(
                         val repSnap = client.snapshotRecentReplies(5)
                         onLog(
                             "STDERR",
-                            "[WINLATOR-X11-WARN] Client #${client.clientId} still has 0 mapped windows @10s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, last=[$snap], lastReplies=[$repSnap])"
+                            "[SNAPVM-X11-WARN] Client #${client.clientId} still has 0 mapped windows @10s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, last=[$snap], lastReplies=[$repSnap])"
                         )
                         onZeroMappedWindowsWarning?.invoke(client.clientId, 10)
                     }
@@ -1099,7 +1228,7 @@ class WinlatorXServer(
                         val repSnap = client.snapshotRecentReplies(5)
                         onLog(
                             "STDERR",
-                            "[WINLATOR-X11-WARN] Client #${client.clientId} still has 0 mapped windows @25s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, clients=$connectedClientCount, last=[$snap], lastReplies=[$repSnap])"
+                            "[SNAPVM-X11-WARN] Client #${client.clientId} still has 0 mapped windows @25s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, clients=$connectedClientCount, last=[$snap], lastReplies=[$repSnap])"
                         )
                         onZeroMappedWindowsWarning?.invoke(client.clientId, 25)
                     }
@@ -1118,7 +1247,7 @@ class WinlatorXServer(
                     // BIG-REQUESTS extended length: next 4 bytes = total 32-bit words including header + extLen
                     val extWords = readI32(dis, order)
                     if (extWords < 2 || extWords > 8 * 1024 * 1024) {
-                        onLog("STDERR", "[WINLATOR-X11] Invalid BIG-REQUESTS length ($extWords words) on opcode $opcode")
+                        onLog("STDERR", "[SNAPVM-X11] Invalid BIG-REQUESTS length ($extWords words) on opcode $opcode")
                         break
                     }
                     (extWords - 2) * 4
@@ -1132,9 +1261,9 @@ class WinlatorXServer(
             }
             traceJob?.cancel()
         } catch (_: IOException) {
-            onLog("SYSTEM", "[WINLATOR-X11] Client #${client.clientId} disconnected (requests=${client.lastSequence()}, last=[${client.snapshotRecentOps()}])")
+            onLog("SYSTEM", "[SNAPVM-X11] Client #${client.clientId} disconnected (requests=${client.lastSequence()}, last=[${client.snapshotRecentOps()}])")
         } catch (e: Exception) {
-            onLog("SYSTEM", "[WINLATOR-X11] Client #${client.clientId} ended (requests=${client.lastSequence()}): ${e.message}")
+            onLog("SYSTEM", "[SNAPVM-X11] Client #${client.clientId} ended (requests=${client.lastSequence()}): ${e.message}")
         } finally {
             client.close()
             clients.remove(client)
@@ -1187,7 +1316,7 @@ class WinlatorXServer(
                 windows[parentId]?.children?.addIfAbsent(wid)
                 if (wid != ROOT_WINDOW_ID && windowsCreatedLogged.getAndIncrement() < 5) {
                     val cls = if (win.inputOnly) "InputOnly" else "InputOutput"
-                    onLog("SYSTEM", "[WINLATOR-X11] Wine created $cls window 0x${wid.toString(16)} (${win.width}x${win.height} depth=${win.depth} parent=0x${parentId.toString(16)})")
+                    onLog("SYSTEM", "[SNAPVM-X11] Wine created $cls window 0x${wid.toString(16)} (${win.width}x${win.height} depth=${win.depth} parent=0x${parentId.toString(16)})")
                 }
                 client.annotateLastOp("op1(${win.width}x${win.height})")
             }
@@ -1275,7 +1404,7 @@ class WinlatorXServer(
                     val mappedCount = windowsMappedLogged.incrementAndGet()
                     _mappedWindowCount.value = mappedCount
                     if (mappedCount <= 5) {
-                        onLog("SYSTEM", "[WINLATOR-X11] Wine mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y})")
+                        onLog("SYSTEM", "[SNAPVM-X11] Wine mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y})")
                     }
                 }
                 // Send ConfigureNotify (22), MapNotify (19), FocusIn (9), and Expose (12) so Wine immediately activates & paints!
@@ -1463,8 +1592,18 @@ class WinlatorXServer(
                     win.properties[propertyAtom] = XProperty(typeAtom, format, finalData)
                     val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
                     val netWmTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE"] ?: -1
+                    val netWmStateAtom = atomsByName["_NET_WM_STATE"] ?: -1
+                    val fullscreenStateAtom = atomsByName["_NET_WM_STATE_FULLSCREEN"] ?: -1
                     val dialogTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_DIALOG"] ?: -1
                     val utilityTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_UTILITY"] ?: -1
+                    val popupTypeAtoms = listOfNotNull(
+                        atomsByName["_NET_WM_WINDOW_TYPE_POPUP_MENU"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_TOOLTIP"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_COMBO"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_MENU"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_SPLASH"]
+                    )
                     var needsRecomposite = false
                     if (propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom)) {
                         val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
@@ -1482,20 +1621,52 @@ class WinlatorXServer(
                         win.transientFor = tbb.int
                         win.isDialogWindow = win.transientFor != 0
                         needsRecomposite = true
+                    } else if (netWmStateAtom > 0 && propertyAtom == netWmStateAtom && finalData.size >= 4) {
+                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
+                        var fs = false
+                        while (tbb.remaining() >= 4) {
+                            if (fullscreenStateAtom > 0 && tbb.int == fullscreenStateAtom) {
+                                fs = true
+                                break
+                            }
+                        }
+                        win.isFullscreen = fs
+                        needsRecomposite = true
                     } else if (netWmTypeAtom > 0 && propertyAtom == netWmTypeAtom && finalData.size >= 4) {
                         val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
                         var isDlg = false
+                        var isPopup = false
                         while (tbb.remaining() >= 4) {
                             val a = tbb.int
                             if ((dialogTypeAtom > 0 && a == dialogTypeAtom) ||
                                 (utilityTypeAtom > 0 && a == utilityTypeAtom)
                             ) {
                                 isDlg = true
-                                break
+                            }
+                            if (popupTypeAtoms.contains(a)) {
+                                isPopup = true
                             }
                         }
                         win.isDialogWindow = isDlg || win.transientFor != 0
+                        win.isPopupOrMenu = isPopup
                         needsRecomposite = true
+                    }
+                    // Forward Wine clipboard writes back to Android ClipboardManager when a Wine client owns CLIPBOARD
+                    val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
+                    val utf8Atom = atomsByName["UTF8_STRING"] ?: -1
+                    if ((typeAtom == utf8Atom || typeAtom == 31) &&
+                        finalData.isNotEmpty() &&
+                        clipboardAtom > 0 &&
+                        selectionOwners[clipboardAtom] == wid &&
+                        propertyAtom != 39 &&
+                        propertyAtom != netWmNameAtom
+                    ) {
+                        val copied = String(finalData, if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8)
+                            .trimEnd('\u0000')
+                        if (copied.isNotEmpty()) {
+                            hostClipboardFallbackText = copied
+                            runCatching { onClipboardTextCopied(copied) }
+                        }
                     }
                     if (needsRecomposite && win.mapped) {
                         cascadeWindowPositionIfNeeded(win)
@@ -1531,7 +1702,7 @@ class WinlatorXServer(
 
             20 -> { // GetProperty
                 if (body.size < 20) {
-                    onLog("STDERR", "[WINLATOR-X11-WARN] Truncated op20 GetProperty (len=${body.size}, seq=$seq)")
+                    onLog("STDERR", "[SNAPVM-X11-WARN] Truncated op20 GetProperty (len=${body.size}, seq=$seq)")
                     val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                     sendReply(client, 20, seq, reply.array())
                     return
@@ -1600,6 +1771,21 @@ class WinlatorXServer(
                 val owner = bb.int
                 val selection = bb.int
                 selectionOwners[selection] = owner
+                // If Wine claimed CLIPBOARD and already populated a text property, sync to Android ClipboardManager
+                val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
+                if (owner != 0 && selection == clipboardAtom) {
+                    val utf8Atom = atomsByName["UTF8_STRING"] ?: -1
+                    windows[owner]?.properties?.values?.firstOrNull { prop ->
+                        (prop.typeAtom == utf8Atom || prop.typeAtom == 31) && prop.data.isNotEmpty()
+                    }?.let { prop ->
+                        val text = String(prop.data, if (prop.typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8)
+                            .trimEnd('\u0000')
+                        if (text.isNotEmpty()) {
+                            hostClipboardFallbackText = text
+                            runCatching { onClipboardTextCopied(text) }
+                        }
+                    }
+                }
             }
 
             23 -> { // GetSelectionOwner
@@ -1608,6 +1794,64 @@ class WinlatorXServer(
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                 reply.putInt(8, selectionOwners[selection] ?: 0)
                 sendReply(client, opcode, seq, reply.array())
+            }
+
+            24 -> { // ConvertSelection -> ALWAYS emit immediate 32-byte SelectionNotify (type 31)
+                if (body.size < 20) return
+                val requestor = bb.int
+                val selection = bb.int
+                val target = bb.int
+                val property = bb.int
+                val time = bb.int
+
+                val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
+                val primaryAtom = atomsByName["PRIMARY"] ?: 1
+                val targetsAtom = atomsByName["TARGETS"] ?: -1
+                val utf8Atom = atomsByName["UTF8_STRING"] ?: -1
+                val stringAtom = atomsByName["STRING"] ?: 31
+                val textAtom = atomsByName["TEXT"] ?: -1
+                val atomType = atomsByName["ATOM"] ?: 4
+
+                val activeClipText = runCatching { clipboardTextProvider() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: hostClipboardFallbackText.takeIf { it.isNotEmpty() }
+
+                val reqWin = windows[requestor]
+                val effectiveProp = if (property != 0) property else target
+                var replyProp = 0
+
+                if (reqWin != null &&
+                    !activeClipText.isNullOrEmpty() &&
+                    (selection == clipboardAtom || selection == primaryAtom)
+                ) {
+                    when {
+                        targetsAtom > 0 && target == targetsAtom -> {
+                            val supported = intArrayOf(targetsAtom, utf8Atom, stringAtom).filter { it > 0 }.toIntArray()
+                            reqWin.properties[effectiveProp] = XProperty(atomType, 32, packInt32ArrayLE(*supported))
+                            replyProp = effectiveProp
+                        }
+                        target == utf8Atom || target == stringAtom || (textAtom > 0 && target == textAtom) -> {
+                            val bytes = if (target == stringAtom) {
+                                activeClipText.toByteArray(Charsets.ISO_8859_1)
+                            } else {
+                                activeClipText.toByteArray(Charsets.UTF_8)
+                            }
+                            reqWin.properties[effectiveProp] = XProperty(target, 8, bytes)
+                            replyProp = effectiveProp
+                        }
+                    }
+                }
+
+                // Immediately send 32-byte SelectionNotify (type 31) so Wine NEVER times out waiting 5s
+                val notifyEvent = buildSelectionNotifyEvent(
+                    byteOrder = client.byteOrder,
+                    time = time,
+                    requestor = requestor,
+                    selection = selection,
+                    target = target,
+                    property = replyProp
+                )
+                client.sendEvent(notifyEvent)
             }
 
             25 -> { // SendEvent (forward ClientMessage / WM hints to target window)
@@ -1819,7 +2063,7 @@ class WinlatorXServer(
                 val srcBmp = resolveDrawableBitmap(srcId) ?: return
                 if (srcBmp.isRecycled) return
                 if (firstCopyAreaLogged.compareAndSet(false, true)) {
-                    onLog("SYSTEM", "[WINLATOR-X11] First CopyArea draw received (${w}x${h} -> 0x${dstId.toString(16)} @ ${dstX},${dstY})")
+                    onLog("SYSTEM", "[SNAPVM-X11] First CopyArea draw received (${w}x${h} -> 0x${dstId.toString(16)} @ ${dstX},${dstY})")
                 }
                 drawToDrawable(dstId) { canvas ->
                     if (!srcBmp.isRecycled) {
@@ -1912,7 +2156,7 @@ class WinlatorXServer(
                 val fg = (gcs[gcid]?.foreground ?: Color.WHITE) or (0xFF shl 24)
                 val paint = Paint().apply { color = fg; style = Paint.Style.FILL }
                 if (firstPolyFillLogged.compareAndSet(false, true)) {
-                    onLog("SYSTEM", "[WINLATOR-X11] First PolyFillRectangle draw received (drawable=0x${drawableId.toString(16)})")
+                    onLog("SYSTEM", "[SNAPVM-X11] First PolyFillRectangle draw received (drawable=0x${drawableId.toString(16)})")
                 }
                 drawToDrawable(drawableId) { canvas ->
                     while (bb.remaining() >= 8) {
@@ -1953,7 +2197,7 @@ class WinlatorXServer(
                     }
                     val patch = safeCreateBitmapFromPixels(pixels, w, h) ?: return
                     if (firstPutImageLogged.compareAndSet(false, true)) {
-                        onLog("SYSTEM", "[WINLATOR-X11] First live Wine GUI frame blit received (${w}x${h} @ ${dstX},${dstY})")
+                        onLog("SYSTEM", "[SNAPVM-X11] First live Wine GUI frame blit received (${w}x${h} @ ${dstX},${dstY})")
                     }
                     drawToDrawable(drawableId) { canvas ->
                         if (!patch.isRecycled) {
@@ -1964,7 +2208,7 @@ class WinlatorXServer(
                 } else if (depth >= 16 && putImageMismatchLogged.compareAndSet(false, true)) {
                     onLog(
                         "STDERR",
-                        "[WINLATOR-X11-WARN] Unexpected PutImage format=$format depth=$depth size=${w}x${h} remaining=${bb.remaining()}B (expected ${w * h * 4}B)"
+                        "[SNAPVM-X11-WARN] Unexpected PutImage format=$format depth=$depth size=${w}x${h} remaining=${bb.remaining()}B (expected ${w * h * 4}B)"
                     )
                 }
             }
@@ -2147,7 +2391,7 @@ class WinlatorXServer(
             101 -> { // GetKeyboardMapping
                 val symsPerCode = 2
                 if (body.size < 2) {
-                    onLog("STDERR", "[WINLATOR-X11-WARN] Truncated op101 GetKeyboardMapping (len=${body.size}, seq=$seq)")
+                    onLog("STDERR", "[SNAPVM-X11-WARN] Truncated op101 GetKeyboardMapping (len=${body.size}, seq=$seq)")
                     val reply = allocateReply(client.byteOrder, 32, seq, dataByte = symsPerCode)
                     sendReply(client, 101, seq, reply.array())
                     return
@@ -2503,7 +2747,7 @@ class WinlatorXServer(
                         sendReply(client, RANDR_OPCODE, seq, reply.array())
                     }
                     else -> {
-                        onLog("STDERR", "[WINLATOR-X11-WARN] Unhandled RANDR minor opcode $dataByte (seq=$seq, len=${body.size})")
+                        onLog("STDERR", "[SNAPVM-X11-WARN] Unhandled RANDR minor opcode $dataByte (seq=$seq, len=${body.size})")
                     }
                 }
             }
@@ -2601,7 +2845,7 @@ class WinlatorXServer(
                 if (!knownNoReply && loggedUnhandledOpcodes.add(opcode)) {
                     val stream = if (opcode >= 128) "STDERR" else "SYSTEM"
                     val kind = if (opcode >= 128) "extension" else "core"
-                    onLog(stream, "[WINLATOR-X11-WARN] Unhandled $kind X11 opcode $opcode (len=${body.size})")
+                    onLog(stream, "[SNAPVM-X11-WARN] Unhandled $kind X11 opcode $opcode (len=${body.size})")
                 }
             }
         }
@@ -3004,7 +3248,12 @@ class WinlatorXServer(
             atomsByName[name] = id
         }
         val ewmhNames = listOf(
+            "CLIPBOARD",
+            "TARGETS",
             "UTF8_STRING",
+            "TEXT",
+            "TIMESTAMP",
+            "MULTIPLE",
             "_NET_SUPPORTED",
             "_NET_WORKAREA",
             "_GTK_WORKAREAS_D0",
@@ -3016,11 +3265,20 @@ class WinlatorXServer(
             "_NET_SUPPORTING_WM_CHECK",
             "_NET_WM_NAME",
             "_NET_WM_STATE",
+            "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
             "_NET_WM_WINDOW_TYPE",
             "_NET_WM_WINDOW_TYPE_NORMAL",
             "_NET_WM_WINDOW_TYPE_DESKTOP",
             "_NET_WM_WINDOW_TYPE_DIALOG",
             "_NET_WM_WINDOW_TYPE_UTILITY",
+            "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+            "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
+            "_NET_WM_WINDOW_TYPE_TOOLTIP",
+            "_NET_WM_WINDOW_TYPE_COMBO",
+            "_NET_WM_WINDOW_TYPE_MENU",
+            "_NET_WM_WINDOW_TYPE_SPLASH",
             "_MOTIF_WM_HINTS",
             "WM_PROTOCOLS",
             "WM_DELETE_WINDOW",
@@ -3033,6 +3291,26 @@ class WinlatorXServer(
                 atomsById[id] = name
             }
         }
+    }
+
+    internal fun buildSelectionNotifyEvent(
+        byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN,
+        time: Int,
+        requestor: Int,
+        selection: Int,
+        target: Int,
+        property: Int
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(byteOrder)
+        bb.put(31.toByte()) // SelectionNotify = 31
+        bb.put(0.toByte())
+        bb.putShort(0) // sequence filled by client.sendEvent
+        bb.putInt(time)
+        bb.putInt(requestor)
+        bb.putInt(selection)
+        bb.putInt(target)
+        bb.putInt(property)
+        return bb.array()
     }
 
     private fun packInt32ArrayLE(vararg values: Int): ByteArray {
@@ -3265,6 +3543,20 @@ class WinlatorXServer(
             }
         }
 
+        fun sendEvent(event32: ByteArray) {
+            if (closed.get() || event32.size < 32) return
+            val copy = event32.copyOf(32)
+            val seq = lastSequence().toShort()
+            if (byteOrder == ByteOrder.LITTLE_ENDIAN) {
+                copy[2] = (seq.toInt() and 0xFF).toByte()
+                copy[3] = ((seq.toInt() ushr 8) and 0xFF).toByte()
+            } else {
+                copy[2] = ((seq.toInt() ushr 8) and 0xFF).toByte()
+                copy[3] = (seq.toInt() and 0xFF).toByte()
+            }
+            send(copy)
+        }
+
         fun close() {
             if (closed.compareAndSet(false, true)) {
                 runCatching { closeAction() }
@@ -3294,7 +3586,8 @@ class WinlatorXServer(
         const val SYNC_EVENT_BASE = 93
         const val SYNC_ERROR_BASE = 157
 
-        const val SNAPVM_TITLEBAR_HEIGHT = 26
+        const val SNAPVM_TITLEBAR_HEIGHT = 28
+        const val SNAPVM_CAPTION_BTN_WIDTH = 34
 
         /**
          * Returns true when [title] identifies the Wine virtual desktop shell container

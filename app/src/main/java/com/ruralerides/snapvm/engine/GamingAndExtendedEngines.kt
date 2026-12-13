@@ -178,7 +178,7 @@ class ProotNativeLinuxEngine : VirtualizationEngine {
  *  2. Verified Android Bionic FEXInterpreter executable (passes ELF `PT_INTERP` + live `--version` probe)
  *  3. Pre-bundled, 16 KB-aligned, W^X SELinux-safe `nativeLibraryDir/libqemu-x86_64.so -L <sysroot>`
  *     userspace syscall translator (NOT a VM — zero BIOS, zero kernel, zero VNC; runs Kron4ek Wine
- *     directly in userspace against the Debian/Ubuntu amd64 glibc sysroot & embedded Winlator X11 :0).
+ *     directly in userspace against the Debian/Ubuntu amd64 glibc sysroot & embedded SnapVM X11 :0).
  */
 object WineUserspaceTranslatorPipeline {
     enum class TranslatorKind(val displayLabel: String) {
@@ -600,7 +600,7 @@ object WineUserspaceTranslatorPipeline {
 
 class FexWineDxvkGamingEngine : VirtualizationEngine {
     override val engineId: String = VirtualizationEngineType.FEX_WINE_DXVK
-    override val displayName: String = "Wine Container (Userspace x86_64 / Box64 / FEX + Winlator X11)"
+    override val displayName: String = "Wine Container (Userspace x86_64 / Box64 / FEX + SnapVM X11)"
     override val upstreamRepoUrl: String = "https://github.com/ptitSeb/box64"
     override val licenseSpdx: String = "MIT"
     override val supportedArchitectures: List<String> = listOf("x86_64", "i386")

@@ -588,6 +588,30 @@ object WineFileExtensionRegistry {
     }
 
     /**
+     * Verifies that a `.msi` installer file begins with the 8-byte Microsoft OLE2 Compound File
+     * magic header (`D0 CF 11 E0 A1 B1 1A E1`) rather than a truncated download or HTML error page.
+     */
+    fun isValidMsiOleFile(file: java.io.File): Boolean {
+        if (!file.isFile || file.length() < 8L) return false
+        val expected = byteArrayOf(
+            0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(),
+            0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte()
+        )
+        return runCatching {
+            val header = ByteArray(8)
+            file.inputStream().use { input ->
+                var offset = 0
+                while (offset < 8) {
+                    val r = input.read(header, offset, 8 - offset)
+                    if (r <= 0) return false
+                    offset += r
+                }
+            }
+            header.contentEquals(expected)
+        }.getOrDefault(false)
+    }
+
+    /**
      * Generates `user.reg` `[Software\Classes\...]` file association sections so double-clicking
      * `.reg`, `.msi`, `.msp`, `.cpl`, `.bat`, `.cmd`, `.vbs`, `.js`, `.wsf`, `.hta`, `.chm`,
      * `.hlp`, `.inf`, `.ini`, `.cfg`, `.log`, `.txt`, `.rtf`, and `.url` inside Wine File Manager

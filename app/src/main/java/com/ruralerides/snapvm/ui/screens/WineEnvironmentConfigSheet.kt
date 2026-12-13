@@ -475,7 +475,15 @@ fun WineEnvironmentConfigSheet(
                                         config = config,
                                         context = context
                                     )
-                                    repairStatusMessage = report.summary
+                                    val comHealthy = com.ruralerides.snapvm.engine.WineNetworkBridgeManager
+                                        .ensureWineComRegistryHealthy(prefixDir)
+                                    repairStatusMessage = buildString {
+                                        append(report.summary)
+                                        append(
+                                            if (comHealthy) " • COM ShellLink OK"
+                                            else " • COM ShellLink missing (run Repair Windows Registry & Shortcuts from Start Menu)"
+                                        )
+                                    }
                                 },
                                 onChange = { config = it }
                             )
@@ -1345,6 +1353,13 @@ internal fun WineGeneralTab(
 
     // 5. All-Apps Productivity, Steam Gaming & Prefix Stability Fixes
     WineSectionCard(title = "Compatibility & Stability Fix Suites") {
+        WineSwitchRow(
+            title = "Auto Browser & App Compatibility Workarounds",
+            subtitle = "Automatically applies Chromium/Electron --no-sandbox --disable-gpu, Firefox user.js + MOZ_DISABLE_CONTENT_SANDBOX, and Steam CEF workarounds",
+            checked = config.autoBrowserCompatShimsEnabled,
+            testTag = "wine_toggle_auto_browser_compat_shims",
+            onCheckedChange = { onChange(config.copy(autoBrowserCompatShimsEnabled = it)) }
+        )
         WineSwitchRow(
             title = "Productivity All-Apps Fix Suite",
             subtitle = "TLS 1.2/1.3 Schannel, Win10 19045 spoof, VC++ 2015–2022/UCRT/Mono overrides & crash dialog suppression",

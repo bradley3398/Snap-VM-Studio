@@ -1877,7 +1877,301 @@ class WineRegressionGuardTest {
         val soCount = jniLibsDir.listFiles { f -> f.isFile && f.name.endsWith(".so") }?.size ?: 0
         assertTrue("jniLibs/arm64-v8a must contain native shared libraries, found $soCount", soCount >= 100)
     }
+
+    @Test
+    fun `WineInstalledAppsScanner discovers apps from registry uninstall and program folders`() {
+        val prefixDir = tempFolder.newFolder("prefix_scanner")
+        val sysReg = File(prefixDir, "system.reg")
+        sysReg.writeText(
+            """
+            [Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NotepadPlusPlus]
+            "DisplayName"="Notepad++"
+            "InstallLocation"="C:\\Program Files\\Notepad++"
+            "UninstallString"="C:\\Program Files\\Notepad++\\uninstall.exe"
+            """.trimIndent()
+        )
+
+        val progFiles = File(prefixDir, "drive_c/Program Files/Notepad++").apply { mkdirs() }
+        File(progFiles, "notepad++.exe").createNewFile()
+        File(progFiles, "uninstall.exe").createNewFile()
+
+        val apps = com.ruralerides.snapvm.engine.WineInstalledAppsScanner.discoverInstalledApps(prefixDir)
+        assertTrue("Should discover Notepad++", apps.any { it.title == "Notepad++" && it.guestCommand.contains("notepad++.exe", true) })
+    }
+
+    @Test
+    fun `WineAppCompatShims applies browser and electron compatibility flags correctly`() {
+        val prefixDir = tempFolder.newFolder("prefix_shims")
+        val chromeShim = com.ruralerides.snapvm.engine.WineAppCompatShims.applyShims("chrome.exe", prefixDir, emptyList())
+        assertTrue(chromeShim.extraArgs.contains("--no-sandbox"))
+        assertTrue(chromeShim.extraArgs.contains("--disable-gpu"))
+        assertEquals("1", chromeShim.extraEnv["BOX64_DYNAREC_STRONGMEM"])
+
+        val firefoxShim = com.ruralerides.snapvm.engine.WineAppCompatShims.applyShims("firefox.exe", prefixDir, emptyList())
+        assertEquals("1", firefoxShim.extraEnv["MOZ_DISABLE_CONTENT_SANDBOX"])
+        assertEquals("0", firefoxShim.extraEnv["MOZ_WEBRENDER"])
+
+        val steamShim = com.ruralerides.snapvm.engine.WineAppCompatShims.applyShims("steam.exe", prefixDir, emptyList())
+        assertTrue(steamShim.extraArgs.contains("-no-cef-sandbox"))
+        assertTrue(steamShim.extraArgs.contains("-cef-disable-gpu"))
+        assertTrue(steamShim.extraArgs.contains("-nofriendsui"))
+        assertTrue(steamShim.extraArgs.contains("-nochatui"))
+    }
+
+    @Test
+    fun `WineNetworkBridgeManager provisions CA bundle and configures Internet Settings`() {
+        val filesDir = tempFolder.newFolder("files_net")
+        val prefixDir = tempFolder.newFolder("prefix_net")
+        File(prefixDir, "user.reg").writeText("[Software]\n")
+
+        val env = mutableMapOf<String, String>()
+        val diag = com.ruralerides.snapvm.engine.WineNetworkBridgeManager.applyNetworkEnvironment(filesDir, env)
+        assertTrue(File(env["SSL_CERT_FILE"]!!).isFile)
+        assertEquals("1", env["WININET_ONLINE"])
+        assertTrue(diag.resolvConfFile.isFile)
+        assertTrue(diag.resolvConfFile.readText().contains("nameserver 1.1.1.1"))
+        assertTrue(diag.logLine.startsWith("[WINE-NET] tls_ca="))
+
+        com.ruralerides.snapvm.engine.WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
+        val regText = File(prefixDir, "user.reg").readText()
+        assertTrue(regText.contains("GlobalUserOffline"))
+    }
+
+    @Test
+    fun `WineOleShortcutShim applies DLL overrides and suppresses OLE errors`() {
+        val prefixDir = tempFolder.newFolder("prefix_ole")
+        File(prefixDir, "user.reg").writeText("[Software]\n")
+
+        val env = mutableMapOf<String, String>()
+        com.ruralerides.snapvm.engine.WineOleShortcutShim.applyDllOverrides(env)
+        assertTrue(env["WINEDLLOVERRIDES"]!!.contains("ole32=native,builtin"))
+
+        com.ruralerides.snapvm.engine.WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
+        assertTrue(File(prefixDir, "user.reg").readText().contains("DllOverrides"))
+    }
+
+    @Test
+    fun `Phase 1 - snapvm-dev_jks exists, zero WINLATOR-X11 strings in app src, and OpenSourceCredits populated`() {
+        val jksFile = if (File("snapvm-dev.jks").isFile) File("snapvm-dev.jks") else File("app/snapvm-dev.jks")
+        assertTrue("app/snapvm-dev.jks must exist on disk", jksFile.isFile && jksFile.length() > 500L)
+
+        val srcDir = if (File("src/main/java").isDirectory) File("src/main/java") else File("app/src/main/java")
+        val strayMatches = srcDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .filter { f ->
+                val txt = f.readText(Charsets.UTF_8)
+                txt.contains("[WINLATOR-X11]") || txt.contains("Winlator X11")
+            }
+            .map { it.name }
+            .toList()
+        assertTrue("Zero [WINLATOR-X11] / Winlator X11 references allowed in app/src/main/java, found: $strayMatches", strayMatches.isEmpty())
+
+        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("QEMU", true) })
+        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("Wine", true) })
+        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("Box64", true) })
+        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("DXVK", true) })
+        assertTrue(com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS.any { it.name.contains("Turnip", true) })
+    }
+
+    @Test
+    fun `Phase 4 - crash probe and diagnostic filter ignore ntdll_so, Using emulated, and VLC WinSCard misses`() {
+        val benignHeadline = com.ruralerides.snapvm.engine.QemuProcessManager.extractCrashProbeHeadline(
+            listOf(
+                "Using emulated /data/user/0/app/files/bionic_vanilla/lib/wine/x86_64-unix/ntdll.so",
+                "Using native(wrapped) libX11.so.6",
+                "0040:err:module:import_dll Library WinSCard.dll (which is needed by L\"C:\\\\Program Files\\\\VideoLAN\\\\VLC\\\\plugins\\\\access\\\\libdtv_plugin.dll\") not found"
+            ),
+            exitCode = 1
+        )
+        assertEquals("Wine/Box64 exited with code 1", benignHeadline)
+        assertTrue(
+            com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(
+                "0040:err:module:import_dll Library WinSCard.dll (which is needed by L\"C:\\\\Program Files\\\\VideoLAN\\\\VLC\\\\plugins\\\\foo.dll\") not found"
+            )
+        )
+        assertTrue(
+            com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(
+                "Using emulated libwine.so.1"
+            )
+        )
+        val realHeadline = com.ruralerides.snapvm.engine.QemuProcessManager.extractCrashProbeHeadline(
+            listOf("0024:err:module:import_dll Library missing_custom_game_runtime.dll not found"),
+            exitCode = 1
+        )
+        assertTrue(realHeadline.contains("missing_custom_game_runtime.dll"))
+    }
+
+    @Test
+    fun `Phase 4 - WinlatorXServer ConvertSelection emits immediate 32-byte SelectionNotify event`() {
+        val displayOffset = ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p > 6000) p - 6000 else 72
+        }
+        val xServer = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = displayOffset,
+            containerName = "Clipboard Test",
+            clipboardTextProvider = { "Hello From SnapVM Clipboard" }
+        )
+        try {
+            assertTrue(xServer.start())
+            Socket("127.0.0.1", xServer.tcpPort).use { clientSock ->
+                clientSock.soTimeout = 2000
+                val out = clientSock.getOutputStream()
+                val inp = java.io.DataInputStream(clientSock.getInputStream())
+
+                // Setup handshake
+                val setup = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put('l'.code.toByte()); put(0.toByte()); putShort(11); putShort(0)
+                    putShort(0); putShort(0); putShort(0)
+                }
+                out.write(setup.array()); out.flush()
+                val prefix = ByteArray(8)
+                inp.readFully(prefix)
+                assertEquals(1, prefix[0].toInt() and 0xFF)
+                val extraWords = ByteBuffer.wrap(prefix, 6, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                inp.readFully(ByteArray(extraWords * 4))
+
+                // Send ConvertSelection (opcode 24, length 6 words = 24 bytes)
+                val convertReq = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put(24.toByte()) // ConvertSelection
+                    put(0.toByte())
+                    putShort(6)
+                    putInt(0x40) // requestor = root
+                    putInt(1) // selection = PRIMARY
+                    putInt(31) // target = STRING
+                    putInt(39) // property = WM_NAME
+                    putInt(1234) // time
+                }
+                out.write(convertReq.array())
+                out.flush()
+
+                val event = ByteArray(32)
+                inp.readFully(event)
+                assertEquals("Expected SelectionNotify event (code 31)", 31, event[0].toInt() and 0xFF)
+                val bb = ByteBuffer.wrap(event).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(0x40, bb.getInt(8)) // requestor
+                assertEquals(1, bb.getInt(12)) // selection
+                assertEquals(31, bb.getInt(16)) // target
+                assertEquals(39, bb.getInt(20)) // property populated with clipboard text
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    @Test
+    fun `Phase 5 - X11 Driver uses Managed Y, Decorated Y, UseTakeFocus Y and titlebar filter skips popups and fullscreen`() {
+        val prefixDir = tempFolder.newFolder("prefix_phase5")
+        File(prefixDir, "system.reg").writeBytes(ByteArray(120_000) { 'A'.code.toByte() })
+        val cfg = WineContainerConfig(containerId = 55, name = "Titlebar Guard")
+        val regText = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true).readText()
+        assertTrue(regText.contains("\"Managed\"=\"Y\""))
+        assertTrue(regText.contains("\"Decorated\"=\"Y\""))
+        assertTrue(regText.contains("\"UseTakeFocus\"=\"Y\""))
+
+        val xServer = WinlatorXServer(screenWidth = 1280, screenHeight = 720)
+        val rootId = WinlatorXServer.ROOT_WINDOW_ID
+        val normalWin = WinlatorXServer.XWindow(
+            id = 100, parentId = rootId, x = 20, y = 40, width = 640, height = 480,
+            mapped = true, minimized = false, overrideRedirect = false,
+            isFullscreen = false, isPopupOrMenu = false, title = "Notepad"
+        )
+        assertTrue("Normal top-level window must receive unified Windows 10 dark titlebar", xServer.shouldDrawSnapVmTitlebar(normalWin))
+        assertFalse("override_redirect popup must NOT get a titlebar", xServer.shouldDrawSnapVmTitlebar(normalWin.copy(overrideRedirect = true)))
+        assertFalse("Fullscreen window must NOT get a titlebar", xServer.shouldDrawSnapVmTitlebar(normalWin.copy(isFullscreen = true)))
+        assertFalse("Popup/menu EWMH type must NOT get a titlebar", xServer.shouldDrawSnapVmTitlebar(normalWin.copy(isPopupOrMenu = true)))
+    }
+
+    @Test
+    fun `Phase 6 - COM ShellLink health check, MSI routing, OLE magic check, and mscoree enabled in normal sessions`() {
+        val prefixDir = tempFolder.newFolder("prefix_phase6")
+        val sysReg = File(prefixDir, "system.reg")
+        sysReg.writeText("WINE REGISTRY Version 2\n" + " ".repeat(1100) + "\n")
+        assertFalse(
+            "Missing CLSID_ShellLink must be detected as unhealthy",
+            com.ruralerides.snapvm.engine.WineNetworkBridgeManager.ensureWineComRegistryHealthy(prefixDir)
+        )
+        sysReg.appendText("\n[Software\\\\Classes\\\\CLSID\\\\{00021401-0000-0000-C000-000000000046}]\n@=\"Shortcut\"\n")
+        assertTrue(
+            "Present CLSID_ShellLink must be detected as healthy",
+            com.ruralerides.snapvm.engine.WineNetworkBridgeManager.ensureWineComRegistryHealthy(prefixDir)
+        )
+
+        // MSI launch routing must invoke msiexec /i <path> /qb /norestart
+        val msiTokens = com.ruralerides.snapvm.engine.WineFileExtensionRegistry.buildLaunchTokensForTarget(
+            "E:\\wine-mono-9.4.0-x86.msi"
+        )
+        assertEquals("msiexec.exe", msiTokens[0])
+        assertEquals("/i", msiTokens[1])
+        assertEquals("E:\\wine-mono-9.4.0-x86.msi", msiTokens[2])
+        assertTrue(msiTokens.contains("/qb"))
+        assertTrue(msiTokens.contains("/norestart"))
+
+        // OLE Compound File magic bytes check
+        val validMsi = File(prefixDir, "good.msi").apply {
+            writeBytes(byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte(), 0, 0))
+        }
+        val badHtml = File(prefixDir, "bad.msi").apply { writeText("<html>404 Not Found</html>") }
+        assertTrue(com.ruralerides.snapvm.engine.WineFileExtensionRegistry.isValidMsiOleFile(validMsi))
+        assertFalse(com.ruralerides.snapvm.engine.WineFileExtensionRegistry.isValidMsiOleFile(badHtml))
+
+        // Normal sessions must NOT disable mscoree / mshtml
+        val (filesDir, wineRootfs, normalPrefix) = createMockWineFilesDir()
+        val normalEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+            filesDir = filesDir,
+            wineRootfs = wineRootfs,
+            nativeLibraryDir = "/data/app/snapvm/lib/arm64",
+            prefixDir = normalPrefix,
+            isWinebootInit = false
+        )
+        val overrides = normalEnv["WINEDLLOVERRIDES"].orEmpty()
+        assertFalse("Normal session must NOT disable mscoree", overrides.contains("mscoree=d") || overrides.contains("mscoree,mshtml="))
+        assertFalse("Normal session must NOT disable mshtml", overrides.contains("mshtml=d") || overrides.contains("mscoree,mshtml="))
+    }
+
+    @Test
+    fun `Phase 7 & 8 - Portable ZIP extraction, FontSubstitutes, Catalog coverage, and Simple vs Advanced Mode copy`() {
+        val prefixDir = tempFolder.newFolder("prefix_phase7")
+        // Verify catalog contains Browsers, Essential Runtimes, Productivity/Media/Utilities
+        val ids = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.items.map { it.id }.toSet()
+        assertTrue(ids.containsAll(setOf("k_meleon", "pale_moon", "firefox_esr", "supermium", "core_fonts", "wine_mono", "wine_gecko", "steam", "cpu_z")))
+
+        // Core FontSubstitutes
+        assertTrue(com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir))
+        assertTrue(File(prefixDir, "system.reg").readText().contains("FontSubstitutes"))
+        assertTrue(File(prefixDir, "system.reg").readText().contains("\"Segoe UI\"="))
+
+        // Portable ZIP extraction to C:\Program Files\<AppName>\ + 3-layer scanner discovery
+        val zipFile = File(tempFolder.root, "cpuz_test.zip")
+        java.util.zip.ZipOutputStream(zipFile.outputStream()).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("cpuz_x64.exe"))
+            zos.write(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte(), 0, 0))
+            zos.closeEntry()
+        }
+        val extracted = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog
+            .extractPortableZipToProgramFiles(zipFile, prefixDir, "CPU-Z")
+            .getOrThrow()
+        assertTrue(File(extracted, "cpuz_x64.exe").isFile)
+        val discovered = com.ruralerides.snapvm.engine.WineInstalledAppsScanner.discoverInstalledApps(prefixDir)
+        assertTrue("Extracted portable ZIP app must be discovered by 3-layer scanner", discovered.any { it.guestCommand.contains("cpuz_x64.exe", true) })
+
+        // Phase 8: Simple Mode vs Advanced Mode copy
+        assertEquals("My PCs", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavContainers(false))
+        assertEquals("Containers", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavContainers(true))
+        assertEquals("Windows Apps", com.ruralerides.snapvm.ui.SnapVmUiCopy.modeWineTab(false))
+        assertEquals("Wine", com.ruralerides.snapvm.ui.SnapVmUiCopy.modeWineTab(true))
+        assertEquals("Downloads", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavBinaries(false))
+        assertEquals("Binaries", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavBinaries(true))
+        assertEquals("Shut Down", com.ruralerides.snapvm.ui.SnapVmUiCopy.stopWineLabel(false))
+        assertEquals("Stop Wine", com.ruralerides.snapvm.ui.SnapVmUiCopy.stopWineLabel(true))
+        assertEquals("Hardware 3D", com.ruralerides.snapvm.ui.SnapVmUiCopy.viewerGraphicsChip(WineContainerConfig(containerId = 1), null))
+    }
 }
+
+
+
 
 
 

@@ -18,6 +18,8 @@ local.properties
 debug.keystore
 keystore.properties
 *.jks
+!app/snapvm-dev.jks
+*release*.jks
 *.keystore
 *.p12
 *.snapvm

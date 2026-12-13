@@ -149,6 +149,7 @@ fun WineWorkspaceScreen(
     wineX11Frame: ImageBitmap?,
     wineMappedWindowCount: Int = 0,
     wineMappedWindows: List<WineWindowSummary> = emptyList(),
+    wineAppExitTick: Long = 0L,
     audioMuted: Boolean = false,
     nativeLibraryDir: String,
     hostSpecs: HostSystemSpecs,
@@ -203,6 +204,7 @@ fun WineWorkspaceScreen(
     isLandscapeWidescreen: Boolean = false,
     onFocusWineWindow: (Int) -> Unit = {},
     onToggleMinimizeWineWindow: (Int) -> Unit = {},
+    onToggleMaximizeWineWindow: (Int) -> Unit = {},
     onToggleAudioMute: () -> Unit = {},
     onToggleOrientation: () -> Unit = {},
     wineLivePerfMetrics: WineLivePerfMetrics = WineLivePerfMetrics(),
@@ -210,6 +212,7 @@ fun WineWorkspaceScreen(
     telemetryRamRssMb: Int = 0,
     batteryTempC: Float = 0f,
     onCloseWineWindow: (Int) -> Unit = {},
+    onRepairWineRegistry: (VirtualMachineEntity) -> Unit = {},
     onRestartWineserver: (VirtualMachineEntity) -> Unit = {},
     onCloneWineContainer: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
     onUpdateWineAudioSettings: (VirtualMachineEntity, WineAudioDriverOption, Int, Int) -> Unit = { _, _, _, _ -> },
@@ -286,6 +289,7 @@ fun WineWorkspaceScreen(
                         wineX11Frame = wineX11Frame,
                         wineMappedWindowCount = if (activeVmId == activeViewerVm.id) wineMappedWindowCount else 0,
                         wineMappedWindows = if (activeVmId == activeViewerVm.id) wineMappedWindows else emptyList(),
+                        wineAppExitTick = wineAppExitTick,
                         audioMuted = audioMuted,
                         nativeLibraryDir = nativeLibraryDir,
                         isImmersiveFullscreen = isImmersiveFullscreen,
@@ -308,6 +312,7 @@ fun WineWorkspaceScreen(
                         onLaunchWindowsApp = onLaunchWindowsApp,
                         onFocusWineWindow = onFocusWineWindow,
                         onToggleMinimizeWineWindow = onToggleMinimizeWineWindow,
+                        onToggleMaximizeWineWindow = onToggleMaximizeWineWindow,
                         onToggleAudioMute = onToggleAudioMute,
                         isLandscapeWidescreen = isLandscapeWidescreen,
                         onToggleOrientation = onToggleOrientation,
@@ -317,6 +322,7 @@ fun WineWorkspaceScreen(
                         telemetryRamRssMb = telemetryRamRssMb,
                         batteryTempC = batteryTempC,
                         onCloseWineWindow = onCloseWineWindow,
+                        onRepairWineRegistry = { onRepairWineRegistry(activeViewerVm) },
                         onRestartWineserver = { onRestartWineserver(activeViewerVm) },
                         onCloneContainer = { cloneName -> onCloneWineContainer(activeViewerVm, cloneName) },
                         onUpdateAudioSettings = { drv, rate, buf ->
@@ -1103,12 +1109,19 @@ private fun WineBinariesTab(
     val box86Ok = remember(box86File, box86State?.phase) { box86File.exists() && box86File.length() > 0L }
 
     val monoInstalled = remember(monoState?.phase, monoState?.downloadedBytes, context) {
+        val prefixDirs = context.filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_vm_") }.orEmpty()
         monoState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_rootfs/share/wine/mono").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) } == true
+            File(context.filesDir, "wine_rootfs/share/wine/mono").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) } == true ||
+            prefixDirs.any { File(it, "drive_c/windows/mono").listFiles()?.isNotEmpty() == true }
     }
     val geckoInstalled = remember(geckoState?.phase, geckoState?.downloadedBytes, context) {
+        val prefixDirs = context.filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_vm_") }.orEmpty()
         geckoState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) } == true
+            File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) } == true ||
+            prefixDirs.any {
+                File(it, "drive_c/windows/system32/gecko").listFiles()?.isNotEmpty() == true ||
+                    File(it, "drive_c/windows/syswow64/gecko").listFiles()?.isNotEmpty() == true
+            }
     }
     val gstreamerInstalled = remember(gstreamerState?.phase, gstreamerState?.downloadedBytes, context) {
         gstreamerState?.phase == AssetDownloadPhase.VERIFIED_READY ||

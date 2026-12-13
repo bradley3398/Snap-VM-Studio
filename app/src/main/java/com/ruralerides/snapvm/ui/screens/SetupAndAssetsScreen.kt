@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.text.format.Formatter
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -522,6 +523,34 @@ fun SetupAndAssetsScreen(
 
 @Composable
 private fun AboutAuthorBannerCard() {
+    val context = LocalContext.current
+    val apkSigningSha256 = remember(context) {
+        runCatching {
+            val pm = context.packageManager
+            val certBytes: ByteArray? = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                val pi = pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                pi.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+                    ?: pi.signingInfo?.signingCertificateHistory?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val pi = pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNATURES
+                )
+                @Suppress("DEPRECATION")
+                pi.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (certBytes != null) {
+                val md = java.security.MessageDigest.getInstance("SHA-256").digest(certBytes)
+                md.joinToString(":") { "%02X".format(it) }
+            } else {
+                "Unavailable"
+            }
+        }.getOrDefault("Unavailable")
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -567,6 +596,13 @@ private fun AboutAuthorBannerCard() {
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = "Signing Certificate SHA-256: $apkSigningSha256",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.testTag("about_apk_signing_sha256")
             )
             Text(
                 text = "Copyright © 2026 Lord Bradley Callison. Distributed under the GNU General Public License v2.0 (GPL-2.0-only). Engineered for high-speed ARM64 and x86_64 hardware virtualization on Qualcomm Snapdragon and Android platforms.",

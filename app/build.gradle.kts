@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.security.KeyStore
+import java.security.MessageDigest
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +18,8 @@ android {
     applicationId = "com.aistudio.snapvmstudio.kxmpzq"
     minSdk = 24
     targetSdk = 28
-    versionCode = 72
-    versionName = "72.0"
+    versionCode = 73
+    versionName = "73.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk { abiFilters += "arm64-v8a" }
@@ -172,5 +174,27 @@ tasks.register<Exec>("verify16KbAlignment") {
   description = "Inspects all arm64-v8a .so binaries for 16 KB (0x4000) ELF LOAD segment alignment."
   workingDir = rootDir
   commandLine("bash", "${rootDir}/scripts/check_16kb_alignment.sh")
+}
+
+tasks.register("printSnapVmKeystoreFingerprint") {
+  group = "verification"
+  description = "Prints the persistent app/snapvm-dev.jks signing certificate SHA-256 fingerprint."
+  val ksFile = layout.projectDirectory.file("snapvm-dev.jks").asFile
+  doLast {
+    if (ksFile.isFile) {
+      val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+      ksFile.inputStream().use { input -> ks.load(input, "snapvm123".toCharArray()) }
+      val cert = ks.getCertificate("snapvm")
+      if (cert != null) {
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        val sha256 = digest.joinToString(":") { b -> "%02X".format(b) }
+        logger.lifecycle("[SNAPVM-SIGNING] snapvm-dev.jks SHA-256: $sha256")
+      }
+    }
+  }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+  finalizedBy("printSnapVmKeystoreFingerprint")
 }
 

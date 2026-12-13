@@ -513,6 +513,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val wineX11Framebuffer: StateFlow<ImageBitmap?> = processManager.wineX11Framebuffer
     val wineMappedWindowCount: StateFlow<Int> = processManager.wineMappedWindowCount
     val wineMappedWindows: StateFlow<List<WineWindowSummary>> = processManager.wineMappedWindows
+    val wineAppExitTick: StateFlow<Long> = processManager.wineAppExitTick
     val wineLivePerfMetrics: StateFlow<com.ruralerides.snapvm.engine.WineLivePerfMetrics> = processManager.wineLivePerfMetrics
 
     fun focusWineWindow(windowId: Int) {
@@ -523,8 +524,19 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         processManager.toggleMinimizeWineWindow(windowId)
     }
 
+    fun toggleMaximizeWineWindow(windowId: Int) {
+        processManager.toggleMaximizeWineWindow(windowId)
+    }
+
     fun closeWineWindow(windowId: Int) {
         processManager.closeWineWindow(windowId)
+    }
+
+    fun repairWineRegistryAndShortcuts(vm: VirtualMachineEntity) {
+        _statusBanner.value = "Repairing Windows COM registry & Start Menu shortcuts for ${vm.name}..."
+        processManager.repairWineRegistryAndShortcuts(vm) { _, message ->
+            _statusBanner.value = message
+        }
     }
 
     fun restartActiveWineserver(vm: VirtualMachineEntity) {

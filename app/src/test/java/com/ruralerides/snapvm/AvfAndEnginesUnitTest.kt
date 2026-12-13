@@ -1772,7 +1772,7 @@ class AvfAndEnginesUnitTest {
         assertEquals("0", env["BOX64_DYNACACHE"])
         assertEquals("0", env["STAGING_SHARED_MEMORY"])
         assertEquals("@im=none", env["XMODIFIERS"])
-        assertEquals("1", env["WINEBOOT_DISABLE_WINEGECKO"])
+        assertFalse(env.containsKey("WINEBOOT_DISABLE_WINEGECKO"))
         assertEquals("127.0.0.1:0", env["DISPLAY"])
         assertEquals("0", env["WINEESYNC"])
         assertEquals("0", env["WINEFSYNC"])

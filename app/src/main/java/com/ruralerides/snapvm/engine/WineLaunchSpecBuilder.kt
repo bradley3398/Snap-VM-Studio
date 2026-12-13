@@ -297,12 +297,12 @@ object WineLaunchSpecBuilder {
             tokens.add("winemenubuilder.exe=d")
         }
 
-        val hasMscoreeOrMshtml = tokens.any { token ->
-            val key = token.substringBefore('=').lowercase()
-            key.contains("mscoree") || key.contains("mshtml")
-        }
-        if (!hasMscoreeOrMshtml) {
-            tokens.add("mscoree,mshtml=")
+        // Never disable mscoree (Wine Mono) or mshtml (Wine Gecko) in normal user sessions / msiexec runs
+        tokens.removeAll { token ->
+            val key = token.substringBefore('=').trim().lowercase()
+            val mode = token.substringAfter('=', "").trim().lowercase()
+            (key == "mscoree" || key == "mshtml" || key == "mscoree,mshtml") &&
+                (mode.isEmpty() || mode == "d")
         }
 
         if (disableWineVulkan) {
@@ -338,7 +338,11 @@ object WineLaunchSpecBuilder {
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
-        env["WINEBOOT_DISABLE_WINEGECKO"] = "1"
+        if (isWinebootInit) {
+            env["WINEBOOT_DISABLE_WINEGECKO"] = "1"
+        } else {
+            env.remove("WINEBOOT_DISABLE_WINEGECKO")
+        }
         env["WINEESYNC"] = "0"
         env["WINEFSYNC"] = "0"
         env["WINENTSYNC"] = "0"
@@ -430,6 +434,12 @@ object WineLaunchSpecBuilder {
             env["TMP"] = resolvedTmp
             env["TEMP"] = resolvedTmp
             env["XDG_RUNTIME_DIR"] = resolvedTmp
+
+            // Apply network bridge & OLE shims for prefix apps and installers
+            WineNetworkBridgeManager.applyNetworkEnvironment(filesDir, env)
+            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
+            WineOleShortcutShim.applyDllOverrides(env)
+            WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
         }
         val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
         env["LC_ALL"] = resolvedLocale

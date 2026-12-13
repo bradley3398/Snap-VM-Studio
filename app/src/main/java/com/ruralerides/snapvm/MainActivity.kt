@@ -463,6 +463,7 @@ fun SnapVmStudioApp(
     val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
     val wineMappedWindowCount by vmViewModel.wineMappedWindowCount.collectAsStateWithLifecycle()
     val wineMappedWindows by vmViewModel.wineMappedWindows.collectAsStateWithLifecycle()
+    val wineAppExitTick by vmViewModel.wineAppExitTick.collectAsStateWithLifecycle()
     val wineLivePerfMetrics by vmViewModel.wineLivePerfMetrics.collectAsStateWithLifecycle()
     val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
@@ -1069,6 +1070,7 @@ fun SnapVmStudioApp(
                             wineX11Frame = wineX11Framebuffer,
                             wineMappedWindowCount = wineMappedWindowCount,
                             wineMappedWindows = wineMappedWindows,
+                            wineAppExitTick = wineAppExitTick,
                             audioMuted = audioMuted,
                             nativeLibraryDir = preFlightStatus.nativeLibraryDir,
                             hostSpecs = hostSpecs,
@@ -1146,6 +1148,7 @@ fun SnapVmStudioApp(
                             isLandscapeWidescreen = isLandscapeWidescreen,
                             onFocusWineWindow = { wid -> vmViewModel.focusWineWindow(wid) },
                             onToggleMinimizeWineWindow = { wid -> vmViewModel.toggleMinimizeWineWindow(wid) },
+                            onToggleMaximizeWineWindow = { wid -> vmViewModel.toggleMaximizeWineWindow(wid) },
                             onToggleAudioMute = { vmViewModel.toggleAudioMute() },
                             onToggleOrientation = {
                                 val next = !isLandscapeWidescreen
@@ -1157,6 +1160,7 @@ fun SnapVmStudioApp(
                             telemetryRamRssMb = processTelemetry.ramRssMb,
                             batteryTempC = batteryState.temperatureC,
                             onCloseWineWindow = { wid -> vmViewModel.closeWineWindow(wid) },
+                            onRepairWineRegistry = { targetVm -> vmViewModel.repairWineRegistryAndShortcuts(targetVm) },
                             onRestartWineserver = { targetVm -> vmViewModel.restartActiveWineserver(targetVm) },
                             onCloneWineContainer = { targetVm, cloneName ->
                                 vmViewModel.cloneWineContainer(targetVm, cloneName)

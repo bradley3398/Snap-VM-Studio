@@ -836,6 +836,7 @@ data class WineContainerConfig(
     val fpsLimit: Int = 0, // 0 = Unlimited, or 30/45/60/90/120
     // Productivity Pro Workstation Features
     val clipboardSyncEnabled: Boolean = true,
+    val autoBrowserCompatShimsEnabled: Boolean = true,
     val virtualPdfPrinterEnabled: Boolean = true,
     val autoMountAndroidStorage: Boolean = true,
     val windowManagerMode: WineWindowManagerMode = WineWindowManagerMode.DESKTOP_MANAGED,
@@ -1761,6 +1762,7 @@ data class WineContainerConfig(
         put("autoShowTouchGamepadOverlay", autoShowTouchGamepadOverlay)
         put("fpsLimit", fpsLimit)
         put("clipboardSyncEnabled", clipboardSyncEnabled)
+        put("autoBrowserCompatShimsEnabled", autoBrowserCompatShimsEnabled)
         put("virtualPdfPrinterEnabled", virtualPdfPrinterEnabled)
         put("autoMountAndroidStorage", autoMountAndroidStorage)
         put("windowManagerMode", windowManagerMode.id)
@@ -2492,10 +2494,10 @@ object WineContainerConfigStore {
             appendLine("\"ShowCrashDialog\"=dword:00000000")
             appendLine()
             appendLine("[HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver]")
-            appendLine("\"UseTakeFocus\"=\"N\"")
+            appendLine("\"UseTakeFocus\"=\"Y\"")
             appendLine("\"UseClipboard\"=\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"")
             appendLine("\"Decorated\"=\"${if (config.windowDecorationsEnabled) "Y" else "N"}\"")
-            appendLine("\"Managed\"=\"${if (config.windowManagerMode == WineWindowManagerMode.SEAMLESS_WINDOWS) "Y" else "Y"}\"")
+            appendLine("\"Managed\"=\"Y\"")
             appendLine("\"UseXRandR\"=\"N\"")
             appendLine("\"GrabFullscreen\"=\"${if (config.steamGamingFixesEnabled || config.captureMouseInFullscreen) "Y" else "N"}\"")
             appendLine()
@@ -2714,11 +2716,11 @@ object WineContainerConfigStore {
                 "Audio" to "\"\""
             ),
             "Software\\\\Wine\\\\X11 Driver" to linkedMapOf(
-                "UseTakeFocus" to "\"N\"",
+                "UseTakeFocus" to "\"Y\"",
                 "UseXIM" to "\"N\"",
                 "UseClipboard" to "\"${if (config.clipboardSyncEnabled) "Y" else "N"}\"",
-                "Decorated" to "\"${if (writeVirtualDesktopKeys || !config.windowDecorationsEnabled) "N" else "Y"}\"",
-                "Managed" to "\"${if (writeVirtualDesktopKeys) "N" else "Y"}\"",
+                "Decorated" to "\"${if (config.windowDecorationsEnabled) "Y" else "N"}\"",
+                "Managed" to "\"Y\"",
                 "GrabFullscreen" to "\"${if (config.steamGamingFixesEnabled || config.captureMouseInFullscreen) "Y" else "N"}\"",
                 "ClientSideGraphics" to "\"Y\"",
                 "ClientSideWithRender" to "\"N\"",
@@ -2991,6 +2993,7 @@ object WineContainerConfigStore {
             autoShowTouchGamepadOverlay = obj.optBoolean("autoShowTouchGamepadOverlay", envType == WineEnvironmentType.GAMING),
             fpsLimit = obj.optInt("fpsLimit", if (envType == WineEnvironmentType.GAMING) 60 else 0),
             clipboardSyncEnabled = obj.optBoolean("clipboardSyncEnabled", true),
+            autoBrowserCompatShimsEnabled = obj.optBoolean("autoBrowserCompatShimsEnabled", true),
             virtualPdfPrinterEnabled = obj.optBoolean("virtualPdfPrinterEnabled", envType == WineEnvironmentType.SOFTWARE),
             autoMountAndroidStorage = obj.optBoolean("autoMountAndroidStorage", true),
             windowManagerMode = WineWindowManagerMode.fromId(obj.optString("windowManagerMode", "DESKTOP_MANAGED")),
