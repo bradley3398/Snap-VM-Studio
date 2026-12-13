@@ -34,10 +34,11 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Prepare Android SDK licenses and debug keystore
+      - name: Prepare Android SDK licenses and keystores
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -47,6 +48,12 @@ jobs:
                 -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
                 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
+          fi
+          if [ ! -f app/snapvm-dev.jks ]; then
+            echo "app/snapvm-dev.jks not present in checkout; generating persistent CI dev keystore..."
+            keytool -genkeypair -v -keystore app/snapvm-dev.jks -storepass snapvm123 \
+              -alias snapvm -keypass snapvm123 -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=SnapVM Studio Dev,O=SnapVM Studio,C=US"
           fi
 
       - name: Ensure Android Bionic ARM64 libbox64.so is bundled in jniLibs
@@ -79,7 +86,7 @@ jobs:
         run: bash scripts/check_16kb_alignment.sh
 
       - name: Run JVM unit tests
-        run: gradle :app:testDebugUnitTest --console=plain --stacktrace
+        run: gradle :app:testDebugUnitTest --no-configuration-cache --console=plain --stacktrace
 
       - name: Print JUnit Test Failure Details
         if: failure()
@@ -113,7 +120,7 @@ jobs:
             TAG="${GITHUB_REF#refs/tags/}"
           else
             VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-            TAG="v${VER:-66.0}"
+            TAG="v${VER:-73.0}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG}"
@@ -139,13 +146,13 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle :app:assembleRelease :app:bundleRelease --stacktrace
+          gradle :app:assembleRelease :app:bundleRelease --no-configuration-cache --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
 
       - name: Build installable Debug APK (when release signing secrets are not configured)
         if: steps.signing.outputs.enabled != 'true'
         run: |
-          gradle :app:assembleDebug --stacktrace
+          gradle :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Clean up decoded keystore
@@ -190,13 +197,13 @@ jobs:
             Native ARM64 & x86_64 virtualization, custom firmware, guest driver, and non-QEMU Wine container studio for Android (zero root, zero `proot`), architected by **Lord Bradley Callison**.
 
             ### Highlights
-            - **Full QEMU 11.1.4 + SnapCore & SnapAccel (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: 1–16 vCPU SMP scaling, Virtual TPM 2.0 & Secure Boot for Windows 11, `-object monitor-qmp` control bus, UFS 4.1 Direct I/O (`io_uring` + `cache=none`), VirtIO-GPU Native Context / VirGL 3D, Multi-Monitor (`max_outputs=2`), and ARM64 SVE/SME vector support; prioritized `nativeLibraryDir` loader ensuring 100% clean linking
-            - **Winlator Non-QEMU Wine X11 Containers (`Box64` / `FEX-Emu`)**: Full Android Bionic Vanilla Wine (`x86_64` `.wcp` + local `.wcp` importer) & Proton 9.0 runtime selector with native `libbox64.so` Dynarec bundled in `nativeLibraryDir` (Android 15+ W^X compliant), built-in `WinlatorXServer` (`127.0.0.1:0` loopback X11 framebuffer with auto-switch to Desktop on first mapped window), Box64-wrapped `wineserver -k` orphan cleanup, recursive `libgstgl-1.0.so` quarantine, Adreno Turnip + Mesa Zink + DXVK, custom branded wallpapers, and 3 dark-mode Wine themes — **zero QEMU used for Wine**
+            - **Full QEMU 11.1.4 + SnapCore & SnapAccel (`aarch64`, `x86_64`, `i386`, `qemu-img`)**: 1–16 vCPU SMP scaling, Virtual TPM 2.0 & Secure Boot for Windows 11, `-object monitor-qmp` control bus, UFS 4.1 Direct I/O (`io_uring` + `cache=none`), VirtIO-GPU Native Context / VirGL 3D, Multi-Monitor (`max_outputs=2`), and ARM64 SVE/SME vector support
+            - **SnapVM X11 Non-QEMU Wine Containers (`Box64` / `FEX-Emu`)**: Full Android Bionic Vanilla Wine (`x86_64` `.wcp` container packages + local `.wcp` importer) & Proton 9.0 runtime selector with native `libbox64.so` Dynarec bundled in `nativeLibraryDir`, embedded loopback SnapVM X11 server (`127.0.0.1:0`), 3-layer Installed Apps Start Menu discovery (Registry Uninstall + `.lnk` + Program Files), Browser/Electron compatibility shims (Chrome/Firefox/Steam), TLS CA & DNS network bridge, Wine Software Hub, unified Windows 10 dark titlebar + 6 modern titlebar themes, Adreno Turnip + Mesa Zink + DXVK, and custom branded wallpapers — **zero QEMU used for Wine**
             - **SnapUEFI Custom Firmware & SnapDrivers Studio**: Branded firmware UI with persistent NVRAM, legacy `0x7C00` BIOS/MBR boot, built-in debugger, COM1 serial console, and automated ARM64/x64 guest driver + offline software staging
             - **AVF Microdroid EL2 & Multi-Engine Suite**: Android 15–17 Virtualization Framework reflection pipeline alongside Cloud Hypervisor, Firecracker, 86Box, PCem, Bochs, DOSBox-X, and TinyEMU
-            - **Display, Audio & 6 True OS Themes**: SnapVM Studio Cyber (`#00B4D8` + `#10B981`), Windows 95, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, and macOS Dark; AGSL CRT/Retro shaders, Android 16 ARR Sync, External Display + Touchpad mode, PiP, and live 44.1 kHz Intel HDA audio
+            - **Display, Audio & 6 True OS Themes**: Simple Mode & Advanced Mode UX, SnapVM Studio Cyber (`#00B4D8` + `#10B981`), Windows 95, Windows XP Luna, Windows 7 Aero Glass, Windows 11 Fluent Mica, and macOS Dark; AGSL CRT/Retro shaders, Android 16 ARR Sync, External Display + Touchpad mode, PiP, and live 44.1 kHz Intel HDA audio
             - **Storage, Snapshots & Security**: 6 virtual disk formats (`QCOW2`, `RAW`, `VMDK`, `VHDX`, `VHD`, `VDI`), Zero-Space Linked Clones, Snapshot Tree, AES-256 LUKS disk encryption, Cloud-Init ISO builder, LAN QR-Code Remote Desktop, and Live H.264 MP4 Recorder
-            - **16 KB Page-Size Compliant**: All **134** bundled (`139` packaged) `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned, targeting Android 15–17 (API 36)
+            - **16 KB Page-Size Compliant**: All **134** bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned for Android 15–17
 
             ### Install Instructions & Official Portals
             1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below and install on any ARM64 Android device.

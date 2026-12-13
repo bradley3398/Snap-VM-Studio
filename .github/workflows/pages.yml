@@ -48,7 +48,7 @@ jobs:
           test "${SCREENSHOT_COUNT}" -ge 12
           ls -lh docs/ docs/assets/ docs/screenshots/
 
-      - name: Check GitHub Pages Site Status
+      - name: Check & Configure GitHub Pages Site Status
         id: check_pages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,7 +59,19 @@ jobs:
             -H "Authorization: Bearer ${GH_TOKEN}" \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages")
           if [ "${HTTP_CODE}" = "200" ]; then
-            echo "GitHub Pages is enabled for ${GITHUB_REPOSITORY}."
+            BUILD_TYPE=$(python3 -c 'import json; d=json.load(open("/tmp/pages_status.json")); print(d.get("build_type",""))' 2>/dev/null || echo "")
+            HTML_URL=$(python3 -c 'import json; d=json.load(open("/tmp/pages_status.json")); print(d.get("html_url",""))' 2>/dev/null || echo "")
+            echo "GitHub Pages is enabled for ${GITHUB_REPOSITORY} (build_type=${BUILD_TYPE}, url=${HTML_URL})."
+            if [ "${BUILD_TYPE}" != "workflow" ]; then
+              echo "Switching GitHub Pages build_type from '${BUILD_TYPE}' to 'workflow' for Actions deployment..."
+              PUT_CODE=$(curl -s -o /tmp/pages_put.json -w "%{http_code}" \
+                -X PUT \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/pages" \
+                -d '{"build_type":"workflow"}')
+              echo "PUT /pages build_type=workflow returned HTTP ${PUT_CODE}"
+            fi
             echo "pages_ready=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi

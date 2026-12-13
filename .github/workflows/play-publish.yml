@@ -24,6 +24,9 @@ on:
           - halted
           - inProgress
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   publish_play:
     runs-on: ubuntu-latest
@@ -62,6 +65,28 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
+
+      - name: Prepare Android SDK licenses and keystores
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore -storepass android \
+                -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+                -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+          if [ ! -f app/snapvm-dev.jks ]; then
+            echo "app/snapvm-dev.jks not present in checkout; generating persistent CI dev keystore..."
+            keytool -genkeypair -v -keystore app/snapvm-dev.jks -storepass snapvm123 \
+              -alias snapvm -keypass snapvm123 -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=SnapVM Studio Dev,O=SnapVM Studio,C=US"
+          fi
 
       - name: Decode upload keystore & verify SHA-1
         env:
@@ -103,9 +128,25 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          chmod +x gradlew || true
-          gradle :app:testDebugUnitTest :app:bundleRelease --stacktrace
+          gradle :app:testDebugUnitTest :app:bundleRelease --no-configuration-cache --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
+
+      - name: Print JUnit Test Failure Details
+        if: failure()
+        run: |
+          python3 - <<'PYEOF'
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          for path in files:
+              root = ET.parse(path).getroot()
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      node = tc.find(tag)
+                      if node is not None:
+                          print(f"=== FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')} ===")
+                          print((node.attrib.get("message") or "")[:400])
+                          print((node.text or "")[:1200])
+          PYEOF
 
       - name: Upload AAB to Google Play Console
         uses: r0adkll/upload-google-play@v1

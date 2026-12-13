@@ -5,6 +5,7 @@ on:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -12,6 +13,7 @@ env:
 jobs:
   verify-build-and-16kb-alignment:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -21,17 +23,17 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-          cache: 'gradle'
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare Android SDK licenses and debug keystore
+      - name: Prepare Android SDK licenses and keystores
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -41,6 +43,12 @@ jobs:
                 -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
                 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
+          fi
+          if [ ! -f app/snapvm-dev.jks ]; then
+            echo "app/snapvm-dev.jks not present in checkout; generating persistent CI dev keystore..."
+            keytool -genkeypair -v -keystore app/snapvm-dev.jks -storepass snapvm123 \
+              -alias snapvm -keypass snapvm123 -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=SnapVM Studio Dev,O=SnapVM Studio,C=US"
           fi
 
       - name: Ensure Android Bionic ARM64 libbox64.so is bundled in jniLibs
@@ -73,7 +81,7 @@ jobs:
         run: bash scripts/check_16kb_alignment.sh
 
       - name: Run Unit & Robolectric Regression Suite
-        run: gradle :app:testDebugUnitTest --console=plain --stacktrace
+        run: gradle :app:testDebugUnitTest --no-configuration-cache --console=plain --stacktrace
 
       - name: Print JUnit Test Failure Details
         if: failure()
@@ -101,7 +109,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Assemble Debug APK (16 KB Page Alignment Check)
-        run: gradle :app:assembleDebug --console=plain --stacktrace
+        run: gradle :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
 
       - name: Verify 16 KB ELF Segment Alignment (0x4000) in Built APK
         run: |
