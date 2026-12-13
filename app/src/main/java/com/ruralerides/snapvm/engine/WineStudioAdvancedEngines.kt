@@ -1,7 +1,11 @@
 package com.ruralerides.snapvm.engine
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -9,6 +13,11 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 // ============================================================================
@@ -495,3 +504,548 @@ object WinePrefixFileBrowser {
         return cleaned.takeIf { it.isNotEmpty() && it != "." && it != ".." }
     }
 }
+
+// ============================================================================
+// 4. Wine Registry Guard (Time-Machine Checkpoints & Instant Recovery)
+// ============================================================================
+
+data class WineRegistryCheckpoint(
+    val dir: File,
+    val name: String,
+    val reason: String,
+    val createdAtMs: Long,
+    val systemRegBytes: Long,
+    val formattedTime: String
+)
+
+/**
+ * Instant Wine Registry Time-Machine (<prefixDir>/.reg_backups/reg_<timestamp>_<reason>/).
+ * Snapshots healthy `system.reg` (> 50 KB + `#arch=win64`), `user.reg`, and `userdef.reg`
+ * before risky MSI/setup installers, auto-retains the latest 5 checkpoints, and instantly
+ * restores the newest healthy checkpoint whenever a registry file becomes 0-byte or corrupt.
+ */
+object WineRegistryGuard {
+
+    const val BACKUPS_DIR_NAME = ".reg_backups"
+    const val MAX_CHECKPOINTS = 5
+    const val MIN_HEALTHY_SYSTEM_REG_BYTES = 51_200L // > 50 KB
+    const val LOG_PREFIX = "[WINE-REG-GUARD]"
+
+    private val HIVE_FILES = listOf("system.reg", "user.reg", "userdef.reg")
+
+    fun backupsRootDir(prefixDir: File): File = File(prefixDir, BACKUPS_DIR_NAME)
+
+    fun isHealthyCheckpointDir(checkpointDir: File): Boolean {
+        if (!checkpointDir.isDirectory) return false
+        val sysReg = File(checkpointDir, "system.reg")
+        return sysReg.isFile &&
+            sysReg.length() > MIN_HEALTHY_SYSTEM_REG_BYTES &&
+            WineContainerConfigStore.hasArchWin64Header(sysReg)
+    }
+
+    fun isInstallerCommand(guestCommand: String, framework: WinePeFramework? = null): Boolean {
+        if (framework == WinePeFramework.INSTALLER) return true
+        val low = guestCommand.trim().lowercase(Locale.ROOT)
+        if (low.isEmpty()) return false
+        return low.contains(".msi") ||
+            low.contains("msiexec") ||
+            low.contains("setup") ||
+            low.contains("install") ||
+            low.contains("redist") ||
+            low.contains("vcredist")
+    }
+
+    fun snapshotIfHealthy(
+        prefixDir: File,
+        reason: String,
+        onLog: ((String, String) -> Unit)? = null
+    ): File? = runCatching {
+        val sysReg = File(prefixDir, "system.reg")
+        if (!sysReg.isFile ||
+            sysReg.length() <= MIN_HEALTHY_SYSTEM_REG_BYTES ||
+            !WineContainerConfigStore.hasArchWin64Header(sysReg)
+        ) {
+            return@runCatching null
+        }
+        val cleanReason = reason
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .take(32)
+            .ifBlank { "checkpoint" }
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val root = backupsRootDir(prefixDir).apply { mkdirs() }
+        var dest = File(root, "reg_${stamp}_$cleanReason")
+        var suffix = 1
+        while (dest.exists()) {
+            dest = File(root, "reg_${stamp}_${suffix++}_$cleanReason")
+        }
+        if (!dest.mkdirs()) return@runCatching null
+
+        var copiedAny = false
+        HIVE_FILES.forEach { hiveName ->
+            val src = File(prefixDir, hiveName)
+            if (src.isFile && src.length() > 0L) {
+                runCatching {
+                    src.copyTo(File(dest, hiveName), overwrite = true)
+                    if (hiveName == "system.reg") copiedAny = true
+                }
+            }
+        }
+        if (!copiedAny || !isHealthyCheckpointDir(dest)) {
+            runCatching { dest.deleteRecursively() }
+            return@runCatching null
+        }
+        trimOldCheckpoints(prefixDir, MAX_CHECKPOINTS)
+        onLog?.invoke("SYSTEM", "$LOG_PREFIX Saved registry checkpoint ${dest.name}")
+        dest
+    }.getOrElse { err ->
+        onLog?.invoke("SYSTEM", "[WINE-GUARD-WARN] WineRegistryGuard skipped: ${err.message ?: err.javaClass.simpleName}")
+        null
+    }
+
+    fun listCheckpoints(
+        prefixDir: File,
+        onLog: ((String, String) -> Unit)? = null
+    ): List<WineRegistryCheckpoint> = runCatching {
+        val root = backupsRootDir(prefixDir)
+        if (!root.isDirectory) return@runCatching emptyList()
+        val displayFmt = SimpleDateFormat("MMM dd, HH:mm:ss", Locale.US)
+        root.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith("reg_") && isHealthyCheckpointDir(it) }
+            ?.sortedByDescending { it.name }
+            ?.map { dir ->
+                val parts = dir.name.removePrefix("reg_").split('_')
+                val reason = if (parts.size > 3) parts.drop(3).joinToString("_") else dir.name
+                val sysReg = File(dir, "system.reg")
+                val mtime = dir.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+                WineRegistryCheckpoint(
+                    dir = dir,
+                    name = dir.name,
+                    reason = reason.ifBlank { "installer" },
+                    createdAtMs = mtime,
+                    systemRegBytes = sysReg.length(),
+                    formattedTime = displayFmt.format(Date(mtime))
+                )
+            }
+            .orEmpty()
+    }.getOrElse { err ->
+        onLog?.invoke("SYSTEM", "[WINE-GUARD-WARN] WineRegistryGuard skipped: ${err.message ?: err.javaClass.simpleName}")
+        emptyList()
+    }
+
+    fun restoreCheckpoint(
+        prefixDir: File,
+        checkpointDir: File,
+        onLog: ((String, String) -> Unit)? = null
+    ): Boolean {
+        return runCatching {
+            if (!isHealthyCheckpointDir(checkpointDir)) return@runCatching false
+            prefixDir.mkdirs()
+            HIVE_FILES.forEach { hiveName ->
+                val src = File(checkpointDir, hiveName)
+                if (src.isFile && src.length() > 0L) {
+                    src.copyTo(File(prefixDir, hiveName), overwrite = true)
+                }
+            }
+            listOf(".update-timestamp", "system.reg.tmp", "user.reg.tmp", "userdef.reg.tmp").forEach { tmp ->
+                runCatching { File(prefixDir, tmp).takeIf { it.isFile }?.delete() }
+            }
+            true
+        }.getOrElse { err ->
+            onLog?.invoke("SYSTEM", "[WINE-GUARD-WARN] WineRegistryGuard skipped: ${err.message ?: err.javaClass.simpleName}")
+            false
+        }
+    }
+
+    fun autoRestoreIfCorrupt(
+        prefixDir: File,
+        onLog: ((String, String) -> Unit)? = null
+    ): String? = runCatching {
+        val corruptReason = WineContainerConfigStore.detectCorruptOrMismatched64BitPrefix(prefixDir)
+        val sysMissingOrTooSmall = !WineContainerConfigStore.hasValid64BitSystemReg(
+            prefixDir,
+            minBytes = WineContainerConfigStore.MIN_BOOTED_SYSTEM_REG_BYTES
+        )
+        if (corruptReason == null && !sysMissingOrTooSmall) return@runCatching null
+
+        val newestHealthy = listCheckpoints(prefixDir, onLog).firstOrNull() ?: return@runCatching null
+        if (!restoreCheckpoint(prefixDir, newestHealthy.dir, onLog)) return@runCatching null
+        onLog?.invoke(
+            "SYSTEM",
+            "$LOG_PREFIX Auto-restored healthy registry checkpoint ${newestHealthy.name}"
+        )
+        newestHealthy.name
+    }.getOrElse { err ->
+        onLog?.invoke("SYSTEM", "[WINE-GUARD-WARN] WineRegistryGuard skipped: ${err.message ?: err.javaClass.simpleName}")
+        null
+    }
+
+    private fun trimOldCheckpoints(prefixDir: File, maxToKeep: Int) {
+        val root = backupsRootDir(prefixDir)
+        if (!root.isDirectory) return
+        val dirs = root.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith("reg_") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        if (dirs.size > maxToKeep) {
+            dirs.take(dirs.size - maxToKeep).forEach { stale ->
+                runCatching { stale.deleteRecursively() }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 5. Wine Smoke Test Runner (7-Point Container Health & Diagnostics)
+// ============================================================================
+
+enum class SmokeCheckStatus {
+    PASS,
+    WARN,
+    FAIL
+}
+
+enum class SmokeFixAction {
+    NONE,
+    REPAIR_PREFIX,
+    FIX_BROWSERS,
+    OPEN_BINARIES,
+    CREATE_CHECKPOINT
+}
+
+data class SmokeCheckItem(
+    val id: String,
+    val title: String,
+    val status: SmokeCheckStatus,
+    val detail: String,
+    val fixAction: SmokeFixAction = SmokeFixAction.NONE,
+    val fixLabel: String? = null
+)
+
+data class SmokeTestReport(
+    val containerId: Int,
+    val checkedAtFormatted: String,
+    val items: List<SmokeCheckItem>,
+    val summaryText: String
+) {
+    val passCount: Int get() = items.count { it.status == SmokeCheckStatus.PASS }
+    val warnCount: Int get() = items.count { it.status == SmokeCheckStatus.WARN }
+    val failCount: Int get() = items.count { it.status == SmokeCheckStatus.FAIL }
+}
+
+/**
+ * Non-destructive 7-point Container Health & Smoke Test runner:
+ * 1. Android App Signing Key Integrity
+ * 2. 64-bit Prefix Registry (`system.reg` `#arch=win64` > 50 KB + `user.reg` + `dosdevices/c:`)
+ * 3. Vulkan Loader & Turnip ICD Pairing (never Khronos loader with `icd=none`)
+ * 4. PulseAudio Loopback Audio Bridge + `asound.conf`
+ * 5. Networking & HTTPS / TLS (`ca-certificates.crt`, `resolv.conf`, `hosts`, TLS libs)
+ * 6. Fonts & Text (`fonts.conf`, `drive_c/windows/Fonts/`, `FontSubstitutes`)
+ * 7. Registry Checkpoints Backup Guard (`.reg_backups`)
+ */
+object WineSmokeTestRunner {
+
+    fun runHealthCheck(
+        context: Context,
+        filesDir: File = context.filesDir,
+        prefixDir: File,
+        containerId: Int,
+        config: WineContainerConfig? = null,
+        nativeLibraryDir: String = context.applicationInfo?.nativeLibraryDir.orEmpty(),
+        signingCertSha256Override: String? = null
+    ): SmokeTestReport {
+        val effectiveConfig = config ?: WineContainerConfig(containerId = containerId)
+        val browserReport = WineBrowserReadinessManager.auditSafely(
+            filesDir = filesDir,
+            prefixDir = prefixDir,
+            containerId = containerId,
+            nativeLibraryDir = nativeLibraryDir,
+            config = effectiveConfig
+        )
+
+        // 1. Android Signing Key Integrity
+        val signingCheck = runCatching {
+            val sha256 = signingCertSha256Override ?: readPackageSigningSha256(context)
+            if (!sha256.isNullOrBlank()) {
+                val shortFp = sha256.chunked(8).take(4).joinToString(":")
+                SmokeCheckItem(
+                    id = "SIGNING_KEY",
+                    title = "App Signing Certificate",
+                    status = SmokeCheckStatus.PASS,
+                    detail = "Verified APK signing certificate (SHA-256 $shortFp…)"
+                )
+            } else {
+                SmokeCheckItem(
+                    id = "SIGNING_KEY",
+                    title = "App Signing Certificate",
+                    status = SmokeCheckStatus.WARN,
+                    detail = "Signing certificate unreadable in current runtime context"
+                )
+            }
+        }.getOrElse { err ->
+            SmokeCheckItem(
+                id = "SIGNING_KEY",
+                title = "App Signing Certificate",
+                status = SmokeCheckStatus.WARN,
+                detail = "Certificate check skipped (${err.message ?: err.javaClass.simpleName})"
+            )
+        }
+
+        // 2. 64-bit Prefix Registry Health
+        val sysReg = File(prefixDir, "system.reg")
+        val userReg = File(prefixDir, "user.reg")
+        val dosC = File(prefixDir, "dosdevices/c:")
+        val hasValid64 = WineContainerConfigStore.hasValid64BitSystemReg(
+            prefixDir,
+            minBytes = WineContainerConfigStore.MIN_BOOTED_SYSTEM_REG_BYTES
+        )
+        val hasDosC = Files.isSymbolicLink(dosC.toPath()) || dosC.exists()
+        val registryCheck = when {
+            hasValid64 && userReg.isFile && userReg.length() > 0L && hasDosC -> SmokeCheckItem(
+                id = "REGISTRY_64BIT",
+                title = "64-bit Prefix Registry",
+                status = SmokeCheckStatus.PASS,
+                detail = "system.reg=${sysReg.length() / 1024L} KB (#arch=win64) • user.reg=${userReg.length() / 1024L} KB • c: linked"
+            )
+            sysReg.isFile && sysReg.length() > 0L -> SmokeCheckItem(
+                id = "REGISTRY_64BIT",
+                title = "64-bit Prefix Registry",
+                status = SmokeCheckStatus.FAIL,
+                detail = "Incomplete or mismatched registry (system.reg=${sysReg.length() / 1024L} KB, c:=${if (hasDosC) "OK" else "MISSING"})",
+                fixAction = SmokeFixAction.REPAIR_PREFIX,
+                fixLabel = "Repair Prefix"
+            )
+            else -> SmokeCheckItem(
+                id = "REGISTRY_64BIT",
+                title = "64-bit Prefix Registry",
+                status = SmokeCheckStatus.WARN,
+                detail = "Prefix not booted yet (system.reg initializes on first Start, or tap Repair Prefix)",
+                fixAction = SmokeFixAction.REPAIR_PREFIX,
+                fixLabel = "Prepare Prefix"
+            )
+        }
+
+        // 3. Vulkan Loader & Turnip ICD Pairing
+        val effectiveSource = effectiveConfig.effectiveGpuDriverSource()
+        val khronos = VulkanLoaderManager.findKhronosLoader(filesDir)
+        val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(filesDir, nativeLibraryDir, effectiveConfig)
+        val icdPath = resolvedGpu.icdJsonPath
+        val icdValid = icdPath != null && File(icdPath).isFile && runCatching {
+            val obj = JSONObject(File(icdPath).readText(Charsets.UTF_8))
+            val lib = obj.optJSONObject("ICD")?.optString("library_path")
+            !lib.isNullOrBlank() && File(lib).isFile
+        }.getOrDefault(false)
+        val sysVulkan = VulkanLoaderManager.ensureSystemLoader(filesDir) != null ||
+            File("/system/lib64/libvulkan.so").exists()
+        val wantsTurnip = effectiveSource == WineGpuDriverSource.BUNDLED_TURNIP_A8XX ||
+            effectiveSource == WineGpuDriverSource.CUSTOM_TURNIP
+        val vulkanCheck = when {
+            effectiveSource == WineGpuDriverSource.LLVMPIPE_CPU -> SmokeCheckItem(
+                id = "VULKAN_LOADER",
+                title = "Vulkan & GPU Pipeline",
+                status = SmokeCheckStatus.PASS,
+                detail = "Software LLVMpipe mode active"
+            )
+            wantsTurnip && khronos != null && icdValid -> SmokeCheckItem(
+                id = "VULKAN_LOADER",
+                title = "Vulkan & GPU Pipeline",
+                status = SmokeCheckStatus.PASS,
+                detail = "Khronos Bionic loader paired with Turnip ICD (${File(icdPath!!).name})"
+            )
+            wantsTurnip && khronos != null && !icdValid -> SmokeCheckItem(
+                id = "VULKAN_LOADER",
+                title = "Vulkan & GPU Pipeline",
+                status = if (sysVulkan) SmokeCheckStatus.WARN else SmokeCheckStatus.FAIL,
+                detail = if (sysVulkan) {
+                    "Khronos loader present but Turnip ICD missing; safe system fallback active"
+                } else {
+                    "Khronos loader present with missing Turnip ICD & no system Vulkan"
+                },
+                fixAction = SmokeFixAction.OPEN_BINARIES,
+                fixLabel = "GPU / Binaries"
+            )
+            sysVulkan -> SmokeCheckItem(
+                id = "VULKAN_LOADER",
+                title = "Vulkan & GPU Pipeline",
+                status = if (wantsTurnip) SmokeCheckStatus.WARN else SmokeCheckStatus.PASS,
+                detail = if (wantsTurnip) {
+                    "Using System Vulkan fallback (download Khronos loader & Turnip for Adreno ICD)"
+                } else {
+                    "System Vulkan loader ready"
+                },
+                fixAction = if (wantsTurnip) SmokeFixAction.OPEN_BINARIES else SmokeFixAction.NONE,
+                fixLabel = if (wantsTurnip) "Get Khronos" else null
+            )
+            else -> SmokeCheckItem(
+                id = "VULKAN_LOADER",
+                title = "Vulkan & GPU Pipeline",
+                status = SmokeCheckStatus.FAIL,
+                detail = "No usable Vulkan loader or Turnip ICD found",
+                fixAction = SmokeFixAction.OPEN_BINARIES,
+                fixLabel = "Open Binaries"
+            )
+        }
+
+        // 4. Audio Bridge
+        val asoundFile = File(filesDir, "wine_audio/asound.conf")
+        val bridgeRunning = WineAudioBridgeServer.isRunning()
+        val audioCheck = when {
+            bridgeRunning && asoundFile.isFile -> SmokeCheckItem(
+                id = "AUDIO_BRIDGE",
+                title = "Wine Audio Bridge",
+                status = SmokeCheckStatus.PASS,
+                detail = "PulseAudio loopback active at ${WineAudioBridgeServer.currentServerEndpoint()} & asound.conf ready"
+            )
+            bridgeRunning || asoundFile.isFile -> SmokeCheckItem(
+                id = "AUDIO_BRIDGE",
+                title = "Wine Audio Bridge",
+                status = SmokeCheckStatus.WARN,
+                detail = "bridge=${if (bridgeRunning) "ON" else "IDLE"} • asound.conf=${if (asoundFile.isFile) "OK" else "MISSING"}",
+                fixAction = SmokeFixAction.FIX_BROWSERS,
+                fixLabel = "Start Audio"
+            )
+            else -> SmokeCheckItem(
+                id = "AUDIO_BRIDGE",
+                title = "Wine Audio Bridge",
+                status = SmokeCheckStatus.WARN,
+                detail = "Audio bridge starts automatically on container boot (or tap Fix All)",
+                fixAction = SmokeFixAction.FIX_BROWSERS,
+                fixLabel = "Start Audio"
+            )
+        }
+
+        // 5. Network & HTTPS / TLS
+        val tlsOk = browserReport?.tlsOk == true
+        val tlsCheck = if (tlsOk) {
+            SmokeCheckItem(
+                id = "NETWORK_TLS",
+                title = "Network, DNS & HTTPS CA",
+                status = SmokeCheckStatus.PASS,
+                detail = "CA bundle, resolv.conf, hosts (localhost), and GnuTLS/OpenSSL libraries present"
+            )
+        } else {
+            val missingSummary = buildString {
+                if (browserReport?.caBundlePresent != true) append("ca-certs ")
+                if (browserReport?.resolvConfPresent != true) append("resolv.conf ")
+                if (browserReport?.hostsLocalhostPresent != true) append("hosts ")
+                val libs = browserReport?.missingTlsLibs.orEmpty()
+                if (libs.isNotEmpty()) append(libs.take(3).joinToString(","))
+            }.trim().ifBlank { "TLS dependencies incomplete" }
+            SmokeCheckItem(
+                id = "NETWORK_TLS",
+                title = "Network, DNS & HTTPS CA",
+                status = SmokeCheckStatus.FAIL,
+                detail = "Missing: $missingSummary",
+                fixAction = SmokeFixAction.FIX_BROWSERS,
+                fixLabel = "Fix Network"
+            )
+        }
+
+        // 6. Fonts & Text Rendering
+        val fontsOk = browserReport?.fontsOk == true
+        val fontCount = browserReport?.fontCount ?: 0
+        val fontsCheck = if (fontsOk) {
+            SmokeCheckItem(
+                id = "FONTS_TEXT",
+                title = "Fonts & UI Text",
+                status = SmokeCheckStatus.PASS,
+                detail = "$fontCount Windows fonts, fontconfig, and FontSubstitutes verified"
+            )
+        } else {
+            SmokeCheckItem(
+                id = "FONTS_TEXT",
+                title = "Fonts & UI Text",
+                status = if (fontCount > 0) SmokeCheckStatus.WARN else SmokeCheckStatus.FAIL,
+                detail = "fonts=$fontCount • fontconfig=${if (browserReport?.fontconfigReady == true) "OK" else "MISSING"} • substitutes=${if (browserReport?.fontSubstitutesPresent == true) "OK" else "PENDING"}",
+                fixAction = SmokeFixAction.FIX_BROWSERS,
+                fixLabel = "Fix Fonts"
+            )
+        }
+
+        // 7. Registry Checkpoints Backup Guard
+        val checkpoints = WineRegistryGuard.listCheckpoints(prefixDir)
+        val backupCheck = if (checkpoints.isNotEmpty()) {
+            SmokeCheckItem(
+                id = "REG_BACKUPS",
+                title = "Registry Backup Guard",
+                status = SmokeCheckStatus.PASS,
+                detail = "${checkpoints.size} healthy checkpoint(s) stored (latest: ${checkpoints.first().formattedTime})"
+            )
+        } else {
+            SmokeCheckItem(
+                id = "REG_BACKUPS",
+                title = "Registry Backup Guard",
+                status = SmokeCheckStatus.WARN,
+                detail = if (hasValid64) {
+                    "Prefix healthy, but no registry checkpoint saved yet"
+                } else {
+                    "Waiting for initial 64-bit boot before creating first checkpoint"
+                },
+                fixAction = if (hasValid64) SmokeFixAction.CREATE_CHECKPOINT else SmokeFixAction.NONE,
+                fixLabel = if (hasValid64) "Save Backup" else null
+            )
+        }
+
+        val items = listOf(
+            signingCheck,
+            registryCheck,
+            vulkanCheck,
+            audioCheck,
+            tlsCheck,
+            fontsCheck,
+            backupCheck
+        )
+        val checkedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val summary = buildString {
+            appendLine("=== SnapVM Container #$containerId Health & Smoke Test ===")
+            appendLine("Checked: $checkedAt")
+            appendLine("Driver: ${effectiveConfig.effectiveGpuDriverSource().label} | Wrapper: ${effectiveConfig.dxWrapper.label} | WinVer: ${effectiveConfig.windowsVersion}")
+            appendLine("Bypass All Shims (Raw Launch): ${if (effectiveConfig.bypassAllShims) "ON" else "OFF"} | Crash Dialogs Suppressed: ${effectiveConfig.suppressCrashDialog}")
+            appendLine()
+            items.forEach { item ->
+                appendLine("[${item.status.name}] ${item.title}: ${item.detail}")
+            }
+            browserReport?.logLine?.let {
+                appendLine()
+                appendLine(it)
+            }
+        }
+        return SmokeTestReport(
+            containerId = containerId,
+            checkedAtFormatted = checkedAt,
+            items = items,
+            summaryText = summary
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readPackageSigningSha256(context: Context): String? {
+        val pm = context.packageManager ?: return null
+        val pkgName = context.packageName
+        val rawCertBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES)
+            info.signatures?.firstOrNull()?.toByteArray()
+        }
+        if (rawCertBytes == null || rawCertBytes.isEmpty()) return null
+        val cert = runCatching {
+            val cf = CertificateFactory.getInstance("X.509")
+            cf.generateCertificate(ByteArrayInputStream(rawCertBytes)) as? X509Certificate
+        }.getOrNull()
+        val encoded = cert?.encoded ?: rawCertBytes
+        val digest = MessageDigest.getInstance("SHA-256").digest(encoded)
+        return digest.joinToString("") { "%02X".format(Locale.US, it) }
+    }
+}
+

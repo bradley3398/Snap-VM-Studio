@@ -1,10 +1,14 @@
 package com.ruralerides.snapvm.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,8 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -47,10 +53,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.SmokeCheckStatus
+import com.ruralerides.snapvm.engine.SmokeFixAction
+import com.ruralerides.snapvm.engine.SmokeTestReport
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineBrowserReadinessManager
 import com.ruralerides.snapvm.engine.WineBrowserReadinessReport
 import com.ruralerides.snapvm.engine.WineContainerConfig
+import com.ruralerides.snapvm.engine.WineRegistryGuard
+import com.ruralerides.snapvm.engine.WineSmokeTestRunner
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.nestedPanelShape
@@ -351,3 +362,288 @@ fun WineBrowserReadinessCard(
         }
     }
 }
+
+/**
+ * 7-Point Container Health & Smoke Test diagnostic card with green/amber/red status pills,
+ * 1-tap inline fix buttons, and "Copy Diagnostic Summary".
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WineSmokeTestCard(
+    vm: VirtualMachineEntity,
+    prefixDir: File,
+    config: WineContainerConfig?,
+    nativeLibraryDir: String,
+    onRepairPrefix: () -> Unit = {},
+    onFixBrowsers: () -> Unit = {},
+    onOpenBinaries: () -> Unit = {},
+    onCheckpointCreated: (String) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
+    val scope = rememberCoroutineScope()
+
+    var report by remember(vm.id) { mutableStateOf<SmokeTestReport?>(null) }
+    var isRunning by remember(vm.id) { mutableStateOf(false) }
+    var statusNotice by remember(vm.id) { mutableStateOf<String?>(null) }
+    var refreshTick by remember(vm.id) { mutableIntStateOf(0) }
+
+    LaunchedEffect(vm.id, prefixDir.absolutePath, refreshTick) {
+        isRunning = true
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                WineSmokeTestRunner.runHealthCheck(
+                    context = context,
+                    filesDir = context.filesDir,
+                    prefixDir = prefixDir,
+                    containerId = vm.id,
+                    config = config,
+                    nativeLibraryDir = nativeLibraryDir
+                )
+            }.getOrNull()
+        }
+        report = res
+        isRunning = false
+    }
+
+    val currentReport = report
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .snapVmCardChrome(tokens)
+            .padding(14.dp)
+            .testTag("wine_smoke_test_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.HealthAndSafety,
+                contentDescription = null,
+                tint = when {
+                    currentReport == null -> tokens.primaryAccent
+                    currentReport.failCount > 0 -> Color(0xFFF87171)
+                    currentReport.warnCount > 0 -> Color(0xFFF59E0B)
+                    else -> Color(0xFF10B981)
+                },
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Container Health & Smoke Test (7 Checks)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary
+                )
+                Text(
+                    text = if (currentReport != null) {
+                        "${currentReport.passCount} PASS • ${currentReport.warnCount} WARN • ${currentReport.failCount} FAIL • Checked ${currentReport.checkedAtFormatted}"
+                    } else {
+                        "Verifies signing key, 64-bit registry, Vulkan loader, audio, TLS, fonts & backups"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (isRunning) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            }
+        }
+
+        if (currentReport != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                currentReport.items.forEach { item ->
+                    val statusColor = when (item.status) {
+                        SmokeCheckStatus.PASS -> Color(0xFF10B981)
+                        SmokeCheckStatus.WARN -> Color(0xFFF59E0B)
+                        SmokeCheckStatus.FAIL -> Color(0xFFF87171)
+                    }
+                    val statusIcon = when (item.status) {
+                        SmokeCheckStatus.PASS -> Icons.Default.CheckCircle
+                        SmokeCheckStatus.WARN -> Icons.Default.Warning
+                        SmokeCheckStatus.FAIL -> Icons.Default.ErrorOutline
+                    }
+                    Surface(
+                        shape = tokens.nestedPanelShape(),
+                        color = tokens.elevatedSurfaceColor,
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("smoke_check_${item.id.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = statusIcon,
+                                contentDescription = item.status.name,
+                                tint = statusColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary
+                                    )
+                                    Surface(
+                                        shape = tokens.buttonShape(),
+                                        color = statusColor.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = item.status.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = statusColor,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = item.detail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            if (item.status != SmokeCheckStatus.PASS &&
+                                item.fixAction != SmokeFixAction.NONE &&
+                                !item.fixLabel.isNullOrBlank()
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        when (item.fixAction) {
+                                            SmokeFixAction.REPAIR_PREFIX -> {
+                                                onRepairPrefix()
+                                                statusNotice = "Repaired Wine prefix & registry links."
+                                                refreshTick++
+                                            }
+                                            SmokeFixAction.FIX_BROWSERS -> {
+                                                scope.launch {
+                                                    isRunning = true
+                                                    statusNotice = "Running browser & audio repair..."
+                                                    withContext(Dispatchers.IO) {
+                                                        WineBrowserReadinessManager.fixAllForBrowsers(
+                                                            filesDir = context.filesDir,
+                                                            prefixDir = prefixDir,
+                                                            containerId = vm.id,
+                                                            nativeLibraryDir = nativeLibraryDir,
+                                                            config = config,
+                                                            context = context,
+                                                            downloadMissingSoLibs = true
+                                                        )
+                                                    }
+                                                    onFixBrowsers()
+                                                    statusNotice = "Repaired network, CA certs, fonts & audio bridge."
+                                                    isRunning = false
+                                                    refreshTick++
+                                                }
+                                            }
+                                            SmokeFixAction.OPEN_BINARIES -> {
+                                                onOpenBinaries()
+                                            }
+                                            SmokeFixAction.CREATE_CHECKPOINT -> {
+                                                scope.launch {
+                                                    val created = withContext(Dispatchers.IO) {
+                                                        WineRegistryGuard.snapshotIfHealthy(prefixDir, "smoke_backup")
+                                                    }
+                                                    statusNotice = if (created != null) {
+                                                        onCheckpointCreated(created.name)
+                                                        "Saved healthy registry checkpoint ${created.name}"
+                                                    } else {
+                                                        "Waiting for healthy >50 KB system.reg before saving backup."
+                                                    }
+                                                    refreshTick++
+                                                }
+                                            }
+                                            SmokeFixAction.NONE -> Unit
+                                        }
+                                    },
+                                    colors = snapVmTonalButtonColors(tokens),
+                                    shape = tokens.buttonShape(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("smoke_fix_${item.id.lowercase()}")
+                                 ) {
+                                    Text(
+                                        text = item.fixLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!statusNotice.isNullOrBlank()) {
+            Text(
+                text = statusNotice.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF34D399),
+                modifier = Modifier.testTag("wine_smoke_test_status_text")
+            )
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    statusNotice = null
+                    refreshTick++
+                },
+                enabled = !isRunning,
+                colors = snapVmPrimaryButtonColors(tokens),
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_smoke_test_run_btn")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Run Health Check", fontWeight = FontWeight.Bold)
+            }
+
+            OutlinedButton(
+                onClick = {
+                    val summary = currentReport?.summaryText ?: return@OutlinedButton
+                    runCatching {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Health Summary", summary))
+                        statusNotice = "Copied 7-point diagnostic summary to clipboard."
+                    }.onFailure {
+                        statusNotice = "Could not copy summary to clipboard."
+                    }
+                },
+                enabled = currentReport != null,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_smoke_test_copy_btn")
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Copy Diagnostic Summary")
+            }
+        }
+    }
+}
+
