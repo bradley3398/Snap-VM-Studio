@@ -112,6 +112,7 @@ import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmExternalDisplayPresentation
+import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.ui.screens.DisksAndSnapshotsScreen
 import com.ruralerides.snapvm.ui.screens.IsolatedVmDisplayCanvas
@@ -466,6 +467,9 @@ fun SnapVmStudioApp(
     val wineMappedWindows by vmViewModel.wineMappedWindows.collectAsStateWithLifecycle()
     val wineAppExitTick by vmViewModel.wineAppExitTick.collectAsStateWithLifecycle()
     val wineLivePerfMetrics by vmViewModel.wineLivePerfMetrics.collectAsStateWithLifecycle()
+    val safeModeCrashPrompt by vmViewModel.safeModeCrashPrompt.collectAsStateWithLifecycle()
+    val detectedMissingDll by vmViewModel.detectedMissingDll.collectAsStateWithLifecycle()
+    val pendingDotNetMonoPrompt by vmViewModel.pendingDotNetMonoPrompt.collectAsStateWithLifecycle()
     val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context as? Activity }
@@ -712,6 +716,20 @@ fun SnapVmStudioApp(
         val runtime = pendingWineWcpRuntime
         if (uri != null) {
             vmViewModel.importLocalWineWcpFromUri(uri, runtime)
+        }
+    }
+
+    var pendingCustomDllTargetVm by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    val customDllPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = pendingCustomDllTargetVm
+            ?: wineContainers.firstOrNull { it.id == activeVmId }
+            ?: wineContainers.firstOrNull { it.id == selectedWineVmId }
+            ?: wineContainers.firstOrNull()
+        pendingCustomDllTargetVm = null
+        if (uri != null && target != null) {
+            vmViewModel.importCustomDllFromUri(target, uri)
         }
     }
 
@@ -1192,7 +1210,36 @@ fun SnapVmStudioApp(
                             },
                             onInstallFirefoxAndOpenUrl = { targetVm, url ->
                                 vmViewModel.installFirefox115EsrAndOpenUrl(targetVm, url)
-                            }
+                            },
+                            safeModeCrashPrompt = safeModeCrashPrompt,
+                            onRelaunchSafeMode = { targetVm, prompt ->
+                                vmViewModel.relaunchAppInSafeMode(targetVm, prompt)
+                            },
+                            onSaveSafeMode = { targetVm, prompt ->
+                                vmViewModel.saveSafeModeForApp(targetVm, prompt)
+                            },
+                            onDismissSafeModePrompt = { vmViewModel.dismissSafeModeCrashPrompt() },
+                            detectedMissingDll = detectedMissingDll,
+                            onInstallMissingDllPackage = { targetVm, pkg ->
+                                vmViewModel.installMissingDllPackage(targetVm, pkg)
+                            },
+                            onImportCustomDll = { targetVm ->
+                                pendingCustomDllTargetVm = targetVm
+                                customDllPickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            onDismissMissingDll = { vmViewModel.clearDetectedMissingDll() },
+                            pendingDotNetMonoPrompt = pendingDotNetMonoPrompt,
+                            onInstallDotNetMono = { targetVm ->
+                                vmViewModel.installDotNetMonoForContainer(targetVm)
+                            },
+                            onLaunchIgnoringMonoPrompt = { targetVm, cmd ->
+                                vmViewModel.launchDotNetAppIgnoringMonoPrompt(targetVm, cmd)
+                            },
+                            onDismissDotNetMonoPrompt = { vmViewModel.dismissPendingDotNetMonoPrompt() },
+                            onRunBrowserFixAll = { targetVm ->
+                                vmViewModel.runBrowserReadinessFixAll(targetVm)
+                            },
+                            onInstallWebCodecs = { vmViewModel.installWebVideoCodecs() }
                         )
                     } else {
                     when (selectedTab) {
@@ -1713,6 +1760,10 @@ fun SnapVmStudioApp(
                     softwareSheetVmId = null
                     vmViewModel.runCatalogInstallerInWine(vm, fileName)
                 },
+                isAdvancedMode = isAdvancedMode,
+                nativeLibraryDir = preFlightStatus.nativeLibraryDir,
+                onRunBrowserFixAll = { targetVm -> vmViewModel.runBrowserReadinessFixAll(targetVm) },
+                onInstallWebCodecs = { vmViewModel.installWebVideoCodecs() },
                 onDismiss = { softwareSheetVmId = null }
             )
         }

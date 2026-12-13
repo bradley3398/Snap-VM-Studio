@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
+import com.ruralerides.snapvm.engine.ImportedCustomDllRecord
 import com.ruralerides.snapvm.engine.InstalledWineBinaryInfo
 import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
 import com.ruralerides.snapvm.engine.WineContainerConfig
@@ -57,6 +58,8 @@ import com.ruralerides.snapvm.engine.WineDllCatalog
 import com.ruralerides.snapvm.engine.WineDllCategory
 import com.ruralerides.snapvm.engine.WineFileExtensionCategory
 import com.ruralerides.snapvm.engine.WineFileExtensionRegistry
+import com.ruralerides.snapvm.engine.WineMissingDllDetector
+import com.ruralerides.snapvm.engine.WinePeArch
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
@@ -73,7 +76,8 @@ import java.util.Locale
 internal fun WineExtensionsAndDllsTab(
     vmId: Int,
     config: WineContainerConfig,
-    onChange: (WineContainerConfig) -> Unit
+    onChange: (WineContainerConfig) -> Unit,
+    onImportCustomDll: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -82,6 +86,8 @@ internal fun WineExtensionsAndDllsTab(
     var selectedDllCategory by remember { mutableStateOf<WineDllCategory?>(null) }
     var customDllInput by remember { mutableStateOf("") }
     var customDllMode by remember { mutableStateOf("native,builtin") }
+    var importedCustomDlls by remember(vmId) { mutableStateOf<List<ImportedCustomDllRecord>>(emptyList()) }
+    var importedDllRefreshTick by remember { mutableIntStateOf(0) }
 
     var extSearch by remember { mutableStateOf("") }
     var selectedExtCategory by remember { mutableStateOf<WineFileExtensionCategory?>(null) }
@@ -90,6 +96,15 @@ internal fun WineExtensionsAndDllsTab(
     var installedDlls by remember(vmId) { mutableStateOf<List<InstalledWineBinaryInfo>>(emptyList()) }
     var installedExes by remember(vmId) { mutableStateOf<List<InstalledWineBinaryInfo>>(emptyList()) }
     var showLiveBinariesSection by remember { mutableStateOf(false) }
+
+    LaunchedEffect(vmId, config.customDllOverrides.size, importedDllRefreshTick) {
+        if (vmId > 0) {
+            val prefixDir = File(context.filesDir, "wine_prefix_vm_$vmId")
+            importedCustomDlls = withContext(Dispatchers.IO) {
+                WineMissingDllDetector.listImportedCustomDlls(prefixDir)
+            }
+        }
+    }
 
     LaunchedEffect(vmId, scanRefreshNonce, showLiveBinariesSection) {
         if (!showLiveBinariesSection) return@LaunchedEffect
@@ -307,6 +322,111 @@ internal fun WineExtensionsAndDllsTab(
                     .testTag("wine_add_custom_dll_btn")
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Add DLL Override", modifier = Modifier.size(18.dp))
+            }
+        }
+
+        // 1-Tap Custom .DLL File Importer (PE header auto-routing + native,builtin override)
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Custom Windows .dll Importer",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = "Inspects PE header: 64-bit (0x8664) → system32, 32-bit (0x014C) → syswow64 & sets \"native,builtin\".",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onImportCustomDll,
+                        colors = snapVmTonalButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_import_custom_dll_btn")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import Custom .dll", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (importedCustomDlls.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        importedCustomDlls.forEach { rec ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = rec.fileName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
+                                    val archBadge = when (rec.arch) {
+                                        WinePeArch.X64 -> "x64 (0x8664) • system32"
+                                        WinePeArch.X86 -> "x86 (0x014C) • syswow64"
+                                        WinePeArch.UNKNOWN -> "system32"
+                                    }
+                                    Text(
+                                        text = "$archBadge • native,builtin",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (vmId > 0) {
+                                            val prefixDir = File(context.filesDir, "wine_prefix_vm_$vmId")
+                                            val updatedCfg = WineMissingDllDetector.removeCustomDllImport(
+                                                prefixDir = prefixDir,
+                                                config = config,
+                                                filesDir = context.filesDir,
+                                                dllBaseName = rec.dllBaseName
+                                            )
+                                            onChange(updatedCfg)
+                                            importedDllRefreshTick++
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("wine_remove_imported_dll_${rec.dllBaseName}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Remove imported ${rec.fileName}",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

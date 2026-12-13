@@ -911,7 +911,10 @@ data class WineContainerConfig(
     // Gaming & Steam Compatibility
     val gamingModeEnabled: Boolean = false,
     val steamVguiLowOverhead: Boolean = true,
-    val includeLegacyVcppPack: Boolean = false
+    val includeLegacyVcppPack: Boolean = false,
+    val chromium39BitSafeMode: Boolean = true,
+    val suppressCrashDialog: Boolean = true,
+    val bypassAllShims: Boolean = false
 ) {
     fun effectiveGpuDriverSource(): WineGpuDriverSource =
         if (gpuDriverSource == WineGpuDriverSource.CUSTOM_TURNIP && customTurnipDriverId.isNullOrBlank()) {
@@ -1833,10 +1836,70 @@ data class WineContainerConfig(
         val envObj = JSONObject()
         customEnvVars.forEach { (k, v) -> envObj.put(k, v) }
         put("customEnvVars", envObj)
+
+        put("chromium39BitSafeMode", chromium39BitSafeMode)
+        put("suppressCrashDialog", suppressCrashDialog)
+        put("bypassAllShims", bypassAllShims)
     }
 }
 
 object WineContainerConfigStore {
+
+    const val MIN_NON_EMPTY_REG_BYTES = 4096L
+    const val MIN_BOOTED_SYSTEM_REG_BYTES = 51200L // 50 KB
+
+    fun hasArchWin64Header(file: File): Boolean {
+        if (!file.isFile || file.length() < 16L) return false
+        return runCatching {
+            file.bufferedReader().useLines { lines ->
+                lines.take(10).any { it.contains("#arch=win64") }
+            }
+        }.getOrDefault(false)
+    }
+
+    fun hasValid64BitSystemReg(prefixDir: File, minBytes: Long = MIN_BOOTED_SYSTEM_REG_BYTES): Boolean {
+        val sysReg = File(prefixDir, "system.reg")
+        if (!sysReg.isFile || sysReg.length() < minBytes) return false
+        return hasArchWin64Header(sysReg)
+    }
+
+    fun detectCorruptOrMismatched64BitPrefix(prefixDir: File): String? {
+        val sysReg = File(prefixDir, "system.reg")
+        val userReg = File(prefixDir, "user.reg")
+        val userdefReg = File(prefixDir, "userdef.reg")
+        if (sysReg.exists()) {
+            if (sysReg.length() < MIN_NON_EMPTY_REG_BYTES) {
+                return "system.reg exists but is corrupt or truncated (${sysReg.length()} bytes < 4 KB)"
+            }
+            if (!hasArchWin64Header(sysReg)) {
+                return "system.reg is missing #arch=win64 header (architecture mismatch)"
+            }
+        } else if (userReg.exists() || userdefReg.exists()) {
+            return "user.reg/userdef.reg exists while system.reg is missing"
+        }
+        return null
+    }
+
+    fun applyDirectPrefixTweaks(
+        filesDir: File,
+        prefixDir: File,
+        config: WineContainerConfig
+    ): Boolean {
+        save(filesDir, config)
+        if (!hasValid64BitSystemReg(prefixDir, minBytes = MIN_BOOTED_SYSTEM_REG_BYTES)) {
+            return false
+        }
+        upsertWineSystemReg(prefixDir, config, filesDir)
+        upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = config.windowManagerMode == WineWindowManagerMode.DESKTOP_MANAGED)
+        applyConfigToPrefix(
+            filesDir = filesDir,
+            prefixDir = prefixDir,
+            config = config,
+            virtualDesktopEnabled = config.windowManagerMode == WineWindowManagerMode.DESKTOP_MANAGED,
+            writeUserReg = true
+        )
+        return true
+    }
 
     /**
      * Returns true when a `VirtualMachineEntity` represents a userspace Wine Compatibility
@@ -1860,6 +1923,22 @@ object WineContainerConfigStore {
 
     fun configFile(filesDir: File, containerId: Int): File =
         File(containerDir(filesDir, containerId), "container.json")
+
+    fun resolvePrefixDir(filesDir: File, containerId: Int, config: WineContainerConfig? = null): File =
+        File(filesDir, "wine_prefix_vm_$containerId").apply { mkdirs() }
+
+    fun loadConfig(filesDir: File, containerId: Int): WineContainerConfig {
+        val file = configFile(filesDir, containerId)
+        if (file.exists() && file.length() > 2L) {
+            runCatching {
+                return fromJson(JSONObject(file.readText()), containerId)
+            }
+        }
+        return WineContainerConfig(containerId = containerId)
+    }
+
+    fun saveConfig(filesDir: File, containerId: Int, config: WineContainerConfig): File =
+        save(filesDir, config.copy(containerId = containerId))
 
     fun loadOrCreate(context: Context, vm: VirtualMachineEntity): WineContainerConfig {
         val file = configFile(context.filesDir, vm.id)
@@ -2053,6 +2132,11 @@ object WineContainerConfigStore {
             "Software\\\\Wow6432Node\\\\Microsoft\\\\Windows NT\\\\CurrentVersion" to ntVerEntries,
             "Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontSubstitutes" to fontSubs
         )
+
+        if (config.suppressCrashDialog) {
+            sectionsToUpdate["Software\\\\Wine\\\\WineDbg"] = linkedMapOf("ShowCrashDialog" to "dword:00000000")
+            sectionsToUpdate["Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\AeDebug"] = linkedMapOf("Auto" to "\"0\"")
+        }
 
         val preservedLines = mutableListOf<String>()
         if (sysReg.isFile && sysReg.length() > 0L) {
@@ -3061,7 +3145,10 @@ object WineContainerConfigStore {
             box64Mmap32 = obj.optBoolean("box64Mmap32", false),
             box64MaxCpuCores = obj.optInt("box64MaxCpuCores", 0).coerceIn(0, 16),
             customDllOverrides = customDlls,
-            customEnvVars = customEnv
+            customEnvVars = customEnv,
+            chromium39BitSafeMode = obj.optBoolean("chromium39BitSafeMode", true),
+            suppressCrashDialog = obj.optBoolean("suppressCrashDialog", true),
+            bypassAllShims = obj.optBoolean("bypassAllShims", false)
         )
     }
 

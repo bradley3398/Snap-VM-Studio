@@ -84,12 +84,14 @@ import com.ruralerides.snapvm.engine.AssetDownloadPhase
 import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
 import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
 import com.ruralerides.snapvm.engine.ConsoleLogLine
+import com.ruralerides.snapvm.engine.DetectedMissingDll
 import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.HostGpuProbeResult
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.InstalledTurnipDriver
 import com.ruralerides.snapvm.engine.ManagedVmAssetState
 import com.ruralerides.snapvm.engine.QemuProcessState
+import com.ruralerides.snapvm.engine.SafeModeCrashPrompt
 import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmAssetId
@@ -110,6 +112,7 @@ import com.ruralerides.snapvm.ui.components.SoLinkerInitialTab
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
 import com.ruralerides.snapvm.ui.components.WineDxToolsAndFixesSheet
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
+import com.ruralerides.snapvm.ui.components.WineSmokeTestCard
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
 import com.ruralerides.snapvm.ui.components.WineSoLibrariesLinkerSheet
 import com.ruralerides.snapvm.ui.components.WineToolsPanelSheet
@@ -235,7 +238,21 @@ fun WineWorkspaceScreen(
     onRestartExplorer: (VirtualMachineEntity) -> Unit = {},
     onForceKillHungApps: (VirtualMachineEntity, ((Boolean, String) -> Unit)?) -> Unit = { _, _ -> },
     onRunWineBackgroundCmd: (VirtualMachineEntity, String) -> Unit = { vm, cmd -> onLaunchWineAppForContainer(vm, cmd) },
-    onInstallFirefoxAndOpenUrl: (VirtualMachineEntity, String) -> Unit = { _, _ -> }
+    onInstallFirefoxAndOpenUrl: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
+    safeModeCrashPrompt: SafeModeCrashPrompt? = null,
+    onRelaunchSafeMode: (VirtualMachineEntity, SafeModeCrashPrompt) -> Unit = { _, _ -> },
+    onSaveSafeMode: (VirtualMachineEntity, SafeModeCrashPrompt) -> Unit = { _, _ -> },
+    onDismissSafeModePrompt: () -> Unit = {},
+    detectedMissingDll: DetectedMissingDll? = null,
+    onInstallMissingDllPackage: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit = { _, _ -> },
+    onImportCustomDll: (VirtualMachineEntity) -> Unit = {},
+    onDismissMissingDll: () -> Unit = {},
+    pendingDotNetMonoPrompt: Pair<Int, String>? = null,
+    onInstallDotNetMono: (VirtualMachineEntity) -> Unit = {},
+    onLaunchIgnoringMonoPrompt: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
+    onDismissDotNetMonoPrompt: () -> Unit = {},
+    onRunBrowserFixAll: (VirtualMachineEntity) -> Unit = {},
+    onInstallWebCodecs: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -366,7 +383,22 @@ fun WineWorkspaceScreen(
                         onRunWineBackgroundCmd = { cmd -> onRunWineBackgroundCmd(activeViewerVm, cmd) },
                         onInstallFirefoxAndOpenUrl = { url ->
                             onInstallFirefoxAndOpenUrl(activeViewerVm, url)
-                        }
+                        },
+                        safeModeCrashPrompt = safeModeCrashPrompt,
+                        onRelaunchSafeMode = { prompt -> onRelaunchSafeMode(activeViewerVm, prompt) },
+                        onSaveSafeMode = { prompt -> onSaveSafeMode(activeViewerVm, prompt) },
+                        onDismissSafeModePrompt = onDismissSafeModePrompt,
+                        detectedMissingDll = detectedMissingDll,
+                        onInstallMissingDllPackage = { pkg -> onInstallMissingDllPackage(activeViewerVm, pkg) },
+                        onImportCustomDll = { onImportCustomDll(activeViewerVm) },
+                        onDismissMissingDll = onDismissMissingDll,
+                        pendingDotNetMonoPrompt = pendingDotNetMonoPrompt,
+                        onInstallDotNetMono = { onInstallDotNetMono(activeViewerVm) },
+                        onLaunchIgnoringMonoPrompt = { cmd -> onLaunchIgnoringMonoPrompt(activeViewerVm, cmd) },
+                        onDismissDotNetMonoPrompt = onDismissDotNetMonoPrompt,
+                        onRunBrowserFixAll = { onRunBrowserFixAll(activeViewerVm) },
+                        onInstallWebCodecs = onInstallWebCodecs,
+                        onInstallRuntimePackage = { pkg -> onDownloadWineSoftware(activeViewerVm, pkg) }
                     )
                 } else {
                     WineViewerEmptyState(
@@ -401,6 +433,8 @@ fun WineWorkspaceScreen(
                     scalingMode = scalingMode,
                     cursorMode = cursorMode,
                     pointerSpeedScale = pointerSpeedScale,
+                    activeContainer = activeViewerVm,
+                    nativeLibraryDir = nativeLibraryDir,
                     onCheckTurnipUpdates = onCheckTurnipUpdates,
                     onImportCustomTurnip = onImportCustomTurnip,
                     onSelectVulkanDriver = onSelectVulkanDriver,
@@ -408,7 +442,10 @@ fun WineWorkspaceScreen(
                     onSetTuDebugSysmem = onSetTuDebugSysmem,
                     onSetScalingMode = onSetScalingMode,
                     onSetCursorMode = onSetCursorMode,
-                    onSetPointerSpeedScale = onSetPointerSpeedScale
+                    onSetPointerSpeedScale = onSetPointerSpeedScale,
+                    onRepairPrefix = { target -> onRepairWineRegistry(target) },
+                    onFixBrowsers = onRunBrowserFixAll,
+                    onOpenBinaries = { onSelectWineTab(WineWorkspaceTab.BINARIES) }
                 )
             }
         }
@@ -464,6 +501,13 @@ fun WineWorkspaceScreen(
                 onRefreshSoftwareForVm = onRefreshSoftwareForVm,
                 onDownloadWineSoftware = onDownloadWineSoftware,
                 onDownloadWineStarterPack = onDownloadWineStarterPack,
+                nativeLibraryDir = nativeLibraryDir,
+                onImportCustomDll = onImportCustomDll,
+                onOpenBinariesTab = {
+                    editingWineContainer = null
+                    onSelectWineTab(WineWorkspaceTab.BINARIES)
+                },
+                onFixBrowsersForContainer = onRunBrowserFixAll,
                 onDismiss = { editingWineContainer = null },
                 onSave = { cfg, updatedEntity, launchNow ->
                     runCatching { WineContainerConfigStore.save(context.filesDir, cfg) }
@@ -581,6 +625,9 @@ fun WineWorkspaceScreen(
                 onRepairRegistryAndDxdiagn = { onRepairWineRegistry(target) },
                 onForceKillHungApps = { cb -> onForceKillHungApps(target, cb) },
                 onTestSound = onPlayTestSound,
+                onInstallRuntimePackage = { pkg -> onDownloadWineSoftware(target, pkg) },
+                onRunBrowserFixAll = { onRunBrowserFixAll(target) },
+                onInstallWebCodecs = onInstallWebCodecs,
                 onDismiss = { wineToolsSheetTarget = null }
             )
         }
@@ -2299,6 +2346,8 @@ private fun WineSettingsTab(
     scalingMode: ResolutionScalingMode,
     cursorMode: CursorInputMode,
     pointerSpeedScale: Float,
+    activeContainer: VirtualMachineEntity? = null,
+    nativeLibraryDir: String = "",
     onCheckTurnipUpdates: () -> Unit,
     onImportCustomTurnip: () -> Unit,
     onSelectVulkanDriver: (String?) -> Unit,
@@ -2306,8 +2355,12 @@ private fun WineSettingsTab(
     onSetTuDebugSysmem: (Boolean) -> Unit,
     onSetScalingMode: (ResolutionScalingMode) -> Unit,
     onSetCursorMode: (CursorInputMode) -> Unit,
-    onSetPointerSpeedScale: (Float) -> Unit
+    onSetPointerSpeedScale: (Float) -> Unit,
+    onRepairPrefix: (VirtualMachineEntity) -> Unit = {},
+    onFixBrowsers: (VirtualMachineEntity) -> Unit = {},
+    onOpenBinaries: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
     Column(
         modifier = Modifier
@@ -2442,6 +2495,25 @@ private fun WineSettingsTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("wine_settings_pointer_speed_slider")
+            )
+        }
+
+        // 2b. Container Health & 7-Point Smoke Test
+        activeContainer?.let { containerVm ->
+            val prefixDir = remember(context, containerVm.id) {
+                File(context.filesDir, "wine_prefix_vm_${containerVm.id}")
+            }
+            val cfg = remember(context, containerVm.id) {
+                runCatching { WineContainerConfigStore.loadOrCreate(context, containerVm) }.getOrNull()
+            }
+            WineSmokeTestCard(
+                vm = containerVm,
+                prefixDir = prefixDir,
+                config = cfg,
+                nativeLibraryDir = nativeLibraryDir,
+                onRepairPrefix = { onRepairPrefix(containerVm) },
+                onFixBrowsers = { onFixBrowsers(containerVm) },
+                onOpenBinaries = onOpenBinaries
             )
         }
 

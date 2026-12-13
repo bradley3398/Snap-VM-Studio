@@ -140,6 +140,10 @@ import com.ruralerides.snapvm.engine.PerfHudDisplayMode
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.WineAudioDriverOption
+import com.ruralerides.snapvm.engine.SafeModeCrashPrompt
+import com.ruralerides.snapvm.engine.DetectedMissingDll
+import com.ruralerides.snapvm.engine.VmSoftwarePackageId
+import com.ruralerides.snapvm.engine.WineAppProfileStore
 import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
@@ -248,7 +252,22 @@ fun WineContainerViewerScreen(
     onRestartExplorer: () -> Unit = {},
     onForceKillHungApps: (((Boolean, String) -> Unit)?) -> Unit = {},
     onRunWineBackgroundCmd: (String) -> Unit = { onLaunchWindowsApp(it) },
-    onInstallFirefoxAndOpenUrl: (String) -> Unit = {}
+    onInstallFirefoxAndOpenUrl: (String) -> Unit = {},
+    safeModeCrashPrompt: SafeModeCrashPrompt? = null,
+    onRelaunchSafeMode: (SafeModeCrashPrompt) -> Unit = {},
+    onSaveSafeMode: (SafeModeCrashPrompt) -> Unit = {},
+    onDismissSafeModePrompt: () -> Unit = {},
+    detectedMissingDll: DetectedMissingDll? = null,
+    onInstallMissingDllPackage: (VmSoftwarePackageId) -> Unit = {},
+    onImportCustomDll: () -> Unit = {},
+    onDismissMissingDll: () -> Unit = {},
+    pendingDotNetMonoPrompt: Pair<Int, String>? = null,
+    onInstallDotNetMono: () -> Unit = {},
+    onLaunchIgnoringMonoPrompt: (String) -> Unit = {},
+    onDismissDotNetMonoPrompt: () -> Unit = {},
+    onRunBrowserFixAll: (() -> Unit)? = null,
+    onInstallWebCodecs: (() -> Unit)? = null,
+    onInstallRuntimePackage: (VmSoftwarePackageId) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -276,6 +295,7 @@ fun WineContainerViewerScreen(
     var showFileBrowserSheet by remember { mutableStateOf(false) }
     var showSnapshotsSheet by remember { mutableStateOf(false) }
     var showAppProfilesSheet by remember { mutableStateOf(false) }
+    var selectedProfileExeKey by remember { mutableStateOf<String?>(null) }
     var showAudioSwitcherSheet by remember { mutableStateOf(false) }
     var showDxToolsSheet by remember { mutableStateOf(false) }
     var showWineToolsSheet by remember { mutableStateOf(false) }
@@ -847,6 +867,230 @@ fun WineContainerViewerScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
+
+                            // Compatibility & Auto-Fix Diagnostic Banners
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth(0.92f)
+                                    .padding(top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                safeModeCrashPrompt?.let { prompt ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xEE450A0A),
+                                        border = BorderStroke(1.dp, Color(0xFFEF4444)),
+                                        shadowElevation = 8.dp,
+                                        modifier = Modifier.fillMaxWidth().testTag("wine_safe_mode_crash_banner")
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ErrorOutline,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFFCA5A5),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "App Crash Detected: ${prompt.exeName}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = onDismissSafeModePrompt,
+                                                    modifier = Modifier.size(24.dp).testTag("dismiss_safe_mode_banner")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Dismiss",
+                                                        tint = Color(0xFF94A3B8),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "Exited with code ${prompt.exitCode}. Would you like to relaunch with pure-interpreter Safe Mode (WineD3D, software rendering)?",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFFFECACA),
+                                                modifier = Modifier.padding(vertical = 4.dp)
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.padding(top = 4.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = { onRelaunchSafeMode(prompt) },
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("relaunch_safe_mode_btn")
+                                                ) {
+                                                    Text("Relaunch in Safe Mode", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onSaveSafeMode(prompt) },
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("save_safe_mode_btn")
+                                                ) {
+                                                    Text("Always Safe Mode", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFCA5A5))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                detectedMissingDll?.let { missing ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xEE1E1B4B),
+                                        border = BorderStroke(1.dp, Color(0xFF818CF8)),
+                                        shadowElevation = 8.dp,
+                                        modifier = Modifier.fillMaxWidth().testTag("wine_missing_dll_banner")
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Build,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFA5B4FC),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "Missing Library: ${missing.dllName}",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = onDismissMissingDll,
+                                                    modifier = Modifier.size(24.dp).testTag("dismiss_missing_dll_banner")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Dismiss",
+                                                        tint = Color(0xFF94A3B8),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = missing.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFFC7D2FE),
+                                                modifier = Modifier.padding(vertical = 4.dp)
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.padding(top = 4.dp)
+                                            ) {
+                                                missing.softwarePackageId?.let { pkg ->
+                                                    Button(
+                                                        onClick = { onInstallMissingDllPackage(pkg) },
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6366F1)),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                        modifier = Modifier.testTag("install_missing_dll_pkg_btn")
+                                                    ) {
+                                                        Text(missing.actionLabel, style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                                OutlinedButton(
+                                                    onClick = onImportCustomDll,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    border = BorderStroke(1.dp, Color(0xFFA5B4FC)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("import_custom_dll_btn")
+                                                ) {
+                                                    Text("Import Custom .dll", style = MaterialTheme.typography.labelSmall, color = Color(0xFFA5B4FC))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                pendingDotNetMonoPrompt?.let { prompt ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xEE1E293B),
+                                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                        shadowElevation = 8.dp,
+                                        modifier = Modifier.fillMaxWidth().testTag("wine_dotnet_mono_banner")
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Tune,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFF38BDF8),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = ".NET App Detected (Needs Wine Mono)",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = onDismissDotNetMonoPrompt,
+                                                    modifier = Modifier.size(24.dp).testTag("dismiss_mono_banner")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "Dismiss",
+                                                        tint = Color(0xFF94A3B8),
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "This Windows executable requires Wine Mono to run .NET/CLR bytecode.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFFBAE6FD),
+                                                modifier = Modifier.padding(vertical = 4.dp)
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.padding(top = 4.dp)
+                                            ) {
+                                                Button(
+                                                    onClick = onInstallDotNetMono,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("install_dotnet_mono_btn")
+                                                ) {
+                                                    Text("Install Wine Mono", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onLaunchIgnoringMonoPrompt(prompt.second) },
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("launch_ignore_mono_btn")
+                                                ) {
+                                                    Text("Launch Anyway", style = MaterialTheme.typography.labelSmall, color = Color(0xFF38BDF8))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Floating Start Menu Popup anchored right above the docked bottom Taskbar
@@ -943,6 +1187,11 @@ fun WineContainerViewerScreen(
                                 onShutDown = {
                                     showStartMenu = false
                                     onStopWine()
+                                },
+                                onEditAppProfile = { guestCmd ->
+                                    showStartMenu = false
+                                    selectedProfileExeKey = WineAppProfileStore.normalizeExeKey(guestCmd)
+                                    showAppProfilesSheet = true
                                 },
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -1320,7 +1569,11 @@ fun WineContainerViewerScreen(
                 vm = activeVm,
                 filesDir = context.filesDir,
                 prefixDir = containerPrefixDir,
-                onDismiss = { showAppProfilesSheet = false }
+                initialExeKey = selectedProfileExeKey,
+                onDismiss = {
+                    showAppProfilesSheet = false
+                    selectedProfileExeKey = null
+                }
             )
         }
 
@@ -1380,7 +1633,10 @@ fun WineContainerViewerScreen(
                 onRepairRegistryAndDxdiagn = onRepairWineRegistry,
                 onForceKillHungApps = onForceKillHungApps,
                 onTestSound = onPlayTestSound,
-                onDismiss = { showWineToolsSheet = false }
+                onDismiss = { showWineToolsSheet = false },
+                onInstallRuntimePackage = onInstallRuntimePackage,
+                onRunBrowserFixAll = onRunBrowserFixAll,
+                onInstallWebCodecs = onInstallWebCodecs
             )
         }
 
@@ -3289,7 +3545,7 @@ private fun TaskbarTrayIconButton(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun WineDesktopStartMenuPopup(
     containerName: String,
@@ -3312,6 +3568,7 @@ private fun WineDesktopStartMenuPopup(
     onOpenLogs: () -> Unit,
     onRestartPrefix: () -> Unit,
     onShutDown: () -> Unit,
+    onEditAppProfile: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var runCommandDraft by remember { mutableStateOf("") }
@@ -3796,7 +4053,10 @@ private fun WineDesktopStartMenuPopup(
                                 border = BorderStroke(1.dp, Color(0xFF1E293B)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onLaunchApp(app.guestCommand) }
+                                    .combinedClickable(
+                                        onClick = { onLaunchApp(app.guestCommand) },
+                                        onLongClick = { onEditAppProfile(app.guestCommand) }
+                                    )
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),

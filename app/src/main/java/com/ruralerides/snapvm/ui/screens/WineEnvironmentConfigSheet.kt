@@ -173,6 +173,10 @@ fun WineEnvironmentConfigSheet(
     onDownloadWineStarterPack: (VirtualMachineEntity, WineEnvironmentType) -> Unit = { _, _ -> },
     isCreatingNew: Boolean = false,
     onCreateNewWine: (() -> Unit)? = null,
+    nativeLibraryDir: String = "",
+    onImportCustomDll: (VirtualMachineEntity) -> Unit = {},
+    onOpenBinariesTab: (() -> Unit)? = null,
+    onFixBrowsersForContainer: ((VirtualMachineEntity) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (WineContainerConfig, VirtualMachineEntity, Boolean) -> Unit
 ) {
@@ -512,7 +516,8 @@ fun WineEnvironmentConfigSheet(
                             5 -> WineExtensionsAndDllsTab(
                                 vmId = vm.id,
                                 config = config,
-                                onChange = { config = it }
+                                onChange = { config = it },
+                                onImportCustomDll = { onImportCustomDll(vm) }
                             )
                         }
                     }

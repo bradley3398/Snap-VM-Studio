@@ -199,6 +199,24 @@ class QemuProcessManager(
     val wineAppExitTick: StateFlow<Long> = _wineAppExitTick.asStateFlow()
     private val _wineLivePerfMetrics = MutableStateFlow(WineLivePerfMetrics())
     val wineLivePerfMetrics: StateFlow<WineLivePerfMetrics> = _wineLivePerfMetrics.asStateFlow()
+    private val _safeModeCrashPrompt = MutableStateFlow<SafeModeCrashPrompt?>(null)
+    val safeModeCrashPrompt: StateFlow<SafeModeCrashPrompt?> = _safeModeCrashPrompt.asStateFlow()
+    private val _detectedMissingDll = MutableStateFlow<DetectedMissingDll?>(null)
+    val detectedMissingDll: StateFlow<DetectedMissingDll?> = _detectedMissingDll.asStateFlow()
+    private val _pendingDotNetMonoPrompt = MutableStateFlow<Pair<Int, String>?>(null)
+    val pendingDotNetMonoPrompt: StateFlow<Pair<Int, String>?> = _pendingDotNetMonoPrompt.asStateFlow()
+
+    fun dismissSafeModeCrashPrompt() {
+        _safeModeCrashPrompt.value = null
+    }
+
+    fun clearDetectedMissingDll() {
+        _detectedMissingDll.value = null
+    }
+
+    fun dismissPendingDotNetMonoPrompt() {
+        _pendingDotNetMonoPrompt.value = null
+    }
     private var wineMappedWindowObserverJob: Job? = null
     private val _activeH264DisplayBridge = MutableStateFlow<HardwareH264DisplayBridge?>(null)
     val activeH264DisplayBridge: StateFlow<HardwareH264DisplayBridge?> = _activeH264DisplayBridge.asStateFlow()
@@ -3323,7 +3341,22 @@ class QemuProcessManager(
         }
     }
 
-    fun launchWineExecutableInActiveSession(guestExecutable: String): Boolean {
+    fun launchWineExecutableInActiveSession(guestExecutable: String): Boolean =
+        launchWineExecutableInActiveSession(guestExecutable, forceSafeMode = false)
+
+    fun launchWineExecutableInActiveSession(
+        vm: VirtualMachineEntity,
+        guestExecutable: String,
+        forceSafeMode: Boolean = false
+    ): Boolean {
+        _lastLaunchedVm.value = vm
+        return launchWineExecutableInActiveSession(guestExecutable, forceSafeMode)
+    }
+
+    fun launchWineExecutableInActiveSession(
+        guestExecutable: String,
+        forceSafeMode: Boolean = false
+    ): Boolean {
         val vm = _lastLaunchedVm.value ?: return false
         if (_processState.value != QemuProcessState.RUNNING && _processState.value != QemuProcessState.STARTING) return false
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
@@ -3345,6 +3378,23 @@ class QemuProcessManager(
             .ifEmpty { listOf(guestExecutable.trim()) }
         val isMsiLaunch = guestExecutable.trim().lowercase().endsWith(".msi") ||
             execTokens.firstOrNull()?.equals("msiexec.exe", ignoreCase = true) == true
+
+        val preScan = WinePePreFlightScanner.scanSafely(
+            guestCommand = guestExecutable,
+            prefixDir = prefixDir,
+            wineRootfs = readyWineRootfs,
+            currentDxWrapper = wineCfg.dxWrapper
+        )
+        if (preScan.isDotNetMissingMono) {
+            _pendingDotNetMonoPrompt.value = Pair(vm.id, guestExecutable)
+        }
+        if (preScan.missingDlls.isNotEmpty()) {
+            _detectedMissingDll.value = WineMissingDllDetector.buildDetectedMissingDll(
+                preScan.missingDlls.first(),
+                preScan.exeName
+            )
+        }
+
         val shimResult = WineAppCompatShims.applyShims(
             exeName = guestExecutable,
             prefixDir = prefixDir,
@@ -3364,6 +3414,7 @@ class QemuProcessManager(
             File(readyWineRootfs, "lib/wine/x86_64-windows"),
             File(readyWineRootfs, "lib/wine/i386-windows")
         ).filter { it.isDirectory }.joinToString(":") { it.absolutePath }
+        val launchStartMs = System.currentTimeMillis()
         return runCatching {
             val pb = ProcessBuilder(cmd)
             pb.directory(prefixDir)
@@ -3417,6 +3468,10 @@ class QemuProcessManager(
                     "[WINE-APP-PROFILE] Applied per-app override for ${overrideProfile.displayName} (${overrideProfile.normalizedKey()})"
                 )
             }
+            if (forceSafeMode) {
+                builtEnv.putAll(WineAppProfileStore.SAFE_MODE_ENV_VARS)
+                appendLog("SYSTEM", "[WINE-SAFE-MODE] Applied safe mode environment to $guestExecutable")
+            }
             val doctor = WineRuntimeDoctor.runPreFlightSelfHeal(
                 filesDir = context.filesDir,
                 env = builtEnv,
@@ -3439,16 +3494,31 @@ class QemuProcessManager(
                         lines.forEach { line ->
                             if (!isBox64DynarecNoise(line)) {
                                 appendLog("STDOUT", "[${execTokens.first()}] $line")
+                                WineMissingDllDetector.parseLine(line)?.let { missing ->
+                                    _detectedMissingDll.value = missing
+                                }
                             }
                         }
                     }
                     val code = proc.waitFor()
+                    val elapsed = System.currentTimeMillis() - launchStartMs
                     if (isMsiLaunch) {
                         val pkgName = guestExecutable.replace('\\', '/').substringAfterLast('/')
                         appendLog("SYSTEM", "[WINE-MSI] Installed $pkgName exitCode=$code")
                     }
                     appendLog("SYSTEM", "[WINE-EXEC] $guestExecutable exited with code $code")
                     _wineAppExitTick.value = System.currentTimeMillis()
+                    if (code != 0 && WineAppProfileStore.shouldOfferSafeModeRetry(guestExecutable, code, elapsed, forceSafeMode)) {
+                        val exeKey = WineAppProfileStore.normalizeExeKey(guestExecutable)
+                        _safeModeCrashPrompt.value = SafeModeCrashPrompt(
+                            containerId = vm.id,
+                            guestCommand = guestExecutable,
+                            exeName = exeKey,
+                            displayName = exeKey,
+                            exitCode = code,
+                            elapsedMs = elapsed
+                        )
+                    }
                 }
             }
             true

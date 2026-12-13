@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +68,7 @@ import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwareManager
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.ui.components.WineBrowserReadinessCard
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,8 +88,13 @@ fun VmSoftwareBottomSheet(
     onDownloadCustomUrl: (VirtualMachineEntity, String) -> Unit,
     onSyncAllToWine: (VirtualMachineEntity) -> Unit = {},
     onRunInWine: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
+    isAdvancedMode: Boolean = false,
+    nativeLibraryDir: String = "",
+    onRunBrowserFixAll: ((VirtualMachineEntity) -> Unit)? = null,
+    onInstallWebCodecs: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     LaunchedEffect(vm.id) {
         onRefreshVmSoftware(vm.id)
     }
@@ -341,6 +348,26 @@ fun VmSoftwareBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
+                if (isWineEnv && selectedFilter == "BROWSERS") {
+                    item(key = "wine_browser_readiness_header") {
+                        val prefixDir = remember(context, vm.id) {
+                            File(context.filesDir, "wine_prefix_vm_${vm.id}")
+                        }
+                        val cfg = remember(context, vm.id) {
+                            runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
+                        }
+                        WineBrowserReadinessCard(
+                            vm = vm,
+                            prefixDir = prefixDir,
+                            isAdvancedMode = isAdvancedMode,
+                            containerConfig = cfg,
+                            nativeLibraryDir = nativeLibraryDir,
+                            onInstallRuntimePackage = { pkg -> onDownloadAndAutoPackage(vm, pkg) },
+                            onRunFixAll = onRunBrowserFixAll?.let { cb -> { cb(vm) } },
+                            onInstallWebCodecs = onInstallWebCodecs
+                        )
+                    }
+                }
                 items(visiblePackages, key = { it.name }) { pkg ->
                     val stateKey = "${vm.id}_${pkg.name}"
                     val state = softwareStates[stateKey] ?: VmSoftwareDownloadState(softwareId = pkg)

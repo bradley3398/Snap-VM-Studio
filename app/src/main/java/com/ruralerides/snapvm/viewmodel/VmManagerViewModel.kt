@@ -25,6 +25,17 @@ import com.ruralerides.snapvm.engine.WineAppCompatShims
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineToolsLauncher
 import com.ruralerides.snapvm.engine.WineWindowSummary
+import android.provider.OpenableColumns
+import java.io.FileOutputStream
+import com.ruralerides.snapvm.engine.BionicSoRepositoryManager
+import com.ruralerides.snapvm.engine.CustomDllImportResult
+import com.ruralerides.snapvm.engine.DetectedMissingDll
+import com.ruralerides.snapvm.engine.SafeModeCrashPrompt
+import com.ruralerides.snapvm.engine.SoInstallResult
+import com.ruralerides.snapvm.engine.WineAppProfileStore
+import com.ruralerides.snapvm.engine.WineBrowserReadinessManager
+import com.ruralerides.snapvm.engine.WineBrowserReadinessReport
+import com.ruralerides.snapvm.engine.WineMissingDllDetector
 import com.ruralerides.snapvm.engine.IsoOsDetectionResult
 import com.ruralerides.snapvm.engine.IsoOsDetector
 import com.ruralerides.snapvm.engine.LocalPortProbeResult
@@ -517,6 +528,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val wineMappedWindows: StateFlow<List<WineWindowSummary>> = processManager.wineMappedWindows
     val wineAppExitTick: StateFlow<Long> = processManager.wineAppExitTick
     val wineLivePerfMetrics: StateFlow<com.ruralerides.snapvm.engine.WineLivePerfMetrics> = processManager.wineLivePerfMetrics
+    val safeModeCrashPrompt: StateFlow<SafeModeCrashPrompt?> = processManager.safeModeCrashPrompt
+    val detectedMissingDll: StateFlow<DetectedMissingDll?> = processManager.detectedMissingDll
+    val pendingDotNetMonoPrompt: StateFlow<Pair<Int, String>?> = processManager.pendingDotNetMonoPrompt
 
     fun focusWineWindow(windowId: Int) {
         processManager.focusWineWindow(windowId)
@@ -707,6 +721,172 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         _statusBanner.value = "Repairing Windows COM registry & Start Menu shortcuts for ${vm.name}..."
         processManager.repairWineRegistryAndShortcuts(vm) { _, message ->
             _statusBanner.value = message
+        }
+    }
+
+    fun dismissSafeModeCrashPrompt() {
+        processManager.dismissSafeModeCrashPrompt()
+    }
+
+    fun clearDetectedMissingDll() {
+        processManager.clearDetectedMissingDll()
+    }
+
+    fun dismissPendingDotNetMonoPrompt() {
+        processManager.dismissPendingDotNetMonoPrompt()
+    }
+
+    fun relaunchAppInSafeMode(vm: VirtualMachineEntity, prompt: SafeModeCrashPrompt) {
+        processManager.dismissSafeModeCrashPrompt()
+        _statusBanner.value = "Relaunching in Safe Mode (WineD3D, pure-interpreter)..."
+        processManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = true)
+    }
+
+    fun saveSafeModeForApp(vm: VirtualMachineEntity, prompt: SafeModeCrashPrompt) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val exeKey = WineAppProfileStore.normalizeExeKey(prompt.commandLine)
+            val profile = WineAppProfileStore.buildSafeModeProfile(exeKey)
+            WineAppProfileStore.saveProfile(getApplication<Application>().filesDir, vm.id, profile)
+            processManager.dismissSafeModeCrashPrompt()
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Saved Safe Mode profile for '$exeKey'"
+            }
+        }
+    }
+
+    fun installMissingDllPackage(vm: VirtualMachineEntity, pkgId: VmSoftwarePackageId) {
+        processManager.clearDetectedMissingDll()
+        _statusBanner.value = "Downloading ${pkgId.title} for missing DLL..."
+        softwareManager.downloadAndAutoPackageSoftware(vm, pkgId) { isoFile, summary ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _statusBanner.value = if (isoFile.isFile) "Installed ${pkgId.title}: $summary" else "Failed to install ${pkgId.title}: $summary"
+            }
+        }
+    }
+
+    fun importCustomDllFromUri(
+        vm: VirtualMachineEntity,
+        uri: Uri,
+        onComplete: ((CustomDllImportResult) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            var fileName = "imported.dll"
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1 && cursor.moveToFirst()) {
+                    fileName = cursor.getString(nameIndex) ?: fileName
+                }
+            }
+            val tempFile = File(context.cacheDir, "temp_custom_dll_${System.currentTimeMillis()}_$fileName")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                val config = WineContainerConfigStore.loadConfig(context.filesDir, vm.id)
+                val prefixDir = WineContainerConfigStore.resolvePrefixDir(context.filesDir, vm.id, config)
+                val res = WineMissingDllDetector.importCustomDll(
+                    prefixDir = prefixDir,
+                    config = config,
+                    filesDir = context.filesDir,
+                    sourceFile = tempFile,
+                    displayName = fileName
+                )
+                if (res.updatedConfig != null) {
+                    WineContainerConfigStore.saveConfig(context.filesDir, vm.id, res.updatedConfig)
+                }
+                processManager.clearDetectedMissingDll()
+                withContext(Dispatchers.Main) {
+                    _statusBanner.value = res.summary
+                    onComplete?.invoke(res)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _statusBanner.value = "Failed to import custom DLL: ${e.message}"
+                }
+            } finally {
+                runCatching { tempFile.delete() }
+            }
+        }
+    }
+
+    fun installDotNetMonoForContainer(vm: VirtualMachineEntity) {
+        processManager.dismissPendingDotNetMonoPrompt()
+        _statusBanner.value = "Installing Wine Mono for container '${vm.name}'..."
+        softwareManager.downloadAndAutoPackageSoftware(vm, VmSoftwarePackageId.WINE_MONO_RUNTIME) { isoFile, summary ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _statusBanner.value = if (isoFile.isFile) "Installed Wine Mono: $summary" else "Failed to install Wine Mono: $summary"
+            }
+        }
+    }
+
+    fun launchDotNetAppIgnoringMonoPrompt(vm: VirtualMachineEntity, guestCommand: String) {
+        processManager.dismissPendingDotNetMonoPrompt()
+        launchWindowsProgramInWine(vm, guestCommand)
+    }
+
+    fun runBrowserReadinessFixAll(
+        vm: VirtualMachineEntity,
+        onDone: ((Boolean, String) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _statusBanner.value = "Running Browser Compatibility Auto-Fix for '${vm.name}'..."
+            val config = WineContainerConfigStore.loadConfig(getApplication<Application>().filesDir, vm.id)
+            val prefixDir = WineContainerConfigStore.resolvePrefixDir(getApplication<Application>().filesDir, vm.id, config)
+            val nativeLibDir = getApplication<Application>().applicationInfo.nativeLibraryDir ?: ""
+            val report = runCatching {
+                WineBrowserReadinessManager.fixAllForBrowsers(
+                    filesDir = getApplication<Application>().filesDir,
+                    prefixDir = prefixDir,
+                    containerId = vm.id,
+                    nativeLibraryDir = nativeLibDir,
+                    config = config,
+                    context = getApplication<Application>()
+                ) { progressMsg ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        _statusBanner.value = progressMsg
+                    }
+                }
+            }.getOrNull()
+
+            withContext(Dispatchers.Main) {
+                if (report != null) {
+                    val summary = "Browser Auto-Fix complete (${report.passCount}/${report.totalChecks} checks passing)."
+                    _statusBanner.value = summary
+                    onDone?.invoke(report.isAllPassing, summary)
+                } else {
+                    val err = "Browser Auto-Fix encountered an unexpected error."
+                    _statusBanner.value = err
+                    onDone?.invoke(false, err)
+                }
+            }
+        }
+    }
+
+    fun installWebVideoCodecs(onDone: ((Boolean, String) -> Unit)? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _statusBanner.value = "Downloading Web Video Codecs (libvpx, libopus, libx264, libdav1d)..."
+            val app = getApplication<Application>()
+            val result = WineBrowserReadinessManager.installWebVideoCodecs(
+                context = app,
+                filesDir = app.filesDir
+            )
+            withContext(Dispatchers.Main) {
+                result.fold(
+                    onSuccess = { res ->
+                        val msg = "Installed ${res.installedCount} web video codec libraries."
+                        _statusBanner.value = msg
+                        onDone?.invoke(true, msg)
+                    },
+                    onFailure = { err ->
+                        val msg = "Failed to install web video codecs: ${err.message}"
+                        _statusBanner.value = msg
+                        onDone?.invoke(false, msg)
+                    }
+                )
+            }
         }
     }
 

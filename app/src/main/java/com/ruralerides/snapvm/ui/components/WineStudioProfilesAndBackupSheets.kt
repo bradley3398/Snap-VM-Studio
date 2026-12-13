@@ -44,6 +44,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -393,20 +394,28 @@ fun WineAppProfilesSheet(
     vm: VirtualMachineEntity,
     filesDir: File,
     prefixDir: File,
+    initialExeKey: String? = null,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val initialNormalizedKey = remember(initialExeKey) {
+        initialExeKey?.let { WineAppProfileOverride.normalizeExecutableKey(it) }.orEmpty()
+    }
     var profiles by remember { mutableStateOf<List<WineAppProfileOverride>>(emptyList()) }
     var discoveredExes by remember { mutableStateOf<List<String>>(emptyList()) }
-    var exeInput by remember { mutableStateOf("") }
+    var exeInput by remember(initialNormalizedKey) { mutableStateOf(initialNormalizedKey) }
     var selectedDpi by remember { mutableStateOf<Int?>(null) }
     var selectedRes by remember { mutableStateOf<String?>(null) }
     var selectedBox64 by remember { mutableStateOf<WinlatorBox64Preset?>(null) }
     var selectedDx by remember { mutableStateOf<WineDxWrapperOption?>(null) }
     var selectedFpsCap by remember { mutableStateOf<Int?>(null) }
+    var selectedGraphicsOverride by remember { mutableStateOf<String?>(null) }
+    var selectedWindowMode by remember { mutableStateOf<String?>(null) }
+    var customArgsInput by remember { mutableStateOf("") }
+    var bypassAllShims by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -418,6 +427,23 @@ fun WineAppProfilesSheet(
                 .filter { it.endsWith(".exe") }
                 .distinct()
                 .take(12)
+        }
+    }
+
+    LaunchedEffect(profiles, initialNormalizedKey) {
+        if (initialNormalizedKey.isNotEmpty()) {
+            val match = profiles.firstOrNull { it.normalizedKey() == initialNormalizedKey }
+            if (match != null) {
+                selectedDpi = match.dpiScale
+                selectedRes = match.resolution
+                selectedBox64 = match.box64Preset
+                selectedDx = match.dxWrapper
+                selectedFpsCap = match.fpsLimit
+                selectedGraphicsOverride = match.graphicsOverride
+                selectedWindowMode = match.windowMode
+                customArgsInput = match.customArgs
+                bypassAllShims = match.bypassAllShims
+            }
         }
     }
 
@@ -506,6 +532,83 @@ fun WineAppProfilesSheet(
                 }
             }
 
+            Text("GRAPHICS BACKEND OVERRIDE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    null to "Default",
+                    WineAppProfileOverride.GRAPHICS_DXVK_VULKAN to "DXVK Vulkan",
+                    WineAppProfileOverride.GRAPHICS_WINED3D_OPENGL to "WineD3D OpenGL",
+                    WineAppProfileOverride.GRAPHICS_SOFTWARE_GDI to "Software GDI"
+                ).forEach { (gId, label) ->
+                    FilterChip(
+                        selected = selectedGraphicsOverride == gId,
+                        onClick = { selectedGraphicsOverride = gId },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("wine_profile_gfx_${(gId ?: "default").lowercase(Locale.ROOT)}")
+                    )
+                }
+            }
+
+            Text("WINDOW MODE OVERRIDE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tokens.primaryAccent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    null to "Default",
+                    WineAppProfileOverride.WINDOW_ROOTLESS to "Rootless",
+                    WineAppProfileOverride.WINDOW_VIRTUAL_DESKTOP to "Virtual Desktop"
+                ).forEach { (wId, label) ->
+                    FilterChip(
+                        selected = selectedWindowMode == wId,
+                        onClick = { selectedWindowMode = wId },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("wine_profile_window_${(wId ?: "default").lowercase(Locale.ROOT)}")
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = customArgsInput,
+                onValueChange = { customArgsInput = it },
+                label = { Text("Custom Launch Arguments (e.g. --disable-gpu -windowed)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("wine_profile_custom_args_input")
+            )
+
+            Surface(
+                shape = tokens.nestedPanelShape(),
+                color = tokens.backgroundColor,
+                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Bypass All Shims (Raw Launch)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = "Launch .exe completely unmodified without pre-flight or compatibility shims to isolate bugs.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                    Switch(
+                        checked = bypassAllShims,
+                        onCheckedChange = { bypassAllShims = it },
+                        modifier = Modifier.testTag("wine_profile_bypass_all_shims_switch")
+                    )
+                }
+            }
+
             Button(
                 onClick = {
                     val key = WineAppProfileOverride.normalizeExecutableKey(exeInput)
@@ -524,13 +627,19 @@ fun WineAppProfilesSheet(
                                 resolution = selectedRes,
                                 box64Preset = selectedBox64,
                                 dxWrapper = selectedDx,
-                                fpsLimit = selectedFpsCap
+                                fpsLimit = selectedFpsCap,
+                                graphicsOverride = selectedGraphicsOverride,
+                                windowMode = selectedWindowMode,
+                                customArgs = customArgsInput.trim(),
+                                bypassAllShims = bypassAllShims
                             )
                         )
                         WineAppProfileStore.applyProfilesToUserReg(prefixDir, updated)
                         withContext(Dispatchers.Main) {
                             statusMessage = "Saved per-app override for '$key' & synced to user.reg."
                             exeInput = ""
+                            customArgsInput = ""
+                            bypassAllShims = false
                             refreshTick++
                         }
                     }
@@ -583,11 +692,15 @@ fun WineAppProfilesSheet(
                                         color = tokens.textPrimary
                                     )
                                     val summary = listOfNotNull(
+                                        if (p.bypassAllShims) "Bypass Shims (Raw)" else null,
+                                        p.graphicsOverride,
+                                        p.windowMode,
                                         p.dpiScale?.let { "${it} DPI" },
                                         p.resolution,
                                         p.box64Preset?.label?.let { "Box64: $it" },
                                         p.dxWrapper?.label?.substringBefore(" ("),
-                                        p.fpsLimit?.let { "${it} FPS" }
+                                        p.fpsLimit?.let { "${it} FPS" },
+                                        p.customArgs.takeIf { it.isNotBlank() }?.let { "Args: $it" }
                                     ).joinToString(" • ").ifBlank { "Container defaults" }
                                     Text(
                                         text = summary,

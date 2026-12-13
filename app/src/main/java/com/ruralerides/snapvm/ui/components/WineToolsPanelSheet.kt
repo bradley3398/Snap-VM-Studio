@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineAudioBridgeServer
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineToolsLauncher
@@ -115,7 +116,10 @@ fun WineToolsPanelSheet(
     onRepairRegistryAndDxdiagn: () -> Unit,
     onForceKillHungApps: (((Boolean, String) -> Unit)?) -> Unit,
     onTestSound: (((Boolean, String) -> Unit)?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onInstallRuntimePackage: (VmSoftwarePackageId) -> Unit = {},
+    onRunBrowserFixAll: (() -> Unit)? = null,
+    onInstallWebCodecs: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -218,6 +222,18 @@ fun WineToolsPanelSheet(
                     )
                 }
             }
+
+            // Browser Compatibility & Readiness Card
+            WineBrowserReadinessCard(
+                vm = vm,
+                prefixDir = prefixDir,
+                isAdvancedMode = isAdvancedMode,
+                containerConfig = containerConfig,
+                nativeLibraryDir = context.applicationInfo.nativeLibraryDir ?: "",
+                onInstallRuntimePackage = onInstallRuntimePackage,
+                onRunFixAll = onRunBrowserFixAll,
+                onInstallWebCodecs = onInstallWebCodecs
+            )
 
             // 1. DirectX Diagnostics (dxdiag.exe) & In-App Report Viewer
             Column(

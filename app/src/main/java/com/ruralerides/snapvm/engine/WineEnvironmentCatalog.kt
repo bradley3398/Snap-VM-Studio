@@ -482,6 +482,27 @@ data class WineFileExtensionSpec(
 
 object WineFileExtensionRegistry {
 
+    fun splitCommandLineTokens(commandLine: String): List<String> {
+        if (commandLine.isBlank()) return emptyList()
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var inQuotes = false
+        for (c in commandLine.trim()) {
+            when {
+                c == '"' -> inQuotes = !inQuotes
+                c.isWhitespace() && !inQuotes -> {
+                    if (current.isNotEmpty()) {
+                        tokens.add(current.toString())
+                        current.setLength(0)
+                    }
+                }
+                else -> current.append(c)
+            }
+        }
+        if (current.isNotEmpty()) tokens.add(current.toString())
+        return tokens
+    }
+
     val ALL_EXTENSIONS: List<WineFileExtensionSpec> = listOf(
         // Executables & Installers
         WineFileExtensionSpec(".exe", "Windows PE Executable", WineFileExtensionCategory.EXECUTABLES_INSTALLERS, "wine <file>", "32-bit (WoW64) & 64-bit Windows applications and installers", true),
