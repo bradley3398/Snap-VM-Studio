@@ -8,13 +8,13 @@
 
 **Created & Architected by Lord Bradley Callison**
 
-[![Official Desktop Website](https://img.shields.io/badge/Desktop%20Website-bradley3398.github.io%2FSnapVM-00b4d8?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bradley3398.github.io/SnapVM/)
-[![Mobile App Website](https://img.shields.io/badge/Mobile%20App%20Site-mobile.html-10b981?style=for-the-badge&logo=android&logoColor=white)](https://bradley3398.github.io/SnapVM/mobile.html)
-[![Latest Release](https://img.shields.io/github/v/release/bradley3398/SnapVM?style=for-the-badge&color=10b981&label=Latest%20APK)](https://github.com/bradley3398/SnapVM/releases/latest)
+[![Official Desktop Website](https://img.shields.io/badge/Desktop%20Website-bradley3398.github.io%2FSnap--VM--Studio-00b4d8?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bradley3398.github.io/Snap-VM-Studio/)
+[![Mobile App Website](https://img.shields.io/badge/Mobile%20App%20Site-mobile.html-10b981?style=for-the-badge&logo=android&logoColor=white)](https://bradley3398.github.io/Snap-VM-Studio/mobile.html)
+[![Latest Release](https://img.shields.io/github/v/release/bradley3398/Snap-VM-Studio?style=for-the-badge&color=10b981&label=Latest%20APK)](https://github.com/bradley3398/Snap-VM-Studio/releases/latest)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL--2.0--only-34d399?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
 [![Android 15–17 16KB](https://img.shields.io/badge/Android%2015--17-16%20KB%20Page%20Aligned-38bdf8?style=for-the-badge&logo=android&logoColor=white)](#16-kb-page-size-compliance-verification)
 
-[Official Desktop Website](https://bradley3398.github.io/SnapVM/) • [Mobile App Site](https://bradley3398.github.io/SnapVM/mobile.html) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v73.0 Features](#key-capabilities-in-v730) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source)
+[Official Desktop Website](https://bradley3398.github.io/Snap-VM-Studio/) • [Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v73.0 Features](#key-capabilities-in-v730) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source)
 
 </div>
 
@@ -79,8 +79,8 @@
 
 ### Compile & Test Locally
 ```bash
-git clone https://github.com/bradley3398/SnapVM.git
-cd SnapVM
+git clone https://github.com/bradley3398/Snap-VM-Studio.git
+cd Snap-VM-Studio
 
 # Verify 16 KB ELF alignment across all 136 native libraries
 bash scripts/check_16kb_alignment.sh

@@ -2483,9 +2483,9 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `app update manager compares github release tags accurately and targets bradley3398 SnapVM`() {
-        assertEquals("https://github.com/bradley3398/SnapVM", com.ruralerides.snapvm.engine.AppUpdateManager.GITHUB_REPO_URL)
-        assertEquals("https://bradley3398.github.io/SnapVM/", com.ruralerides.snapvm.engine.AppUpdateManager.OFFICIAL_WEBSITE_URL)
+    fun `app update manager compares github release tags accurately and targets bradley3398 Snap-VM-Studio`() {
+        assertEquals("https://github.com/bradley3398/Snap-VM-Studio", com.ruralerides.snapvm.engine.AppUpdateManager.GITHUB_REPO_URL)
+        assertEquals("https://bradley3398.github.io/Snap-VM-Studio/", com.ruralerides.snapvm.engine.AppUpdateManager.OFFICIAL_WEBSITE_URL)
         assertTrue(com.ruralerides.snapvm.engine.AppUpdateManager.isRemoteVersionNewer("v28.0", "27.0", 27))
         assertTrue(com.ruralerides.snapvm.engine.AppUpdateManager.isRemoteVersionNewer("27.1", "27.0", 27))
         assertTrue(com.ruralerides.snapvm.engine.AppUpdateManager.isRemoteVersionNewer("v27.0.1", "27.0", 27))

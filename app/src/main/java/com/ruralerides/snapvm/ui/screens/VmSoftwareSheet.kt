@@ -465,6 +465,8 @@ private fun SoftwarePackageCard(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
+                val isYoutubePick = pkg == VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64 ||
+                    pkg == VmSoftwarePackageId.FREETUBE_PORTABLE_ZIP
                 if (state.isDownloaded) {
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
@@ -472,6 +474,20 @@ private fun SoftwarePackageCard(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
+                } else if (isYoutubePick) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "RECOMMENDED FOR YOUTUBE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 } else if (isRecommended) {
                     Box(
                         modifier = Modifier

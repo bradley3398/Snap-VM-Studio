@@ -4,7 +4,7 @@ SNAPVM STUDIO — THIRD-PARTY OPEN-SOURCE LICENSES & NOTICES
 INDEPENDENT AUTHORSHIP NOTICE
 -----------------------------
 SnapVM Studio is an independent open-source project created and maintained by
-Lord Bradley Callison (https://github.com/bradley3398/SnapVM).
+Lord Bradley Callison (https://github.com/bradley3398/Snap-VM-Studio).
 SnapVM Studio is NOT affiliated with, endorsed by, or forked from Winlator or
 Vectras VM. Any `.wcp` or `.cvbi` file import support exists strictly for
 user-supplied package interoperability.
@@ -14,7 +14,7 @@ WRITTEN SOURCE OFFER (GNU GPL-2.0 / LGPL-2.1)
 SnapVM Studio includes components licensed under GNU GPL-2.0-only and
 GNU LGPL-2.1-or-later. Complete corresponding source code for SnapVM Studio and
 modified GPL/LGPL components is publicly available at:
-https://github.com/bradley3398/SnapVM
+https://github.com/bradley3398/Snap-VM-Studio
 
 In accordance with GNU GPL v2 Section 3(b) and GNU LGPL v2.1 Section 4(b), you
 may also obtain a complete machine-readable copy of the corresponding source

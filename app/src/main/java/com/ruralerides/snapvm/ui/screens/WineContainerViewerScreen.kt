@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -61,18 +62,26 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewQuilt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -89,6 +98,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -138,11 +148,13 @@ import com.ruralerides.snapvm.engine.WineInstalledAppsScanner
 import com.ruralerides.snapvm.engine.WineLivePerfMetrics
 import com.ruralerides.snapvm.engine.WineShortcutPin
 import com.ruralerides.snapvm.engine.WineShortcutStore
+import com.ruralerides.snapvm.engine.WineToolsLauncher
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.engine.VulkanLoaderManager
 import com.ruralerides.snapvm.engine.GamepadOverlayConfig
+import com.ruralerides.snapvm.ui.SnapVmUiCopy
 import com.ruralerides.snapvm.ui.components.EditableTouchGamepadOverlay
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
 import com.ruralerides.snapvm.ui.components.WineAudioQuickSwitcherSheet
@@ -151,6 +163,7 @@ import com.ruralerides.snapvm.ui.components.WineLivePerformanceHudOverlay
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
 import com.ruralerides.snapvm.ui.components.WineTaskManagerSheet
+import com.ruralerides.snapvm.ui.components.WineToolsPanelSheet
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.nestedPanelShape
@@ -223,7 +236,19 @@ fun WineContainerViewerScreen(
     onRestartWineserver: () -> Unit = {},
     onCloneContainer: (String) -> Unit = {},
     onUpdateAudioSettings: (WineAudioDriverOption, Int, Int) -> Unit = { _, _, _ -> },
-    onPinHomeShortcut: () -> Unit = {}
+    onPinHomeShortcut: () -> Unit = {},
+    isAdvancedMode: Boolean = false,
+    onSnapWineWindowLeft: (Int) -> Unit = {},
+    onSnapWineWindowRight: (Int) -> Unit = {},
+    onTileWineWindows: () -> Unit = {},
+    onCascadeWineWindows: () -> Unit = {},
+    onMinimizeAllWineWindows: () -> Unit = {},
+    onToggleAlwaysOnTopWindow: (Int) -> Unit = {},
+    onPlayTestSound: (((Boolean, String) -> Unit)?) -> Unit = {},
+    onRestartExplorer: () -> Unit = {},
+    onForceKillHungApps: (((Boolean, String) -> Unit)?) -> Unit = {},
+    onRunWineBackgroundCmd: (String) -> Unit = { onLaunchWindowsApp(it) },
+    onInstallFirefoxAndOpenUrl: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -253,6 +278,8 @@ fun WineContainerViewerScreen(
     var showAppProfilesSheet by remember { mutableStateOf(false) }
     var showAudioSwitcherSheet by remember { mutableStateOf(false) }
     var showDxToolsSheet by remember { mutableStateOf(false) }
+    var showWineToolsSheet by remember { mutableStateOf(false) }
+    var pendingWebAppInstallPrompt by remember { mutableStateOf<WineToolsLauncher.WebAppShortcut?>(null) }
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
     var appsRefreshTick by remember { mutableIntStateOf(0) }
     var configRefreshTick by remember { mutableIntStateOf(0) }
@@ -838,12 +865,28 @@ fun WineContainerViewerScreen(
                                 containerName = activeVm.name,
                                 ownerName = readiness.config?.wallpaperOwnerName?.ifBlank { "Lord Bradley Callison" }
                                     ?: "Lord Bradley Callison",
+                                isAdvancedMode = isAdvancedMode,
                                 pinnedShortcuts = pinnedShortcuts,
                                 downloadedInstallers = downloadedInstallers,
                                 installedApps = discoveredStartMenuApps,
                                 onLaunchApp = { cmd ->
                                     showStartMenu = false
                                     onLaunchWindowsApp(cmd)
+                                },
+                                onLaunchWebApp = { shortcut ->
+                                    showStartMenu = false
+                                    when (val res = WineToolsLauncher.resolveWebAppLaunch(containerPrefixDir, shortcut)) {
+                                        is WineToolsLauncher.WebAppLaunchResolution.Ready -> {
+                                            onLaunchWindowsApp(res.guestCommand)
+                                        }
+                                        is WineToolsLauncher.WebAppLaunchResolution.InstallPromptRequired -> {
+                                            pendingWebAppInstallPrompt = res.shortcut
+                                        }
+                                    }
+                                },
+                                onOpenWineTools = {
+                                    showStartMenu = false
+                                    showWineToolsSheet = true
                                 },
                                 onPinShortcut = { title, cmd ->
                                     scope.launch(Dispatchers.IO) {
@@ -930,6 +973,18 @@ fun WineContainerViewerScreen(
                         onToggleMaximizeWindow = { win ->
                             onToggleMaximizeWineWindow(win.windowId)
                         },
+                        onSnapWindowLeft = { win ->
+                            onSnapWineWindowLeft(win.windowId)
+                        },
+                        onSnapWindowRight = { win ->
+                            onSnapWineWindowRight(win.windowId)
+                        },
+                        onToggleAlwaysOnTop = { win ->
+                            onToggleAlwaysOnTopWindow(win.windowId)
+                        },
+                        onTileAllWindows = onTileWineWindows,
+                        onCascadeAllWindows = onCascadeWineWindows,
+                        onMinimizeAllWindows = onMinimizeAllWineWindows,
                         onCloseWindow = { win ->
                             onCloseWineWindow(win.windowId)
                         },
@@ -1069,6 +1124,12 @@ fun WineContainerViewerScreen(
                     icon = Icons.Default.Apps,
                     testTag = "wine_viewer_apps_btn",
                     onClick = { showWindowsAppsSheet = true }
+                )
+                WineControlChip(
+                    label = SnapVmUiCopy.wineToolsLabel(isAdvancedMode),
+                    icon = Icons.Default.Build,
+                    testTag = "wine_viewer_wine_tools_btn",
+                    onClick = { showWineToolsSheet = true }
                 )
                 WineControlChip(
                     label = if (showGamepadOverlay) "Gamepad On" else "Gamepad",
@@ -1300,6 +1361,80 @@ fun WineContainerViewerScreen(
                 },
                 onConfigUpdated = { configRefreshTick++ },
                 onDismiss = { showDxToolsSheet = false }
+            )
+        }
+
+        if (showWineToolsSheet) {
+            WineToolsPanelSheet(
+                vm = activeVm,
+                prefixDir = containerPrefixDir,
+                isAdvancedMode = isAdvancedMode,
+                isContainerRunning = isRunning,
+                onRunWineCommand = { cmd ->
+                    onLaunchWindowsApp(cmd)
+                },
+                onRunBackgroundCommand = { cmd ->
+                    onRunWineBackgroundCmd(cmd)
+                },
+                onRestartExplorer = onRestartExplorer,
+                onRepairRegistryAndDxdiagn = onRepairWineRegistry,
+                onForceKillHungApps = onForceKillHungApps,
+                onTestSound = onPlayTestSound,
+                onDismiss = { showWineToolsSheet = false }
+            )
+        }
+
+        pendingWebAppInstallPrompt?.let { shortcut ->
+            AlertDialog(
+                onDismissRequest = { pendingWebAppInstallPrompt = null },
+                title = {
+                    Text(
+                        text = "Install Firefox 115 ESR (Recommended for YouTube)?",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = "No Windows browser is installed in '${activeVm.name}' yet. " +
+                            "SnapVM can download Mozilla Firefox 115 ESR (x64) with YouTube VP9/H.264 & audio optimization, " +
+                            "install it silently, and open ${shortcut.title} automatically."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val targetUrl = shortcut.url
+                            pendingWebAppInstallPrompt = null
+                            onInstallFirefoxAndOpenUrl(targetUrl)
+                        },
+                        colors = snapVmPrimaryButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_install_firefox_youtube_btn")
+                    ) {
+                        Text("Install & Open ${shortcut.title}")
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(
+                            onClick = {
+                                pendingWebAppInstallPrompt = null
+                                onOpenSoftwareCatalog()
+                            },
+                            modifier = Modifier.testTag("open_software_catalog_for_browser_btn")
+                        ) {
+                            Text("All Browsers")
+                        }
+                        TextButton(
+                            onClick = { pendingWebAppInstallPrompt = null },
+                            modifier = Modifier.testTag("dismiss_install_firefox_youtube_btn")
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                }
             )
         }
     }
@@ -2833,6 +2968,12 @@ private fun WineDesktopTaskbar(
     onClickWindowPill: (WineWindowSummary) -> Unit,
     onToggleMinimizeWindow: (WineWindowSummary) -> Unit = {},
     onToggleMaximizeWindow: (WineWindowSummary) -> Unit = {},
+    onSnapWindowLeft: (WineWindowSummary) -> Unit = {},
+    onSnapWindowRight: (WineWindowSummary) -> Unit = {},
+    onToggleAlwaysOnTop: (WineWindowSummary) -> Unit = {},
+    onTileAllWindows: () -> Unit = {},
+    onCascadeAllWindows: () -> Unit = {},
+    onMinimizeAllWindows: () -> Unit = {},
     onCloseWindow: (WineWindowSummary) -> Unit = {},
     onToggleKeyboard: () -> Unit,
     onToggleCursorMode: () -> Unit,
@@ -2841,6 +2982,7 @@ private fun WineDesktopTaskbar(
 ) {
     var clockText by remember { mutableStateOf("") }
     var menuWindowId by remember { mutableStateOf<Int?>(null) }
+    var showWmLayoutMenu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         while (true) {
@@ -2917,6 +3059,7 @@ private fun WineDesktopTaskbar(
                         else -> Color(0xFF162032)
                     }
                     val pillBorder = when {
+                        win.isAlwaysOnTop -> Color(0xFFFBBF24)
                         win.isFocused && !win.isMinimized -> Color(0xFF00B4D8)
                         win.isMinimized -> Color(0xFF334155)
                         else -> Color(0xFF475569)
@@ -2956,6 +3099,14 @@ private fun WineDesktopTaskbar(
                                                 }
                                             )
                                     )
+                                    if (win.isAlwaysOnTop) {
+                                        Icon(
+                                            imageVector = Icons.Default.Star,
+                                            contentDescription = "Always on top",
+                                            tint = Color(0xFFFBBF24),
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
                                     Text(
                                         text = win.title,
                                         style = MaterialTheme.typography.labelSmall,
@@ -2973,6 +3124,27 @@ private fun WineDesktopTaskbar(
                             expanded = menuWindowId == win.windowId,
                             onDismissRequest = { menuWindowId = null }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Snap Left Half") },
+                                onClick = {
+                                    menuWindowId = null
+                                    onSnapWindowLeft(win)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Snap Right Half") },
+                                onClick = {
+                                    menuWindowId = null
+                                    onSnapWindowRight(win)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (win.isAlwaysOnTop) "Unpin Always on Top" else "Pin Always on Top") },
+                                onClick = {
+                                    menuWindowId = null
+                                    onToggleAlwaysOnTop(win)
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (win.isMaximized) "Restore" else "Maximize") },
                                 onClick = {
@@ -2999,11 +3171,46 @@ private fun WineDesktopTaskbar(
                 }
             }
 
-            // Right: Compact System Tray
+            // Right: Compact SnapWM Layout Menu + System Tray
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                Box {
+                    TaskbarTrayIconButton(
+                        icon = Icons.Default.ViewQuilt,
+                        contentDescription = "Snap Window Manager Layouts",
+                        active = showWmLayoutMenu,
+                        testTag = "snapwm_layout_menu_btn",
+                        onClick = { showWmLayoutMenu = !showWmLayoutMenu }
+                    )
+                    DropdownMenu(
+                        expanded = showWmLayoutMenu,
+                        onDismissRequest = { showWmLayoutMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Tile Open Windows") },
+                            onClick = {
+                                showWmLayoutMenu = false
+                                onTileAllWindows()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Cascade Windows") },
+                            onClick = {
+                                showWmLayoutMenu = false
+                                onCascadeAllWindows()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Show Desktop (Minimize All)") },
+                            onClick = {
+                                showWmLayoutMenu = false
+                                onMinimizeAllWindows()
+                            }
+                        )
+                    }
+                }
                 TaskbarTrayIconButton(
                     icon = Icons.Default.Keyboard,
                     contentDescription = "Toggle On-Screen Keyboard",
@@ -3087,10 +3294,13 @@ private fun TaskbarTrayIconButton(
 private fun WineDesktopStartMenuPopup(
     containerName: String,
     ownerName: String,
+    isAdvancedMode: Boolean,
     pinnedShortcuts: List<WineShortcutPin>,
     downloadedInstallers: List<StartMenuDiscoveredApp>,
     installedApps: List<StartMenuDiscoveredApp>,
     onLaunchApp: (String) -> Unit,
+    onLaunchWebApp: (WineToolsLauncher.WebAppShortcut) -> Unit,
+    onOpenWineTools: () -> Unit,
     onPinShortcut: (String, String) -> Unit,
     onUnpinShortcut: (String) -> Unit,
     onOpenTaskManager: () -> Unit,
@@ -3257,6 +3467,13 @@ private fun WineDesktopStartMenuPopup(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     StartMenuPowerAction(
+                        label = SnapVmUiCopy.wineToolsLabel(isAdvancedMode),
+                        icon = Icons.Default.Build,
+                        tint = Color(0xFF38BDF8),
+                        testTag = "wine_start_tool_wine_tools",
+                        onClick = onOpenWineTools
+                    )
+                    StartMenuPowerAction(
                         label = "Task Mgr",
                         icon = Icons.Default.Memory,
                         tint = Color(0xFF38BDF8),
@@ -3291,6 +3508,44 @@ private fun WineDesktopStartMenuPopup(
                         testTag = "wine_start_tool_pin_home",
                         onClick = onPinHomeShortcut
                     )
+                }
+
+                // Web Apps Section (1-tap YouTube, YouTube Music, Google, GitHub, Twitch, Wikipedia)
+                Text(
+                    text = "WEB APPS (YOUTUBE & BROWSER)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF22D3EE)
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WineToolsLauncher.WEB_APP_SHORTCUTS.forEach { shortcut ->
+                        val icon = when (shortcut.iconKey) {
+                            "youtube" -> Icons.Default.PlayArrow
+                            "music" -> Icons.Default.MusicNote
+                            "search" -> Icons.Default.Search
+                            "code" -> Icons.Default.Code
+                            "live_tv" -> Icons.Default.LiveTv
+                            "menu_book" -> Icons.Default.MenuBook
+                            else -> Icons.Default.Public
+                        }
+                        val tint = when (shortcut.id) {
+                            "youtube" -> Color(0xFFEF4444)
+                            "youtube_music" -> Color(0xFFF97316)
+                            "twitch" -> Color(0xFFA855F7)
+                            "github" -> Color(0xFFE2E8F0)
+                            else -> Color(0xFF38BDF8)
+                        }
+                        StartMenuPowerAction(
+                            label = shortcut.title,
+                            icon = icon,
+                            tint = tint,
+                            testTag = "wine_webapp_${shortcut.id}",
+                            onClick = { onLaunchWebApp(shortcut) }
+                        )
+                    }
                 }
 
                 // Pinned Desktop Shortcuts

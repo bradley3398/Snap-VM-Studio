@@ -16,7 +16,7 @@ import java.io.File
 class SnapCoreHyperEngine : VirtualizationEngine {
     override val engineId: String = VirtualizationEngineType.SNAPCORE
     override val displayName: String = "SnapCore Hyper-Engine (SnapVM Flagship)"
-    override val upstreamRepoUrl: String = "https://github.com/bradley3398/SnapVM"
+    override val upstreamRepoUrl: String = "https://github.com/bradley3398/Snap-VM-Studio"
     override val licenseSpdx: String = "GPL-2.0-only"
     override val supportedArchitectures: List<String> = listOf("aarch64", "x86_64", "i386")
 
@@ -208,7 +208,7 @@ class SnapCoreHyperEngine : VirtualizationEngine {
 class SnapCoreX86VirtualizationEngine : VirtualizationEngine {
     override val engineId: String = VirtualizationEngineType.SNAPCORE_X86
     override val displayName: String = "SnapCore-x86 (100% Pure Original Engine)"
-    override val upstreamRepoUrl: String = "https://github.com/bradley3398/SnapVM"
+    override val upstreamRepoUrl: String = "https://github.com/bradley3398/Snap-VM-Studio"
     override val licenseSpdx: String = "GPL-2.0-only"
     override val supportedArchitectures: List<String> = listOf("i386", "x86_64")
 

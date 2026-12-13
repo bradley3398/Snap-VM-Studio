@@ -22,6 +22,16 @@ object WineSoftwareHubCatalog {
     val items: List<CuratedSoftwareItem> = listOf(
         // ── Browsers ───────────────────────────────────────────────────────────────────────────
         CuratedSoftwareItem(
+            id = "firefox_115_esr",
+            name = "Mozilla Firefox 115 ESR (64-bit)",
+            category = "Browsers",
+            description = "Best browser for YouTube playback inside Wine & Box64 with automatic sandbox, VP9/H.264 & WebRender shims.",
+            downloadUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win64&lang=en-US",
+            fileName = "Firefox_115_ESR_Win64.exe",
+            isMsi = false,
+            compatibilityBadge = "Recommended for YouTube"
+        ),
+        CuratedSoftwareItem(
             id = "k_meleon",
             name = "K-Meleon Browser (Goanna)",
             category = "Browsers",
@@ -43,9 +53,9 @@ object WineSoftwareHubCatalog {
         ),
         CuratedSoftwareItem(
             id = "firefox_esr",
-            name = "Mozilla Firefox ESR (64-bit)",
+            name = "Mozilla Firefox Current ESR (64-bit)",
             category = "Browsers",
-            description = "Modern web compatibility with automatic sandbox and WebRender shims.",
+            description = "Latest Extended Support Release with automatic sandbox and WebRender shims.",
             downloadUrl = "https://download.mozilla.org/?product=firefox-esr-latest-ssl&os=win64&lang=en-US",
             fileName = "firefox_esr_installer.exe",
             isMsi = false,
@@ -60,6 +70,17 @@ object WineSoftwareHubCatalog {
             fileName = "supermium_setup_x64.exe",
             isMsi = false,
             compatibilityBadge = "Browser Shim Auto-Applied"
+        ),
+        CuratedSoftwareItem(
+            id = "freetube_portable",
+            name = "FreeTube (Portable Desktop YouTube Client)",
+            category = "Browsers",
+            description = "Ad-free open-source YouTube desktop player extracted to C:\\Program Files\\FreeTube\\ with Electron no-sandbox shims.",
+            downloadUrl = "https://github.com/FreeTubeApp/FreeTube/releases/latest",
+            fileName = "freetube-win-x64-portable.zip",
+            isPortableZip = true,
+            installFolderName = "FreeTube",
+            compatibilityBadge = "Recommended for YouTube • Portable"
         ),
 
         // ── Essential Runtimes & Fonts ─────────────────────────────────────────────────────────
@@ -115,9 +136,9 @@ object WineSoftwareHubCatalog {
         ),
         CuratedSoftwareItem(
             id = "d3dcompiler_runtime",
-            name = "DirectX Shader Compiler (d3dcompiler_43 / 47)",
+            name = "DirectX 9/10/11 Legacy Runtime (d3dx9, xinput, d3dcompiler_47)",
             category = "Essential Runtimes",
-            description = "DirectX shader compiler runtime bundle required by modern Direct3D 9/10/11 apps.",
+            description = "Full DirectX June 2010 legacy runtime providing d3dx9, xinput, and d3dcompiler_47 DLLs for 3D apps and games.",
             downloadUrl = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
             fileName = "directx_Jun2010_redist.exe",
             isMsi = false,
@@ -174,6 +195,17 @@ object WineSoftwareHubCatalog {
             fileName = "vlc-3.0.24-win64.exe",
             isMsi = false,
             compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "mpv_portable",
+            name = "MPV Player (Portable Video Player)",
+            category = "Media & Graphics",
+            description = "Lightweight hardware-friendly MPV / mpv.net portable video player extracted to C:\\Program Files\\MPV\\.",
+            downloadUrl = "https://github.com/mpvnet-player/mpv.net/releases/latest",
+            fileName = "mpv-net-portable-x64.zip",
+            isPortableZip = true,
+            installFolderName = "MPV",
+            compatibilityBadge = "Portable ZIP • Fast on Box64"
         ),
         CuratedSoftwareItem(
             id = "irfanview",
@@ -258,6 +290,26 @@ object WineSoftwareHubCatalog {
         ),
 
         // ── DirectX & GPU Diagnostics ──────────────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "gpu_z",
+            name = "GPU-Z Graphics & DirectX Diagnostics",
+            category = "DirectX & GPU Tools",
+            description = "Detailed Vulkan, DirectX, shader clock & adapter diagnostic utility for Windows.",
+            downloadUrl = "https://raw.githubusercontent.com/ScoopInstaller/Extras/master/bucket/gpu-z.json",
+            fileName = "GPU-Z.exe",
+            isMsi = false,
+            compatibilityBadge = "GPU & DirectX Info"
+        ),
+        CuratedSoftwareItem(
+            id = "dx_gl_cube_test",
+            name = "OpenGL / DirectX 3D Cube Test",
+            category = "DirectX & GPU Tools",
+            description = "Instant 3D spinning cube & shader demo verifying DirectX / OpenGL / Turnip Vulkan rendering.",
+            downloadUrl = "https://www.geeks3d.com/dl/get/734",
+            fileName = "GPU_Caps_Viewer_Setup.exe",
+            isMsi = false,
+            compatibilityBadge = "3D Cube / DX / GL Test"
+        ),
         CuratedSoftwareItem(
             id = "gpu_caps_viewer",
             name = "GPU Caps Viewer (OpenGL / Vulkan / DX)",
@@ -707,6 +759,7 @@ object WineSoftwareHubCatalog {
             appendLine("\"Courier New\"=\"Liberation Mono\"")
             appendLine("\"MS Shell Dlg\"=\"Tahoma\"")
             appendLine("\"MS Shell Dlg 2\"=\"Tahoma\"")
+            appendLine("\"Roboto\"=\"DejaVu Sans\"")
             appendLine("\"Segoe UI\"=\"DejaVu Sans\"")
             appendLine("\"Tahoma\"=\"DejaVu Sans\"")
             appendLine("\"Times New Roman\"=\"Liberation Serif\"")
@@ -719,7 +772,10 @@ object WineSoftwareHubCatalog {
                 regFile.writeText("WINE REGISTRY Version 2\n")
             }
             val current = runCatching { regFile.readText() }.getOrDefault("")
-            if (!current.contains("FontSubstitutes", ignoreCase = true) || !current.contains("\"Segoe UI\"=", ignoreCase = true)) {
+            if (!current.contains("FontSubstitutes", ignoreCase = true) ||
+                !current.contains("\"Segoe UI\"=", ignoreCase = true) ||
+                !current.contains("\"Roboto\"=", ignoreCase = true)
+            ) {
                 runCatching { regFile.appendText(block) }
                 updated = true
             }

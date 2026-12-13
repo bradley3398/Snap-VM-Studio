@@ -36,19 +36,19 @@ data class AppUpdateUiState(
     val repoStars: Int? = null,
     val repoForks: Int? = null,
     val repoIsPublic: Boolean? = null,
-    val statusMessage: String = "Ready to check live GitHub Releases (bradley3398/SnapVM)",
+    val statusMessage: String = "Ready to check live GitHub Releases (bradley3398/Snap-VM-Studio)",
     val errorMessage: String? = null
 )
 
 /**
  * Live GitHub Releases App Update Checker & Android Notification Manager for SnapVM Studio.
- * Queries real GitHub REST API endpoints for `bradley3398/SnapVM` (zero mock data) and opens
+ * Queries real GitHub REST API endpoints for `bradley3398/Snap-VM-Studio` (zero mock data) and opens
  * official GitHub Releases in the browser (100% Google Play compliant — no REQUEST_INSTALL_PACKAGES).
  */
 object AppUpdateManager {
 
     const val GITHUB_OWNER = "bradley3398"
-    const val GITHUB_REPO = "SnapVM"
+    const val GITHUB_REPO = "Snap-VM-Studio"
     const val GITHUB_REPO_SLUG = "$GITHUB_OWNER/$GITHUB_REPO"
     const val GITHUB_REPO_URL = "https://github.com/$GITHUB_REPO_SLUG"
     const val GITHUB_RELEASES_URL = "$GITHUB_REPO_URL/releases"
@@ -262,7 +262,7 @@ object AppUpdateManager {
                     "SnapVM Studio Updates",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Alerts when a new SnapVM Studio release is published on GitHub (bradley3398/SnapVM)"
+                    description = "Alerts when a new SnapVM Studio release is published on GitHub (bradley3398/Snap-VM-Studio)"
                     enableVibration(true)
                 }
                 nm.createNotificationChannel(channel)

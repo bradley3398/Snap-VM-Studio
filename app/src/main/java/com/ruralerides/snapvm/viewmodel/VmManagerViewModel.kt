@@ -21,7 +21,9 @@ import com.ruralerides.snapvm.engine.EngineBuildKitManager
 import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.HostBenchmarkResult
 import com.ruralerides.snapvm.engine.HostSystemSpecs
+import com.ruralerides.snapvm.engine.WineAppCompatShims
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineToolsLauncher
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.IsoOsDetectionResult
 import com.ruralerides.snapvm.engine.IsoOsDetector
@@ -532,6 +534,175 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         processManager.closeWineWindow(windowId)
     }
 
+    fun snapWineWindowLeft(windowId: Int) {
+        processManager.snapWineWindowLeft(windowId)
+    }
+
+    fun snapWineWindowRight(windowId: Int) {
+        processManager.snapWineWindowRight(windowId)
+    }
+
+    fun tileWineWindows() {
+        processManager.tileWineWindows()
+        _statusBanner.value = "Tiled open Wine windows"
+    }
+
+    fun cascadeWineWindows() {
+        processManager.cascadeWineWindows()
+        _statusBanner.value = "Cascaded open Wine windows"
+    }
+
+    fun minimizeAllWineWindows() {
+        processManager.minimizeAllWineWindows()
+    }
+
+    fun toggleAlwaysOnTopWineWindow(windowId: Int) {
+        processManager.toggleAlwaysOnTopWineWindow(windowId)
+    }
+
+    fun playWineTestSound(onComplete: ((Boolean, String) -> Unit)? = null) {
+        processManager.playWineTestSound { ok, msg ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _statusBanner.value = msg
+                onComplete?.invoke(ok, msg)
+            }
+        }
+    }
+
+    fun restartWineExplorerDesktop(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val isRunning = (processManager.processState.value == QemuProcessState.RUNNING ||
+                processManager.processState.value == QemuProcessState.STARTING) &&
+                processManager.activeVmId.value == vm.id
+            if (isRunning && processManager.restartWineExplorerDesktop(vm)) {
+                _statusBanner.value = "Restarted Explorer desktop in '${vm.name}'"
+            } else {
+                launchVm(vm)
+                _statusBanner.value = "Starting Wine Explorer desktop for '${vm.name}'..."
+            }
+        }
+    }
+
+    fun forceKillHungWineAppsAndRestartDesktop(
+        vm: VirtualMachineEntity,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
+        _statusBanner.value = "Terminating hung Wine apps via wineserver -k..."
+        processManager.forceKillHungWineAppsAndRestartDesktop(vm) { ok, msg ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _statusBanner.value = msg
+                onComplete?.invoke(ok, msg)
+            }
+        }
+    }
+
+    fun runWineToolBackgroundCommand(vm: VirtualMachineEntity, command: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
+                processManager.activeVmId.value == vm.id
+            if (isRunning && processManager.launchWineExecutableInActiveSession(command)) {
+                _statusBanner.value = "Running $command in '${vm.name}'..."
+                return@launch
+            }
+            if (processManager.activeVmId.value != vm.id ||
+                processManager.processState.value == QemuProcessState.STOPPED ||
+                processManager.processState.value == QemuProcessState.ERROR
+            ) {
+                withContext(Dispatchers.Main) { launchVm(vm) }
+            }
+            val startWait = System.currentTimeMillis()
+            while (System.currentTimeMillis() - startWait < 25_000L) {
+                if (processManager.processState.value == QemuProcessState.RUNNING &&
+                    processManager.activeVmId.value == vm.id
+                ) {
+                    delay(800L)
+                    if (processManager.launchWineExecutableInActiveSession(command)) {
+                        _statusBanner.value = "Running $command in '${vm.name}'..."
+                        return@launch
+                    }
+                }
+                delay(400L)
+            }
+            _statusBanner.value = "Launch the Wine desktop first to run $command"
+        }
+    }
+
+    fun installFirefox115EsrAndOpenUrl(vm: VirtualMachineEntity, targetUrl: String) {
+        val app = getApplication<Application>()
+        _statusBanner.value = "Downloading Mozilla Firefox 115 ESR (Recommended for YouTube)..."
+        softwareManager.downloadAndAutoPackageSoftware(vm, VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64) { _, summary ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val prefixDir = File(app.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+                val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(app, vm) }.getOrNull()
+                WineContainerConfigStore.ensureWineDosDevices(app.filesDir, prefixDir, wineCfg)
+                WineContainerConfigStore.syncCatalogToWinePrefix(
+                    filesDir = app.filesDir,
+                    containerId = vm.id,
+                    prefixDir = prefixDir
+                ) { stream, msg -> processManager.appendLog(stream, msg) }
+                softwareManager.refreshVmSoftware(vm.id)
+
+                // Check if already installed (e.g., cached + manually installed before)
+                val existingBrowser = WineToolsLauncher.resolveInstalledWindowsBrowser(prefixDir)
+                if (existingBrowser != null && existingBrowser.exeName == "firefox.exe") {
+                    WineAppCompatShims.injectFirefoxUserJs(prefixDir)
+                    val launchCmd = "\"${existingBrowser.guestExePath}\" \"$targetUrl\""
+                    launchWindowsProgramInWine(vm, launchCmd)
+                    _statusBanner.value = "Opening $targetUrl in Firefox 115 ESR..."
+                    return@launch
+                }
+
+                // Locate Firefox 115 ESR installer inside E:\ (drive_c/SnapVM_Apps)
+                val appsDir = File(prefixDir, "drive_c/SnapVM_Apps")
+                val installerFile = appsDir.listFiles()?.firstOrNull {
+                    it.isFile && (it.name.equals(VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64.fileName, ignoreCase = true) ||
+                        it.name.contains("firefox", ignoreCase = true) && it.extension.equals("exe", ignoreCase = true))
+                }
+                if (installerFile == null) {
+                    _statusBanner.value = summary
+                    return@launch
+                }
+
+                val installCmd = "E:\\${installerFile.name} /S"
+                _statusBanner.value = "Installing Firefox 115 ESR silently inside '${vm.name}'..."
+                val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
+                    processManager.activeVmId.value == vm.id
+                if (isRunning) {
+                    processManager.launchWineExecutableInActiveSession(installCmd)
+                } else {
+                    withContext(Dispatchers.Main) { launchVm(vm) }
+                    val bootDeadline = System.currentTimeMillis() + 25_000L
+                    while (System.currentTimeMillis() < bootDeadline) {
+                        if (processManager.processState.value == QemuProcessState.RUNNING &&
+                            processManager.activeVmId.value == vm.id
+                        ) {
+                            delay(900L)
+                            processManager.launchWineExecutableInActiveSession(installCmd)
+                            break
+                        }
+                        delay(400L)
+                    }
+                }
+
+                // Poll for installed firefox.exe up to 90s, then inject YouTube user.js and open targetUrl
+                val installDeadline = System.currentTimeMillis() + 90_000L
+                var resolved = WineToolsLauncher.resolveInstalledWindowsBrowser(prefixDir)
+                while (resolved?.exeName != "firefox.exe" && System.currentTimeMillis() < installDeadline) {
+                    delay(1500L)
+                    resolved = WineToolsLauncher.resolveInstalledWindowsBrowser(prefixDir)
+                }
+                if (resolved != null && resolved.exeName == "firefox.exe") {
+                    WineAppCompatShims.injectFirefoxUserJs(prefixDir)
+                    val launchCmd = "\"${resolved.guestExePath}\" \"$targetUrl\""
+                    processManager.launchWineExecutableInActiveSession(launchCmd)
+                    _statusBanner.value = "Firefox 115 ESR installed! Opening $targetUrl..."
+                } else {
+                    _statusBanner.value = "Firefox installer started (${installerFile.name}). Tap YouTube again once setup finishes."
+                }
+            }
+        }
+    }
+
     fun repairWineRegistryAndShortcuts(vm: VirtualMachineEntity) {
         _statusBanner.value = "Repairing Windows COM registry & Start Menu shortcuts for ${vm.name}..."
         processManager.repairWineRegistryAndShortcuts(vm) { _, message ->
@@ -598,6 +769,19 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _autoSuspendOnLockEnabled = MutableStateFlow(prefs.getBoolean("auto_suspend_on_lock", false))
     val autoSuspendOnLockEnabled: StateFlow<Boolean> = _autoSuspendOnLockEnabled.asStateFlow()
+
+    private val _isAdvancedMode = MutableStateFlow(prefs.getBoolean("advanced_mode_enabled", false))
+    val isAdvancedMode: StateFlow<Boolean> = _isAdvancedMode.asStateFlow()
+
+    fun setAdvancedMode(enabled: Boolean) {
+        _isAdvancedMode.value = enabled
+        prefs.edit().putBoolean("advanced_mode_enabled", enabled).apply()
+        _statusBanner.value = if (enabled) {
+            "Switched to Advanced / Developer Mode"
+        } else {
+            "Switched to Simple Plain-English Mode"
+        }
+    }
 
     private val _kioskPinCode = MutableStateFlow(prefs.getString("kiosk_pin_code", "") ?: "")
     val kioskPinCode: StateFlow<String> = _kioskPinCode.asStateFlow()

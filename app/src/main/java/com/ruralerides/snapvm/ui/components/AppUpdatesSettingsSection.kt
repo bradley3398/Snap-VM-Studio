@@ -57,7 +57,7 @@ import java.util.Locale
 
 /**
  * Live GitHub App Updates & Notification Control Panel inside Settings -> Updates.
- * Connects directly to `api.github.com/repos/bradley3398/SnapVM/releases/latest` (zero mock data)
+ * Connects directly to `api.github.com/repos/bradley3398/Snap-VM-Studio/releases/latest` (zero mock data)
  * and manages Android system update notifications.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -339,7 +339,7 @@ fun AppUpdatesSettingsSection(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Automatically check bradley3398/SnapVM on launch and post an Android alert when a new release drops",
+                    text = "Automatically check bradley3398/Snap-VM-Studio on launch and post an Android alert when a new release drops",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

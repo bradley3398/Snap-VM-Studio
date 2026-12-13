@@ -24,7 +24,7 @@ object OpenSourceCredits {
         "Written Source Offer (GNU GPL-2.0 / LGPL-2.1): Complete corresponding source code for " +
             "SnapVM Studio and any modified GPL/LGPL components (including QEMU binaries and " +
             "Wine/DXVK/VKD3D companion libraries) is publicly hosted at " +
-            "https://github.com/bradley3398/SnapVM and is also available on physical media or " +
+            "https://github.com/bradley3398/Snap-VM-Studio and is also available on physical media or " +
             "direct written request to the maintainer (Lord Bradley Callison) for a period of at " +
             "least three (3) years from binary distribution, in compliance with GNU GPL v2 Section 3(b) " +
             "and GNU LGPL v2.1 Section 4(b)."

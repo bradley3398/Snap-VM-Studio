@@ -101,6 +101,9 @@ object SnapVmUiCopy {
     fun appsButtonLabel(isAdvancedMode: Boolean): String =
         if (isAdvancedMode) "Apps" else "E:\\ Apps"
 
+    fun wineToolsLabel(isAdvancedMode: Boolean): String =
+        if (isAdvancedMode) "Wine Tools" else "Windows Tools"
+
     fun appsButtonSubtitle(isAdvancedMode: Boolean): String =
         if (isAdvancedMode) {
             "Quick-launch installed Windows apps & E:\\ installers"

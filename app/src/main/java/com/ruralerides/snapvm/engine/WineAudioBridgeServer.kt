@@ -1,0 +1,482 @@
+package com.ruralerides.snapvm.engine
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Build
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import kotlin.math.PI
+import kotlin.math.sin
+
+/**
+ * Embedded pure-Kotlin PulseAudio / ALSA-to-Android AudioTrack bridge for Wine media playback
+ * (YouTube in Firefox 115 ESR, VLC, MPV, games) plus live Test Sound verification.
+ *
+ * - Opens a loopback TCP PulseAudio socket (default `127.0.0.1:4713`, falling back to ephemeral)
+ *   before Wine launches so `winepulse.drv` / SDL never connects to a dead sink.
+ * - Generates a clean `asound.conf` (`ALSA_CONFIG_PATH`) pointing ALSA clients to Pulse/PCM.
+ * - Updates `[Software\\Wine\\Drivers]` `"Audio"="pulse"` (or `"alsa"`) inside `user.reg`.
+ * - Logs `[WINE-AUDIO] driver=<pulse|alsa> server=<endpoint> status=<READY|FALLBACK>`.
+ */
+object WineAudioBridgeServer {
+
+    const val DEFAULT_PULSE_HOST = "127.0.0.1"
+    const val DEFAULT_PULSE_PORT = 4713
+    const val DEFAULT_SAMPLE_RATE_HZ = 48000
+    const val DEFAULT_CHANNELS = 2
+
+    data class AudioBridgeLaunchConfig(
+        val driver: String,
+        val serverEndpoint: String,
+        val alsaConfigPath: String,
+        val status: String,
+        val logLine: String
+    )
+
+    private val running = AtomicBoolean(false)
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var acceptThread: Thread? = null
+    private val activeClients = CopyOnWriteArrayList<Socket>()
+
+    @Volatile
+    private var activeEndpoint: String = "$DEFAULT_PULSE_HOST:$DEFAULT_PULSE_PORT"
+    @Volatile
+    private var bridgeReady: Boolean = false
+
+    @Volatile
+    var isMuted: Boolean = false
+    @Volatile
+    var volumeGain: Float = 1.0f
+
+    private val lastBridgeLogRef = AtomicReference<String>("")
+
+    fun isRunning(): Boolean = running.get() && serverSocket?.isClosed == false
+
+    fun currentServerEndpoint(): String = activeEndpoint
+
+    fun start(
+        preferredPort: Int = DEFAULT_PULSE_PORT,
+        onLog: ((String) -> Unit)? = null
+    ): Boolean {
+        if (isRunning()) {
+            return true
+        }
+        val boundSocket = runCatching {
+            ServerSocket(preferredPort, 16, InetAddress.getByName(DEFAULT_PULSE_HOST))
+        }.getOrElse {
+            runCatching {
+                ServerSocket(0, 16, InetAddress.getByName(DEFAULT_PULSE_HOST))
+            }.getOrNull()
+        }
+        if (boundSocket == null) {
+            bridgeReady = false
+            activeEndpoint = "$DEFAULT_PULSE_HOST:$preferredPort"
+            onLog?.invoke("[WINE-AUDIO] driver=alsa server=$activeEndpoint status=FALLBACK")
+            return false
+        }
+
+        serverSocket = boundSocket
+        activeEndpoint = "$DEFAULT_PULSE_HOST:${boundSocket.localPort}"
+        bridgeReady = true
+        running.set(true)
+
+        acceptThread = thread(
+            start = true,
+            isDaemon = true,
+            name = "SnapVmWineAudioBridge"
+        ) {
+            while (running.get() && !boundSocket.isClosed) {
+                val client = runCatching { boundSocket.accept() }.getOrNull() ?: break
+                activeClients.add(client)
+                thread(start = true, isDaemon = true, name = "SnapVmAudioClient-${client.port}") {
+                    handleAudioClient(client)
+                }
+            }
+        }
+        return true
+    }
+
+    fun stop() {
+        running.set(false)
+        bridgeReady = false
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        activeClients.forEach { sock -> runCatching { sock.close() } }
+        activeClients.clear()
+        acceptThread?.interrupt()
+        acceptThread = null
+    }
+
+    /**
+     * Generates `<filesDir>/wine_audio/asound.conf`, exports `PULSE_SERVER` / `ALSA_CONFIG_PATH` /
+     * `PULSE_LATENCY_MSEC` / `WINE_AUDIO_DRIVER` into [env], and writes `HKCU\Software\Wine\Drivers`
+     * `"Audio"="<driver>"` into `<prefixDir>/user.reg`.
+     */
+    fun configureAudioEnvironmentAndRegistry(
+        filesDir: File,
+        prefixDir: File?,
+        config: WineContainerConfig?,
+        env: MutableMap<String, String>
+    ): AudioBridgeLaunchConfig {
+        val preferredDriver = when (config?.audioDriver) {
+            WineAudioDriverOption.ALSA -> "alsa"
+            WineAudioDriverOption.PULSE_AAUDIO -> "pulse"
+            WineAudioDriverOption.DISABLED, null -> if (isRunning()) "pulse" else "alsa"
+        }
+
+        val audioDir = File(filesDir, "wine_audio").apply { mkdirs() }
+        val asoundFile = File(audioDir, "asound.conf")
+        runCatching {
+            asoundFile.writeText(buildAsoundConfigContent(preferredDriver))
+            asoundFile.setReadable(true, false)
+        }
+
+        val serverAlive = isRunning()
+        val endpoint = if (serverAlive) {
+            activeEndpoint
+        } else {
+            "$DEFAULT_PULSE_HOST:$DEFAULT_PULSE_PORT"
+        }
+        val status = if (serverAlive) "READY" else "FALLBACK"
+        val effectiveDriver = if (preferredDriver == "pulse" && !serverAlive) "alsa" else preferredDriver
+
+        // Always export PULSE_SERVER in TCP format so Wine's libpulse never looks for Unix sockets
+        env["PULSE_SERVER"] = "tcp:$endpoint"
+        env["ALSA_CONFIG_PATH"] = asoundFile.absolutePath
+        env["WINE_AUDIO_DRIVER"] = effectiveDriver
+        env["SDL_AUDIODRIVER"] = if (effectiveDriver == "pulse") "pulseaudio" else "alsa"
+        val latencyMs = config?.audioBufferMs?.coerceIn(20, 200) ?: 60
+        env["PULSE_LATENCY_MSEC"] = latencyMs.toString()
+
+        if (prefixDir != null) {
+            syncWineAudioDriverRegistry(
+                prefixDir = prefixDir,
+                driver = effectiveDriver,
+                sampleRateHz = config?.audioSampleRateHz ?: DEFAULT_SAMPLE_RATE_HZ,
+                speakerConfig = config?.audioChannels ?: "2ch"
+            )
+        }
+
+        val logLine = "[WINE-AUDIO] driver=$effectiveDriver server=$endpoint status=$status"
+        lastBridgeLogRef.set(logLine)
+        return AudioBridgeLaunchConfig(
+            driver = effectiveDriver,
+            serverEndpoint = endpoint,
+            alsaConfigPath = asoundFile.absolutePath,
+            status = status,
+            logLine = logLine
+        )
+    }
+
+    fun buildAsoundConfigContent(driver: String): String = buildString {
+        appendLine("# SnapVM Studio Wine ALSA -> AudioTrack Bridge Configuration")
+        if (driver == "pulse") {
+            appendLine("pcm.!default {")
+            appendLine("    type pulse")
+            appendLine("    fallback \"sysdefault\"")
+            appendLine("}")
+            appendLine("ctl.!default {")
+            appendLine("    type pulse")
+            appendLine("    fallback \"sysdefault\"")
+            appendLine("}")
+        } else {
+            appendLine("pcm.!default {")
+            appendLine("    type plug")
+            appendLine("    slave.pcm \"dmix\"")
+            appendLine("}")
+            appendLine("ctl.!default {")
+            appendLine("    type hw")
+            appendLine("    card 0")
+            appendLine("}")
+        }
+    }
+
+    fun syncWineAudioDriverRegistry(
+        prefixDir: File,
+        config: WineContainerConfig
+    ): Boolean {
+        val driver = when (config.audioDriver) {
+            WineAudioDriverOption.ALSA -> "alsa"
+            WineAudioDriverOption.PULSE_AAUDIO -> "pulse"
+            WineAudioDriverOption.DISABLED -> if (isRunning()) "pulse" else "alsa"
+        }
+        return syncWineAudioDriverRegistry(
+            prefixDir = prefixDir,
+            driver = driver,
+            sampleRateHz = config.audioSampleRateHz,
+            speakerConfig = config.audioChannels
+        )
+    }
+
+    fun syncWineAudioDriverRegistry(
+        prefixDir: File,
+        driver: String,
+        sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ,
+        speakerConfig: String = "2ch"
+    ): Boolean {
+        if (!prefixDir.exists()) prefixDir.mkdirs()
+        val userReg = File(prefixDir, "user.reg")
+        if (!userReg.exists()) {
+            userReg.writeText("WINE REGISTRY Version 2\n")
+        }
+        val cleanDriver = if (driver.equals("alsa", ignoreCase = true)) "alsa" else "pulse"
+        val driversHeader = "[Software\\\\Wine\\\\Drivers]"
+        val dsoundHeader = "[Software\\\\Wine\\\\DirectSound]"
+        return runCatching {
+            val content = userReg.readText(Charsets.UTF_8)
+            var updated = upsertSectionValue(content, driversHeader, "Audio", cleanDriver)
+            updated = upsertSectionValue(updated, dsoundHeader, "DefaultSampleRate", sampleRateHz.toString())
+            updated = upsertSectionValue(updated, dsoundHeader, "SpeakerConfig", speakerConfig)
+            userReg.writeText(updated, Charsets.UTF_8)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun upsertSectionValue(
+        regText: String,
+        sectionHeader: String,
+        key: String,
+        value: String
+    ): String {
+        val lines = regText.lines().toMutableList()
+        val idx = lines.indexOfFirst { it.trim().startsWith(sectionHeader, ignoreCase = true) }
+        val formattedKv = "\"$key\"=\"$value\""
+        if (idx < 0) {
+            return buildString {
+                append(regText.trimEnd())
+                appendLine()
+                appendLine()
+                appendLine("$sectionHeader 1700000000")
+                appendLine(formattedKv)
+            }
+        }
+        var endIdx = idx + 1
+        while (endIdx < lines.size && !lines[endIdx].trim().startsWith("[")) {
+            val lineTrim = lines[endIdx].trim()
+            if (lineTrim.startsWith("\"$key\"=", ignoreCase = true)) {
+                lines[endIdx] = formattedKv
+                return lines.joinToString("\n") + "\n"
+            }
+            endIdx++
+        }
+        lines.add(endIdx, formattedKv)
+        return lines.joinToString("\n") + "\n"
+    }
+
+    /**
+     * Plays a brief stereo verification chime through Android's AudioTrack so users can confirm
+     * audio routing works through device speakers, wired headphones, or Bluetooth right inside Wine Tools.
+     */
+    fun playTestSoundTone(
+        sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ,
+        durationMs: Int = 380
+    ): Boolean {
+        val totalSamples = (sampleRateHz * durationMs) / 1000
+        if (totalSamples <= 0) return false
+        val pcm = ShortArray(totalSamples * DEFAULT_CHANNELS)
+        val notesHz = listOf(523.25, 659.25, 783.99) // C5 -> E5 -> G5 pleasant chime
+        val segLen = (totalSamples / notesHz.size).coerceAtLeast(1)
+        for (i in 0 until totalSamples) {
+            val noteIdx = (i / segLen).coerceAtMost(notesHz.lastIndex)
+            val freq = notesHz[noteIdx]
+            val localPos = (i % segLen).toDouble() / segLen.toDouble()
+            val env = when {
+                localPos < 0.08 -> localPos / 0.08
+                localPos > 0.72 -> ((1.0 - localPos) / 0.28).coerceAtLeast(0.0)
+                else -> 1.0
+            }
+            val sampleVal = (sin(2.0 * PI * freq * i / sampleRateHz) * 0.28 * env * Short.MAX_VALUE)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+            pcm[i * 2] = sampleVal
+            pcm[i * 2 + 1] = sampleVal
+        }
+
+        val byteBuf = ByteArray(pcm.size * 2)
+        for (i in pcm.indices) {
+            val s = pcm[i].toInt()
+            byteBuf[i * 2] = (s and 0xFF).toByte()
+            byteBuf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+
+        return runCatching {
+            val track = createPcmAudioTrack(sampleRateHz, DEFAULT_CHANNELS) ?: return@runCatching false
+            track.play()
+            track.write(byteBuf, 0, byteBuf.size)
+            Thread.sleep(durationMs.toLong() + 40L)
+            track.stop()
+            track.release()
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun handleAudioClient(client: Socket) {
+        var audioTrack: AudioTrack? = null
+        try {
+            client.soTimeout = 10_000
+            val inp = BufferedInputStream(client.getInputStream(), 16384)
+            val dis = DataInputStream(inp)
+            val out = DataOutputStream(client.getOutputStream())
+            inp.mark(64)
+            val probe = ByteArray(20)
+            val readN = inp.read(probe)
+            if (readN <= 0) return
+            inp.reset()
+
+            // Detect PulseAudio native protocol frame header: [4-byte BE payload len][0xFFFFFFFF channel][4-byte 0][4-byte 0][4-byte flags]
+            val looksLikePulseFrame = readN >= 20 &&
+                probe[4] == 0xFF.toByte() && probe[5] == 0xFF.toByte() &&
+                probe[6] == 0xFF.toByte() && probe[7] == 0xFF.toByte()
+
+            audioTrack = createPcmAudioTrack(DEFAULT_SAMPLE_RATE_HZ, DEFAULT_CHANNELS)
+            audioTrack?.play()
+
+            if (!looksLikePulseFrame) {
+                // Direct raw PCM 48kHz stereo S16LE stream
+                val buf = ByteArray(8192)
+                while (running.get() && !client.isClosed) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    if (n > 0 && audioTrack != null && !isMuted) {
+                        writeScaledPcm(audioTrack, buf, n)
+                    }
+                }
+            } else {
+                // Handle PulseAudio native TCP frames cleanly (control packets on channel -1, audio data on channel >= 0)
+                while (running.get() && !client.isClosed) {
+                    val len = try {
+                        dis.readInt()
+                    } catch (_: EOFException) {
+                        break
+                    }
+                    if (len <= 0 || len > 4 * 1024 * 1024) break
+                    val channel = dis.readInt()
+                    dis.readInt() // offset hi
+                    dis.readInt() // offset lo
+                    dis.readInt() // flags
+                    val payload = ByteArray(len)
+                    dis.readFully(payload)
+                    if (channel == -1) {
+                        parseAndReplyPulseControl(payload, out)
+                    } else if (audioTrack != null && !isMuted) {
+                        writeScaledPcm(audioTrack, payload, payload.size)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Client disconnected cleanly
+        } finally {
+            activeClients.remove(client)
+            runCatching { client.close() }
+            runCatching { audioTrack?.stop() }
+            runCatching { audioTrack?.release() }
+        }
+    }
+
+    private fun parseAndReplyPulseControl(payload: ByteArray, out: DataOutputStream) {
+        // Minimum PulseAudio TagStruct response for PA_COMMAND_AUTH / SET_CLIENT_NAME / CREATE_PLAYBACK_STREAM:
+        // Command = PA_COMMAND_REPLY (2), Tag = parsed tag
+        if (payload.size < 10) return
+        // Extract U32 tag from TagStruct (usually after command byte 'L' + 4-byte command + 'L' + 4-byte tag)
+        val tag = if (payload[0] == 'L'.code.toByte() && payload[5] == 'L'.code.toByte()) {
+            ((payload[6].toInt() and 0xFF) shl 24) or
+                ((payload[7].toInt() and 0xFF) shl 16) or
+                ((payload[8].toInt() and 0xFF) shl 8) or
+                (payload[9].toInt() and 0xFF)
+        } else {
+            0
+        }
+        val reply = ByteArrayOutputStream().apply {
+            // Command = 2 (PA_COMMAND_REPLY)
+            write('L'.code); write(0); write(0); write(0); write(2)
+            // Tag
+            write('L'.code)
+            write((tag ushr 24) and 0xFF)
+            write((tag ushr 16) and 0xFF)
+            write((tag ushr 8) and 0xFF)
+            write(tag and 0xFF)
+            // Protocol version / stream index placeholder U32 = 35
+            write('L'.code); write(0); write(0); write(0); write(35)
+        }.toByteArray()
+
+        val frameHdr = ByteArray(20)
+        // payload len
+        frameHdr[0] = ((reply.size ushr 24) and 0xFF).toByte()
+        frameHdr[1] = ((reply.size ushr 16) and 0xFF).toByte()
+        frameHdr[2] = ((reply.size ushr 8) and 0xFF).toByte()
+        frameHdr[3] = (reply.size and 0xFF).toByte()
+        // channel = 0xFFFFFFFF (-1 control)
+        frameHdr[4] = 0xFF.toByte(); frameHdr[5] = 0xFF.toByte(); frameHdr[6] = 0xFF.toByte(); frameHdr[7] = 0xFF.toByte()
+        out.write(frameHdr)
+        out.write(reply)
+        out.flush()
+    }
+
+    private fun writeScaledPcm(track: AudioTrack, data: ByteArray, length: Int) {
+        val gain = volumeGain.coerceIn(0f, 1f)
+        if (gain >= 0.99f) {
+            track.write(data, 0, length)
+            return
+        }
+        val scaled = ByteArray(length)
+        var i = 0
+        while (i + 1 < length) {
+            val sample = ((data[i + 1].toInt() shl 8) or (data[i].toInt() and 0xFF)).toShort()
+            val outSample = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            scaled[i] = (outSample and 0xFF).toByte()
+            scaled[i + 1] = ((outSample shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        track.write(scaled, 0, length)
+    }
+
+    private fun createPcmAudioTrack(sampleRateHz: Int, channels: Int): AudioTrack? {
+        return runCatching {
+            val channelMask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRateHz,
+                channelMask,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(4096)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setSampleRate(sampleRateHz)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(channelMask)
+                .build()
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(minBuf * 3)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            }
+            val track = builder.build()
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                track
+            } else {
+                track.release()
+                null
+            }
+        }.getOrNull()
+    }
+}

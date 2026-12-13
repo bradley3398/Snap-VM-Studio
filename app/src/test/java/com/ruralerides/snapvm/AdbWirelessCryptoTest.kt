@@ -273,7 +273,11 @@ class AdbWirelessCryptoTest {
 
     @Test
     fun adbSslContextPresentsClientCertificateEvenWithUnrelatedServerCaIssuer() {
-        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
+        val removedConscrypt = java.security.Security.getProviders()
+            .filter { it.name.equals("Conscrypt", ignoreCase = true) }
+        removedConscrypt.forEach { java.security.Security.removeProvider(it.name) }
+        try {
+            val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
         val clientKeyPair = kpg.generateKeyPair()
         val serverKeyPair = kpg.generateKeyPair()
         val unrelatedCaCert = AdbWirelessCrypto.createSelfSignedX509Certificate(serverKeyPair, "UnrelatedAdbdCA")
@@ -342,6 +346,9 @@ class AdbWirelessCryptoTest {
 
         assertNull("TLS server error: $serverErr | client error: $clientErr", serverErr ?: clientErr)
         assertEquals(clientKeyPair.public, receivedPeerPublicKey)
+        } finally {
+            removedConscrypt.forEach { java.security.Security.addProvider(it) }
+        }
     }
 
     @Test

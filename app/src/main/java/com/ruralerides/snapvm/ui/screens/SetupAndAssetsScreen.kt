@@ -455,7 +455,7 @@ fun SetupAndAssetsScreen(
                             onClick = {
                                 runCatching {
                                     context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/bradley3398/SnapVM"))
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/bradley3398/Snap-VM-Studio"))
                                     )
                                 }
                             },

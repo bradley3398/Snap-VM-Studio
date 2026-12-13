@@ -242,6 +242,77 @@ class QemuProcessManager(
         activeWinlatorXServer?.closeWindowById(windowId)
     }
 
+    fun snapWineWindowLeft(windowId: Int) {
+        activeWinlatorXServer?.snapWindowLeft(windowId)
+    }
+
+    fun snapWineWindowRight(windowId: Int) {
+        activeWinlatorXServer?.snapWindowRight(windowId)
+    }
+
+    fun tileWineWindows() {
+        activeWinlatorXServer?.tileAllWindows()
+    }
+
+    fun cascadeWineWindows() {
+        activeWinlatorXServer?.cascadeAllWindows()
+    }
+
+    fun minimizeAllWineWindows() {
+        activeWinlatorXServer?.minimizeAllWindows()
+    }
+
+    fun toggleAlwaysOnTopWineWindow(windowId: Int) {
+        activeWinlatorXServer?.toggleAlwaysOnTop(windowId)
+    }
+
+    fun playWineTestSound(onComplete: ((Boolean, String) -> Unit)? = null) {
+        scope.launch(Dispatchers.IO) {
+            val started = WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
+            val played = WineAudioBridgeServer.playTestSoundTone()
+            val endpoint = WineAudioBridgeServer.currentServerEndpoint()
+            val msg = if (played) {
+                "[WINE-AUDIO] Test sound played via AudioTrack ($endpoint, 48kHz stereo)"
+            } else {
+                "[WINE-AUDIO] Audio bridge $endpoint active=${started}; audio hardware unavailable in current environment"
+            }
+            appendLog("SYSTEM", msg)
+            onComplete?.invoke(played, msg)
+        }
+    }
+
+    fun restartWineExplorerDesktop(vm: VirtualMachineEntity): Boolean {
+        val cfg = runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
+        val cmd = WineToolsLauncher.buildRestartExplorerCommand(cfg)
+        return launchWineExecutableInActiveSession(cmd)
+    }
+
+    fun forceKillHungWineAppsAndRestartDesktop(
+        vm: VirtualMachineEntity,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
+            if (!prefixDir.isDirectory) {
+                onComplete?.invoke(false, "Prefix directory not initialized yet.")
+                return@launch
+            }
+            val killed = restartActiveWineserver(prefixDir)
+            kotlinx.coroutines.delay(450L)
+            val cfg = runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
+            val relaunched = launchWineExecutableInActiveSession(WineToolsLauncher.buildRestartExplorerCommand(cfg))
+            val msg = if (relaunched) {
+                "Killed hung Wine apps via wineserver -k and restarted SnapVM desktop."
+            } else if (killed) {
+                "Ran wineserver -k to terminate hung apps."
+            } else {
+                "No active wineserver process to terminate."
+            }
+            appendLog("SYSTEM", "[WINE-STABILITY] $msg")
+            onComplete?.invoke(killed || relaunched, msg)
+        }
+    }
+
     fun repairWineRegistryAndShortcuts(vm: VirtualMachineEntity, onResult: ((Boolean, String) -> Unit)? = null) {
         scope.launch(Dispatchers.IO) {
             val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
@@ -288,7 +359,7 @@ class QemuProcessManager(
                 val p = pb.start()
                 p.waitFor(45L, java.util.concurrent.TimeUnit.SECONDS)
             }.getOrDefault(false)
-            val comDlls = listOf("shell32.dll", "ole32.dll", "oleaut32.dll", "shdocvw.dll")
+            val comDlls = WineToolsLauncher.CORE_DXDIAG_REPAIR_DLLS
             for (dll in comDlls) {
                 runCatching {
                     val pb = ProcessBuilder(resolved.binary.absolutePath, wineBin.absolutePath, "regsvr32", "/s", dll)
@@ -299,11 +370,13 @@ class QemuProcessManager(
                     p.waitFor(15L, java.util.concurrent.TimeUnit.SECONDS)
                 }
             }
+            WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
+            WineAudioBridgeServer.syncWineAudioDriverRegistry(prefixDir, wineCfg)
             val healthy = WineNetworkBridgeManager.ensureWineComRegistryHealthy(prefixDir)
             val msg = if (healthy) {
-                "Windows COM/OLE registry & CLSID_ShellLink verified healthy."
+                "Windows COM/OLE registry, dxdiagn.dll & CLSID_ShellLink verified healthy."
             } else if (okBoot) {
-                "Registry update completed (CLSID_ShellLink refreshed)."
+                "Registry update & dxdiagn.dll registration completed."
             } else {
                 "Registry repair ran with warnings — inspect logs for details."
             }
@@ -1655,6 +1728,14 @@ class QemuProcessManager(
 
                     // Provision and wire Khronos / System libvulkan.so.1 in strict priority order
                     val wineContainerConfig = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
+                    WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
+                    val audioBridgeCfg = WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
+                        filesDir = context.filesDir,
+                        prefixDir = winePrefixDir,
+                        config = wineContainerConfig,
+                        env = env
+                    )
+                    appendLog("SYSTEM", audioBridgeCfg.logLine)
                     if (wineContainerConfig.effectiveGpuDriverSource() != WineGpuDriverSource.SYSTEM_VULKAN) {
                         if (VulkanLoaderManager.findKhronosLoader(context.filesDir) == null) {
                             appendLog("SYSTEM", "[WINE-VULKAN] Khronos libvulkan.so.1 missing — attempting automatic download from Termux...")
@@ -1864,6 +1945,13 @@ class QemuProcessManager(
                                     reason = "wineboot-timeout"
                                 )
                             }
+
+                            // Step 3: Auto-register dxdiagn.dll so dxdiag.exe populates System, Display, Sound, and Input tabs
+                            runWineInitCommand(
+                                "regsvr32 /s dxdiagn.dll",
+                                listOf(plan.binaryPath, wineElfInit.absolutePath, "regsvr32", "/s", "dxdiagn.dll"),
+                                timeoutSec = 25L
+                            )
 
                             val finalRegKb = initRegFile.length() / 1024L
                             val cfgNow = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
@@ -3308,6 +3396,14 @@ class QemuProcessManager(
                 context = context,
                 nativeLibraryDir = preFlight.nativeLibraryDir
             )
+            WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
+            val execAudioCfg = WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
+                filesDir = context.filesDir,
+                prefixDir = prefixDir,
+                config = wineCfg,
+                env = builtEnv
+            )
+            appendLog("SYSTEM", execAudioCfg.logLine)
             if (shimResult.extraEnv.isNotEmpty()) {
                 builtEnv.putAll(shimResult.extraEnv)
             }
@@ -3929,6 +4025,9 @@ class QemuProcessManager(
         activeWinlatorXServer?.let { xServer ->
             activeWinlatorXServer = null
             runCatching { xServer.stop() }
+        }
+        if (!preserveActiveStateForRecovery) {
+            runCatching { WineAudioBridgeServer.stop() }
         }
         _wineMappedWindowCount.value = 0
         _wineMappedWindows.value = emptyList()

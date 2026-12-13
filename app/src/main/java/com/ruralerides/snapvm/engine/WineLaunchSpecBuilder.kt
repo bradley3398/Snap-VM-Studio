@@ -440,6 +440,9 @@ object WineLaunchSpecBuilder {
             WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
             WineOleShortcutShim.applyDllOverrides(env)
             WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
+            if (!isWinebootInit) {
+                WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
+            }
         }
         val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
         env["LC_ALL"] = resolvedLocale

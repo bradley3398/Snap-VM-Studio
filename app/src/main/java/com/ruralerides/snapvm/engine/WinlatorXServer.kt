@@ -57,7 +57,8 @@ data class WineWindowSummary(
     val title: String,
     val isFocused: Boolean,
     val isMinimized: Boolean,
-    val isMaximized: Boolean = false
+    val isMaximized: Boolean = false,
+    val isAlwaysOnTop: Boolean = false
 )
 
 data class WineLivePerfMetrics(
@@ -175,6 +176,17 @@ class WinlatorXServer(
     private val putImageMismatchLogged = AtomicBoolean(false)
     private val loggedUnhandledOpcodes = ConcurrentHashMap.newKeySet<Int>()
 
+    enum class SnapZone { NONE, LEFT, RIGHT, MAXIMIZE }
+
+    @Volatile
+    private var activeSnapPreviewZone: SnapZone = SnapZone.NONE
+
+    @Volatile
+    private var lastTitlebarTapTimeMs: Long = 0L
+
+    @Volatile
+    private var lastTitlebarTapWindowId: Int = 0
+
     data class XWindow(
         val id: Int,
         var parentId: Int,
@@ -193,6 +205,7 @@ class WinlatorXServer(
         var isFullscreen: Boolean = false,
         var isPopupOrMenu: Boolean = false,
         var isMaximized: Boolean = false,
+        var alwaysOnTop: Boolean = false,
         var savedX: Int = 0,
         var savedY: Int = 0,
         var savedWidth: Int = 0,
@@ -452,7 +465,7 @@ class WinlatorXServer(
                 }
             }
 
-            // Handle active SnapVM dialog/window titlebar drag
+            // Handle active SnapVM dialog/window titlebar drag + live Aero Snap zone preview
             val activeDragId = dragWindowId
             if (activeDragId != 0) {
                 if (leftIsDown) {
@@ -460,9 +473,19 @@ class WinlatorXServer(
                     if (dragged != null && dragged.mapped && !dragged.minimized) {
                         val maxX = (framebuffer.width - 48).coerceAtLeast(0)
                         val maxY = (framebuffer.height - 32).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT)
-                        dragged.x = (clampedX - dragOffsetX).coerceIn(-dragged.width + 64, maxX)
+                        dragged.x = (clampedX - dragOffsetX).coerceIn(-dragged.width / 2, maxX)
                         dragged.y = (clampedY - dragOffsetY).coerceIn(SNAPVM_TITLEBAR_HEIGHT, maxY)
                         dragged.isMaximized = false
+                        activeSnapPreviewZone = if (!dragged.isDialogWindow) {
+                            when {
+                                clampedY <= SNAPVM_TITLEBAR_HEIGHT + 8 -> SnapZone.MAXIMIZE
+                                clampedX <= 24 -> SnapZone.LEFT
+                                clampedX >= framebuffer.width - 24 -> SnapZone.RIGHT
+                                else -> SnapZone.NONE
+                            }
+                        } else {
+                            SnapZone.NONE
+                        }
                         sendEventToWindow(
                             dragged,
                             buildConfigureNotifyEvent(
@@ -479,15 +502,28 @@ class WinlatorXServer(
                         recompositeVisibleWindows()
                     } else {
                         dragWindowId = 0
+                        activeSnapPreviewZone = SnapZone.NONE
                     }
                     return@enqueueInputEvent
                 } else {
+                    val pendingSnap = activeSnapPreviewZone
                     dragWindowId = 0
+                    activeSnapPreviewZone = SnapZone.NONE
+                    if (pendingSnap != SnapZone.NONE) {
+                        when (pendingSnap) {
+                            SnapZone.LEFT -> snapWindowLeftInternal(activeDragId)
+                            SnapZone.RIGHT -> snapWindowRightInternal(activeDragId)
+                            SnapZone.MAXIMIZE -> toggleMaximizeWindowInternal(activeDragId)
+                            SnapZone.NONE -> Unit
+                        }
+                    } else {
+                        recompositeVisibleWindows()
+                    }
                     return@enqueueInputEvent
                 }
             }
 
-            // Hit-test SnapVM titlebars & caption buttons (Minimize / Maximize / Close) + bottom-right resize grip
+            // Hit-test SnapVM titlebars & caption buttons (Pin / Snap / Minimize / Maximize / Close) + bottom-right resize grip
             if (!leftWasDown && leftIsDown) {
                 val titlebarHit = findTopLevelTitlebarAt(clampedX, clampedY)
                 if (titlebarHit != null) {
@@ -496,15 +532,35 @@ class WinlatorXServer(
                     val closeBtnLeft = rightEdge - btnW
                     val maxBtnLeft = closeBtnLeft - btnW
                     val minBtnLeft = maxBtnLeft - btnW
+                    val snapBtnLeft = minBtnLeft - btnW
+                    val pinBtnLeft = snapBtnLeft - btnW
+                    val hasMinMax = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 4
+                    val hasSnap = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 6
+                    val hasPin = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 7
                     when {
                         clampedX >= closeBtnLeft -> closeWindowGracefully(titlebarHit)
-                        !titlebarHit.isDialogWindow && clampedX >= maxBtnLeft -> toggleMaximizeWindowInternal(titlebarHit.id)
-                        !titlebarHit.isDialogWindow && clampedX >= minBtnLeft -> toggleMinimizeWindow(titlebarHit.id)
+                        hasMinMax && clampedX >= maxBtnLeft -> toggleMaximizeWindowInternal(titlebarHit.id)
+                        hasMinMax && clampedX >= minBtnLeft -> toggleMinimizeWindow(titlebarHit.id)
+                        hasSnap && clampedX >= snapBtnLeft -> cycleSnapWindowInternal(titlebarHit.id)
+                        hasPin && clampedX >= pinBtnLeft -> toggleAlwaysOnTopInternal(titlebarHit.id)
                         else -> {
-                            applyFocusAndRaise(titlebarHit.id)
-                            dragWindowId = titlebarHit.id
-                            dragOffsetX = clampedX - titlebarHit.x
-                            dragOffsetY = clampedY - titlebarHit.y
+                            val nowMs = System.currentTimeMillis()
+                            val isDoubleTap = !titlebarHit.isDialogWindow &&
+                                lastTitlebarTapWindowId == titlebarHit.id &&
+                                (nowMs - lastTitlebarTapTimeMs) in 1L..350L
+                            if (isDoubleTap) {
+                                lastTitlebarTapTimeMs = 0L
+                                lastTitlebarTapWindowId = 0
+                                dragWindowId = 0
+                                toggleMaximizeWindowInternal(titlebarHit.id)
+                            } else {
+                                lastTitlebarTapTimeMs = nowMs
+                                lastTitlebarTapWindowId = titlebarHit.id
+                                applyFocusAndRaise(titlebarHit.id)
+                                dragWindowId = titlebarHit.id
+                                dragOffsetX = clampedX - titlebarHit.x
+                                dragOffsetY = clampedY - titlebarHit.y
+                            }
                         }
                     }
                     return@enqueueInputEvent
@@ -676,7 +732,16 @@ class WinlatorXServer(
         val parent = windows[win.parentId]
         if (parent != null) {
             parent.children.remove(windowId)
-            parent.children.add(windowId)
+            if (win.alwaysOnTop) {
+                parent.children.add(windowId)
+            } else {
+                val firstPinnedIdx = parent.children.indexOfFirst { cid -> windows[cid]?.alwaysOnTop == true }
+                if (firstPinnedIdx >= 0) {
+                    parent.children.add(firstPinnedIdx, windowId)
+                } else {
+                    parent.children.add(windowId)
+                }
+            }
         }
         focusedWindowId = windowId
         updateRootActiveWindowProperty(windowId)
@@ -695,6 +760,173 @@ class WinlatorXServer(
         if (running.get()) enqueueInputEvent(block) else block()
     }
 
+    fun snapWindowLeft(windowId: Int) {
+        val block = { snapWindowLeftInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun snapWindowRight(windowId: Int) {
+        val block = { snapWindowRightInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun toggleAlwaysOnTop(windowId: Int) {
+        val block = { toggleAlwaysOnTopInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun tileAllWindows() {
+        val block = { tileAllWindowsInternal() }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun cascadeAllWindows() {
+        val block = { cascadeAllWindowsInternal() }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun minimizeAllWindows() {
+        val block = { minimizeAllWindowsInternal() }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    private fun savePreSnapBoundsIfNeeded(win: XWindow) {
+        if (!win.isMaximized && win.savedWidth <= 0) {
+            win.savedX = win.x
+            win.savedY = win.y
+            win.savedWidth = win.width
+            win.savedHeight = win.height
+        }
+    }
+
+    private fun snapWindowLeftInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        if (win.isDialogWindow || win.overrideRedirect) return
+        savePreSnapBoundsIfNeeded(win)
+        win.x = 0
+        win.y = SNAPVM_TITLEBAR_HEIGHT
+        win.width = (framebuffer.width / 2).coerceAtLeast(220)
+        win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+        win.isMaximized = false
+        applyFocusAndRaise(windowId)
+    }
+
+    private fun snapWindowRightInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        if (win.isDialogWindow || win.overrideRedirect) return
+        savePreSnapBoundsIfNeeded(win)
+        val halfW = framebuffer.width / 2
+        win.x = halfW
+        win.y = SNAPVM_TITLEBAR_HEIGHT
+        win.width = (framebuffer.width - halfW).coerceAtLeast(220)
+        win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+        win.isMaximized = false
+        applyFocusAndRaise(windowId)
+    }
+
+    private fun cycleSnapWindowInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        val halfW = framebuffer.width / 2
+        val isLeftSnapped = win.x <= 4 && kotlin.math.abs(win.width - halfW) <= 16
+        val isRightSnapped = kotlin.math.abs(win.x - halfW) <= 16 && kotlin.math.abs(win.width - (framebuffer.width - halfW)) <= 16
+        when {
+            !isLeftSnapped && !isRightSnapped -> snapWindowLeftInternal(windowId)
+            isLeftSnapped -> snapWindowRightInternal(windowId)
+            else -> {
+                if (win.savedWidth >= 220 && win.savedHeight >= 120) {
+                    win.x = win.savedX.coerceIn(8, (framebuffer.width - 120).coerceAtLeast(8))
+                    win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4))
+                    win.width = win.savedWidth.coerceIn(220, framebuffer.width)
+                    win.height = win.savedHeight.coerceIn(120, framebuffer.height - SNAPVM_TITLEBAR_HEIGHT)
+                    win.isMaximized = false
+                    applyFocusAndRaise(windowId)
+                } else {
+                    toggleMaximizeWindowInternal(windowId)
+                }
+            }
+        }
+    }
+
+    private fun toggleAlwaysOnTopInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        win.alwaysOnTop = !win.alwaysOnTop
+        applyFocusAndRaise(windowId)
+    }
+
+    private fun tileAllWindowsInternal() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val visibleWins = root.children.mapNotNull { cid ->
+            windows[cid]?.takeIf {
+                shouldDrawSnapVmTitlebar(it) && !it.isDialogWindow
+            }
+        }
+        if (visibleWins.isEmpty()) return
+        val cols = when {
+            visibleWins.size == 1 -> 1
+            visibleWins.size <= 4 -> 2
+            else -> 3
+        }
+        val rows = ((visibleWins.size + cols - 1) / cols).coerceAtLeast(1)
+        val cellW = (framebuffer.width / cols).coerceAtLeast(220)
+        val cellH = ((framebuffer.height - SNAPVM_TITLEBAR_HEIGHT) / rows).coerceAtLeast(140)
+        visibleWins.forEachIndexed { idx, win ->
+            val col = idx % cols
+            val row = idx / cols
+            win.isMaximized = false
+            win.x = col * cellW
+            win.y = SNAPVM_TITLEBAR_HEIGHT + (row * (cellH))
+            win.width = (cellW - 4).coerceAtLeast(200)
+            win.height = (cellH - SNAPVM_TITLEBAR_HEIGHT - 2).coerceAtLeast(100)
+            sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
+            sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
+        }
+        recompositeVisibleWindows()
+        publishMappedWindowsSnapshot()
+    }
+
+    private fun cascadeAllWindowsInternal() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val visibleWins = root.children.mapNotNull { cid ->
+            windows[cid]?.takeIf { shouldDrawSnapVmTitlebar(it) }
+        }
+        if (visibleWins.isEmpty()) return
+        visibleWins.forEachIndexed { idx, win ->
+            val step = 32 * (idx % 7)
+            val targetW = win.width.coerceIn(280, (framebuffer.width - 96).coerceAtLeast(320))
+            val targetH = win.height.coerceIn(180, (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT - 80).coerceAtLeast(220))
+            win.isMaximized = false
+            win.x = (28 + step).coerceIn(8, (framebuffer.width - targetW - 8).coerceAtLeast(8))
+            win.y = (SNAPVM_TITLEBAR_HEIGHT + 16 + step).coerceIn(
+                SNAPVM_TITLEBAR_HEIGHT + 4,
+                (framebuffer.height - targetH - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4)
+            )
+            win.width = targetW
+            win.height = targetH
+            sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
+            sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
+        }
+        recompositeVisibleWindows()
+        publishMappedWindowsSnapshot()
+    }
+
+    private fun minimizeAllWindowsInternal() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        var anyChanged = false
+        root.children.forEach { cid ->
+            val win = windows[cid] ?: return@forEach
+            if (shouldDrawSnapVmTitlebar(win) && !win.minimized) {
+                win.minimized = true
+                anyChanged = true
+            }
+        }
+        if (anyChanged) {
+            focusedWindowId = ROOT_WINDOW_ID
+            updateRootActiveWindowProperty(ROOT_WINDOW_ID)
+            recompositeVisibleWindows()
+            publishMappedWindowsSnapshot()
+        }
+    }
+
     private fun toggleMaximizeWindowInternal(windowId: Int) {
         val win = windows[windowId] ?: return
         if (win.isDialogWindow || win.overrideRedirect) return
@@ -709,8 +941,8 @@ class WinlatorXServer(
             win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
             win.isMaximized = true
         } else {
-            win.x = win.savedX.coerceIn(0, (framebuffer.width - 120).coerceAtLeast(0))
-            win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT))
+            win.x = win.savedX.coerceIn(8, (framebuffer.width - 120).coerceAtLeast(8))
+            win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4))
             win.width = win.savedWidth.coerceIn(220, framebuffer.width)
             win.height = win.savedHeight.coerceIn(120, (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120))
             win.isMaximized = false
@@ -801,19 +1033,26 @@ class WinlatorXServer(
     private fun cascadeWindowPositionIfNeeded(win: XWindow) {
         if (!shouldDrawSnapVmTitlebar(win)) return
         val root = windows[ROOT_WINDOW_ID] ?: return
+        if (!win.isMaximized && !win.isFullscreen) {
+            val maxAllowedW = (framebuffer.width - 16).coerceAtLeast(220)
+            val maxAllowedH = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT - 16).coerceAtLeast(140)
+            if (win.width > maxAllowedW) win.width = maxAllowedW
+            if (win.height > maxAllowedH) win.height = maxAllowedH
+        }
         val otherDecorated = root.children.mapNotNull { cid ->
             windows[cid]?.takeIf { it.id != win.id && shouldDrawSnapVmTitlebar(it) }
         }
         val collides = otherDecorated.any { other ->
             kotlin.math.abs(other.x - win.x) <= 12 && kotlin.math.abs(other.y - win.y) <= 12
         }
-        val needsHeaderClearance = win.y < SNAPVM_TITLEBAR_HEIGHT + 4
-        if (needsHeaderClearance || collides) {
+        val offscreenLeftOrRight = win.x < 8 || (!win.isMaximized && (win.x + win.width) > framebuffer.width - 8)
+        val needsHeaderClearance = win.y < SNAPVM_TITLEBAR_HEIGHT + 4 || (!win.isMaximized && (win.y + win.height) > framebuffer.height - 8)
+        if (offscreenLeftOrRight || needsHeaderClearance || collides) {
             val cascadeStep = 28 * ((otherDecorated.size + 1) % 6)
-            val baseX = if (win.x <= 8 || collides) 36 + cascadeStep else win.x
-            val baseY = if (needsHeaderClearance || collides) SNAPVM_TITLEBAR_HEIGHT + 16 + cascadeStep else win.y
+            val baseX = if (win.x < 8 || collides) 36 + cascadeStep else win.x
+            val baseY = if (win.y < SNAPVM_TITLEBAR_HEIGHT + 4 || collides) SNAPVM_TITLEBAR_HEIGHT + 16 + cascadeStep else win.y
             val maxX = (framebuffer.width - win.width - 8).coerceAtLeast(8)
-            val maxY = (framebuffer.height - win.height - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 8)
+            val maxY = (framebuffer.height - win.height - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4)
             win.x = baseX.coerceIn(8, maxX)
             win.y = baseY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, maxY)
         }
@@ -845,7 +1084,8 @@ class WinlatorXServer(
                                 title = cleanTitle,
                                 isFocused = !win.minimized && win.id == currentFocus,
                                 isMinimized = win.minimized,
-                                isMaximized = win.isMaximized
+                                isMaximized = win.isMaximized,
+                                isAlwaysOnTop = win.alwaysOnTop
                             )
                         )
                     }
@@ -1023,19 +1263,60 @@ class WinlatorXServer(
         synchronized(fbLock) {
             renderInitialDesktopWallpaper()
             compositeWindowTree(ROOT_WINDOW_ID, 0, 0)
+            drawAeroSnapPreviewOverlay()
         }
         notifyFrameListeners()
     }
 
+    private fun drawAeroSnapPreviewOverlay() {
+        val zone = activeSnapPreviewZone
+        if (zone == SnapZone.NONE) return
+        val snapRect = when (zone) {
+            SnapZone.LEFT -> android.graphics.RectF(6f, 6f, framebuffer.width / 2f - 4f, framebuffer.height - 6f)
+            SnapZone.RIGHT -> android.graphics.RectF(framebuffer.width / 2f + 4f, 6f, framebuffer.width - 6f, framebuffer.height - 6f)
+            SnapZone.MAXIMIZE -> android.graphics.RectF(6f, 6f, framebuffer.width - 6f, framebuffer.height - 6f)
+            SnapZone.NONE -> return
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(64, 0, 229, 255)
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(220, 0, 229, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+        }
+        fbCanvas.drawRoundRect(snapRect, 10f, 10f, fillPaint)
+        fbCanvas.drawRoundRect(snapRect, 10f, 10f, strokePaint)
+    }
+
     private fun compositeWindowTree(parentId: Int, parentAbsX: Int, parentAbsY: Int) {
         val parent = windows[parentId] ?: return
-        for (childId in parent.children) {
+        val orderedChildren = if (parentId == ROOT_WINDOW_ID) {
+            val regular = parent.children.filter { cid -> windows[cid]?.alwaysOnTop != true }
+            val pinned = parent.children.filter { cid -> windows[cid]?.alwaysOnTop == true }
+            regular + pinned
+        } else {
+            parent.children.toList()
+        }
+        for (childId in orderedChildren) {
             val win = windows[childId] ?: continue
             if (!win.mapped || win.minimized || win.inputOnly) continue
             val absX = parentAbsX + win.x
             val absY = parentAbsY + win.y
             val drawTitlebar = parentId == ROOT_WINDOW_ID && shouldDrawSnapVmTitlebar(win)
             if (drawTitlebar) {
+                val shadowPaint = Paint().apply {
+                    color = Color.argb(if (win.id == focusedWindowId) 95 else 55, 0, 0, 0)
+                    style = Paint.Style.FILL
+                }
+                fbCanvas.drawRect(
+                    (absX + 3).toFloat(),
+                    (absY - SNAPVM_TITLEBAR_HEIGHT + 4).toFloat(),
+                    (absX + win.width + 5).toFloat(),
+                    (absY + win.height + 5).toFloat(),
+                    shadowPaint
+                )
                 drawSnapVmTitlebarDecoration(win, absX, absY)
             }
             val bmp = win.backingBitmap
@@ -1055,10 +1336,15 @@ class WinlatorXServer(
                 )
             }
             if (drawTitlebar) {
+                val isFocused = win.id == focusedWindowId
                 val frameBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (win.id == focusedWindowId) Color.rgb(38, 166, 154) else Color.rgb(71, 85, 105)
+                    color = when {
+                        win.alwaysOnTop -> Color.rgb(0, 229, 255)
+                        isFocused -> Color.rgb(38, 166, 154)
+                        else -> Color.rgb(61, 78, 97)
+                    }
                     style = Paint.Style.STROKE
-                    strokeWidth = 1f
+                    strokeWidth = if (isFocused) 1.5f else 1f
                 }
                 fbCanvas.drawRect(
                     absX.toFloat(),
@@ -1067,6 +1353,16 @@ class WinlatorXServer(
                     (absY + win.height).toFloat(),
                     frameBorderPaint
                 )
+                if (!win.isDialogWindow && !win.isMaximized) {
+                    val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (isFocused) Color.rgb(0, 229, 255) else Color.rgb(100, 116, 139)
+                        strokeWidth = 1.5f
+                    }
+                    val r = (absX + win.width - 3).toFloat()
+                    val b = (absY + win.height - 3).toFloat()
+                    fbCanvas.drawLine(r - 9f, b, r, b - 9f, gripPaint)
+                    fbCanvas.drawLine(r - 5f, b, r, b - 5f, gripPaint)
+                }
             }
             if (win.children.isNotEmpty()) {
                 compositeWindowTree(win.id, absX, absY)
@@ -1081,17 +1377,31 @@ class WinlatorXServer(
         val barBottom = absY.toFloat()
         val isFocused = win.id == focusedWindowId
 
-        // Flat Windows 10 dark-teal (#0F2933) active titlebar
+        // Modern obsidian-teal gradient matching SnapVM Studio chrome
         val bgPaint = Paint().apply {
-            color = if (isFocused) Color.rgb(15, 41, 51) else Color.rgb(26, 38, 48)
+            shader = android.graphics.LinearGradient(
+                barLeft, barTop, barRight, barTop,
+                if (isFocused) Color.rgb(11, 30, 40) else Color.rgb(22, 32, 42),
+                if (isFocused) Color.rgb(15, 41, 51) else Color.rgb(28, 40, 52),
+                android.graphics.Shader.TileMode.CLAMP
+            )
             style = Paint.Style.FILL
         }
         fbCanvas.drawRect(barLeft, barTop, barRight, barBottom, bgPaint)
 
+        // Subtle glowing cyan top accent hairline on active window
+        if (isFocused) {
+            val topGlow = Paint().apply {
+                color = if (win.alwaysOnTop) Color.rgb(0, 229, 255) else Color.rgb(38, 166, 154)
+                strokeWidth = 2f
+            }
+            fbCanvas.drawLine(barLeft, barTop + 1f, barRight, barTop + 1f, topGlow)
+        }
+
         val btnW = SNAPVM_CAPTION_BTN_WIDTH.toFloat()
         val closeLeft = (barRight - btnW).coerceAtLeast(barLeft)
         val closeBgPaint = Paint().apply {
-            color = if (isFocused) Color.rgb(196, 43, 28) else Color.rgb(100, 116, 139) // #C42B1C red X
+            color = if (isFocused) Color.rgb(196, 43, 28) else Color.rgb(92, 54, 54) // #C42B1C red X
             style = Paint.Style.FILL
         }
         fbCanvas.drawRect(closeLeft, barTop + 1f, barRight - 1f, barBottom - 1f, closeBgPaint)
@@ -1109,7 +1419,7 @@ class WinlatorXServer(
             val maxLeft = (closeLeft - btnW).coerceAtLeast(barLeft)
             val minLeft = (maxLeft - btnW).coerceAtLeast(barLeft)
             val subtleBtnBg = Paint().apply {
-                color = if (isFocused) Color.rgb(22, 56, 69) else Color.rgb(34, 48, 60)
+                color = if (isFocused) Color.rgb(20, 51, 63) else Color.rgb(34, 48, 60)
                 style = Paint.Style.FILL
             }
             fbCanvas.drawRect(maxLeft + 1f, barTop + 1f, closeLeft - 1f, barBottom - 1f, subtleBtnBg)
@@ -1127,10 +1437,52 @@ class WinlatorXServer(
                 btnIconPaint
             )
             reservedRightPx = btnW * 3f
+
+            if (win.width >= SNAPVM_CAPTION_BTN_WIDTH * 6) {
+                val snapLeft = (minLeft - btnW).coerceAtLeast(barLeft)
+                fbCanvas.drawRect(snapLeft + 1f, barTop + 1f, minLeft - 1f, barBottom - 1f, subtleBtnBg)
+                fbCanvas.drawText("◧", (snapLeft + minLeft) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, btnIconPaint)
+                reservedRightPx = btnW * 4f
+
+                if (win.width >= SNAPVM_CAPTION_BTN_WIDTH * 7) {
+                    val pinLeft = (snapLeft - btnW).coerceAtLeast(barLeft)
+                    val pinBg = Paint().apply {
+                        color = if (win.alwaysOnTop) Color.rgb(14, 116, 144) else if (isFocused) Color.rgb(20, 51, 63) else Color.rgb(34, 48, 60)
+                        style = Paint.Style.FILL
+                    }
+                    fbCanvas.drawRect(pinLeft + 1f, barTop + 1f, snapLeft - 1f, barBottom - 1f, pinBg)
+                    val pinPaint = Paint(btnIconPaint).apply {
+                        color = if (win.alwaysOnTop) Color.rgb(0, 229, 255) else Color.rgb(180, 198, 214)
+                    }
+                    fbCanvas.drawText(if (win.alwaysOnTop) "★" else "☆", (pinLeft + snapLeft) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, pinPaint)
+                    reservedRightPx = btnW * 5f
+                }
+            }
         }
 
         val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Wine Dialog" else "Windows App" }
-        val maxChars = ((win.width - reservedRightPx.toInt() - 16) / 7).coerceAtLeast(6)
+        // Left monogram app badge pill
+        val badgeSize = 18f
+        val badgeLeft = barLeft + 8f
+        val badgeTop = barTop + (SNAPVM_TITLEBAR_HEIGHT - badgeSize) / 2f
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.rgb(22, 78, 99) else Color.rgb(42, 56, 70)
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRoundRect(
+            android.graphics.RectF(badgeLeft, badgeTop, badgeLeft + badgeSize, badgeTop + badgeSize),
+            4f, 4f, badgePaint
+        )
+        val monogram = titleLabel.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "W"
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.rgb(0, 229, 255) else Color.rgb(148, 163, 184)
+            textSize = 11f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        fbCanvas.drawText(monogram, badgeLeft + badgeSize / 2f, badgeTop + badgeSize * 0.76f, badgeTextPaint)
+
+        val maxChars = ((win.width - reservedRightPx.toInt() - 38) / 7).coerceAtLeast(6)
         val clippedTitle = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (isFocused) Color.WHITE else Color.rgb(203, 213, 225)
@@ -1139,7 +1491,7 @@ class WinlatorXServer(
         }
         fbCanvas.drawText(
             clippedTitle,
-            barLeft + 10f,
+            badgeLeft + badgeSize + 8f,
             barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
             titlePaint
         )
@@ -1485,6 +1837,10 @@ class WinlatorXServer(
                             }
                         }
                     }
+                }
+                if (win.mapped && dragWindowId != wid && !win.isMaximized && !win.isFullscreen && shouldDrawSnapVmTitlebar(win)) {
+                    if (win.x < 8) win.x = 8
+                    if (win.y < SNAPVM_TITLEBAR_HEIGHT + 4) win.y = SNAPVM_TITLEBAR_HEIGHT + 4
                 }
                 sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height))
                 if (win.mapped) {

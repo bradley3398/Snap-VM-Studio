@@ -571,25 +571,26 @@ enum class WineDesktopThemeOption(
         )
         SNAPVM_CYBER -> WineThemePalette(
             activeTitle = "0 184 212",
-            gradientActiveTitle = "16 185 129",
-            inactiveTitle = "20 28 44",
+            gradientActiveTitle = "15 41 51",
+            inactiveTitle = "26 38 48",
             buttonFace = "20 28 44",
             buttonText = "236 244 252",
             highlight = "0 229 255",
             highlightText = "8 12 20",
-            background = "10 14 23",
+            background = "10 20 26",
             window = "15 21 34",
             windowText = "236 244 252",
-            windowFrame = "0 184 212",
+            windowFrame = "38 166 154",
             menu = "16 23 36",
             menuText = "236 244 252",
             isLight = false,
-            spoofVersion = "win10"
+            spoofVersion = "win10",
+            captionHeight = -420
         )
         SNAPVM_EMERALD_PRO -> WineThemePalette(
             activeTitle = "13 148 136",
-            gradientActiveTitle = "6 78 59",
-            inactiveTitle = "20 28 44",
+            gradientActiveTitle = "15 41 51",
+            inactiveTitle = "26 38 48",
             buttonFace = "24 34 48",
             buttonText = "236 244 252",
             highlight = "16 185 129",
@@ -597,16 +598,17 @@ enum class WineDesktopThemeOption(
             background = "12 18 26",
             window = "18 25 36",
             windowText = "236 244 252",
-            windowFrame = "13 148 136",
+            windowFrame = "38 166 154",
             menu = "16 23 36",
             menuText = "236 244 252",
             isLight = false,
-            spoofVersion = "win10"
+            spoofVersion = "win10",
+            captionHeight = -420
         )
         SNAPVM_ARENA_GAMING -> WineThemePalette(
             activeTitle = "56 189 248",
-            gradientActiveTitle = "124 58 237",
-            inactiveTitle = "20 28 44",
+            gradientActiveTitle = "15 41 51",
+            inactiveTitle = "26 38 48",
             buttonFace = "18 22 36",
             buttonText = "236 244 252",
             highlight = "56 189 248",
@@ -618,7 +620,8 @@ enum class WineDesktopThemeOption(
             menu = "16 23 36",
             menuText = "236 244 252",
             isLight = false,
-            spoofVersion = "win10"
+            spoofVersion = "win10",
+            captionHeight = -420
         )
     }
 
@@ -2602,6 +2605,8 @@ object WineContainerConfigStore {
         //     directly into Wine's live native `user.reg` when allowed (skipped prior to first-boot wineboot --init).
         if (writeUserReg) {
             upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled)
+            WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
+            WineAudioBridgeServer.syncWineAudioDriverRegistry(prefixDir, config)
         }
 
         // 4. Write container.json copy alongside prefix for easy inspection/export
@@ -2635,20 +2640,28 @@ object WineContainerConfigStore {
 
         val card = config.gpuSpoofCard()
         val ctrl = config.gameControllerProfile
+        val resolvedActiveTitle = if (normalizedTheme == WineDesktopThemeOption.SNAPVM_CYBER.id) {
+            "15 41 51"
+        } else {
+            palette.activeTitle
+        }
         val sections = linkedMapOf<String, LinkedHashMap<String, String>>(
             "Control Panel\\\\Colors" to linkedMapOf(
-                "ActiveBorder" to "\"22 34 52\"",
-                "ActiveTitle" to "\"${palette.activeTitle}\"",
+                "ActiveBorder" to "\"38 166 154\"",
+                "ActiveTitle" to "\"$resolvedActiveTitle\"",
                 "AppWorkSpace" to "\"${palette.background}\"",
                 "Background" to "\"${palette.background}\"",
                 "ButtonFace" to "\"${palette.buttonFace}\"",
                 "ButtonHilight" to "\"${palette.highlight}\"",
                 "ButtonText" to "\"${palette.buttonText}\"",
                 "GradientActiveTitle" to "\"${palette.gradientActiveTitle}\"",
+                "GradientInactiveTitle" to "\"${palette.inactiveTitle}\"",
                 "Hilight" to "\"${palette.highlight}\"",
                 "HilightText" to "\"${palette.highlightText}\"",
+                "InactiveBorder" to "\"26 38 48\"",
+                "InactiveTitle" to "\"${palette.inactiveTitle}\"",
                 "Menu" to "\"${palette.menu}\"",
-                "MenuHilight" to "\"${palette.activeTitle}\"",
+                "MenuHilight" to "\"$resolvedActiveTitle\"",
                 "MenuText" to "\"${palette.menuText}\"",
                 "TitleText" to "\"255 255 255\"",
                 "Window" to "\"${palette.window}\"",
@@ -2713,7 +2726,13 @@ object WineContainerConfigStore {
             ),
             "Software\\\\Wine\\\\Drivers" to linkedMapOf(
                 "Graphics" to "\"x11\"",
-                "Audio" to "\"\""
+                "Audio" to "\"${
+                    when (config.audioDriver) {
+                        WineAudioDriverOption.ALSA -> "alsa"
+                        WineAudioDriverOption.PULSE_AAUDIO -> "pulse"
+                        WineAudioDriverOption.DISABLED -> if (WineAudioBridgeServer.isRunning()) "pulse" else ""
+                    }
+                }\""
             ),
             "Software\\\\Wine\\\\X11 Driver" to linkedMapOf(
                 "UseTakeFocus" to "\"Y\"",

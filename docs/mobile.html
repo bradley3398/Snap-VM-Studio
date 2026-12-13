@@ -11,18 +11,18 @@
   <meta name="color-scheme" content="dark" />
   <meta name="application-name" content="SnapVM Studio" />
 
-  <link rel="canonical" href="https://bradley3398.github.io/SnapVM/mobile.html" />
-  <link rel="alternate" media="only screen and (min-width: 769px)" href="https://bradley3398.github.io/SnapVM/" />
+  <link rel="canonical" href="https://bradley3398.github.io/Snap-VM-Studio/mobile.html" />
+  <link rel="alternate" media="only screen and (min-width: 769px)" href="https://bradley3398.github.io/Snap-VM-Studio/" />
   <link rel="manifest" href="site.webmanifest" />
   <link rel="icon" type="image/png" href="assets/favicon.png" />
   <link rel="apple-touch-icon" href="assets/logo.png" />
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="SnapVM Studio" />
-  <meta property="og:url" content="https://bradley3398.github.io/SnapVM/mobile.html" />
+  <meta property="og:url" content="https://bradley3398.github.io/Snap-VM-Studio/mobile.html" />
   <meta property="og:title" content="SnapVM Studio v73.0 Mobile App Site — QEMU 11.1.4 &amp; Wine X11 for Android" />
   <meta property="og:description" content="Interactive mobile portal mirroring SnapVM Studio's Jetpack Compose Material 3 interface. 136 16 KB aligned libs, 87 ROMs, SnapUEFI &amp; zero-QEMU Box64/FEX Wine X11." />
-  <meta property="og:image" content="https://bradley3398.github.io/SnapVM/screenshots/02_vm_manager_dashboard.jpg" />
+  <meta property="og:image" content="https://bradley3398.github.io/Snap-VM-Studio/screenshots/02_vm_manager_dashboard.jpg" />
 
   <style>
     :root {
@@ -470,7 +470,7 @@
         </div>
         <div class="top-actions">
           <a class="icon-link" href="index.html">Desktop</a>
-          <a class="icon-link" href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a class="icon-link" href="https://github.com/bradley3398/Snap-VM-Studio" target="_blank" rel="noopener noreferrer">GitHub</a>
         </div>
       </div>
       <div class="subtitle-line">By Lord Bradley Callison • SnapVM Studio Cyber Theme (Mobile Edition)</div>
@@ -478,7 +478,7 @@
 
     <div class="live-banner">
       <div><strong>v73.0 Build 73</strong> — QEMU 11.1.4 + Zero-QEMU Wine X11</div>
-      <a id="mob-apk-btn" href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer">Get APK ↗</a>
+      <a id="mob-apk-btn" href="https://github.com/bradley3398/Snap-VM-Studio/releases/latest" target="_blank" rel="noopener noreferrer">Get APK ↗</a>
     </div>
 
     <!-- 5 Mobile App Tabs -->
@@ -742,8 +742,8 @@
             Install the universal ARM64-v8a Android APK (Android 7.0–17) or inspect complete Kotlin, Jetpack Compose, and NDK/Meson upstream source recipes on GitHub.
           </p>
           <div class="btn-row">
-            <a id="mob-tools-apk" class="btn btn-emerald" href="https://github.com/bradley3398/SnapVM/releases/latest" target="_blank" rel="noopener noreferrer">Download APK ↗</a>
-            <a class="btn btn-outline" href="https://github.com/bradley3398/SnapVM" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+            <a id="mob-tools-apk" class="btn btn-emerald" href="https://github.com/bradley3398/Snap-VM-Studio/releases/latest" target="_blank" rel="noopener noreferrer">Download APK ↗</a>
+            <a class="btn btn-outline" href="https://github.com/bradley3398/Snap-VM-Studio" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
             <a class="btn btn-tonal" href="index.html">Desktop Site</a>
           </div>
         </article>
@@ -807,23 +807,23 @@
       window.addEventListener('hashchange', applyHash);
 
       if (window.location.protocol === 'https:' || window.location.protocol === 'http:') {
-        var detectedRepo = 'bradley3398/SnapVM';
+        var detectedRepo = 'bradley3398/Snap-VM-Studio';
         if (/\.github\.io$/i.test(window.location.hostname)) {
           var ghOwner = window.location.hostname.replace(/\.github\.io$/i, '');
           var firstSeg = (window.location.pathname || '/').split('/').filter(Boolean)[0];
           if (ghOwner && firstSeg) detectedRepo = ghOwner + '/' + firstSeg;
         }
-        var repoCandidates = detectedRepo === 'bradley3398/SnapVM'
-          ? ['bradley3398/SnapVM']
-          : [detectedRepo, 'bradley3398/SnapVM'];
+        var repoCandidates = detectedRepo === 'bradley3398/Snap-VM-Studio'
+          ? ['bradley3398/Snap-VM-Studio']
+          : [detectedRepo, 'bradley3398/Snap-VM-Studio'];
 
-        if (detectedRepo !== 'bradley3398/SnapVM') {
+        if (detectedRepo !== 'bradley3398/Snap-VM-Studio') {
           var dynamicRepoUrl = 'https://github.com/' + detectedRepo;
           var dynamicReleaseUrl = dynamicRepoUrl + '/releases/latest';
-          document.querySelectorAll('a[href="https://github.com/bradley3398/SnapVM"]').forEach(function (a) {
+          document.querySelectorAll('a[href="https://github.com/bradley3398/Snap-VM-Studio"]').forEach(function (a) {
             a.href = dynamicRepoUrl;
           });
-          document.querySelectorAll('a[href="https://github.com/bradley3398/SnapVM/releases/latest"]').forEach(function (a) {
+          document.querySelectorAll('a[href="https://github.com/bradley3398/Snap-VM-Studio/releases/latest"]').forEach(function (a) {
             a.href = dynamicReleaseUrl;
           });
         }

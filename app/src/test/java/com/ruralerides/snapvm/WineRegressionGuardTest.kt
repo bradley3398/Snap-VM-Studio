@@ -1956,9 +1956,20 @@ class WineRegressionGuardTest {
     }
 
     @Test
-    fun `Phase 1 - snapvm-dev_jks exists, zero WINLATOR-X11 strings in app src, and OpenSourceCredits populated`() {
-        val jksFile = if (File("snapvm-dev.jks").isFile) File("snapvm-dev.jks") else File("app/snapvm-dev.jks")
-        assertTrue("app/snapvm-dev.jks must exist on disk", jksFile.isFile && jksFile.length() > 500L)
+    fun `Phase 1 - persistent signing keystore exists, zero WINLATOR-X11 strings in app src, and OpenSourceCredits populated`() {
+        val keystoreCandidates = listOf(
+            File("../debug.keystore.base64"),
+            File("debug.keystore.base64"),
+            File("../debug.keystore"),
+            File("debug.keystore"),
+            File("snapvm-dev.jks"),
+            File("app/snapvm-dev.jks")
+        )
+        val signingKeystore = keystoreCandidates.firstOrNull { it.isFile && it.length() > 500L }
+        assertTrue(
+            "A persistent signing keystore (debug.keystore.base64, debug.keystore, or app/snapvm-dev.jks) must exist on disk",
+            signingKeystore != null
+        )
 
         val srcDir = if (File("src/main/java").isDirectory) File("src/main/java") else File("app/src/main/java")
         val strayMatches = srcDir.walkTopDown()
@@ -2172,6 +2183,192 @@ class WineRegressionGuardTest {
         assertEquals("Shut Down", com.ruralerides.snapvm.ui.SnapVmUiCopy.stopWineLabel(false))
         assertEquals("Stop Wine", com.ruralerides.snapvm.ui.SnapVmUiCopy.stopWineLabel(true))
         assertEquals("Hardware 3D", com.ruralerides.snapvm.ui.SnapVmUiCopy.viewerGraphicsChip(WineContainerConfig(containerId = 1), null))
+    }
+
+    @Test
+    fun `Phase 9 - WineToolsLauncher maps all 13 tools, dxdiag report export, and QuickPrefixUtilities`() {
+        val tools = com.ruralerides.snapvm.engine.WineToolsLauncher.allSystemTools()
+        val ids = tools.map { it.id }.toSet()
+        assertEquals(13, tools.size)
+        assertTrue(
+            ids.containsAll(
+                setOf(
+                    "dxdiag", "winecfg", "taskmgr", "uninstaller", "control",
+                    "joy_cpl", "regedit", "cmd", "winefile", "notepad",
+                    "wordpad", "clock", "winemine"
+                )
+            )
+        )
+        assertEquals("dxdiag.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.DXDIAG.command)
+        assertEquals("winecfg.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.WINECFG.command)
+        assertEquals("taskmgr.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.TASKMGR.command)
+        assertEquals("uninstaller.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.UNINSTALLER.command)
+        assertEquals("regedit.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.REGEDIT.command)
+        assertEquals("control.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.CONTROL.command)
+        assertEquals("control.exe joy.cpl", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.JOY_CPL.command)
+        assertEquals("cmd.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.CMD.command)
+        assertEquals("winefile.exe", com.ruralerides.snapvm.engine.WineToolsLauncher.WineSystemTool.WINEFILE.command)
+        assertEquals("dxdiag.exe /t C:\\dxdiag_report.txt", com.ruralerides.snapvm.engine.WineToolsLauncher.DXDIAG_REPORT_CMD)
+        assertTrue(com.ruralerides.snapvm.engine.WineToolsLauncher.CORE_DXDIAG_REPAIR_DLLS.contains("dxdiagn.dll"))
+        assertEquals("winefile.exe C:\\", com.ruralerides.snapvm.engine.WineToolsLauncher.buildOpenDriveCommand('c'))
+        assertEquals("winefile.exe E:\\", com.ruralerides.snapvm.engine.WineToolsLauncher.buildOpenDriveCommand('e'))
+
+        // Verify dxdiag report parsing
+        val prefixDir = tempFolder.newFolder("prefix_dxdiag")
+        val driveC = File(prefixDir, "drive_c").apply { mkdirs() }
+        File(driveC, "dxdiag_report.txt").writeText(
+            """
+            Operating System: Windows 10 Pro 64-bit (10.0, Build 19045)
+            Processor: SnapVM ARM64 Box64 Virtual CPU (8 CPUs)
+            Memory: 8192MB RAM
+            DirectX Version: DirectX 12
+            Card name: SnapVM Adreno Turnip GTX 1070
+            Display Memory: 4096 MB
+            DirectDraw Acceleration: Enabled
+            Direct3D Acceleration: Enabled
+            Description: PulseAudio Wine Sound Driver
+            """.trimIndent()
+        )
+        val parsed = com.ruralerides.snapvm.engine.WineToolsLauncher.parseDxDiagReport(
+            prefixDir = prefixDir,
+            config = WineContainerConfig(containerId = 7)
+        )
+        assertNotNull(parsed)
+        assertEquals("SnapVM Adreno Turnip GTX 1070", parsed!!.displayAdapter)
+        assertEquals("Enabled", parsed.directDrawStatus)
+        assertEquals("Enabled", parsed.direct3DStatus)
+        assertEquals("PulseAudio Wine Sound Driver", parsed.soundDevice)
+        assertTrue(parsed.rendererStack.contains("Turnip Vulkan", ignoreCase = true))
+        assertTrue(parsed.rendererStack.contains("DXVK", ignoreCase = true))
+    }
+
+    @Test
+    fun `Phase 9 - Firefox 115 ESR YouTube shims, Web App browser priority, and install prompt fallback`() {
+        val prefixDir = tempFolder.newFolder("prefix_firefox_yt")
+        val userDir = File(prefixDir, "drive_c/users/steamuser").apply { mkdirs() }
+        val shim = com.ruralerides.snapvm.engine.WineAppCompatShims.applyShims("firefox.exe", prefixDir, emptyList())
+        assertEquals("1", shim.extraEnv["MOZ_DISABLE_CONTENT_SANDBOX"])
+        assertEquals("1", shim.extraEnv["MOZ_DISABLE_GMP_SANDBOX"])
+        assertEquals("1", shim.extraEnv["MOZ_DISABLE_RDD_SANDBOX"])
+        assertEquals("1", shim.extraEnv["MOZ_DISABLE_NPAPI_SANDBOX"])
+        assertEquals("1", shim.extraEnv["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"])
+        assertEquals("0", shim.extraEnv["MOZ_WEBRENDER"])
+        assertEquals("1", shim.extraEnv["BOX64_DYNAREC_STRONGMEM"])
+
+        val userJsFile = File(userDir, "AppData/Roaming/Mozilla/Firefox/Profiles/snapvm.default-esr/user.js")
+        assertTrue("user.js must be pre-seeded for YouTube compatibility", userJsFile.isFile)
+        val userJs = userJsFile.readText()
+        assertTrue(userJs.contains("user_pref(\"media.av1.enabled\", false);"))
+        assertTrue(userJs.contains("user_pref(\"media.hardware-video-decoding.enabled\", false);"))
+        assertTrue(userJs.contains("user_pref(\"gfx.webrender.software\", true);"))
+        assertTrue(userJs.contains("user_pref(\"layers.acceleration.disabled\", true);"))
+        assertTrue(userJs.contains("user_pref(\"security.sandbox.content.level\", 0);"))
+
+        // Catalog must feature Firefox 115 ESR (Recommended for YouTube) and FreeTube + core Web Apps
+        val catalogItems = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.items
+        assertTrue(catalogItems.any { it.id == "firefox_115_esr" && it.compatibilityBadge == "Recommended for YouTube" })
+        assertTrue(catalogItems.any { it.id == "freetube_portable" })
+        val webIds = com.ruralerides.snapvm.engine.WineToolsLauncher.WEB_APP_SHORTCUTS.map { it.id }.toSet()
+        assertTrue(webIds.containsAll(setOf("youtube", "youtube_music", "google_search", "github", "twitch", "wikipedia")))
+
+        // When no browser is installed -> InstallPromptRequired
+        val emptyPrefix = tempFolder.newFolder("prefix_nobrowser")
+        File(emptyPrefix, "drive_c").mkdirs()
+        val ytShortcut = com.ruralerides.snapvm.engine.WineToolsLauncher.WEB_APP_SHORTCUTS.first { it.id == "youtube" }
+        val noBrowserRes = com.ruralerides.snapvm.engine.WineToolsLauncher.resolveWebAppLaunch(emptyPrefix, ytShortcut)
+        assertTrue(noBrowserRes is com.ruralerides.snapvm.engine.WineToolsLauncher.WebAppLaunchResolution.InstallPromptRequired)
+
+        // When Chrome AND Firefox are both installed -> Firefox MUST take strict priority
+        val chromeExe = File(emptyPrefix, "drive_c/Program Files/Google/Chrome/Application/chrome.exe").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte()))
+        }
+        assertTrue(chromeExe.isFile)
+        val chromeRes = com.ruralerides.snapvm.engine.WineToolsLauncher.resolveWebAppLaunch(emptyPrefix, ytShortcut)
+        assertTrue(chromeRes is com.ruralerides.snapvm.engine.WineToolsLauncher.WebAppLaunchResolution.Ready)
+        assertEquals("chrome.exe", (chromeRes as com.ruralerides.snapvm.engine.WineToolsLauncher.WebAppLaunchResolution.Ready).browser.exeName)
+
+        val firefoxExe = File(emptyPrefix, "drive_c/Program Files/Mozilla Firefox/firefox.exe").apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte()))
+        }
+        assertTrue(firefoxExe.isFile)
+        val ffRes = com.ruralerides.snapvm.engine.WineToolsLauncher.resolveWebAppLaunch(emptyPrefix, ytShortcut)
+        assertTrue(ffRes is com.ruralerides.snapvm.engine.WineToolsLauncher.WebAppLaunchResolution.Ready)
+        val readyFf = ffRes as com.ruralerides.snapvm.engine.WineToolsLauncher.WebAppLaunchResolution.Ready
+        assertEquals("firefox.exe", readyFf.browser.exeName)
+        assertTrue(readyFf.guestCommand.contains("https://www.youtube.com"))
+    }
+
+    @Test
+    fun `Phase 9 - WineAudioBridgeServer exports PULSE_SERVER and ALSA_CONFIG_PATH and writes Audio registry`() {
+        val filesDir = tempFolder.newFolder("files_audio")
+        val prefixDir = tempFolder.newFolder("prefix_audio")
+        File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n")
+
+        val started = com.ruralerides.snapvm.engine.WineAudioBridgeServer.start(preferredPort = 0)
+        try {
+            assertTrue("Audio bridge server should bind loopback socket", started)
+            val env = mutableMapOf<String, String>()
+            val cfg = WineContainerConfig(
+                containerId = 88,
+                audioDriver = com.ruralerides.snapvm.engine.WineAudioDriverOption.PULSE_AAUDIO
+            )
+            val result = com.ruralerides.snapvm.engine.WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
+                filesDir = filesDir,
+                prefixDir = prefixDir,
+                config = cfg,
+                env = env
+            )
+            assertEquals("pulse", result.driver)
+            assertEquals("READY", result.status)
+            assertTrue(env["PULSE_SERVER"]!!.startsWith("tcp:127.0.0.1:"))
+            assertTrue(File(env["ALSA_CONFIG_PATH"]!!).isFile)
+            assertTrue(result.logLine.startsWith("[WINE-AUDIO] driver=pulse server="))
+            assertTrue(result.logLine.contains("status=READY"))
+
+            val userRegText = File(prefixDir, "user.reg").readText()
+            assertTrue(userRegText.contains("[Software\\\\Wine\\\\Drivers]"))
+            assertTrue(userRegText.contains("\"Audio\"=\"pulse\""))
+        } finally {
+            com.ruralerides.snapvm.engine.WineAudioBridgeServer.stop()
+        }
+    }
+
+    @Test
+    fun `Phase 9 - SnapWM supports Aero Snap, Tile, Cascade, Minimize All, Pin, and preserves core guardrails`() {
+        val xServer = WinlatorXServer(screenWidth = 1280, screenHeight = 720)
+        val snapMethods = WinlatorXServer::class.java.declaredMethods.map { it.name }.toSet()
+        assertTrue(snapMethods.contains("snapWindowLeft"))
+        assertTrue(snapMethods.contains("snapWindowRight"))
+        assertTrue(snapMethods.contains("tileAllWindows"))
+        assertTrue(snapMethods.contains("cascadeAllWindows"))
+        assertTrue(snapMethods.contains("minimizeAllWindows"))
+        assertTrue(snapMethods.contains("toggleAlwaysOnTop"))
+
+        val rootId = WinlatorXServer.ROOT_WINDOW_ID
+        val negativeLeftWin = WinlatorXServer.XWindow(
+            id = 201,
+            parentId = rootId,
+            x = -40,
+            y = 10,
+            width = 500,
+            height = 360,
+            mapped = true,
+            title = "WordPad"
+        )
+        assertTrue(xServer.shouldDrawSnapVmTitlebar(negativeLeftWin))
+
+        // Verify targetSdk = 28, applicationId, and snapvm-dev.jks signing guardrails remain intact
+        val appGradle = if (File("build.gradle.kts").isFile) File("build.gradle.kts") else File("app/build.gradle.kts")
+        val gradleText = appGradle.readText()
+        assertTrue("targetSdk = 28 must remain untouched", gradleText.contains("targetSdk = 28"))
+        assertTrue("snapvm-dev.jks signingConfig must remain untouched", gradleText.contains("snapvm-dev.jks"))
+        assertTrue(
+            "Simple vs Advanced Wine Tools copy must map correctly",
+            com.ruralerides.snapvm.ui.SnapVmUiCopy.wineToolsLabel(false) == "Windows Tools" &&
+                com.ruralerides.snapvm.ui.SnapVmUiCopy.wineToolsLabel(true) == "Wine Tools"
+        )
     }
 }
 

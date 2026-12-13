@@ -76,13 +76,13 @@ enum class VmSoftwarePackageId(
         supportedArchs = setOf("i386")
     ),
     FIREFOX_ESR_WIN7_X64(
-        title = "Mozilla Firefox 115 ESR (Official Win7/8 x64)",
-        subtitle = "Official Mozilla Firefox 115 Extended Support Release — last official Mozilla build supporting Windows 7 & 8.1.",
+        title = "Mozilla Firefox 115 ESR (Recommended for YouTube • x64)",
+        subtitle = "Recommended for YouTube on Wine & Box64 — pre-configured with VP9/H.264 YouTube video/audio playback, disabled AV1/sandbox shims, and TLS 1.3.",
         fileName = "Firefox_115_ESR_Win64.exe",
         category = VmSoftwareCategory.BROWSERS,
         primaryUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win64&lang=en-US",
         approxSizeLabel = "~58 MB",
-        targetOsHint = "Windows 7 / 8.1 x64",
+        targetOsHint = "Windows 7–11 & Wine (Recommended for YouTube)",
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("x86_64")
     ),
@@ -167,6 +167,67 @@ enum class VmSoftwarePackageId(
         targetOsHint = "Windows 10 / 11 & Wine Vulkan",
         supportedOsFamilies = setOf("Windows"),
         supportedArchs = setOf("x86_64")
+    ),
+    FREETUBE_PORTABLE_ZIP(
+        title = "FreeTube (Portable Desktop YouTube Client)",
+        subtitle = "Ad-free standalone YouTube player extracted to C:\\Program Files\\FreeTube\\ with Electron no-sandbox shims.",
+        fileName = "freetube-win-x64-portable.zip",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://github.com/FreeTubeApp/FreeTube/releases",
+        githubLatestApiRepo = "FreeTubeApp/FreeTube",
+        githubAssetPattern = "win-x64-portable.zip",
+        approxSizeLabel = "~98 MB",
+        targetOsHint = "Windows 10 / 11 & Wine (YouTube)",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    MPV_PORTABLE_ZIP(
+        title = "MPV (Portable Video Player • Box64)",
+        subtitle = "Lightweight portable MPV / mpv.net video player extracted to C:\\Program Files\\MPV\\ with Pulse/ALSA audio support.",
+        fileName = "mpv-net-portable-x64.zip",
+        category = VmSoftwareCategory.MEDIA,
+        primaryUrl = "https://github.com/mpvnet-player/mpv.net/releases",
+        githubLatestApiRepo = "mpvnet-player/mpv.net",
+        githubAssetPattern = "portable",
+        approxSizeLabel = "~50 MB",
+        targetOsHint = "Windows 10 / 11 & Wine x64",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64")
+    ),
+    GPU_Z_WIN(
+        title = "GPU-Z Graphics & Vulkan / DirectX Diagnostics",
+        subtitle = "Official TechPowerUp GPU-Z adapter, shader, Vulkan & DirectX diagnostic utility.",
+        fileName = "GPU-Z.exe",
+        category = VmSoftwareCategory.UTILITIES,
+        primaryUrl = "https://raw.githubusercontent.com/ScoopInstaller/Extras/master/bucket/gpu-z.json",
+        approxSizeLabel = "~10 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    DX9_10_11_LEGACY_RUNTIME(
+        title = "DirectX 9/10/11 Legacy Runtime (d3dx9 / xinput / d3dcompiler_47)",
+        subtitle = "Full Microsoft DirectX June 2010 legacy runtime installing d3dx9, xinput, and d3dcompiler_47 DLLs for 3D apps and games.",
+        fileName = "directx_Jun2010_redist.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
+        fallbackUrl = "https://download.microsoft.com/download/1/7/1/1718CCC4-6315-4D8E-9543-8E28A4E18C4C/dxwebsetup.exe",
+        approxSizeLabel = "~96 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
+    ),
+    OPENGL_DX_CUBE_TEST(
+        title = "OpenGL / DirectX 3D Cube Test (GPU Caps)",
+        subtitle = "Spinning 3D cube & shader stress test verifying Turnip Vulkan / DXVK / OpenGL rendering inside Wine.",
+        fileName = "GPU_Caps_Viewer_Setup.exe",
+        category = VmSoftwareCategory.GAMING_RUNTIMES,
+        primaryUrl = "https://www.geeks3d.com/dl/get/734",
+        fallbackUrl = "https://geeks3d.com/dl/get/734",
+        approxSizeLabel = "~14 MB",
+        targetOsHint = "Windows 7 / 10 / 11 & Wine 3D Test",
+        supportedOsFamilies = setOf("Windows"),
+        supportedArchs = setOf("x86_64", "i386")
     ),
 
     // ── Utilities & System Tools ───────────────────────────────────────────────────────────
@@ -1355,7 +1416,10 @@ class VmSoftwareManager(
                     resolvedCandidates.add(ghAsset)
                 }
             }
-            if (!softwareId.primaryUrl.endsWith("/releases") && !softwareId.primaryUrl.endsWith("/")) {
+            if (!softwareId.primaryUrl.endsWith("/releases") &&
+                !softwareId.primaryUrl.endsWith("/") &&
+                !softwareId.primaryUrl.endsWith(".json", ignoreCase = true)
+            ) {
                 resolvedCandidates.add(softwareId.primaryUrl to softwareId.fileName)
             }
             if (!softwareId.fallbackUrl.isNullOrBlank() && !softwareId.fallbackUrl.endsWith("/")) {
@@ -1983,6 +2047,21 @@ class VmSoftwareManager(
                     }
                 }
             }
+            VmSoftwarePackageId.GPU_Z_WIN -> {
+                fetchSmallTextPage("https://raw.githubusercontent.com/ScoopInstaller/Extras/master/bucket/gpu-z.json")?.let { jsonStr ->
+                    runCatching {
+                        val root = JSONObject(jsonStr)
+                        val url64 = root.optJSONObject("architecture")?.optJSONObject("64bit")?.optString("url")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: root.optString("url").takeIf { it.isNotBlank() }
+                        if (url64 != null) {
+                            val cleanUrl = url64.substringBefore('#')
+                            val fname = cleanUrl.substringAfterLast('/').ifBlank { "GPU-Z.exe" }
+                            out.add(cleanUrl to fname)
+                        }
+                    }
+                }
+            }
             else -> Unit
         }
         return out
@@ -2215,6 +2294,16 @@ class VmSoftwareManager(
                 files.firstOrNull { it.name.contains("codium", ignoreCase = true) && it.name.contains("arm64", ignoreCase = true) }
             VmSoftwarePackageId.LINUX_KEEPASSXC_X64 ->
                 files.firstOrNull { it.name.contains("keepassxc", ignoreCase = true) && it.name.endsWith(".appimage", ignoreCase = true) }
+            VmSoftwarePackageId.FREETUBE_PORTABLE_ZIP ->
+                files.firstOrNull { it.name.contains("freetube", ignoreCase = true) }
+            VmSoftwarePackageId.MPV_PORTABLE_ZIP ->
+                files.firstOrNull { it.name.contains("mpv", ignoreCase = true) }
+            VmSoftwarePackageId.GPU_Z_WIN ->
+                files.firstOrNull { it.name.contains("gpu-z", ignoreCase = true) || it.name.contains("gpuz", ignoreCase = true) }
+            VmSoftwarePackageId.DX9_10_11_LEGACY_RUNTIME ->
+                files.firstOrNull { it.name.contains("directx_jun2010", ignoreCase = true) || it.name.contains("dxwebsetup", ignoreCase = true) }
+            VmSoftwarePackageId.OPENGL_DX_CUBE_TEST ->
+                files.firstOrNull { it.name.contains("gpu_caps", ignoreCase = true) || it.name.contains("gpucaps", ignoreCase = true) }
             else -> null
         }
     }
@@ -2273,9 +2362,12 @@ class VmSoftwareManager(
 
         /** On-demand official installers recommended for Wine Productivity containers (0 binaries bundled in APK). */
         val WINE_PRODUCTIVITY_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
+            VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64,
+            VmSoftwarePackageId.FREETUBE_PORTABLE_ZIP,
             VmSoftwarePackageId.VCREDIST_AIO_WIN,
             VmSoftwarePackageId.WINE_MONO_RUNTIME,
             VmSoftwarePackageId.WINE_GECKO_X64,
+            VmSoftwarePackageId.DX9_10_11_LEGACY_RUNTIME,
             VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
             VmSoftwarePackageId.SEVEN_ZIP_WIN_X64,
             VmSoftwarePackageId.NOTEPAD_PLUS_PLUS_X64,
@@ -2291,6 +2383,8 @@ class VmSoftwareManager(
             VmSoftwarePackageId.HXD_HEX_EDITOR,
             VmSoftwarePackageId.KEEPASSXC_WIN_X64,
             VmSoftwarePackageId.VLC_MEDIA_PLAYER_WIN64,
+            VmSoftwarePackageId.MPV_PORTABLE_ZIP,
+            VmSoftwarePackageId.GPU_Z_WIN,
             VmSoftwarePackageId.EVERYTHING_SEARCH_X64,
             VmSoftwarePackageId.SHAREX_SCREENSHOT
         )
@@ -2298,13 +2392,17 @@ class VmSoftwareManager(
         /** On-demand official installers recommended for Wine Gaming & Steam containers (0 binaries bundled in APK). */
         val WINE_GAMING_STEAM_ON_DEMAND_PACK: List<VmSoftwarePackageId> = listOf(
             VmSoftwarePackageId.STEAM_CLIENT_WIN,
+            VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64,
             VmSoftwarePackageId.HEROIC_GAMES_LAUNCHER_WIN,
             VmSoftwarePackageId.PLAYNITE_GAME_LAUNCHER_WIN,
             VmSoftwarePackageId.DISCORD_DESKTOP_WIN,
             VmSoftwarePackageId.GZDOOM_WIN64,
             VmSoftwarePackageId.OPENTTD_WIN64,
             VmSoftwarePackageId.FOOBAR2000_WIN64,
+            VmSoftwarePackageId.DX9_10_11_LEGACY_RUNTIME,
             VmSoftwarePackageId.DIRECTX_END_USER_RUNTIME,
+            VmSoftwarePackageId.GPU_Z_WIN,
+            VmSoftwarePackageId.OPENGL_DX_CUBE_TEST,
             VmSoftwarePackageId.VCREDIST_AIO_WIN,
             VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
             VmSoftwarePackageId.WINE_MONO_RUNTIME,

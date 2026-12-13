@@ -405,6 +405,7 @@ fun SnapVmStudioApp(
     val globalFastTrimDiscard by vmViewModel.globalFastTrimDiscard.collectAsStateWithLifecycle()
     val globalRamPreallocEnabled by vmViewModel.globalRamPreallocEnabled.collectAsStateWithLifecycle()
     val startVmsMuted by vmViewModel.startVmsMuted.collectAsStateWithLifecycle()
+    val isAdvancedMode by vmViewModel.isAdvancedMode.collectAsStateWithLifecycle()
     val hostBenchmarkResult by vmViewModel.hostBenchmarkResult.collectAsStateWithLifecycle()
     val hostBenchmarkRunning by vmViewModel.hostBenchmarkRunning.collectAsStateWithLifecycle()
     val thermalThrottleEnabled by vmViewModel.thermalThrottleEnabled.collectAsStateWithLifecycle()
@@ -1173,6 +1174,24 @@ fun SnapVmStudioApp(
                             },
                             onLaunchWineAppForContainer = { targetVm, cmd ->
                                 vmViewModel.launchWindowsProgramInWine(targetVm, cmd)
+                            },
+                            isAdvancedMode = isAdvancedMode,
+                            onSnapWineWindowLeft = { wid -> vmViewModel.snapWineWindowLeft(wid) },
+                            onSnapWineWindowRight = { wid -> vmViewModel.snapWineWindowRight(wid) },
+                            onTileWineWindows = { vmViewModel.tileWineWindows() },
+                            onCascadeWineWindows = { vmViewModel.cascadeWineWindows() },
+                            onMinimizeAllWineWindows = { vmViewModel.minimizeAllWineWindows() },
+                            onToggleAlwaysOnTopWindow = { wid -> vmViewModel.toggleAlwaysOnTopWineWindow(wid) },
+                            onPlayTestSound = { cb -> vmViewModel.playWineTestSound(cb) },
+                            onRestartExplorer = { targetVm -> vmViewModel.restartWineExplorerDesktop(targetVm) },
+                            onForceKillHungApps = { targetVm, cb ->
+                                vmViewModel.forceKillHungWineAppsAndRestartDesktop(targetVm, cb)
+                            },
+                            onRunWineBackgroundCmd = { targetVm, cmd ->
+                                vmViewModel.runWineToolBackgroundCommand(targetVm, cmd)
+                            },
+                            onInstallFirefoxAndOpenUrl = { targetVm, url ->
+                                vmViewModel.installFirefox115EsrAndOpenUrl(targetVm, url)
                             }
                         )
                     } else {
@@ -2035,6 +2054,7 @@ private fun SnapVmToolsTabHost(
     val autoBootAnyKeyEnabled by vmViewModel.autoBootAnyKeyEnabled.collectAsStateWithLifecycle()
     val audioVolume by vmViewModel.audioVolume.collectAsStateWithLifecycle()
     val audioLatencyMode by vmViewModel.audioLatencyMode.collectAsStateWithLifecycle()
+    val isAdvancedMode by vmViewModel.isAdvancedMode.collectAsStateWithLifecycle()
 
     ToolsAndSettingsScreen(
         selectedSection = toolsHubSection,
@@ -2199,7 +2219,9 @@ private fun SnapVmToolsTabHost(
         onSetAudioVolume = { vmViewModel.setAudioVolume(it) },
         audioLatencyMode = audioLatencyMode,
         onSetAudioLatencyMode = { vmViewModel.setAudioLatencyMode(it) },
-        onResetAllSettingsToDefaults = { vmViewModel.resetAllSettingsToDefaults() }
+        onResetAllSettingsToDefaults = { vmViewModel.resetAllSettingsToDefaults() },
+        isAdvancedMode = isAdvancedMode,
+        onSetAdvancedMode = { vmViewModel.setAdvancedMode(it) }
     )
 }
 

@@ -207,4 +207,4 @@ jobs:
 
             ### Install Instructions & Official Portals
             1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below and install on any ARM64 Android device.
-            2. Visit **[SnapVM Studio Desktop Site](https://bradley3398.github.io/SnapVM/)** or **[SnapVM Studio Mobile App Site](https://bradley3398.github.io/SnapVM/mobile.html)** for live Galaxy S25+ screenshots, interactive UI showcase, hardware matrix, and GPL-2.0 source verification.
+            2. Visit **[SnapVM Studio Desktop Site](https://bradley3398.github.io/Snap-VM-Studio/)** or **[SnapVM Studio Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html)** for live Galaxy S25+ screenshots, interactive UI showcase, hardware matrix, and GPL-2.0 source verification.

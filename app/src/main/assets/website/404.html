@@ -123,7 +123,7 @@
     <div class="actions">
       <a class="btn btn-primary" id="home-link" href="index.html">Desktop Portal</a>
       <a class="btn btn-secondary" id="mobile-link" href="mobile.html">Mobile App UI</a>
-      <a class="btn btn-secondary" id="apk-link" href="https://github.com/bradley3398/SnapVM/releases/latest">Latest APK</a>
+      <a class="btn btn-secondary" id="apk-link" href="https://github.com/bradley3398/Snap-VM-Studio/releases/latest">Latest APK</a>
     </div>
     <div class="meta">SnapVM Studio v73.0 • Created by Lord Bradley Callison • GNU GPL-2.0-only</div>
   </main>
@@ -131,7 +131,7 @@
     (function () {
       if (/\.github\.io$/i.test(window.location.hostname)) {
         var owner = window.location.hostname.replace(/\.github\.io$/i, '');
-        var firstSeg = (window.location.pathname || '/').split('/').filter(Boolean)[0] || 'SnapVM';
+        var firstSeg = (window.location.pathname || '/').split('/').filter(Boolean)[0] || 'Snap-VM-Studio';
         var base = '/' + firstSeg + '/';
         document.getElementById('home-link').href = base;
         document.getElementById('mobile-link').href = base + 'mobile.html';

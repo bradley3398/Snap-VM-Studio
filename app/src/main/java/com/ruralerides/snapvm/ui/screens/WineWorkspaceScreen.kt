@@ -104,6 +104,7 @@ import com.ruralerides.snapvm.engine.WineShortcutStore
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.ui.SnapVmUiCopy
 import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
 import com.ruralerides.snapvm.ui.components.SoLinkerInitialTab
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
@@ -111,6 +112,7 @@ import com.ruralerides.snapvm.ui.components.WineDxToolsAndFixesSheet
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
 import com.ruralerides.snapvm.ui.components.WineSoLibrariesLinkerSheet
+import com.ruralerides.snapvm.ui.components.WineToolsPanelSheet
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.cardShape
@@ -221,7 +223,19 @@ fun WineWorkspaceScreen(
     onCloneWineContainer: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
     onUpdateWineAudioSettings: (VirtualMachineEntity, WineAudioDriverOption, Int, Int) -> Unit = { _, _, _, _ -> },
     onPinWineHomeShortcut: (VirtualMachineEntity) -> Unit = {},
-    onLaunchWineAppForContainer: (VirtualMachineEntity, String) -> Unit = { _, app -> onLaunchWindowsApp(app) }
+    onLaunchWineAppForContainer: (VirtualMachineEntity, String) -> Unit = { _, app -> onLaunchWindowsApp(app) },
+    isAdvancedMode: Boolean = false,
+    onSnapWineWindowLeft: (Int) -> Unit = {},
+    onSnapWineWindowRight: (Int) -> Unit = {},
+    onTileWineWindows: () -> Unit = {},
+    onCascadeWineWindows: () -> Unit = {},
+    onMinimizeAllWineWindows: () -> Unit = {},
+    onToggleAlwaysOnTopWindow: (Int) -> Unit = {},
+    onPlayTestSound: (((Boolean, String) -> Unit)?) -> Unit = {},
+    onRestartExplorer: (VirtualMachineEntity) -> Unit = {},
+    onForceKillHungApps: (VirtualMachineEntity, ((Boolean, String) -> Unit)?) -> Unit = { _, _ -> },
+    onRunWineBackgroundCmd: (VirtualMachineEntity, String) -> Unit = { vm, cmd -> onLaunchWineAppForContainer(vm, cmd) },
+    onInstallFirefoxAndOpenUrl: (VirtualMachineEntity, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -232,6 +246,7 @@ fun WineWorkspaceScreen(
     var snapshotsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var profilesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var dxToolsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var wineToolsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var showSoLinkerSheet by remember { mutableStateOf(false) }
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
 
@@ -251,6 +266,7 @@ fun WineWorkspaceScreen(
                     nativeLibraryDir = nativeLibraryDir,
                     managedAssets = managedAssets,
                     pinnedRefreshTick = pinnedRefreshTick,
+                    isAdvancedMode = isAdvancedMode,
                     onCreateNew = { envType -> createPresetType = envType },
                     onOpenBinaries = { onSelectWineTab(WineWorkspaceTab.BINARIES) },
                     onLaunch = { vm ->
@@ -268,6 +284,7 @@ fun WineWorkspaceScreen(
                     onOpenBackupClone = { vm -> snapshotsSheetTarget = vm },
                     onOpenProfiles = { vm -> profilesSheetTarget = vm },
                     onOpenDxTools = { vm -> dxToolsSheetTarget = vm },
+                    onOpenWineTools = { vm -> wineToolsSheetTarget = vm },
                     onPinHomeShortcut = onPinWineHomeShortcut,
                     onLaunchPinnedApp = { vm, cmd ->
                         onSelectWineContainer(vm.id)
@@ -335,7 +352,21 @@ fun WineWorkspaceScreen(
                         onUpdateAudioSettings = { drv, rate, buf ->
                             onUpdateWineAudioSettings(activeViewerVm, drv, rate, buf)
                         },
-                        onPinHomeShortcut = { onPinWineHomeShortcut(activeViewerVm) }
+                        onPinHomeShortcut = { onPinWineHomeShortcut(activeViewerVm) },
+                        isAdvancedMode = isAdvancedMode,
+                        onSnapWineWindowLeft = onSnapWineWindowLeft,
+                        onSnapWineWindowRight = onSnapWineWindowRight,
+                        onTileWineWindows = onTileWineWindows,
+                        onCascadeWineWindows = onCascadeWineWindows,
+                        onMinimizeAllWineWindows = onMinimizeAllWineWindows,
+                        onToggleAlwaysOnTopWindow = onToggleAlwaysOnTopWindow,
+                        onPlayTestSound = onPlayTestSound,
+                        onRestartExplorer = { onRestartExplorer(activeViewerVm) },
+                        onForceKillHungApps = { cb -> onForceKillHungApps(activeViewerVm, cb) },
+                        onRunWineBackgroundCmd = { cmd -> onRunWineBackgroundCmd(activeViewerVm, cmd) },
+                        onInstallFirefoxAndOpenUrl = { url ->
+                            onInstallFirefoxAndOpenUrl(activeViewerVm, url)
+                        }
                     )
                 } else {
                     WineViewerEmptyState(
@@ -531,11 +562,34 @@ fun WineWorkspaceScreen(
             )
         }
 
+        wineToolsSheetTarget?.let { target ->
+            val targetRunning = activeVmId == target.id &&
+                (processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING)
+            WineToolsPanelSheet(
+                vm = target,
+                prefixDir = File(context.filesDir, "wine_prefix_vm_${target.id}"),
+                isAdvancedMode = isAdvancedMode,
+                isContainerRunning = targetRunning,
+                onRunWineCommand = { cmd ->
+                    onSelectWineContainer(target.id)
+                    onLaunchWineAppForContainer(target, cmd)
+                },
+                onRunBackgroundCommand = { cmd ->
+                    onRunWineBackgroundCmd(target, cmd)
+                },
+                onRestartExplorer = { onRestartExplorer(target) },
+                onRepairRegistryAndDxdiagn = { onRepairWineRegistry(target) },
+                onForceKillHungApps = { cb -> onForceKillHungApps(target, cb) },
+                onTestSound = onPlayTestSound,
+                onDismiss = { wineToolsSheetTarget = null }
+            )
+        }
+
         if (showSoLinkerSheet) {
             WineSoLibrariesLinkerSheet(
                 filesDir = context.filesDir,
                 nativeLibraryDir = nativeLibraryDir,
-                isAdvancedMode = true,
+                isAdvancedMode = isAdvancedMode,
                 initialTab = SoLinkerInitialTab.AUTOFIX,
                 onDismiss = { showSoLinkerSheet = false }
             )
@@ -552,6 +606,7 @@ private fun WineContainersListTab(
     nativeLibraryDir: String,
     managedAssets: Map<VmAssetId, ManagedVmAssetState>,
     pinnedRefreshTick: Int,
+    isAdvancedMode: Boolean,
     onCreateNew: (WineEnvironmentType) -> Unit,
     onOpenBinaries: () -> Unit,
     onLaunch: (VirtualMachineEntity) -> Unit,
@@ -563,6 +618,7 @@ private fun WineContainersListTab(
     onOpenBackupClone: (VirtualMachineEntity) -> Unit,
     onOpenProfiles: (VirtualMachineEntity) -> Unit,
     onOpenDxTools: (VirtualMachineEntity) -> Unit,
+    onOpenWineTools: (VirtualMachineEntity) -> Unit,
     onPinHomeShortcut: (VirtualMachineEntity) -> Unit,
     onLaunchPinnedApp: (VirtualMachineEntity, String) -> Unit,
     onUnpinShortcut: (VirtualMachineEntity, String) -> Unit,
@@ -747,6 +803,7 @@ private fun WineContainersListTab(
                 WineContainerCard(
                     vm = vm,
                     isRunning = isRunningThis,
+                    isAdvancedMode = isAdvancedMode,
                     pinnedShortcuts = pinnedShortcuts,
                     onLaunch = { onLaunch(vm) },
                     onOpenViewer = { onOpenViewer(vm) },
@@ -757,6 +814,7 @@ private fun WineContainersListTab(
                     onOpenBackupClone = { onOpenBackupClone(vm) },
                     onOpenProfiles = { onOpenProfiles(vm) },
                     onOpenDxTools = { onOpenDxTools(vm) },
+                    onOpenWineTools = { onOpenWineTools(vm) },
                     onPinHomeShortcut = { onPinHomeShortcut(vm) },
                     onLaunchPinnedApp = { cmd -> onLaunchPinnedApp(vm, cmd) },
                     onUnpinShortcut = { pinId -> onUnpinShortcut(vm, pinId) },
@@ -772,6 +830,7 @@ private fun WineContainersListTab(
 private fun WineContainerCard(
     vm: VirtualMachineEntity,
     isRunning: Boolean,
+    isAdvancedMode: Boolean,
     pinnedShortcuts: List<WineShortcutPin>,
     onLaunch: () -> Unit,
     onOpenViewer: () -> Unit,
@@ -782,6 +841,7 @@ private fun WineContainerCard(
     onOpenBackupClone: () -> Unit,
     onOpenProfiles: () -> Unit,
     onOpenDxTools: () -> Unit,
+    onOpenWineTools: () -> Unit,
     onPinHomeShortcut: () -> Unit,
     onLaunchPinnedApp: (String) -> Unit,
     onUnpinShortcut: (String) -> Unit,
@@ -950,6 +1010,19 @@ private fun WineContainerCard(
                 Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("App Profiles")
+            }
+
+            FilledTonalButton(
+                onClick = onOpenWineTools,
+                colors = snapVmTonalButtonColors(tokens),
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_tools_card_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(SnapVmUiCopy.wineToolsLabel(isAdvancedMode))
             }
 
             FilledTonalButton(

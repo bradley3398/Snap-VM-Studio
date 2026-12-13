@@ -70,6 +70,10 @@ object WineAppCompatShims {
                 extraEnv["MOZ_DISABLE_NPAPI_SANDBOX"] = "1"
                 extraEnv["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"] = "1"
                 extraEnv["MOZ_WEBRENDER"] = "0"
+                if (!caBundlePath.isNullOrBlank()) {
+                    extraEnv["SSL_CERT_FILE"] = caBundlePath
+                    extraEnv["CURL_CA_BUNDLE"] = caBundlePath
+                }
 
                 injectFirefoxUserJs(prefixDir)
             }
@@ -92,7 +96,8 @@ object WineAppCompatShims {
                 lowName == "discord.exe" || lowName == "spotify.exe" ||
                 lowName == "obsidian.exe" || lowName == "heroic.exe" ||
                 lowName == "desktopeditors.exe" || lowName == "slack.exe" ||
-                lowName == "notion.exe" || lowName == "element.exe" -> {
+                lowName == "notion.exe" || lowName == "element.exe" ||
+                lowName == "freetube.exe" -> {
                 profileName = "Electron / CEF App"
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
@@ -155,7 +160,8 @@ object WineAppCompatShims {
 
             lowName == "retroarch.exe" || lowName == "ppssppwindows64.exe" ||
                 lowName == "dosbox-x.exe" || lowName == "gzdoom.exe" ||
-                lowName == "vlc.exe" || lowName == "mpc-hc64.exe" -> {
+                lowName == "vlc.exe" || lowName == "mpc-hc64.exe" ||
+                lowName == "mpv.exe" || lowName == "mpvnet.exe" -> {
                 profileName = "Media & Emulator Runtime"
                 extraEnv["BOX64_DYNAREC_SAFEFLAGS"] = "1"
                 extraEnv["DXVK_ASYNC"] = "1"
@@ -188,29 +194,44 @@ object WineAppCompatShims {
         val prefs = listOf(
             "user_pref(\"gfx.webrender.software\", true);",
             "user_pref(\"layers.acceleration.disabled\", true);",
+            "user_pref(\"media.hardware-video-decoding.enabled\", false);",
+            "user_pref(\"media.av1.enabled\", false);",
             "user_pref(\"security.sandbox.content.level\", 0);",
             "user_pref(\"browser.tabs.remote.autostart\", false);",
             "user_pref(\"toolkit.telemetry.enabled\", false);"
         )
-        usersDir.listFiles()?.forEach { userDir ->
-            if (!userDir.isDirectory) return@forEach
-            val profilesDir = File(userDir, "AppData/Roaming/Mozilla/Firefox/Profiles")
-            if (profilesDir.isDirectory) {
-                profilesDir.listFiles()?.forEach { profileDir ->
-                    if (profileDir.isDirectory) {
-                        val userJs = File(profileDir, "user.js")
-                        runCatching {
-                            if (!userJs.exists()) {
-                                userJs.writeText(prefs.joinToString("\n") + "\n")
-                                injectedCount++
-                            } else {
-                                val content = userJs.readText()
-                                val missing = prefs.filter { !content.contains(it) }
-                                if (missing.isNotEmpty()) {
-                                    userJs.appendText("\n" + missing.joinToString("\n") + "\n")
-                                    injectedCount++
-                                }
-                            }
+        val userDirs = usersDir.listFiles()?.filter { it.isDirectory && !it.name.equals("Public", ignoreCase = true) }.orEmpty()
+        userDirs.forEach { userDir ->
+            val firefoxRoaming = File(userDir, "AppData/Roaming/Mozilla/Firefox")
+            val profilesDir = File(firefoxRoaming, "Profiles")
+            val existingProfiles = profilesDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+            val targetProfiles = if (existingProfiles.isNotEmpty()) {
+                existingProfiles
+            } else {
+                // Pre-seed default YouTube-ready profile so first launch uses safe Box64 video prefs
+                val defaultProfile = File(profilesDir, "snapvm.default-esr").apply { mkdirs() }
+                val profilesIni = File(firefoxRoaming, "profiles.ini")
+                if (!profilesIni.exists()) {
+                    runCatching {
+                        profilesIni.writeText(
+                            "[Profile0]\nName=default-esr\nIsRelative=1\nPath=Profiles/snapvm.default-esr\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n"
+                        )
+                    }
+                }
+                listOf(defaultProfile)
+            }
+            targetProfiles.forEach { profileDir ->
+                val userJs = File(profileDir, "user.js")
+                runCatching {
+                    if (!userJs.exists()) {
+                        userJs.writeText(prefs.joinToString("\n") + "\n")
+                        injectedCount++
+                    } else {
+                        val content = userJs.readText()
+                        val missing = prefs.filter { !content.contains(it) }
+                        if (missing.isNotEmpty()) {
+                            userJs.appendText("\n" + missing.joinToString("\n") + "\n")
+                            injectedCount++
                         }
                     }
                 }

@@ -1,11 +1,11 @@
 # SnapVM Studio — Open-Source Notices & Credits
 
 ## Independent Authorship Notice
-**SnapVM Studio** is an independent Android virtualization and Windows userspace studio created and maintained by **Lord Bradley Callison** ([github.com/bradley3398/SnapVM](https://github.com/bradley3398/SnapVM)).  
+**SnapVM Studio** is an independent Android virtualization and Windows userspace studio created and maintained by **Lord Bradley Callison** ([github.com/bradley3398/Snap-VM-Studio](https://github.com/bradley3398/Snap-VM-Studio)).  
 SnapVM Studio is **NOT affiliated with, endorsed by, or forked from Winlator or Vectras VM**.
 
 ## Written Source Offer (GNU GPL-2.0 / LGPL-2.1)
-SnapVM Studio is open-source software licensed under **GNU GPL-2.0-only** and ships or integrates upstream open-source libraries under GPL, LGPL, MIT, BSD, zlib, and Apache-2.0 licenses. Complete corresponding source code is hosted publicly at `https://github.com/bradley3398/SnapVM`, and a complete machine-readable source copy is available upon written request to **Lord Bradley Callison** for at least three (3) years from binary distribution in accordance with GNU GPL v2 Section 3(b) and GNU LGPL v2.1 Section 4(b).
+SnapVM Studio is open-source software licensed under **GNU GPL-2.0-only** and ships or integrates upstream open-source libraries under GPL, LGPL, MIT, BSD, zlib, and Apache-2.0 licenses. Complete corresponding source code is hosted publicly at `https://github.com/bradley3398/Snap-VM-Studio`, and a complete machine-readable source copy is available upon written request to **Lord Bradley Callison** for at least three (3) years from binary distribution in accordance with GNU GPL v2 Section 3(b) and GNU LGPL v2.1 Section 4(b).
 
 ## Upstream Projects & Attributions
 
