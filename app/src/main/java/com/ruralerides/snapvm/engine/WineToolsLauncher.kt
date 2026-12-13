@@ -70,7 +70,7 @@ object WineToolsLauncher {
             id = "cmd",
             title = "Command Prompt",
             subtitle = "Open Windows cmd.exe terminal shell",
-            command = "cmd.exe",
+            command = "wineconsole.exe cmd",
             category = "System"
         ),
         WINEFILE(

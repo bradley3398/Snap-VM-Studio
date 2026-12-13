@@ -97,8 +97,9 @@ object WineAppCompatShims {
                 lowName == "obsidian.exe" || lowName == "heroic.exe" ||
                 lowName == "desktopeditors.exe" || lowName == "slack.exe" ||
                 lowName == "notion.exe" || lowName == "element.exe" ||
-                lowName == "freetube.exe" -> {
-                profileName = "Electron / CEF App"
+                lowName == "freetube.exe" ||
+                detectElectronDirectory(exeName, prefixDir) -> {
+                profileName = "Electron / Chromium App"
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
                 extraEnv["ELECTRON_DISABLE_SANDBOX"] = "1"
@@ -110,7 +111,9 @@ object WineAppCompatShims {
                     "--no-sandbox",
                     "--disable-gpu",
                     "--disable-gpu-sandbox",
-                    "--disable-dev-shm-usage"
+                    "--disable-dev-shm-usage",
+                    "--single-process",
+                    "--js-flags=--max-old-space-size=512"
                 )
                 flags.forEach { f ->
                     if (!existingArgs.contains(f)) extraArgs.add(f)
@@ -185,6 +188,21 @@ object WineAppCompatShims {
         } ?: return false
         return File(resolvedDir, "UnityPlayer.dll").isFile ||
             resolvedDir.listFiles()?.any { it.isDirectory && it.name.endsWith("_Data") } == true
+    }
+
+    private fun detectElectronDirectory(exeName: String, prefixDir: File): Boolean {
+        val normalized = exeName.trim().removeSurrounding("\"")
+        val resolvedDir = when {
+            normalized.startsWith("C:\\", ignoreCase = true) || normalized.startsWith("c:/", ignoreCase = true) -> {
+                val rel = normalized.substring(3).replace('\\', '/')
+                File(File(prefixDir, "drive_c"), rel).parentFile
+            }
+            normalized.startsWith("/") -> File(normalized).parentFile
+            else -> File(File(prefixDir, "drive_c/Program Files"), normalized).parentFile
+        } ?: return false
+        return File(resolvedDir, "v8_context_snapshot.bin").isFile ||
+            File(resolvedDir, "LICENSES.chromium").isFile ||
+            File(resolvedDir, "resources.pak").isFile
     }
 
     fun injectFirefoxUserJs(prefixDir: File): Int {

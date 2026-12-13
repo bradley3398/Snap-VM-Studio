@@ -1710,7 +1710,18 @@ class QemuProcessManager(
                 } else {
                     null
                 }
-                pb.directory(winePrefixDir ?: context.filesDir)
+
+                val targetExeArg = plan.commandArgs.firstOrNull { arg ->
+                    (arg.endsWith(".exe", ignoreCase = true) || arg.endsWith(".bat", ignoreCase = true) || arg.endsWith(".msi", ignoreCase = true)) &&
+                        (File(arg).isFile || arg.contains("drive_c/", ignoreCase = true) || arg.contains("Program Files", ignoreCase = true))
+                }
+                val targetParent = if (targetExeArg != null) {
+                    val f = File(targetExeArg)
+                    if (f.isDirectory) f else f.parentFile ?: f.absoluteFile.parentFile
+                } else {
+                    null
+                }
+                pb.directory(targetParent?.takeIf { it.isDirectory } ?: winePrefixDir ?: context.filesDir)
 
                 // Apply environment vars (including LD_LIBRARY_PATH, VIRGL_RENDER_SERVER_PATH, Vulkan ICD, Zink/Turnip, EGL)
                 val env = pb.environment()
@@ -1725,6 +1736,22 @@ class QemuProcessManager(
                     runCatching { File(context.filesDir, "winlator_sysroot_amd64").deleteRecursively() }
                 }
                 env.putAll(plan.environmentVars)
+
+                val effectiveConfig = runCatching { WineContainerConfigStore.loadOrCreate(context, effectiveVm) }.getOrNull()
+                val hasVulkanIcd = runCatching {
+                    val cfg = effectiveConfig ?: WineContainerConfig(containerId = effectiveVm.id)
+                    val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(context.filesDir, preFlight.nativeLibraryDir, cfg)
+                    val icd = resolvedGpu.icdJsonPath?.let { File(it) }?.isFile == true
+                    icd || File("/system/lib64/libvulkan.so").exists()
+                }.getOrDefault(true)
+                val isSafeMode = plan.environmentVars["SNAPVM_SAFE_MODE"] == "1" ||
+                    plan.commandArgs.any { arg -> arg.contains("safe", ignoreCase = true) || arg.contains("dxdiag.exe", ignoreCase = true) } ||
+                    !hasVulkanIcd ||
+                    plan.commandArgs.any { arg -> WineBrowserReadinessManager.isBrowserExecutable(arg) }
+
+                if (isSafeMode && isWineSession) {
+                    env["WINEDLLOVERRIDES"] = "d3d9,d3d10,d3d10_1,d3d10core,d3d11,d3d12,d3d12core,dxgi=b"
+                }
                 val virglLibFile = File(preFlight.nativeLibraryDir, "libvirglrenderer.so")
                 val virglRenderServerFile = File(preFlight.nativeLibraryDir, "libvirgl_render_server.so")
                 if (virglRenderServerFile.exists() && !virglRenderServerFile.canExecute()) {

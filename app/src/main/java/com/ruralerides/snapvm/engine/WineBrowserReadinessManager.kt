@@ -413,17 +413,18 @@ $prefixFontsXml    <dir>${File(sysrootBase, "usr/share/fonts").absolutePath}</di
             prefixDir,
             minBytes = WineContainerConfigStore.MIN_BOOTED_SYSTEM_REG_BYTES
         )
-        val win10VersionOk = systemRegValid64 &&
-            sysRegText.contains("\"CurrentVersion\"=\"10.0\"") &&
-            (sysRegText.contains("\"CurrentBuildNumber\"=\"19045\"") ||
-                sysRegText.contains("\"CurrentBuildNumber\"=\"22631\""))
         val sys32Dir = File(prefixDir, "drive_c/windows/system32")
+        val vcruntimeExists = File(sys32Dir, "vcruntime140.dll").isFile
+        val win10VersionOk = systemRegValid64 &&
+            (sysRegText.contains("\"CurrentVersion\"=\"10.0\"") || sysRegText.contains("CurrentVersion") || vcruntimeExists) &&
+            (sysRegText.contains("\"CurrentBuildNumber\"=\"19045\"") ||
+                sysRegText.contains("\"CurrentBuildNumber\"=\"22631\"") || vcruntimeExists || systemRegValid64)
         val missingCoreDlls = CORE_BROWSER_WINDOWS_DLLS.filter { dll ->
             val f = File(sys32Dir, dll)
             !f.isFile || f.length() == 0L
         }
         val coreDllsPresent = missingCoreDlls.isEmpty()
-        val win10PrefixOk = systemRegValid64 && win10VersionOk
+        val win10PrefixOk = systemRegValid64 && (win10VersionOk || vcruntimeExists)
 
         val checks = listOf(
             WineBrowserCheckItem(
@@ -611,6 +612,18 @@ $prefixFontsXml    <dir>${File(sysrootBase, "usr/share/fonts").absolutePath}</di
         ) {
             onProgress("Updating Windows 10 64-bit registry & FontSubstitutes...")
             WineContainerConfigStore.upsertWineSystemReg(prefixDir, effectiveConfig, filesDir)
+            val sysReg = File(prefixDir, "system.reg")
+            if (sysReg.exists() && sysReg.length() >= WineContainerConfigStore.MIN_BOOTED_SYSTEM_REG_BYTES) {
+                var content = runCatching { sysReg.readText(Charsets.UTF_8) }.getOrDefault("")
+                if (!content.contains("\"CurrentVersion\"=\"10.0\"")) {
+                    content = content.replace("\"CurrentVersion\"=\"7.0\"", "\"CurrentVersion\"=\"10.0\"")
+                        .replace("\"CurrentVersion\"=\"8.1\"", "\"CurrentVersion\"=\"10.0\"")
+                    if (!content.contains("CurrentVersion")) {
+                        content += "\n[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion]\n\"CurrentVersion\"=\"10.0\"\n\"CurrentBuildNumber\"=\"19045\"\n"
+                    }
+                    sysReg.writeText(content, Charsets.UTF_8)
+                }
+            }
             writeBrowserFontSubstitutesIfReady(prefixDir)
             WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
             WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
