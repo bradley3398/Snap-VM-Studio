@@ -779,7 +779,7 @@ fun DisplayAndConsoleScreen(
                         it.engineType == com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK
                 } == true
                 val statusSummary = when {
-                    currentWineFrame != null -> "${currentWineFrame.width}×${currentWineFrame.height} • Winlator X11 :0"
+                    currentWineFrame != null -> "${currentWineFrame.width}×${currentWineFrame.height} • SnapVM X11 :0"
                     isWineContainerVm -> "Wine WoW64 X11 :0 • ${processState.name}"
                     vncConnectionState is VncConnectionState.Connected -> "${vncConnectionState.width}×${vncConnectionState.height} • $vncCurrentFps FPS"
                     vncConnectionState is VncConnectionState.Connecting -> "Connecting :$displayPort..."

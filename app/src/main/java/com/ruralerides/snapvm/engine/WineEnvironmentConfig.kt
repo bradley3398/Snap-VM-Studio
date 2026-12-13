@@ -893,8 +893,57 @@ data class WineContainerConfig(
         "WINEDEBUG" to "-all",
         "WINE_LARGE_ADDRESS_AWARE" to "1",
         "MESA_VK_WSI_PRESENT_MODE" to "mailbox"
-    )
+    ),
+    // GPU Driver Source & Direct Vulkan Settings
+    val gpuDriverSource: WineGpuDriverSource = WineGpuDriverSource.BUNDLED_TURNIP_A8XX,
+    val customTurnipDriverId: String? = null,
+    val dxvkAsyncEnabled: Boolean = true,
+    val dxvkStateCacheEnabled: Boolean = true,
+    val dxvkHudPreset: String = "OFF",
+    val tuDebugFlags: String = "noconform",
+    val mesaVkWsiPresentMode: String = "auto",
+    val vkd3dConfigMode: String = "default",
+    val showGpuTempAndLoadInHud: Boolean = true,
+    // Gaming & Steam Compatibility
+    val gamingModeEnabled: Boolean = false,
+    val steamVguiLowOverhead: Boolean = true,
+    val includeLegacyVcppPack: Boolean = false
 ) {
+    fun effectiveGpuDriverSource(): WineGpuDriverSource =
+        if (gpuDriverSource == WineGpuDriverSource.CUSTOM_TURNIP && customTurnipDriverId.isNullOrBlank()) {
+            WineGpuDriverSource.BUNDLED_TURNIP_A8XX
+        } else {
+            gpuDriverSource
+        }
+
+    fun resolveDxvkHudValue(): String = when (dxvkHudPreset.uppercase(Locale.ROOT)) {
+        "OFF", "NONE", "0" -> ""
+        "FPS" -> if (showGpuTempAndLoadInHud) "fps,gpuload" else "fps"
+        "COMPACT" -> if (showGpuTempAndLoadInHud) "fps,frametimes,gpuload" else "fps,frametimes"
+        "FULL" -> if (showGpuTempAndLoadInHud) "full,gpuload" else "full"
+        "COMPILER" -> if (showGpuTempAndLoadInHud) "compiler,fps,gpuload" else "compiler,fps"
+        else -> dxvkHudPreset
+    }
+
+    fun resolveTuDebugString(): String {
+        val flags = mutableListOf<String>()
+        if (tuDebugSysmem) flags.add("sysmem")
+        if (tuDebugFlags.isNotBlank()) {
+            flags.addAll(tuDebugFlags.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+        }
+        if ("noconform" !in flags) flags.add("noconform")
+        return flags.distinct().joinToString(",")
+    }
+
+    fun withGamingMode(enabled: Boolean = true): WineContainerConfig = copy(
+        gamingModeEnabled = enabled,
+        steamGamingFixesEnabled = enabled || steamGamingFixesEnabled,
+        dxvkAsyncEnabled = if (enabled) true else dxvkAsyncEnabled,
+        showFpsOverlay = enabled,
+        gameControllerProfile = if (enabled) WineGameControllerProfile.XBOX_SERIES_XINPUT else gameControllerProfile,
+        fpsLimit = if (enabled && fpsLimit == 0) 60 else fpsLimit
+    )
+
     fun resolveWineDebugChannels(): String = when (wineDebugChannelPreset.uppercase()) {
         "SILENT" -> "-all"
         "DLL_LOAD" -> "+loaddll,err+all"
@@ -1376,9 +1425,10 @@ data class WineContainerConfig(
      * DXVK/VKD3D/WineD3D overrides, WinComponents DLL overrides, and user custom variables.
      */
     fun buildRuntimeEnvironment(
-        baseEnv: MutableMap<String, String>,
+        baseEnv: Map<String, String>,
         cacheDir: File,
-        nativeLibraryDir: String
+        nativeLibraryDir: String,
+        prefixDir: File = File(baseEnv["WINEPREFIX"] ?: "")
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
 
@@ -1469,6 +1519,37 @@ data class WineContainerConfig(
             env["MESA_SHADER_CACHE_DIR"] = File(cacheDir, "mesa_shader_cache").apply { mkdirs() }.absolutePath
         } else {
             env["MESA_SHADER_CACHE_DISABLE"] = "true"
+        }
+
+        // 4b. Vulkan ICD & Driver Routing from TurnipDriverManager
+        val resolvedGpuSpec = TurnipDriverManager.resolveVulkanIcdAndLdPaths(
+            filesDir = cacheDir.parentFile ?: cacheDir,
+            nativeLibraryDir = nativeLibraryDir,
+            config = this
+        )
+        env["SNAPVM_GPU_DRIVER_NAME"] = resolvedGpuSpec.driverDisplayName
+        if (resolvedGpuSpec.icdJsonPath != null) {
+            env["VK_ICD_FILENAMES"] = resolvedGpuSpec.icdJsonPath
+        }
+        if (resolvedGpuSpec.extraLdLibraryPath != null) {
+            env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"] = resolvedGpuSpec.extraLdLibraryPath
+        }
+        if (dxvkAsyncEnabled) {
+            env["DXVK_ASYNC"] = "1"
+        }
+        val hudVal = resolveDxvkHudValue()
+        if (hudVal.isNotBlank()) {
+            env["DXVK_HUD"] = hudVal
+        }
+        if (mesaVkWsiPresentMode != "auto") {
+            env["MESA_VK_WSI_PRESENT_MODE"] = mesaVkWsiPresentMode
+        }
+        if (vkd3dConfigMode != "default") {
+            env["VKD3D_CONFIG"] = vkd3dConfigMode
+        }
+        if (gamingModeEnabled) {
+            env["BOX64_DYNAREC_STRONGMEM"] = "1"
+            env["BOX64_DYNAREC_SAFEFLAGS"] = "1"
         }
 
         // 5. DirectX Wrapper & WinComponents WINEDLLOVERRIDES
@@ -1839,6 +1920,178 @@ object WineContainerConfigStore {
     }
 
     fun needsSystemRegRepair(prefixDir: File): Boolean = !isSystemRegHealthy(prefixDir)
+
+    data class WindowsNtVersionSpec(
+        val wineVersion: String,
+        val productName: String,
+        val currentVersion: String,
+        val majorVersionHex: String,
+        val minorVersionHex: String,
+        val buildNumber: String,
+        val csdVersion: String,
+        val displayVersion: String
+    )
+
+    fun resolveWindowsNtVersionSpec(windowsVersion: String): WindowsNtVersionSpec {
+        return when (windowsVersion.trim().lowercase(Locale.ROOT)) {
+            "winxp" -> WindowsNtVersionSpec(
+                wineVersion = "winxp",
+                productName = "Microsoft Windows XP",
+                currentVersion = "5.1",
+                majorVersionHex = "00000005",
+                minorVersionHex = "00000001",
+                buildNumber = "2600",
+                csdVersion = "Service Pack 3",
+                displayVersion = "SP3"
+            )
+            "win7" -> WindowsNtVersionSpec(
+                wineVersion = "win7",
+                productName = "Microsoft Windows 7",
+                currentVersion = "6.1",
+                majorVersionHex = "00000006",
+                minorVersionHex = "00000001",
+                buildNumber = "7601",
+                csdVersion = "Service Pack 1",
+                displayVersion = "SP1"
+            )
+            "win11" -> WindowsNtVersionSpec(
+                wineVersion = "win11",
+                productName = "Microsoft Windows 11",
+                currentVersion = "6.3",
+                majorVersionHex = "0000000a",
+                minorVersionHex = "00000000",
+                buildNumber = "22631",
+                csdVersion = "",
+                displayVersion = "23H2"
+            )
+            else -> WindowsNtVersionSpec(
+                wineVersion = "win10",
+                productName = "Microsoft Windows 10",
+                currentVersion = "6.3",
+                majorVersionHex = "0000000a",
+                minorVersionHex = "00000000",
+                buildNumber = "19045",
+                csdVersion = "",
+                displayVersion = "22H2"
+            )
+        }
+    }
+
+    private fun resolveAvailableFontSubstitutesHasFontFamily(fontDirs: List<File>, prefix: String): Boolean {
+        return fontDirs.any { dir ->
+            dir.isDirectory && (dir.listFiles { f -> f.name.startsWith(prefix, ignoreCase = true) }?.isNotEmpty() == true)
+        }
+    }
+
+    fun resolveAvailableFontSubstitutes(filesDir: File? = null): LinkedHashMap<String, String> {
+        val fontDirs = buildList {
+            if (filesDir != null) {
+                add(File(filesDir, "bionic_arm64_sysroot/usr/share/fonts"))
+                add(File(filesDir, "bionic_arm64_sysroot/share/fonts"))
+            }
+        }
+        val sans = when {
+            resolveAvailableFontSubstitutesHasFontFamily(fontDirs, "LiberationSans") -> "Liberation Sans"
+            resolveAvailableFontSubstitutesHasFontFamily(fontDirs, "NotoSans") -> "Noto Sans"
+            else -> "DejaVu Sans"
+        }
+        val serif = when {
+            resolveAvailableFontSubstitutesHasFontFamily(fontDirs, "LiberationSerif") -> "Liberation Serif"
+            resolveAvailableFontSubstitutesHasFontFamily(fontDirs, "NotoSerif") -> "Noto Serif"
+            else -> "DejaVu Serif"
+        }
+        val mono = when {
+            resolveAvailableFontSubstitutesHasFontFamily(fontDirs, "LiberationMono") -> "Liberation Mono"
+            resolveAvailableFontSubstitutesHasFontFamily(fontDirs, "NotoSansMono") -> "Noto Sans Mono"
+            else -> "DejaVu Sans Mono"
+        }
+
+        return linkedMapOf(
+            "Segoe UI" to "\"$sans\"",
+            "Tahoma" to "\"$sans\"",
+            "Arial" to "\"$sans\"",
+            "Verdana" to "\"$sans\"",
+            "Consolas" to "\"$mono\"",
+            "Courier New" to "\"$mono\"",
+            "Times New Roman" to "\"$serif\""
+        )
+    }
+
+    fun upsertWineSystemReg(
+        prefixDir: File,
+        config: WineContainerConfig,
+        filesDir: File? = null
+    ): File {
+        prefixDir.mkdirs()
+        val sysReg = File(prefixDir, "system.reg")
+        val spec = resolveWindowsNtVersionSpec(config.windowsVersion)
+        val epochSec = System.currentTimeMillis() / 1000L
+
+        val ntVerEntries = linkedMapOf(
+            "ProductName" to "\"${spec.productName}\"",
+            "CurrentVersion" to "\"${spec.currentVersion}\"",
+            "CurrentMajorVersionNumber" to "dword:${spec.majorVersionHex}",
+            "CurrentMinorVersionNumber" to "dword:${spec.minorVersionHex}",
+            "CurrentBuild" to "\"${spec.buildNumber}\"",
+            "CurrentBuildNumber" to "\"${spec.buildNumber}\"",
+            "CSDVersion" to "\"${spec.csdVersion}\"",
+            "DisplayVersion" to "\"${spec.displayVersion}\"",
+            "EditionID" to "\"Professional\"",
+            "InstallationType" to "\"Client\""
+        )
+
+        val fontSubs = resolveAvailableFontSubstitutes(filesDir)
+
+        val sectionsToUpdate = linkedMapOf<String, LinkedHashMap<String, String>>(
+            "Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion" to ntVerEntries,
+            "Software\\\\Wow6432Node\\\\Microsoft\\\\Windows NT\\\\CurrentVersion" to ntVerEntries,
+            "Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontSubstitutes" to fontSubs
+        )
+
+        val preservedLines = mutableListOf<String>()
+        if (sysReg.isFile && sysReg.length() > 0L) {
+            var inSkippedSection = false
+            sysReg.forEachLine(Charsets.UTF_8) { line ->
+                val trimmed = line.trim()
+                if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                    val secName = trimmed.substringAfter("[").substringBefore("]").trim()
+                    inSkippedSection = sectionsToUpdate.keys.any { target ->
+                        secName.equals(target, ignoreCase = true)
+                    }
+                    if (!inSkippedSection) {
+                        preservedLines.add(line)
+                    }
+                } else if (!inSkippedSection) {
+                    preservedLines.add(line)
+                }
+            }
+        }
+
+        val output = buildString {
+            if (preservedLines.none { it.startsWith("WINE REGISTRY Version") }) {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine(";; SnapVM Studio Auto-Applied Windows NT OS Version & Font Config")
+                appendLine()
+                appendLine("#arch=win64")
+                appendLine()
+            }
+            val trimmedPreserved = preservedLines.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }
+            if (trimmedPreserved.isNotEmpty()) {
+                trimmedPreserved.forEach { appendLine(it) }
+                appendLine()
+            }
+            sectionsToUpdate.forEach { (sec, entries) ->
+                appendLine("[$sec] $epochSec")
+                entries.forEach { (k, v) ->
+                    appendLine("\"$k\"=$v")
+                }
+                appendLine()
+            }
+        }
+
+        runCatching { sysReg.writeText(output, Charsets.UTF_8) }
+        return sysReg
+    }
 
     /**
      * Recursively deletes [target] WITHOUT EVER following POSIX symlinks (such as `dosdevices/z: -> /`

@@ -209,7 +209,7 @@ fun AppsAndSourcesSettingsCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Download Kron4ek Wine 9.21 WoW64, Winlator glibc Sysroot, UEFI/OVMF firmware & customize upstream mirror URLs with SHA-256 verification.",
+                            text = "Download Bionic Vanilla Wine / Proton 9.0, Bionic ARM64 Sysroot, UEFI/OVMF firmware & customize upstream mirror URLs with SHA-256 verification.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

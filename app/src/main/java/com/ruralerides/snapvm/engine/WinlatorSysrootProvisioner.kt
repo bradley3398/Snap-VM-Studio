@@ -2378,8 +2378,9 @@ object WinlatorSysrootProvisioner {
 
         val sysrootBase = File(filesDir, "bionic_arm64_sysroot").apply { mkdirs() }
         val sysrootDir = File(sysrootBase, "usr/lib").apply { mkdirs() }
+        val cacheDir = File(filesDir.parentFile ?: filesDir, "cache").apply { mkdirs() }
         onProgress("Fetching Termux aarch64 Packages index...")
-        val pkgToFilename = resolveTermuxPackageFilenames(BIONIC_ARM64_SYSROOT_PACKAGES.toSet(), onProgress)
+        val pkgToFilename = resolveTermuxPackageFilenames(BIONIC_ARM64_SYSROOT_PACKAGES.toSet(), onProgress, cacheDir)
         val ordered = BIONIC_ARM64_SYSROOT_PACKAGES.mapNotNull { pkg ->
             pkgToFilename[pkg]?.let { pkg to it }
         }
@@ -2399,23 +2400,16 @@ object WinlatorSysrootProvisioner {
             ordered.forEachIndexed { idx, (pkgName, relFilename) ->
                 val stepNum = idx + 1
                 onProgress("Downloading $pkgName ($stepNum/$totalCount)...")
-                val url = "https://packages.termux.dev/apt/termux-main/" + relFilename.trimStart('/')
+                val url = "https://packages-cf.termux.dev/apt/termux-main/" + relFilename.trimStart('/')
                 val debFile = File(tmpDir, "$pkgName.deb")
                 val stageDir = File(tmpDir, "stage_$pkgName")
                 try {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "SnapVM-Studio/1.0")
-                        .build()
-                    termuxHttpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw IOException("HTTP ${resp.code} downloading $pkgName")
-                        }
-                        val body = resp.body ?: throw IOException("Empty response body for $pkgName")
-                        FileOutputStream(debFile).use { fos ->
-                            body.byteStream().copyTo(fos, bufferSize = 32 * 1024)
-                        }
-                    }
+                    ResumableHttpDownloader.download(
+                        url = url,
+                        targetFile = debFile,
+                        notificationTitle = "SnapVM Sysroot: $pkgName",
+                        resumeIfPossible = true
+                    ).getOrThrow()
 
                     onProgress("Extracting $pkgName ($stepNum/$totalCount)...")
                     if (stageDir.exists()) stageDir.deleteRecursively()
@@ -2619,7 +2613,8 @@ object WinlatorSysrootProvisioner {
         if (packages.isEmpty()) return@runCatching 0
         val sysrootBase = File(filesDir, "bionic_arm64_sysroot").apply { mkdirs() }
         val sysrootDir = File(sysrootBase, "usr/lib").apply { mkdirs() }
-        val pkgToFilename = resolveTermuxPackageFilenames(packages.toSet(), onProgress)
+        val cacheDir = File(filesDir.parentFile ?: filesDir, "cache").apply { mkdirs() }
+        val pkgToFilename = resolveTermuxPackageFilenames(packages.toSet(), onProgress, cacheDir)
         val ordered = packages.mapNotNull { pkg -> pkgToFilename[pkg]?.let { pkg to it } }
         if (ordered.isEmpty()) return@runCatching 0
 
@@ -2631,16 +2626,16 @@ object WinlatorSysrootProvisioner {
         try {
             ordered.forEachIndexed { idx, (pkgName, relFilename) ->
                 onProgress("Installing missing Bionic package $pkgName (${idx + 1}/${ordered.size})...")
-                val url = "https://packages.termux.dev/apt/termux-main/" + relFilename.trimStart('/')
+                val url = "https://packages-cf.termux.dev/apt/termux-main/" + relFilename.trimStart('/')
                 val debFile = File(tmpDir, "$pkgName.deb")
                 val stageDir = File(tmpDir, "stage_$pkgName")
                 try {
-                    val req = Request.Builder().url(url).header("User-Agent", "SnapVM-Studio/1.0").build()
-                    termuxHttpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} downloading $pkgName")
-                        val body = resp.body ?: throw IOException("Empty body for $pkgName")
-                        FileOutputStream(debFile).use { fos -> body.byteStream().copyTo(fos, 32 * 1024) }
-                    }
+                    ResumableHttpDownloader.download(
+                        url = url,
+                        targetFile = debFile,
+                        notificationTitle = "SnapVM Bionic: $pkgName",
+                        resumeIfPossible = true
+                    ).getOrThrow()
                     stageDir.mkdirs()
                     val diag = unpackDebDataWithDiagnostics(debFile, stageDir)
                     if (diag.extractedFileCount > 0) {
@@ -3020,17 +3015,50 @@ object WinlatorSysrootProvisioner {
 
     private fun resolveTermuxPackageFilenames(
         wantedPackages: Set<String>,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        cacheDir: File? = null
     ): Map<String, String> {
         val result = linkedMapOf<String, String>()
+        if (cacheDir != null) {
+            val cachedIndexUrls = listOf(
+                "https://packages-cf.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages",
+                "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages"
+            )
+            for (indexUrl in cachedIndexUrls) {
+                onProgress("Querying cached Termux Packages index...")
+                val cachedRes = UpstreamRepoCacheManager.fetchText(cacheDir, indexUrl)
+                val body = cachedRes.getOrNull()?.bodyText
+                if (!body.isNullOrBlank()) {
+                    var currentPkg: String? = null
+                    body.lineSequence().forEach { l ->
+                        val activePkg = currentPkg
+                        when {
+                            l.isEmpty() -> currentPkg = null
+                            l.startsWith("Package: ") -> {
+                                val pkg = l.substring(9).trim()
+                                currentPkg = if (pkg in wantedPackages) pkg else null
+                            }
+                            activePkg != null && l.startsWith("Filename: ") -> {
+                                val fn = l.substring(10).trim()
+                                if (fn.isNotEmpty()) {
+                                    result[activePkg] = fn
+                                }
+                            }
+                        }
+                    }
+                    if (result.isNotEmpty()) return result
+                }
+            }
+        }
+
         val suffixes = listOf("Packages.gz", "Packages.xz", "Packages", "Packages.zst")
         var lastError: String? = null
         for (suffix in suffixes) {
-            val url = "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/$suffix"
+            val url = "https://packages-cf.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/$suffix"
             onProgress("Querying Termux $suffix...")
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "SnapVM-Studio/1.0")
+                .header("User-Agent", UpstreamRepoCacheManager.userAgent())
                 .build()
             try {
                 termuxHttpClient.newCall(req).execute().use { resp ->

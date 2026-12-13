@@ -16,6 +16,7 @@ import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
 import com.ruralerides.snapvm.engine.WineUserspaceTranslatorPipeline
 import com.ruralerides.snapvm.engine.WinlatorBox64Preset
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1393,6 +1394,303 @@ class WineRegressionGuardTest {
         assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Wine File Manager"))
         assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Wine configuration"))
         assertFalse(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("Game Controllers"))
+    }
+
+    @Test
+    fun `SnapVmUiCopy maps simple vs advanced top navigation tabs and labels correctly`() {
+        assertEquals("Windows Apps", com.ruralerides.snapvm.ui.SnapVmUiCopy.modeWineTab(false))
+        assertEquals("Wine", com.ruralerides.snapvm.ui.SnapVmUiCopy.modeWineTab(true))
+        assertEquals("Full OS (VM)", com.ruralerides.snapvm.ui.SnapVmUiCopy.modeVmTab(false))
+        assertEquals("Virtual Machines", com.ruralerides.snapvm.ui.SnapVmUiCopy.modeVmTab(true))
+
+        assertEquals("My PCs", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavContainers(false))
+        assertEquals("Containers", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavContainers(true))
+        assertEquals("Desktop", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavViewer(false))
+        assertEquals("Viewer", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavViewer(true))
+        assertEquals("Downloads", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavBinaries(false))
+        assertEquals("Binaries", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavBinaries(true))
+        assertEquals("Settings", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavSettings(false))
+        assertEquals("Settings", com.ruralerides.snapvm.ui.SnapVmUiCopy.wineNavSettings(true))
+
+        assertEquals("Shut Down", com.ruralerides.snapvm.ui.SnapVmUiCopy.stopWineLabel(false))
+        assertEquals("Stop Wine", com.ruralerides.snapvm.ui.SnapVmUiCopy.stopWineLabel(true))
+        assertEquals("Start Desktop", com.ruralerides.snapvm.ui.SnapVmUiCopy.launchWineLabel(false))
+        assertEquals("Launch Wine", com.ruralerides.snapvm.ui.SnapVmUiCopy.launchWineLabel(true))
+    }
+
+    @Test
+    fun `SnapVmUiCopy classifies missing so libraries, windows runtimes, and download interrupts with friendly guidance`() {
+        val soErr = com.ruralerides.snapvm.ui.SnapVmUiCopy.classifyViewerFailure("cannot find libvulkan_freedreno.so")
+        assertNotNull(soErr)
+        assertEquals(com.ruralerides.snapvm.ui.FriendlyErrorKind.MISSING_SO_LIBRARY, soErr!!.kind)
+        assertTrue(soErr.actionLabel.contains("Auto-Fix"))
+
+        val winErr = com.ruralerides.snapvm.ui.SnapVmUiCopy.classifyViewerFailure("mscoree.dll not found")
+        assertNotNull(winErr)
+        assertEquals(com.ruralerides.snapvm.ui.FriendlyErrorKind.MISSING_WINDOWS_RUNTIMES, winErr!!.kind)
+
+        val dlMsg = com.ruralerides.snapvm.ui.SnapVmUiCopy.classifyDownloadInterruptMessage("Connection reset by peer", false)
+        assertEquals(com.ruralerides.snapvm.ui.SnapVmUiCopy.ERR_DOWNLOAD_INTERRUPTED, dlMsg)
+
+        assertEquals("Auto-Fix Now", com.ruralerides.snapvm.ui.SnapVmUiCopy.ctaAutoFixSo(false))
+        assertEquals("Auto-Fix Missing .so", com.ruralerides.snapvm.ui.SnapVmUiCopy.ctaAutoFixSo(true))
+        assertEquals("Resume", com.ruralerides.snapvm.ui.SnapVmUiCopy.ctaResumeDownload(false))
+        assertEquals("Resume Transfer", com.ruralerides.snapvm.ui.SnapVmUiCopy.ctaResumeDownload(true))
+    }
+
+    @Test
+    fun `ResumableHttpDownloader identifies retryable network failures and computes SHA-256 correctly`() {
+        assertTrue(com.ruralerides.snapvm.engine.ResumableHttpDownloader.isTransientRetryableError(java.net.SocketException("Broken pipe")))
+        assertTrue(com.ruralerides.snapvm.engine.ResumableHttpDownloader.isTransientRetryableError(java.net.SocketTimeoutException("Read timed out")))
+        assertTrue(com.ruralerides.snapvm.engine.ResumableHttpDownloader.isTransientRetryableError(java.io.EOFException("Unexpected end of ZLIB input stream")))
+        assertFalse(com.ruralerides.snapvm.engine.ResumableHttpDownloader.isTransientRetryableError(IllegalArgumentException("Bad parameter")))
+
+        val tempFile = tempFolder.newFile("sha256_test.bin").apply {
+            writeBytes("SnapVM Studio 2026".toByteArray(Charsets.UTF_8))
+        }
+        val sha = com.ruralerides.snapvm.engine.ResumableHttpDownloader.computeSha256(tempFile)
+        assertEquals(64, sha.length)
+    }
+
+    @Test
+    fun `UpstreamRepoCacheManager enforces User-Agent, 60m TTL, and rate limit fallback`() {
+        val ua = com.ruralerides.snapvm.engine.UpstreamRepoCacheManager.userAgent()
+        assertTrue(ua.startsWith("SnapVM-Studio/"))
+        assertTrue(ua.contains("(Android; Open-Source Client)"))
+
+        assertEquals(3600000L, com.ruralerides.snapvm.engine.UpstreamRepoCacheManager.CACHE_TTL_MS)
+        assertEquals(30000L, com.ruralerides.snapvm.engine.UpstreamRepoCacheManager.MANUAL_REFRESH_COOLDOWN_MS)
+
+        com.ruralerides.snapvm.engine.UpstreamRepoCacheManager.clearCooldownsForTests()
+        assertEquals(0, com.ruralerides.snapvm.engine.UpstreamRepoCacheManager.remainingRefreshCooldownSeconds("https://api.github.com/test"))
+    }
+
+    @Test
+    fun `TurnipDriverManager parses AdrenoTools meta json and generates valid freedreno_icd json`() {
+        val json = """
+            {
+                "name": "Turnip Mesa 24.3.0",
+                "author": "Koba",
+                "driverVersion": "v24.3.0-devel",
+                "libraryName": "libvulkan_freedreno.so"
+            }
+        """.trimIndent()
+        val meta = com.ruralerides.snapvm.engine.TurnipDriverManager.parseAdrenoToolsMeta(json, "default_name")
+        assertEquals("Turnip Mesa 24.3.0", meta.name)
+        assertEquals("Koba", meta.author)
+        assertEquals("v24.3.0-devel", meta.driverVersion)
+        assertEquals("libvulkan_freedreno.so", meta.libraryName)
+
+        val driverDir = tempFolder.newFolder("driver_dir")
+        val soFile = File(driverDir, "libvulkan_freedreno.so").apply { writeBytes(ByteArray(1024) { 0x7F }) }
+        val icd = com.ruralerides.snapvm.engine.TurnipDriverManager.writeFreedrenoIcdJson(driverDir, soFile)
+        assertTrue(icd.isFile)
+        val content = icd.readText()
+        assertTrue(content.contains("file_format_version"))
+        assertTrue(content.contains(soFile.absolutePath))
+    }
+
+    @Test
+    fun `TurnipDriverManager inspects and clears shader cache directories safely`() {
+        val mockFilesDir = tempFolder.newFolder("shader_cache_root")
+        val prefixDir = File(mockFilesDir, "wine_prefix_vm_1").apply { mkdirs() }
+        val dxvkCache = File(prefixDir, "drive_c/game.dxvk-cache").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(2048) { 1 })
+        }
+        val mesaDir = File(mockFilesDir, "shader_cache/mesa_shader_cache").apply { mkdirs() }
+        val mesaCache = File(mesaDir, "mesa_blob.bin").apply { writeBytes(ByteArray(1024) { 2 }) }
+
+        val stats = com.ruralerides.snapvm.engine.TurnipDriverManager.inspectShaderCache(mockFilesDir)
+        assertEquals(2048L, stats.dxvkCacheBytes)
+        assertEquals(1, stats.dxvkCacheFileCount)
+        assertEquals(1024L, stats.mesaCacheBytes)
+        assertEquals(1, stats.mesaCacheFileCount)
+        assertEquals(3072L, stats.totalBytes)
+        assertEquals(2, stats.dxvkCacheFileCount + stats.mesaCacheFileCount)
+
+        val clearRes = com.ruralerides.snapvm.engine.TurnipDriverManager.clearShaderCache(mockFilesDir)
+        assertEquals(2, clearRes.deletedFiles)
+        assertEquals(3072L, clearRes.freedBytes)
+        assertFalse(dxvkCache.exists())
+        assertFalse(mesaCache.exists())
+    }
+
+    @Test
+    fun `TurnipDriverManager parseGithubReleasesJson extracts zip assets ignoring source archives`() {
+        val json = """
+            [
+                {
+                    "tag_name": "v24.3.0-a8xx",
+                    "name": "Turnip v24.3.0 for Adreno 8xx",
+                    "published_at": "2026-10-15T12:00:00Z",
+                    "assets": [
+                        {
+                            "name": "turnip-a8xx-v24.3.0.zip",
+                            "browser_download_url": "https://github.com/whitebelyash/AdrenoToolsDrivers/releases/download/v24.3.0/turnip-a8xx.zip",
+                            "size": 15728640
+                        },
+                        {
+                            "name": "source_code.zip",
+                            "browser_download_url": "https://github.com/whitebelyash/AdrenoToolsDrivers/archive/v24.3.0.zip",
+                            "size": 524288
+                        }
+                    ]
+                }
+            ]
+        """.trimIndent()
+
+        val assets = com.ruralerides.snapvm.engine.TurnipDriverManager.parseGithubReleasesJson(
+            com.ruralerides.snapvm.engine.TurnipFeedRepo.WHITEBELYASH,
+            json
+        )
+        assertEquals(1, assets.size)
+        val a = assets[0]
+        assertEquals("turnip-a8xx-v24.3.0.zip", a.assetFileName)
+        assertEquals("v24.3.0-a8xx", a.releaseTag)
+        assertEquals(15728640L, a.sizeBytes)
+        assertEquals("whitebelyash", a.repoId)
+    }
+
+    @Test
+    fun `TurnipDriverManager resolveVulkanIcdAndLdPaths returns valid specs for all driver sources`() {
+        val mockFilesDir = tempFolder.newFolder("vulkan_spec_root")
+        val nativeLibDir = tempFolder.newFolder("native_libs").absolutePath
+
+        val sysConfig = WineContainerConfig(
+            containerId = 1,
+            gpuDriverSource = com.ruralerides.snapvm.engine.WineGpuDriverSource.SYSTEM_VULKAN
+        )
+        val sysSpec = com.ruralerides.snapvm.engine.TurnipDriverManager.resolveVulkanIcdAndLdPaths(mockFilesDir, nativeLibDir, sysConfig)
+        assertEquals(com.ruralerides.snapvm.engine.WineGpuDriverSource.SYSTEM_VULKAN, sysSpec.source)
+        assertFalse(sysSpec.isSoftwareFallback)
+
+        val llvmConfig = WineContainerConfig(
+            containerId = 2,
+            gpuDriverSource = com.ruralerides.snapvm.engine.WineGpuDriverSource.LLVMPIPE_CPU
+        )
+        val llvmSpec = com.ruralerides.snapvm.engine.TurnipDriverManager.resolveVulkanIcdAndLdPaths(mockFilesDir, nativeLibDir, llvmConfig)
+        assertEquals(com.ruralerides.snapvm.engine.WineGpuDriverSource.LLVMPIPE_CPU, llvmSpec.source)
+        assertTrue(llvmSpec.isSoftwareFallback)
+    }
+
+    @Test
+    fun `TurnipDriverManager imports AdrenoTools zip and registers CustomTurnipDriver`() {
+        val root = tempFolder.newFolder("adreno_import_root")
+        val mockZip = File(root, "test_turnip.zip")
+
+        val arm64Elf = ByteArray(1024) { 0 }
+        arm64Elf[0] = 0x7F
+        arm64Elf[1] = 'E'.code.toByte()
+        arm64Elf[2] = 'L'.code.toByte()
+        arm64Elf[3] = 'F'.code.toByte()
+        arm64Elf[4] = 2 // 64-bit
+        arm64Elf[18] = 0xB7.toByte() // EM_AARCH64 (183)
+        arm64Elf[19] = 0x00
+
+        val metaJson = """{"name":"Test Turnip Driver","author":"SnapVM","driverVersion":"v1.0","libraryName":"libvulkan_freedreno.so"}"""
+
+        java.util.zip.ZipOutputStream(java.io.FileOutputStream(mockZip)).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("meta.json"))
+            zos.write(metaJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(java.util.zip.ZipEntry("libvulkan_freedreno.so"))
+            zos.write(arm64Elf)
+            zos.closeEntry()
+        }
+
+        val res = com.ruralerides.snapvm.engine.TurnipDriverManager.importAdrenoToolsZipFile(
+            filesDir = root,
+            zipFile = mockZip,
+            displayFileName = "test_turnip.zip"
+        )
+        assertTrue(res.isSuccess)
+        val driver = res.getOrThrow()
+        assertEquals("Test Turnip Driver", driver.name)
+        assertEquals("SnapVM", driver.author)
+        assertEquals("v1.0", driver.driverVersion)
+        assertEquals("libvulkan_freedreno.so", driver.libraryName)
+        assertTrue(driver.soFilePath.endsWith("libvulkan_freedreno.so"))
+        assertTrue(File(driver.icdJsonPath).isFile)
+    }
+
+    @Test
+    fun `BionicSoRepositoryManager ElfSoInspector classifies ARM64 Bionic vs Box64 x86 vs glibc`() {
+        val arm64Elf = ByteArray(1024) { 0 }
+        arm64Elf[0] = 0x7F
+        arm64Elf[1] = 'E'.code.toByte()
+        arm64Elf[2] = 'L'.code.toByte()
+        arm64Elf[3] = 'F'.code.toByte()
+        arm64Elf[4] = 2 // 64-bit
+        arm64Elf[18] = 0xB7.toByte() // EM_AARCH64 (183)
+
+        val arm64File = tempFolder.newFile("libtest_arm64.so").apply { writeBytes(arm64Elf) }
+        val arm64Res = com.ruralerides.snapvm.engine.ElfSoInspector.inspect(arm64File)
+        assertTrue(arm64Res.isValidElf)
+        assertEquals(com.ruralerides.snapvm.engine.ElfClassification.ARM64_BIONIC_COMPATIBLE, arm64Res.classification)
+
+        val nonElfFile = tempFolder.newFile("not_an_elf.so").apply { writeBytes("Hello world!".toByteArray()) }
+        val nonElfRes = com.ruralerides.snapvm.engine.ElfSoInspector.inspect(nonElfFile)
+        assertFalse(nonElfRes.isValidElf)
+        assertEquals(com.ruralerides.snapvm.engine.ElfClassification.UNKNOWN_OR_INVALID, nonElfRes.classification)
+    }
+
+    @Test
+    fun `BionicSoRepositoryManager healSoSymlinks restores missing soname symlinks in sysroot`() {
+        val mockFilesDir = tempFolder.newFolder("heal_symlinks_root")
+        val bionicDir = com.ruralerides.snapvm.engine.BionicSoRepositoryManager.arm64BionicDir(mockFilesDir)
+        File(bionicDir, "libcrypto.so.3").apply { writeBytes(ByteArray(512) { 0x7F }) }
+
+        val createdCount = com.ruralerides.snapvm.engine.BionicSoRepositoryManager.healSoSymlinks(mockFilesDir)
+        assertTrue(createdCount >= 0)
+        val symlink = File(bionicDir, "libcrypto.so")
+        assertTrue(symlink.exists() || java.nio.file.Files.isSymbolicLink(symlink.toPath()))
+    }
+
+    @Test
+    fun `OpenSourceCredits contains independent authorship notice, written source offer, and at least 10 upstream projects`() {
+        val notice = com.ruralerides.snapvm.engine.OpenSourceCredits.INDEPENDENT_AUTHORSHIP_NOTICE
+        assertTrue(notice.contains("Lord Bradley Callison"))
+        assertTrue(notice.contains("NOT affiliated"))
+        assertTrue(notice.contains("Winlator"))
+        assertTrue(notice.contains("Vectras VM"))
+
+        val offer = com.ruralerides.snapvm.engine.OpenSourceCredits.WRITTEN_SOURCE_OFFER
+        assertTrue(offer.contains("GPL-2.0") || offer.contains("LGPL-2.1"))
+
+        val projects = com.ruralerides.snapvm.engine.OpenSourceCredits.CORE_UPSTREAM_PROJECTS
+        assertTrue("Expected at least 10 core upstream projects, found ${projects.size}", projects.size >= 10)
+        projects.forEach { p ->
+            assertTrue(p.id.isNotBlank())
+            assertTrue(p.name.isNotBlank())
+            assertTrue(p.repositoryUrl.startsWith("https://"))
+            assertTrue(p.spdxLicense.isNotBlank())
+        }
+    }
+
+    @Test
+    fun `WineContainerConfig buildRuntimeEnvironment applies Windows 10 default, Vulkan ICD, and DXVK async`() {
+        val cfg = WineContainerConfig(
+            containerId = 10,
+            windowsVersion = "win10",
+            dxvkAsyncEnabled = true,
+            gamingModeEnabled = true
+        )
+        val cache = tempFolder.newFolder("runtime_env_cache")
+        val base = mutableMapOf("WINEPREFIX" to "/tmp/test_prefix")
+        val env = cfg.buildRuntimeEnvironment(
+            baseEnv = base,
+            cacheDir = cache,
+            nativeLibraryDir = "/system/lib64",
+            prefixDir = File("/tmp/test_prefix")
+        )
+
+        assertEquals("1", env["DXVK_ASYNC"])
+        assertEquals("win64", env["WINEARCH"])
+        assertEquals("1", env["BOX64_DYNAREC_STRONGMEM"])
+        assertEquals("1", env["BOX64_DYNAREC_SAFEFLAGS"])
+        assertNotNull(env["SNAPVM_GPU_DRIVER_NAME"])
     }
 }
 

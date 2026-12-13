@@ -3,9 +3,12 @@ package com.ruralerides.snapvm.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
@@ -55,6 +60,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -68,6 +74,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ruralerides.snapvm.engine.AssetDownloadPhase
@@ -75,110 +82,10 @@ import com.ruralerides.snapvm.engine.EngineAvailabilityReport
 import com.ruralerides.snapvm.engine.ManagedVmAssetState
 import com.ruralerides.snapvm.engine.OnDemandEngineModuleStatus
 import com.ruralerides.snapvm.engine.OnDemandModuleInstallState
+import com.ruralerides.snapvm.engine.OpenSourceCredits
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
+import com.ruralerides.snapvm.engine.UpstreamCreditEntry
 import com.ruralerides.snapvm.engine.VmAssetId
-
-data class UpstreamOpenSourceProject(
-    val name: String,
-    val spdxLicense: String,
-    val repositoryUrl: String,
-    val roleInSnapVm: String,
-    val copyrightNotice: String
-)
-
-private val UPSTREAM_OPEN_SOURCE_PROJECTS = listOf(
-    UpstreamOpenSourceProject(
-        name = "QEMU (qemu-system-aarch64 / x86_64 / i386 / qemu-img)",
-        spdxLicense = "GPL-2.0-only",
-        repositoryUrl = "https://gitlab.com/qemu-project/qemu",
-        roleInSnapVm = "Primary full-system hardware virtualizer and TCG JIT translator with QMP, SDL2, SPICE, VNC, VirtIO-GPU-GL, and VirtIO-9P.",
-        copyrightNotice = "Copyright (c) 2003-2026 Fabrice Bellard and the QEMU Project contributors."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Termux Packages (ARM64 Android QEMU & Shared Libraries)",
-        spdxLicense = "GPL-2.0-only / Apache-2.0",
-        repositoryUrl = "https://github.com/termux/termux-packages",
-        roleInSnapVm = "Pre-built open-source ARM64 Android ELF binaries and runtime shared libraries (glib, pixman, libslirp, zstd) packaged into jniLibs/arm64-v8a/ by GitHub Actions.",
-        copyrightNotice = "Copyright (c) Termux Contributors."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Android Virtualization Framework (AVF / AOSP crosvm / pKVM)",
-        spdxLicense = "Apache-2.0 / BSD-3-Clause",
-        repositoryUrl = "https://android.googlesource.com/platform/packages/modules/Virtualization",
-        roleInSnapVm = "Hardware-accelerated ARM64 hypervisor integration via android.system.virtualmachine and /apex/com.android.virt/bin/crosvm on Android 14/15/16+.",
-        copyrightNotice = "Copyright (c) The Android Open Source Project & The Chromium OS Authors."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Box64 & FEX-Emu + Mesa Turnip/Zink Adreno Pipeline",
-        spdxLicense = "MIT",
-        repositoryUrl = "https://github.com/ptitSeb/box64",
-        roleInSnapVm = "High-speed user-space x86_64-to-ARM64 dynamic binary translation paired with Qualcomm Snapdragon Adreno Turnip Vulkan & Zink OpenGL-over-Vulkan.",
-        copyrightNotice = "Copyright (c) ptitSeb (Box64), FEX-Emu Contributors, and Mesa 3D Contributors."
-    ),
-    UpstreamOpenSourceProject(
-        name = "EDK2 UEFI Firmware (QEMU_EFI.fd & OVMF.fd) & Fedora VirtIO-Win",
-        spdxLicense = "BSD-2-Clause-Patent / Apache-2.0",
-        repositoryUrl = "https://github.com/tianocore/edk2",
-        roleInSnapVm = "Non-executable ARM64 and x86_64 UEFI boot firmware and signed Fedora VirtIO Windows guest driver ISO bundled offline and downloadable into filesDir/assets/.",
-        copyrightNotice = "Copyright (c) TianoCore EDK2 Contributors & Red Hat / Fedora Project."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Vectras VM Android (Reference Architecture)",
-        spdxLicense = "GPL-2.0-only",
-        repositoryUrl = "https://github.com/AnBui2004/Vectras-VM-Android",
-        roleInSnapVm = "Virtual hardware device topology inspiration (VGA/3D cards, Sound cards, NIC models, USB controllers, HID modes, Storage I/O controllers, and QEMU ROM/BIOS loading).",
-        copyrightNotice = "Copyright (c) AnBui2004 and Vectras VM Contributors."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Project Renegade (edk2-sdm845 & WOA-Drivers)",
-        spdxLicense = "BSD-2-Clause-Patent / MIT",
-        repositoryUrl = "https://github.com/edk2-porting/edk2-sdm845",
-        roleInSnapVm = "Windows-on-ARM Snapdragon ACPI/UEFI EDK2 + SimpleFB boot methodology inspiring SnapVM's Snapdragon X2/X Elite, 8cx, and Renegade SDM845/865 WoA VM profiles.",
-        copyrightNotice = "Copyright (c) Project Renegade & edk2-porting Contributors."
-    ),
-    UpstreamOpenSourceProject(
-        name = "VirGLRenderer & GL4ES (Android 3D Acceleration Server)",
-        spdxLicense = "MIT",
-        repositoryUrl = "https://gitlab.freedesktop.org/virgl/virglrenderer",
-        roleInSnapVm = "Bundled libvirglrenderer.so, libvirgl_test_server.so, and libvirgl_render_server.so for hardware-accelerated OpenGL ES / VirGL 3D rendering on Android.",
-        copyrightNotice = "Copyright (c) VirGLRenderer & GL4ES Contributors."
-    ),
-    UpstreamOpenSourceProject(
-        name = "QubeVM (QEMU 11.1.3 Android Virtualizer Reference & ROMs)",
-        spdxLicense = "GPL-3.0-only",
-        repositoryUrl = "https://github.com/rhn-1k/QubeVM",
-        roleInSnapVm = "X11 KeySym / Unicode keyboard lookup tables, sub-pixel PointerAcceleration, QEMU 11.1.3 hardware profiles, pflash NVRAM & QUBE_ARM_EFI / QUBE_x86_EFI firmware assets.",
-        copyrightNotice = "Copyright (C) Max Kastanas 2012, Copyright (C) Rhn 2026."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Android 15/16/17 Ferrochrome Linux Terminal (TerminalApp & gfxstream)",
-        spdxLicense = "Apache-2.0",
-        repositoryUrl = "https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/main/android/TerminalApp",
-        roleInSnapVm = "Optional experimental Android 15/16/17 Linux Terminal (`vm` + `microdroid.img` + Rutabaga GFXStream Vulkan) config generator and reflection capability probe with automatic QEMU 11.1.4 TCG fallback.",
-        copyrightNotice = "Copyright (c) The Android Open Source Project."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Qualcomm Gunyah Type-1 Hypervisor (/dev/gunyah)",
-        spdxLicense = "BSD-3-Clause",
-        repositoryUrl = "https://github.com/quic/gunyah-hypervisor",
-        roleInSnapVm = "Optional experimental Snapdragon 8 Gen 2 / Gen 3 / 8 Elite EL2 Type-1 hypervisor probe and `crosvm --hypervisor gunyah` manifest generator with safe `-accel help` verification.",
-        copyrightNotice = "Copyright (c) Qualcomm Innovation Center, Inc. All rights reserved."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Cloud Hypervisor (Rust VMM) & AWS Firecracker MicroVM",
-        spdxLicense = "Apache-2.0 / BSD-3-Clause",
-        repositoryUrl = "https://github.com/cloud-hypervisor/cloud-hypervisor",
-        roleInSnapVm = "Non-QEMU Rust VMM launch adapters (`libcloud-hypervisor.so`, `libfirecracker.so`) and JSON VM payload generators.",
-        copyrightNotice = "Copyright (c) Cloud Hypervisor Authors & Amazon.com, Inc. or its affiliates."
-    ),
-    UpstreamOpenSourceProject(
-        name = "Bochs, 86Box, DOSBox-X & TinyEMU (Fabrice Bellard)",
-        spdxLicense = "LGPL-2.1 / GPL-2.0 / MIT",
-        repositoryUrl = "https://github.com/86Box/86Box",
-        roleInSnapVm = "Cycle-accurate x86/Pentium II/3dfx Voodoo (`libbochs.so`, `lib86box.so`, `libdosbox-x.so`) and RISC-V 64 (`libtemu.so`) non-QEMU open-source emulator adapters.",
-        copyrightNotice = "Copyright (c) Bochs Contributors, 86Box Project, Jonathan Campbell, and Fabrice Bellard."
-    )
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -497,26 +404,73 @@ fun SetupAndAssetsScreen(
 
             item {
                 Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("credits_independent_authorship_card"),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
                     )
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
-                            text = "GNU General Public License v2.0 (GPL-2.0-only)",
+                            text = "Independent Authorship Notice",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "SnapVM Studio is 100% free and open-source software licensed under GPLv2, architected and maintained by Lord Bradley Callison. It bundles native ARM64 QEMU 11.1.4 (aarch64, x86_64, i386, qemu-img), QEMU-User translators, and the VirGL/GL4ES 3D server directly into app/src/main/jniLibs/arm64-v8a/.",
+                            text = OpenSourceCredits.INDEPENDENT_AUTHORSHIP_NOTICE,
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
             }
 
-            items(UPSTREAM_OPEN_SOURCE_PROJECTS, key = { it.name }) { project ->
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("credits_written_source_offer_card"),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "GNU GPL-2.0 / LGPL-2.1 Written Source Offer",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = OpenSourceCredits.WRITTEN_SOURCE_OFFER,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/bradley3398/SnapVM"))
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("credits_open_snapvm_repo_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open SnapVM Source Repository")
+                        }
+                    }
+                }
+            }
+
+            items(OpenSourceCredits.CORE_UPSTREAM_PROJECTS, key = { it.id }) { project ->
                 UpstreamLicenseCard(context = context, project = project)
             }
 
@@ -1160,10 +1114,17 @@ private fun NativeLibraryDirDiagnosticCard(preFlightStatus: QemuPreFlightStatus)
 @Composable
 private fun UpstreamLicenseCard(
     context: Context,
-    project: UpstreamOpenSourceProject
+    project: UpstreamCreditEntry
 ) {
+    val openUrl: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(project.repositoryUrl)))
+        }
+    }
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("upstream_credit_card_${project.id}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1178,6 +1139,7 @@ private fun UpstreamLicenseCard(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -1213,15 +1175,33 @@ private fun UpstreamLicenseCard(
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
+                    textDecoration = TextDecoration.Underline,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = openUrl)
+                        .padding(vertical = 8.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 IconButton(
+                    onClick = openUrl,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_license_url_${project.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "Open ${project.name} repository",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText(project.name, project.repositoryUrl))
-                    }
+                    },
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,

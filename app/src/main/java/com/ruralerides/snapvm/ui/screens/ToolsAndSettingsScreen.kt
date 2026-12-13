@@ -167,6 +167,7 @@ import com.ruralerides.snapvm.ui.theme.nestedPanelShape
 import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
 import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
 import com.ruralerides.snapvm.ui.theme.snapVmFilterChipColors
+import com.ruralerides.snapvm.ui.SnapVmUiCopy
 import com.ruralerides.snapvm.ui.theme.snapVmPrimaryButtonColors
 import com.ruralerides.snapvm.ui.theme.snapVmSunkenPanel
 import com.ruralerides.snapvm.ui.theme.snapVmSwitchColors
@@ -339,7 +340,9 @@ fun ToolsAndSettingsScreen(
     onSetAudioVolume: (Float) -> Unit = {},
     audioLatencyMode: AudioLatencyMode = AudioLatencyMode.SMOOTH_ANTI_CRACKLE,
     onSetAudioLatencyMode: (AudioLatencyMode) -> Unit = {},
-    onResetAllSettingsToDefaults: () -> Unit = {}
+    onResetAllSettingsToDefaults: () -> Unit = {},
+    isAdvancedMode: Boolean = false,
+    onSetAdvancedMode: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -607,7 +610,10 @@ fun ToolsAndSettingsScreen(
                 onSetAudioVolume = onSetAudioVolume,
                 audioLatencyMode = audioLatencyMode,
                 onSetAudioLatencyMode = onSetAudioLatencyMode,
-                onResetAllSettingsToDefaults = onResetAllSettingsToDefaults
+                onResetAllSettingsToDefaults = onResetAllSettingsToDefaults,
+                isAdvancedMode = isAdvancedMode,
+                onSetAdvancedMode = onSetAdvancedMode,
+                onOpenLicensesAndAbout = { onSelectSection(4) }
             )
 
             2 -> QemuFilesInventorySection(
@@ -2077,7 +2083,10 @@ private fun SettingsSectionContent(
     onSetAudioVolume: (Float) -> Unit,
     audioLatencyMode: AudioLatencyMode,
     onSetAudioLatencyMode: (AudioLatencyMode) -> Unit,
-    onResetAllSettingsToDefaults: () -> Unit
+    onResetAllSettingsToDefaults: () -> Unit,
+    isAdvancedMode: Boolean = false,
+    onSetAdvancedMode: (Boolean) -> Unit = {},
+    onOpenLicensesAndAbout: () -> Unit = {}
 ) {
     val requiresNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     var notificationGranted by remember {
@@ -2162,6 +2171,9 @@ private fun SettingsSectionContent(
         expandThermal && expandStorage && expandPermissions
 
     val showUpdates = matchesSection("Updates", "github release apk update notify version changelog")
+    val showAdvancedModeCard = selectedCategory == "All" ||
+        selectedCategory == "Appearance" ||
+        (query.isNotBlank() && "advanced developer simple mode technical driver names box64 flags live logs".contains(query, ignoreCase = true))
     val showHypervisors = (selectedCategory == "All" || selectedCategory == "Boot & Hypervisors" || selectedCategory == "Engine & Speed") &&
         (query.isBlank() || "avf crosvm kvm gunyah phantom processes root adb hypervisor".contains(query, ignoreCase = true) || "boot & hypervisors".contains(query, ignoreCase = true))
     val showBootCard = matchesSection("Boot & Hypervisors", "auto boot any key cd dvd installer welcome startup preview uefi prompt")
@@ -2172,7 +2184,7 @@ private fun SettingsSectionContent(
     val showInput = matchesSection("Input & Controls", "cursor touch trackpad mouse pointer speed sensitivity haptics vibration kiosk pin")
     val showAudioPower = matchesSection("Audio & Power", "volume mute sound speaker audio latency crackle buffer screen on sustained performance lock suspend")
     val showThermal = matchesSection("Thermal Guard", "thermal throttle temperature celsius overheat vcpu fps battery")
-    val showStorage = matchesSection("Storage & System", "disk folder saf internal cleanup cache sockets backup restore json snapvm iso permissions notifications battery reset defaults")
+    val showStorage = matchesSection("Storage & System", "disk folder saf internal cleanup cache sockets backup restore json snapvm iso permissions notifications battery reset defaults open source licenses credits")
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Search Bar + Expand/Collapse All Header
@@ -2267,7 +2279,7 @@ private fun SettingsSectionContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!showUpdates && !showHypervisors && !showBootCard && !showAppearance &&
+            if (!showUpdates && !showAdvancedModeCard && !showHypervisors && !showBootCard && !showAppearance &&
                 !showGpu && !showEngineSpeed && !showDisplay && !showInput &&
                 !showAudioPower && !showThermal && !showStorage
             ) {
@@ -2288,6 +2300,38 @@ private fun SettingsSectionContent(
                             shape = tokens.buttonShape()
                         ) {
                             Text("Clear Search & Filters")
+                        }
+                    }
+                }
+            }
+
+            // 0. Plain-English Simple Mode vs Advanced / Developer Mode
+            if (showAdvancedModeCard) {
+                item {
+                    ThemedToolCard(
+                        headerTitle = SnapVmUiCopy.ADVANCED_MODE_TITLE,
+                        headerSubtitle = if (isAdvancedMode) "Developer Labels ON" else "Simple Plain-English UI",
+                        tokens = tokens,
+                        highlighted = isAdvancedMode
+                    ) {
+                        SettingsToggleRow(
+                            title = SnapVmUiCopy.ADVANCED_MODE_TITLE,
+                            subtitle = SnapVmUiCopy.ADVANCED_MODE_SUBTITLE,
+                            checked = isAdvancedMode,
+                            onCheckedChange = onSetAdvancedMode,
+                            testTag = "settings_toggle_advanced_mode"
+                        )
+                        OutlinedButton(
+                            onClick = onOpenLicensesAndAbout,
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_open_credits_licenses_btn")
+                        ) {
+                            Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open-Source Credits & Licenses", maxLines = 1, softWrap = false)
                         }
                     }
                 }

@@ -336,7 +336,7 @@ cp temu libtemu.so
         binaryName = "libbox64.so, libwowbox64.so & libFEXInterpreter.so (x86_64 -> ARM64 JIT)",
         versionAndLicense = "Box64 / FEX-Emu • MIT License (Zero QEMU)",
         upstreamGitUrl = "https://github.com/ptitSeb/box64",
-        description = "Native ARM64 user-space x86_64/i386 translators with `BOX64_DYNAREC=1` + Winlator X11 (`127.0.0.1:0`) paired with Qualcomm Adreno Turnip Vulkan (`libvulkan_freedreno.so`) and Mesa Zink OpenGL-over-Vulkan.",
+        description = "Native ARM64 user-space x86_64/i386 translators with `BOX64_DYNAREC=1` + SnapVM X11 (`127.0.0.1:0`) paired with Qualcomm Adreno Turnip Vulkan (`libvulkan_freedreno.so`) and Mesa Zink OpenGL-over-Vulkan.",
         ndkBuildAndSourceSnippet = """
 // Box64 Android ARM64 Dynarec CMake Build Recipe:
 git clone https://github.com/ptitSeb/box64.git
