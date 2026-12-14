@@ -228,11 +228,9 @@ object WineAudioBridgeServer {
         sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ,
         speakerConfig: String = "2ch"
     ): Boolean {
-        if (!prefixDir.exists()) prefixDir.mkdirs()
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
         val userReg = File(prefixDir, "user.reg")
-        if (!userReg.exists()) {
-            userReg.writeText("WINE REGISTRY Version 2\n")
-        }
+        if (!userReg.isFile || userReg.length() == 0L) return false
         val cleanDriver = if (driver.equals("alsa", ignoreCase = true)) "alsa" else "pulse"
         val driversHeader = "[Software\\\\Wine\\\\Drivers]"
         val dsoundHeader = "[Software\\\\Wine\\\\DirectSound]"

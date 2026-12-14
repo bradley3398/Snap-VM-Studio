@@ -252,7 +252,10 @@ fun WineWorkspaceScreen(
     onLaunchIgnoringMonoPrompt: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
     onDismissDotNetMonoPrompt: () -> Unit = {},
     onRunBrowserFixAll: (VirtualMachineEntity) -> Unit = {},
-    onInstallWebCodecs: () -> Unit = {}
+    onInstallWebCodecs: () -> Unit = {},
+    verifiedGpuTier: com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier? = null,
+    onSwitchToWineD3dOpenGl: (VirtualMachineEntity, SafeModeCrashPrompt?) -> Unit = { _, _ -> },
+    onInstallRuntimePackage: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit = { vm, pkg -> onDownloadWineSoftware(vm, pkg) }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -398,7 +401,9 @@ fun WineWorkspaceScreen(
                         onDismissDotNetMonoPrompt = onDismissDotNetMonoPrompt,
                         onRunBrowserFixAll = { onRunBrowserFixAll(activeViewerVm) },
                         onInstallWebCodecs = onInstallWebCodecs,
-                        onInstallRuntimePackage = { pkg -> onDownloadWineSoftware(activeViewerVm, pkg) }
+                        onInstallRuntimePackage = { pkg -> onInstallRuntimePackage(activeViewerVm, pkg) },
+                        verifiedGpuTier = if (activeVmId == activeViewerVm.id) verifiedGpuTier else null,
+                        onSwitchToWineD3dOpenGl = { prompt -> onSwitchToWineD3dOpenGl(activeViewerVm, prompt) }
                     )
                 } else {
                     WineViewerEmptyState(
@@ -625,7 +630,7 @@ fun WineWorkspaceScreen(
                 onRepairRegistryAndDxdiagn = { onRepairWineRegistry(target) },
                 onForceKillHungApps = { cb -> onForceKillHungApps(target, cb) },
                 onTestSound = onPlayTestSound,
-                onInstallRuntimePackage = { pkg -> onDownloadWineSoftware(target, pkg) },
+                onInstallRuntimePackage = { pkg -> onInstallRuntimePackage(target, pkg) },
                 onRunBrowserFixAll = { onRunBrowserFixAll(target) },
                 onInstallWebCodecs = onInstallWebCodecs,
                 onDismiss = { wineToolsSheetTarget = null }

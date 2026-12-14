@@ -1,0 +1,48 @@
+name: SnapVM Studio CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore SnapVM Dev Keystore if configured
+        env:
+          SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
+        run: |
+          if [ ! -f app/snapvm-dev.jks ] && [ -n "$SNAPVM_KEYSTORE_BASE64" ]; then
+            echo "$SNAPVM_KEYSTORE_BASE64" | base64 --decode > app/snapvm-dev.jks
+          fi
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run unit and regression contract tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Assemble Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-studio-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

@@ -529,6 +529,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val wineAppExitTick: StateFlow<Long> = processManager.wineAppExitTick
     val wineLivePerfMetrics: StateFlow<com.ruralerides.snapvm.engine.WineLivePerfMetrics> = processManager.wineLivePerfMetrics
     val safeModeCrashPrompt: StateFlow<SafeModeCrashPrompt?> = processManager.safeModeCrashPrompt
+    val verifiedGpuTier: StateFlow<com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier?> =
+        processManager.verifiedGpuTier
     val detectedMissingDll: StateFlow<DetectedMissingDll?> = processManager.detectedMissingDll
     val pendingDotNetMonoPrompt: StateFlow<Pair<Int, String>?> = processManager.pendingDotNetMonoPrompt
 
@@ -754,14 +756,129 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun installMissingDllPackage(vm: VirtualMachineEntity, pkgId: VmSoftwarePackageId) {
-        processManager.clearDetectedMissingDll()
-        _statusBanner.value = "Downloading ${pkgId.title} for missing DLL..."
-        softwareManager.downloadAndAutoPackageSoftware(vm, pkgId) { isoFile, summary ->
-            viewModelScope.launch(Dispatchers.Main) {
-                _statusBanner.value = if (isoFile.isFile) "Installed ${pkgId.title}: $summary" else "Failed to install ${pkgId.title}: $summary"
+    fun switchContainerToWineD3dOpenGl(vm: VirtualMachineEntity, prompt: SafeModeCrashPrompt? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val existing = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+            val updated = existing.copy(dxWrapper = com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL)
+            WineContainerConfigStore.saveConfig(appCtx.filesDir, vm.id, updated)
+            processManager.dismissSafeModeCrashPrompt()
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Switched '${vm.name}' to WineD3D OpenGL (bypassing broken Vulkan/DXVK)."
+            }
+            if (prompt != null && prompt.commandLine.isNotBlank()) {
+                processManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = true)
             }
         }
+    }
+
+    fun installRuntimePackageInWine(vm: VirtualMachineEntity, pkgId: VmSoftwarePackageId) {
+        processManager.clearDetectedMissingDll()
+        processManager.dismissSafeModeCrashPrompt()
+        val appCtx = getApplication<Application>()
+        val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+
+        fun executeDownloadedRuntime() {
+            viewModelScope.launch(Dispatchers.IO) {
+                val wineCfg = runCatching { WineContainerConfigStore.loadOrCreate(appCtx, vm) }.getOrNull()
+                WineContainerConfigStore.ensureWineDosDevices(appCtx.filesDir, prefixDir, wineCfg)
+                WineContainerConfigStore.syncCatalogToWinePrefix(
+                    filesDir = appCtx.filesDir,
+                    containerId = vm.id,
+                    prefixDir = prefixDir
+                ) { stream, msg -> processManager.appendLog(stream, msg) }
+                softwareManager.refreshVmSoftware(vm.id)
+
+                val cleanName = File(pkgId.fileName).name
+                val winPath = "E:\\$cleanName"
+                val guestCmd = when (pkgId) {
+                    VmSoftwarePackageId.VCREDIST_2015_2022_X64,
+                    VmSoftwarePackageId.VCREDIST_2015_2022_X86,
+                    VmSoftwarePackageId.VCREDIST_2013_X64,
+                    VmSoftwarePackageId.VCREDIST_2013_X86 ->
+                        "\"$winPath\" /install /quiet /norestart"
+                    VmSoftwarePackageId.DX9_10_11_LEGACY_RUNTIME -> {
+                        writeDirectXNativeBuiltinOverrides(prefixDir)
+                        "cmd.exe /c \"$winPath\" /Q /T:C:\\dxtemp && C:\\dxtemp\\DXSETUP.exe /silent"
+                    }
+                    VmSoftwarePackageId.WINE_MONO_RUNTIME,
+                    VmSoftwarePackageId.WINE_GECKO_X64 ->
+                        "msiexec.exe /i \"$winPath\" /qb /norestart"
+                    else -> if (cleanName.endsWith(".msi", ignoreCase = true)) {
+                        "msiexec.exe /i \"$winPath\" /qb /norestart"
+                    } else {
+                        winPath
+                    }
+                }
+
+                val isRunning = (processManager.processState.value == QemuProcessState.RUNNING ||
+                    processManager.processState.value == QemuProcessState.STARTING) &&
+                    processManager.activeVmId.value == vm.id
+                if (isRunning) {
+                    val ok = processManager.launchWineExecutableInActiveSession(vm, guestCmd)
+                    withContext(Dispatchers.Main) {
+                        _statusBanner.value = if (ok) {
+                            "Executing ${pkgId.title} silently inside '${vm.name}'..."
+                        } else {
+                            "Synced $cleanName to E:\\ — open Viewer to finish installing ${pkgId.title}."
+                        }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        _statusBanner.value = "Launching '${vm.name}' to install ${pkgId.title}..."
+                    }
+                    launchWindowsProgramInWine(vm, guestCmd)
+                }
+            }
+        }
+
+        // If already cached on disk, skip re-downloading and execute right away
+        val cachedState = softwareManager.softwareStates.value["${vm.id}_${pkgId.name}"]
+        if (cachedState?.isDownloaded == true && !cachedState.localFilePath.isNullOrBlank() && File(cachedState.localFilePath).isFile) {
+            executeDownloadedRuntime()
+            return
+        }
+
+        _statusBanner.value = "Downloading ${pkgId.title} (${pkgId.approxSizeLabel})..."
+        softwareManager.downloadAndAutoPackageSoftware(vm, pkgId) { fileOrIso, summary ->
+            if (fileOrIso.isFile && fileOrIso.length() > 0L) {
+                executeDownloadedRuntime()
+            } else {
+                viewModelScope.launch(Dispatchers.Main) {
+                    _statusBanner.value = "Failed to download ${pkgId.title}: $summary"
+                }
+            }
+        }
+    }
+
+    private fun writeDirectXNativeBuiltinOverrides(prefixDir: File) {
+        if (!com.ruralerides.snapvm.engine.WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return
+        val userReg = File(prefixDir, "user.reg")
+        if (!userReg.isFile || userReg.length() == 0L) return
+        val requiredKeys = listOf(
+            "d3dcompiler_43",
+            "d3dcompiler_47",
+            "d3dx9_43",
+            "xaudio2_7",
+            "xinput1_3",
+            "xinput1_4"
+        )
+        runCatching {
+            val content = userReg.readText(Charsets.UTF_8)
+            val missing = requiredKeys.filter { k -> !content.contains("\"$k\"=", ignoreCase = true) }
+            if (missing.isNotEmpty()) {
+                val block = buildString {
+                    appendLine()
+                    appendLine("[Software\\\\Wine\\\\DllOverrides] ${System.currentTimeMillis() / 1000L}")
+                    missing.forEach { k -> appendLine("\"$k\"=\"native,builtin\"") }
+                }
+                userReg.appendText(block, Charsets.UTF_8)
+            }
+        }
+    }
+
+    fun installMissingDllPackage(vm: VirtualMachineEntity, pkgId: VmSoftwarePackageId) {
+        installRuntimePackageInWine(vm, pkgId)
     }
 
     fun importCustomDllFromUri(
@@ -4038,19 +4155,66 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 containerId = vm.id,
                 prefixDir = prefixDir
             ) { stream, msg -> processManager.appendLog(stream, msg) }
+
+            val matchingRuntimePkg = VmSoftwarePackageId.entries.firstOrNull {
+                it.fileName.equals(cleanName, ignoreCase = true)
+            }
+            if (matchingRuntimePkg in setOf(
+                    VmSoftwarePackageId.VCREDIST_2015_2022_X64,
+                    VmSoftwarePackageId.VCREDIST_2015_2022_X86,
+                    VmSoftwarePackageId.VCREDIST_2013_X64,
+                    VmSoftwarePackageId.VCREDIST_2013_X86,
+                    VmSoftwarePackageId.DX9_10_11_LEGACY_RUNTIME
+                ) && matchingRuntimePkg != null
+            ) {
+                installRuntimePackageInWine(vm, matchingRuntimePkg)
+                return@launch
+            }
+
             val winTarget = "E:\\$cleanName"
-            val guestCommand = if (cleanName.endsWith(".msi", ignoreCase = true)) {
-                "msiexec.exe /i $winTarget"
-            } else {
-                winTarget
+            val guestCommand = when {
+                cleanName.endsWith(".msi", ignoreCase = true) ->
+                    "msiexec.exe /i \"$winTarget\" /qb /norestart"
+                cleanName.endsWith(".zip", ignoreCase = true) -> {
+                    val zipOnDisk = File(prefixDir, "drive_c/SnapVM_Apps/$cleanName")
+                    if (zipOnDisk.isFile) {
+                        val appName = zipOnDisk.nameWithoutExtension.ifBlank { "PortableApp" }
+                        val extractedDir = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog
+                            .extractPortableZipToProgramFiles(zipOnDisk, prefixDir, appName)
+                            .getOrNull()
+                        val driveC = File(prefixDir, "drive_c")
+                        val mainExe = extractedDir?.walkTopDown()
+                            ?.filter { it.isFile && it.name.endsWith(".exe", ignoreCase = true) }
+                            ?.filterNot {
+                                val n = it.name.lowercase()
+                                n.contains("unins") || n.contains("crashreporter") || n.contains("updater")
+                            }
+                            ?.sortedByDescending { it.length() }
+                            ?.firstOrNull()
+                        if (mainExe != null) {
+                            "C:\\${mainExe.relativeTo(driveC).path.replace('/', '\\')}"
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                _statusBanner.value = "Extracted $cleanName into C:\\Program Files\\$appName\\"
+                            }
+                            return@launch
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            _statusBanner.value = "Archive $cleanName not found in E:\\ yet — sync cache first."
+                        }
+                        return@launch
+                    }
+                }
+                else -> winTarget
             }
             val isRunning = (processManager.processState.value == QemuProcessState.RUNNING ||
                 processManager.processState.value == QemuProcessState.STARTING) &&
                 processManager.activeVmId.value == vm.id
             if (isRunning) {
-                val launched = processManager.launchWineExecutableInActiveSession(guestCommand)
+                val launched = processManager.launchWineExecutableInActiveSession(vm, guestCommand)
                 _statusBanner.value = if (launched) {
-                    "Running $cleanName inside active Wine session ($winTarget)"
+                    "Running $cleanName inside active Wine session ($guestCommand)"
                 } else {
                     "Synced $cleanName to Wine E:\\ — open Start -> Downloaded Installers to launch it."
                 }
@@ -5374,8 +5538,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val res = vm.displayResolution.ifBlank { "1280x720" }
             return@runCatching when {
                 translatorPath != null && wineRootfs != null -> {
-                    val wineBin = listOf(File(wineRootfs, "bin/wine"), File(wineRootfs, "bin/wine64"))
-                        .firstOrNull { it.exists() }?.absolutePath ?: "${wineRootfs.absolutePath}/bin/wine"
+                    val wineBin = com.ruralerides.snapvm.engine.WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+                        ?.absolutePath ?: "${wineRootfs.absolutePath}/bin/wine"
                     "DISPLAY=${com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.WINE_DISPLAY} WINEARCH=win64 $translatorPath $wineBin explorer.exe /desktop=SnapVM,$res winefile.exe"
                 }
                 translatorPath == null && wineRootfs == null ->

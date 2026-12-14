@@ -108,10 +108,11 @@ object WineRuntimeElfValidator {
     fun detectIncompatibleGlibcInterpreter(wineRootfsDir: File): String? {
         if (!wineRootfsDir.isDirectory) return null
         val candidates = buildList {
+            WineEngineFutureGuard.resolveWineBinary(wineRootfsDir)?.let { add(it) }
             add(File(wineRootfsDir, "bin/wine"))
             add(File(wineRootfsDir, "bin/wine64"))
+            WineEngineFutureGuard.resolveWineserverBinary(wineRootfsDir)?.let { add(it) }
             add(File(wineRootfsDir, "bin/wineserver"))
-            add(File(wineRootfsDir, "bin/wineserver.elf"))
             listOf(
                 File(wineRootfsDir, "lib/wine/x86_64-unix"),
                 File(wineRootfsDir, "lib64/wine/x86_64-unix")
@@ -484,12 +485,15 @@ object WineLaunchSpecBuilder {
                         .joinToString(":")
                 }
             }
-            val wineServerBin = File(wineRootfs, "bin/wineserver")
-            if (wineServerBin.exists()) {
+            val wineServerBin = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
+                ?: File(wineRootfs, "bin/wineserver").takeIf { it.exists() }
+            if (wineServerBin != null) {
                 env["WINESERVER"] = wineServerBin.absolutePath
             }
-            val wineBin = File(wineRootfs, "bin/wine")
-            if (wineBin.exists()) {
+            val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+                ?: File(wineRootfs, "bin/wine").takeIf { it.exists() }
+                ?: File(wineRootfs, "bin/wine64").takeIf { it.exists() }
+            if (wineBin != null) {
                 env["WINELOADER"] = wineBin.absolutePath
             }
             if (env["WINEDLLPATH"].isNullOrBlank()) {
@@ -504,7 +508,8 @@ object WineLaunchSpecBuilder {
         }
         val currentServer = env["WINESERVER"]
         if (currentServer != null && (currentServer.endsWith(".sh") || currentServer.contains("/bin/snapvm_translator_"))) {
-            val fallbackServer = wineRootfs?.let { File(it, "bin/wineserver") }?.takeIf { it.exists() }
+            val fallbackServer = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
+                ?: wineRootfs?.let { File(it, "bin/wineserver") }?.takeIf { it.exists() }
             if (fallbackServer != null) {
                 env["WINESERVER"] = fallbackServer.absolutePath
             } else {
@@ -549,23 +554,10 @@ object WineLaunchSpecBuilder {
 
     fun resolveWineserverBinary(wineRoot: File?): File? {
         if (wineRoot == null || !wineRoot.isDirectory) return null
-        val candidates = listOf(
-            File(wineRoot, "bin/wineserver"),
-            File(wineRoot, "bin/wineserver.elf")
-        )
-        for (cand in candidates) {
-            if (cand.isFile && QemuVirtualizationEngine.isValidElfBinary(cand)) {
-                runCatching { cand.setExecutable(true, false) }
-                return cand
+        return WineEngineFutureGuard.resolveWineserverBinary(wineRoot)
+            ?: File(wineRoot, "bin/wineserver").takeIf { it.isFile }?.also {
+                runCatching { it.setExecutable(true, false) }
             }
-        }
-        for (cand in candidates) {
-            if (cand.isFile) {
-                runCatching { cand.setExecutable(true, false) }
-                return cand
-            }
-        }
-        return null
     }
 
     /**

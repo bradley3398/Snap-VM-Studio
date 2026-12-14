@@ -482,27 +482,6 @@ data class WineFileExtensionSpec(
 
 object WineFileExtensionRegistry {
 
-    fun splitCommandLineTokens(commandLine: String): List<String> {
-        if (commandLine.isBlank()) return emptyList()
-        val tokens = mutableListOf<String>()
-        val current = StringBuilder()
-        var inQuotes = false
-        for (c in commandLine.trim()) {
-            when {
-                c == '"' -> inQuotes = !inQuotes
-                c.isWhitespace() && !inQuotes -> {
-                    if (current.isNotEmpty()) {
-                        tokens.add(current.toString())
-                        current.setLength(0)
-                    }
-                }
-                else -> current.append(c)
-            }
-        }
-        if (current.isNotEmpty()) tokens.add(current.toString())
-        return tokens
-    }
-
     val ALL_EXTENSIONS: List<WineFileExtensionSpec> = listOf(
         // Executables & Installers
         WineFileExtensionSpec(".exe", "Windows PE Executable", WineFileExtensionCategory.EXECUTABLES_INSTALLERS, "wine <file>", "32-bit (WoW64) & 64-bit Windows applications and installers", true),
@@ -594,19 +573,93 @@ object WineFileExtensionRegistry {
         )
 
     /**
+     * Quote-aware command-line tokenizer preserving quoted Windows paths such as
+     * `"C:\Program Files\My App\app.exe" --flag`.
+     */
+    fun splitCommandLineTokens(raw: String): List<String> {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+        var inDoubleQuotes = false
+        var inSingleQuotes = false
+        var i = 0
+        while (i < trimmed.length) {
+            val ch = trimmed[i]
+            when {
+                ch == '"' && !inSingleQuotes -> {
+                    inDoubleQuotes = !inDoubleQuotes
+                }
+                ch == '\'' && !inDoubleQuotes -> {
+                    inSingleQuotes = !inSingleQuotes
+                }
+                ch.isWhitespace() && !inDoubleQuotes && !inSingleQuotes -> {
+                    if (current.isNotEmpty()) {
+                        result.add(current.toString())
+                        current.setLength(0)
+                    }
+                }
+                else -> current.append(ch)
+            }
+            i++
+        }
+        if (current.isNotEmpty()) {
+            result.add(current.toString())
+        }
+        return result
+    }
+
+    /**
      * Converts a raw user command or guest Windows file path into the exact Wine argument tokens.
-     * Already-qualified multi-token commands (e.g. `cmd.exe /k ver`, `regedit.exe /S foo.reg`,
-     * `control.exe joy.cpl`) are preserved verbatim, while bare file paths ending in Wine-supported
-     * extensions (`.msi`, `.msp`, `.reg`, `.cpl`, `.bat`, `.cmd`, `.vbs`, `.js`, `.wsf`, `.hta`,
-     * `.chm`, `.hlp`, `.inf`, `.dll`, `.ocx`, `.ax`, `.lnk`, `.url`, `.ini`, `.cfg`, `.scr`) are
-     * automatically routed to their proper Windows/Wine host executable.
+     * - Multi-line scripts or shell built-ins (`cd`, `set`, `dir`, `echo`, `&&`, `||`, `|`, `>`)
+     *   are routed through `cmd.exe /c`.
+     * - Quoted paths containing spaces (`"C:\Program Files\..."`) are parsed intact without splitting.
+     * - Raw `.zip` files return emptyList() so callers extract them instead of passing `.zip` to Wine.
+     * - Bare file paths ending in Wine-supported extensions are routed to their Windows host executable.
      */
     fun buildLaunchTokensForTarget(rawInput: String): List<String> {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return emptyList()
 
-        val tokens = QemuCommandBuilder.tokenizeCustomFlags(trimmed).ifEmpty { listOf(trimmed) }
+        // Multi-line command scripts -> join non-empty lines with " && " and run under cmd.exe /c
+        if (trimmed.contains('\n') || trimmed.contains('\r')) {
+            val joined = trimmed.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(" && ")
+            return if (joined.isEmpty()) emptyList() else listOf("cmd.exe", "/c", joined)
+        }
+
+        // Shell operators or built-ins -> run through cmd.exe /c
+        val lowerTrimmed = trimmed.lowercase(Locale.ROOT)
+        val startsWithShellBuiltin = listOf(
+            "cd ", "cd\\", "set ", "dir", "echo ", "copy ", "xcopy ", "move ", "del ",
+            "erase ", "mkdir ", "md ", "rmdir ", "rd ", "type ", "cls", "ver", "path", "pushd "
+        ).any { prefix ->
+            if (prefix.endsWith(" ") || prefix.endsWith("\\")) {
+                lowerTrimmed.startsWith(prefix)
+            } else {
+                lowerTrimmed == prefix || lowerTrimmed.startsWith("$prefix ")
+            }
+        }
+        val hasShellOperators = trimmed.contains("&&") ||
+            trimmed.contains("||") ||
+            trimmed.contains(" | ") ||
+            trimmed.contains(" > ") ||
+            trimmed.contains(" >> ")
+        if (startsWithShellBuiltin || hasShellOperators) {
+            if (!lowerTrimmed.startsWith("cmd ") && !lowerTrimmed.startsWith("cmd.exe ")) {
+                return listOf("cmd.exe", "/c", trimmed)
+            }
+        }
+
+        val tokens = splitCommandLineTokens(trimmed).ifEmpty { listOf(trimmed) }
         val firstLower = tokens.first().lowercase(Locale.ROOT)
+
+        // Never pass a raw .zip archive directly to Wine
+        if (firstLower.endsWith(".zip") && tokens.size == 1) {
+            return emptyList()
+        }
 
         // If user already passed an explicit host utility + arguments, keep their exact tokens.
         val explicitHosts = setOf(
@@ -633,6 +686,11 @@ object WineFileExtensionRegistry {
             return tokens
         }
 
+        // If quoted path + args (e.g. `"C:\Program Files\App\app.exe" --flag`), keep parsed tokens when exe/com/bat
+        if (tokens.size > 1 && (firstLower.endsWith(".exe") || firstLower.endsWith(".com"))) {
+            return tokens
+        }
+
         // Single path (possibly containing spaces, e.g. `C:\Program Files\App\setup.msi`) or bare file target
         val targetPath = if (tokens.size == 1) tokens.first() else trimmed.trim('"')
         val ext = targetPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
@@ -641,6 +699,7 @@ object WineFileExtensionRegistry {
         }
 
         return when (ext) {
+            "zip" -> emptyList()
             "msi" -> listOf("msiexec.exe", "/i", targetPath, "/qb", "/norestart")
             "msp" -> listOf("msiexec.exe", "/p", targetPath, "/qb", "/norestart")
             "reg" -> listOf("regedit.exe", "/S", targetPath)

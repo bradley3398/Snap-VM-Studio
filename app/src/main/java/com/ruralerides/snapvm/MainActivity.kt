@@ -461,15 +461,7 @@ fun SnapVmStudioApp(
     val workspaceMode by vmViewModel.workspaceMode.collectAsStateWithLifecycle()
     val wineTab by vmViewModel.wineTab.collectAsStateWithLifecycle()
     val selectedWineVmId by vmViewModel.selectedWineVmId.collectAsStateWithLifecycle()
-    val selectedBionicWineRuntime by vmViewModel.selectedBionicWineRuntime.collectAsStateWithLifecycle()
     val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
-    val wineMappedWindowCount by vmViewModel.wineMappedWindowCount.collectAsStateWithLifecycle()
-    val wineMappedWindows by vmViewModel.wineMappedWindows.collectAsStateWithLifecycle()
-    val wineAppExitTick by vmViewModel.wineAppExitTick.collectAsStateWithLifecycle()
-    val wineLivePerfMetrics by vmViewModel.wineLivePerfMetrics.collectAsStateWithLifecycle()
-    val safeModeCrashPrompt by vmViewModel.safeModeCrashPrompt.collectAsStateWithLifecycle()
-    val detectedMissingDll by vmViewModel.detectedMissingDll.collectAsStateWithLifecycle()
-    val pendingDotNetMonoPrompt by vmViewModel.pendingDotNetMonoPrompt.collectAsStateWithLifecycle()
     val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context as? Activity }
@@ -1075,171 +1067,35 @@ fun SnapVmStudioApp(
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
-                        WineWorkspaceScreen(
-                            selectedTab = wineTab,
+                        WineWorkspaceHost(
+                            vmViewModel = vmViewModel,
+                            wineTab = wineTab,
                             wineContainers = wineContainers,
-                            selectedWineVmId = selectedWineVmId,
-                            activeVmId = activeVmId,
-                            processState = processState,
-                            activePid = activePid,
-                            activeAccelStatus = activeAccelStatus,
-                            lastError = lastError,
-                            lastExitCode = lastExitCode,
-                            consoleLogs = consoleLogs,
-                            wineX11Frame = wineX11Framebuffer,
-                            wineMappedWindowCount = wineMappedWindowCount,
-                            wineMappedWindows = wineMappedWindows,
-                            wineAppExitTick = wineAppExitTick,
-                            audioMuted = audioMuted,
                             nativeLibraryDir = preFlightStatus.nativeLibraryDir,
                             hostSpecs = hostSpecs,
-                            managedAssets = managedAssets,
-                            vmSoftwareStates = vmSoftwareStates,
                             isImmersiveFullscreen = isImmersiveFullscreen,
-                            scalingMode = scalingMode,
-                            cursorMode = cursorMode,
-                            pointerSpeedScale = pointerSpeedScale,
-                            hostGpuProbe = hostGpuProbe,
-                            installedTurnipDrivers = installedTurnipDrivers,
-                            activeTurnipDriverId = activeTurnipDriverId,
-                            turnipTuDebugSysmem = turnipTuDebugSysmem,
-                            turnipAutoInstallBusy = turnipAutoInstallBusy,
-                            onSelectWineTab = { vmViewModel.selectWineTab(it) },
-                            onSelectWineContainer = { vmViewModel.selectWineContainer(it) },
-                            onLaunchWine = { vmViewModel.launchVm(it) },
-                            onStopWine = { vmViewModel.stopActiveVm() },
-                            onDeleteWine = { vmViewModel.deleteVm(it) },
-                            onCreateWineEnvironment = { cfg, entity, launchNow ->
-                                vmViewModel.createWineEnvironment(cfg, entity, launchNow)
-                            },
-                            onUpdateWineEnvironment = { vmViewModel.updateVm(it) },
-                            onDownloadAsset = { id -> vmViewModel.downloadVmAsset(id) },
-                            onCancelAssetDownload = { id -> vmViewModel.cancelVmAssetDownload(id) },
-                            onDeleteAsset = { id -> vmViewModel.deleteVmAsset(id) },
-                            onDownloadAndAutoConfigureWine = { envType ->
-                                vmViewModel.downloadAndAutoConfigureWine(envType, launchWhenReady = false)
-                            },
-                            onImportTranslatorBinary = { engineId ->
-                                pendingWineTranslatorEngineId = engineId
-                                wineTranslatorBinaryLauncher.launch(arrayOf("*/*"))
-                            },
-                            selectedBionicRuntime = selectedBionicWineRuntime,
-                            onSelectBionicRuntime = { opt -> vmViewModel.selectBionicWineRuntime(opt) },
-                            onImportLocalWineWcp = { opt ->
-                                pendingWineWcpRuntime = opt
-                                wineWcpArchiveLauncher.launch(arrayOf("*/*"))
-                            },
-                            onOpenSoftwareCatalog = { target -> softwareSheetVmId = target.id },
-                            onRefreshSoftwareForVm = { vmId -> vmViewModel.refreshSoftwareForVm(vmId) },
-                            onDownloadWineSoftware = { targetVm, pkg ->
-                                vmViewModel.downloadAndAutoPackageVmSoftware(targetVm, pkg)
-                            },
-                            onDownloadWineStarterPack = { targetVm, envType ->
-                                vmViewModel.downloadOnDemandWineSoftwarePack(targetVm, envType)
-                            },
-                            onToggleFullscreen = { vmViewModel.setImmersiveFullscreen(!isImmersiveFullscreen) },
-                            onCycleScalingMode = { vmViewModel.cycleScalingMode() },
-                            onToggleCursorMode = { vmViewModel.toggleCursorMode() },
-                            onSetScalingMode = { mode -> vmViewModel.setDefaultScalingMode(mode) },
-                            onSetCursorMode = { mode -> vmViewModel.setDefaultCursorMode(mode) },
-                            onSetPointerSpeedScale = { speed -> vmViewModel.setPointerSpeedScale(speed) },
-                            onCheckTurnipUpdates = { vmViewModel.checkForTurnipUpdates() },
-                            onImportCustomTurnip = { customTurnipPickerLauncher.launch(arrayOf("*/*")) },
-                            onSelectVulkanDriver = { id -> vmViewModel.selectVulkanDriver(id) },
-                            onDeleteVulkanDriver = { id -> vmViewModel.deleteVulkanDriver(id) },
-                            onSetTuDebugSysmem = { enabled -> vmViewModel.setTuDebugSysmem(enabled) },
-                            onSendPointer = { mask, x, y -> vmViewModel.sendVncPointer(mask, x, y) },
-                            onSendKey = { keysym, down -> vmViewModel.sendVncKey(keysym, down) },
-                            onSendKeyWithModifiers = { keysym, ctrl, alt, shift, superWin ->
-                                vmViewModel.sendVncKeyWithModifiers(keysym, ctrl, alt, shift, superWin)
-                            },
-                            onTypeTextToWine = { text -> vmViewModel.sendVncText(text) },
-                            onClearLogs = { vmViewModel.clearConsoleLogs() },
-                            onEnterPipMode = onEnterPipMode,
-                            onLaunchWindowsApp = { appPath ->
-                                val targetVm = wineContainers.firstOrNull { it.id == activeVmId }
-                                    ?: wineContainers.firstOrNull { it.id == selectedWineVmId }
-                                    ?: wineContainers.firstOrNull()
-                                if (targetVm != null) {
-                                    vmViewModel.launchWindowsProgramInWine(targetVm, appPath)
-                                }
-                            },
+                            isAdvancedMode = isAdvancedMode,
                             isLandscapeWidescreen = isLandscapeWidescreen,
-                            onFocusWineWindow = { wid -> vmViewModel.focusWineWindow(wid) },
-                            onToggleMinimizeWineWindow = { wid -> vmViewModel.toggleMinimizeWineWindow(wid) },
-                            onToggleMaximizeWineWindow = { wid -> vmViewModel.toggleMaximizeWineWindow(wid) },
-                            onToggleAudioMute = { vmViewModel.toggleAudioMute() },
                             onToggleOrientation = {
                                 val next = !isLandscapeWidescreen
                                 isLandscapeWidescreen = next
                                 hostActivity?.requestedOrientation = if (next) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                             },
-                            wineLivePerfMetrics = wineLivePerfMetrics,
-                            telemetryCpuPercent = processTelemetry.cpuPercent,
-                            telemetryRamRssMb = processTelemetry.ramRssMb,
-                            batteryTempC = batteryState.temperatureC,
-                            onCloseWineWindow = { wid -> vmViewModel.closeWineWindow(wid) },
-                            onRepairWineRegistry = { targetVm -> vmViewModel.repairWineRegistryAndShortcuts(targetVm) },
-                            onRestartWineserver = { targetVm -> vmViewModel.restartActiveWineserver(targetVm) },
-                            onCloneWineContainer = { targetVm, cloneName ->
-                                vmViewModel.cloneWineContainer(targetVm, cloneName)
+                            onEnterPipMode = onEnterPipMode,
+                            onOpenSoftwareCatalog = { target -> softwareSheetVmId = target.id },
+                            onImportTranslatorBinary = { engineId ->
+                                pendingWineTranslatorEngineId = engineId
+                                wineTranslatorBinaryLauncher.launch(arrayOf("*/*"))
                             },
-                            onUpdateWineAudioSettings = { targetVm, drv, rate, buf ->
-                                vmViewModel.updateWineAudioQuickSettings(targetVm, drv, rate, buf)
+                            onImportLocalWineWcp = { opt ->
+                                pendingWineWcpRuntime = opt
+                                wineWcpArchiveLauncher.launch(arrayOf("*/*"))
                             },
-                            onPinWineHomeShortcut = { targetVm ->
-                                vmViewModel.pinWineContainerHomeShortcut(targetVm)
-                            },
-                            onLaunchWineAppForContainer = { targetVm, cmd ->
-                                vmViewModel.launchWindowsProgramInWine(targetVm, cmd)
-                            },
-                            isAdvancedMode = isAdvancedMode,
-                            onSnapWineWindowLeft = { wid -> vmViewModel.snapWineWindowLeft(wid) },
-                            onSnapWineWindowRight = { wid -> vmViewModel.snapWineWindowRight(wid) },
-                            onTileWineWindows = { vmViewModel.tileWineWindows() },
-                            onCascadeWineWindows = { vmViewModel.cascadeWineWindows() },
-                            onMinimizeAllWineWindows = { vmViewModel.minimizeAllWineWindows() },
-                            onToggleAlwaysOnTopWindow = { wid -> vmViewModel.toggleAlwaysOnTopWineWindow(wid) },
-                            onPlayTestSound = { cb -> vmViewModel.playWineTestSound(cb) },
-                            onRestartExplorer = { targetVm -> vmViewModel.restartWineExplorerDesktop(targetVm) },
-                            onForceKillHungApps = { targetVm, cb ->
-                                vmViewModel.forceKillHungWineAppsAndRestartDesktop(targetVm, cb)
-                            },
-                            onRunWineBackgroundCmd = { targetVm, cmd ->
-                                vmViewModel.runWineToolBackgroundCommand(targetVm, cmd)
-                            },
-                            onInstallFirefoxAndOpenUrl = { targetVm, url ->
-                                vmViewModel.installFirefox115EsrAndOpenUrl(targetVm, url)
-                            },
-                            safeModeCrashPrompt = safeModeCrashPrompt,
-                            onRelaunchSafeMode = { targetVm, prompt ->
-                                vmViewModel.relaunchAppInSafeMode(targetVm, prompt)
-                            },
-                            onSaveSafeMode = { targetVm, prompt ->
-                                vmViewModel.saveSafeModeForApp(targetVm, prompt)
-                            },
-                            onDismissSafeModePrompt = { vmViewModel.dismissSafeModeCrashPrompt() },
-                            detectedMissingDll = detectedMissingDll,
-                            onInstallMissingDllPackage = { targetVm, pkg ->
-                                vmViewModel.installMissingDllPackage(targetVm, pkg)
-                            },
+                            onImportCustomTurnip = { customTurnipPickerLauncher.launch(arrayOf("*/*")) },
                             onImportCustomDll = { targetVm ->
                                 pendingCustomDllTargetVm = targetVm
                                 customDllPickerLauncher.launch(arrayOf("*/*"))
-                            },
-                            onDismissMissingDll = { vmViewModel.clearDetectedMissingDll() },
-                            pendingDotNetMonoPrompt = pendingDotNetMonoPrompt,
-                            onInstallDotNetMono = { targetVm ->
-                                vmViewModel.installDotNetMonoForContainer(targetVm)
-                            },
-                            onLaunchIgnoringMonoPrompt = { targetVm, cmd ->
-                                vmViewModel.launchDotNetAppIgnoringMonoPrompt(targetVm, cmd)
-                            },
-                            onDismissDotNetMonoPrompt = { vmViewModel.dismissPendingDotNetMonoPrompt() },
-                            onRunBrowserFixAll = { targetVm ->
-                                vmViewModel.runBrowserReadinessFixAll(targetVm)
-                            },
-                            onInstallWebCodecs = { vmViewModel.installWebVideoCodecs() }
+                            }
                         )
                     } else {
                     when (selectedTab) {
@@ -2972,3 +2828,216 @@ private fun SnapVmWineNavigationRail(
         )
     }
 }
+
+@Composable
+private fun WineWorkspaceHost(
+    vmViewModel: VmManagerViewModel,
+    wineTab: WineWorkspaceTab,
+    wineContainers: List<VirtualMachineEntity>,
+    nativeLibraryDir: String,
+    hostSpecs: com.ruralerides.snapvm.engine.HostSystemSpecs,
+    isImmersiveFullscreen: Boolean,
+    isAdvancedMode: Boolean,
+    isLandscapeWidescreen: Boolean,
+    onToggleOrientation: () -> Unit,
+    onEnterPipMode: () -> Unit,
+    onOpenSoftwareCatalog: (VirtualMachineEntity) -> Unit,
+    onImportTranslatorBinary: (String) -> Unit,
+    onImportLocalWineWcp: (com.ruralerides.snapvm.engine.BionicWineRuntimeOption) -> Unit,
+    onImportCustomTurnip: () -> Unit,
+    onImportCustomDll: (VirtualMachineEntity) -> Unit
+) {
+    val selectedWineVmId by vmViewModel.selectedWineVmId.collectAsStateWithLifecycle()
+    val activeVmId by vmViewModel.activeVmId.collectAsStateWithLifecycle()
+    val processState by vmViewModel.processState.collectAsStateWithLifecycle()
+    val activePid by vmViewModel.activePid.collectAsStateWithLifecycle()
+    val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
+    val lastError by vmViewModel.lastError.collectAsStateWithLifecycle()
+    val lastExitCode by vmViewModel.lastExitCode.collectAsStateWithLifecycle()
+    val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+    val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
+    val wineMappedWindowCount by vmViewModel.wineMappedWindowCount.collectAsStateWithLifecycle()
+    val wineMappedWindows by vmViewModel.wineMappedWindows.collectAsStateWithLifecycle()
+    val wineAppExitTick by vmViewModel.wineAppExitTick.collectAsStateWithLifecycle()
+    val audioMuted by vmViewModel.audioMuted.collectAsStateWithLifecycle()
+    val managedAssets by vmViewModel.managedAssets.collectAsStateWithLifecycle()
+    val vmSoftwareStates by vmViewModel.vmSoftwareStates.collectAsStateWithLifecycle()
+    val scalingMode by vmViewModel.scalingMode.collectAsStateWithLifecycle()
+    val cursorMode by vmViewModel.cursorMode.collectAsStateWithLifecycle()
+    val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
+    val hostGpuProbe by vmViewModel.hostGpuProbe.collectAsStateWithLifecycle()
+    val installedTurnipDrivers by vmViewModel.installedTurnipDrivers.collectAsStateWithLifecycle()
+    val activeTurnipDriverId by vmViewModel.activeTurnipDriverId.collectAsStateWithLifecycle()
+    val turnipTuDebugSysmem by vmViewModel.turnipTuDebugSysmem.collectAsStateWithLifecycle()
+    val turnipAutoInstallBusy by vmViewModel.turnipAutoInstallBusy.collectAsStateWithLifecycle()
+    val selectedBionicWineRuntime by vmViewModel.selectedBionicWineRuntime.collectAsStateWithLifecycle()
+    val wineLivePerfMetrics by vmViewModel.wineLivePerfMetrics.collectAsStateWithLifecycle()
+    val processTelemetry by vmViewModel.processTelemetry.collectAsStateWithLifecycle()
+    val batteryState by vmViewModel.batteryState.collectAsStateWithLifecycle()
+    val safeModeCrashPrompt by vmViewModel.safeModeCrashPrompt.collectAsStateWithLifecycle()
+    val detectedMissingDll by vmViewModel.detectedMissingDll.collectAsStateWithLifecycle()
+    val pendingDotNetMonoPrompt by vmViewModel.pendingDotNetMonoPrompt.collectAsStateWithLifecycle()
+    val verifiedGpuTier by vmViewModel.verifiedGpuTier.collectAsStateWithLifecycle()
+
+    WineWorkspaceScreen(
+        selectedTab = wineTab,
+        wineContainers = wineContainers,
+        selectedWineVmId = selectedWineVmId,
+        activeVmId = activeVmId,
+        processState = processState,
+        activePid = activePid,
+        activeAccelStatus = activeAccelStatus,
+        lastError = lastError,
+        lastExitCode = lastExitCode,
+        consoleLogs = consoleLogs,
+        wineX11Frame = wineX11Framebuffer,
+        wineMappedWindowCount = wineMappedWindowCount,
+        wineMappedWindows = wineMappedWindows,
+        wineAppExitTick = wineAppExitTick,
+        audioMuted = audioMuted,
+        nativeLibraryDir = nativeLibraryDir,
+        hostSpecs = hostSpecs,
+        managedAssets = managedAssets,
+        vmSoftwareStates = vmSoftwareStates,
+        isImmersiveFullscreen = isImmersiveFullscreen,
+        scalingMode = scalingMode,
+        cursorMode = cursorMode,
+        pointerSpeedScale = pointerSpeedScale,
+        hostGpuProbe = hostGpuProbe,
+        installedTurnipDrivers = installedTurnipDrivers,
+        activeTurnipDriverId = activeTurnipDriverId,
+        turnipTuDebugSysmem = turnipTuDebugSysmem,
+        turnipAutoInstallBusy = turnipAutoInstallBusy,
+        onSelectWineTab = { vmViewModel.selectWineTab(it) },
+        onSelectWineContainer = { vmViewModel.selectWineContainer(it) },
+        onLaunchWine = { vmViewModel.launchVm(it) },
+        onStopWine = { vmViewModel.stopActiveVm() },
+        onDeleteWine = { vmViewModel.deleteVm(it) },
+        onCreateWineEnvironment = { cfg, entity, launchNow ->
+            vmViewModel.createWineEnvironment(cfg, entity, launchNow)
+        },
+        onUpdateWineEnvironment = { vmViewModel.updateVm(it) },
+        onDownloadAsset = { id -> vmViewModel.downloadVmAsset(id) },
+        onCancelAssetDownload = { id -> vmViewModel.cancelVmAssetDownload(id) },
+        onDeleteAsset = { id -> vmViewModel.deleteVmAsset(id) },
+        onDownloadAndAutoConfigureWine = { envType ->
+            vmViewModel.downloadAndAutoConfigureWine(envType, launchWhenReady = false)
+        },
+        onImportTranslatorBinary = onImportTranslatorBinary,
+        selectedBionicRuntime = selectedBionicWineRuntime,
+        onSelectBionicRuntime = { opt -> vmViewModel.selectBionicWineRuntime(opt) },
+        onImportLocalWineWcp = onImportLocalWineWcp,
+        onOpenSoftwareCatalog = onOpenSoftwareCatalog,
+        onRefreshSoftwareForVm = { vmId -> vmViewModel.refreshSoftwareForVm(vmId) },
+        onDownloadWineSoftware = { targetVm, pkg ->
+            vmViewModel.downloadAndAutoPackageVmSoftware(targetVm, pkg)
+        },
+        onDownloadWineStarterPack = { targetVm, envType ->
+            vmViewModel.downloadOnDemandWineSoftwarePack(targetVm, envType)
+        },
+        onToggleFullscreen = { vmViewModel.setImmersiveFullscreen(!isImmersiveFullscreen) },
+        onCycleScalingMode = { vmViewModel.cycleScalingMode() },
+        onToggleCursorMode = { vmViewModel.toggleCursorMode() },
+        onSetScalingMode = { mode -> vmViewModel.setDefaultScalingMode(mode) },
+        onSetCursorMode = { mode -> vmViewModel.setDefaultCursorMode(mode) },
+        onSetPointerSpeedScale = { speed -> vmViewModel.setPointerSpeedScale(speed) },
+        onCheckTurnipUpdates = { vmViewModel.checkForTurnipUpdates() },
+        onImportCustomTurnip = onImportCustomTurnip,
+        onSelectVulkanDriver = { id -> vmViewModel.selectVulkanDriver(id) },
+        onDeleteVulkanDriver = { id -> vmViewModel.deleteVulkanDriver(id) },
+        onSetTuDebugSysmem = { enabled -> vmViewModel.setTuDebugSysmem(enabled) },
+        onSendPointer = { mask, x, y -> vmViewModel.sendVncPointer(mask, x, y) },
+        onSendKey = { keysym, down -> vmViewModel.sendVncKey(keysym, down) },
+        onSendKeyWithModifiers = { keysym, ctrl, alt, shift, superWin ->
+            vmViewModel.sendVncKeyWithModifiers(keysym, ctrl, alt, shift, superWin)
+        },
+        onTypeTextToWine = { text -> vmViewModel.sendVncText(text) },
+        onClearLogs = { vmViewModel.clearConsoleLogs() },
+        onEnterPipMode = onEnterPipMode,
+        onLaunchWindowsApp = { appPath ->
+            val targetVm = wineContainers.firstOrNull { it.id == activeVmId }
+                ?: wineContainers.firstOrNull { it.id == selectedWineVmId }
+                ?: wineContainers.firstOrNull()
+            if (targetVm != null) {
+                vmViewModel.launchWindowsProgramInWine(targetVm, appPath)
+            }
+        },
+        isLandscapeWidescreen = isLandscapeWidescreen,
+        onFocusWineWindow = { wid -> vmViewModel.focusWineWindow(wid) },
+        onToggleMinimizeWineWindow = { wid -> vmViewModel.toggleMinimizeWineWindow(wid) },
+        onToggleMaximizeWineWindow = { wid -> vmViewModel.toggleMaximizeWineWindow(wid) },
+        onToggleAudioMute = { vmViewModel.toggleAudioMute() },
+        onToggleOrientation = onToggleOrientation,
+        wineLivePerfMetrics = wineLivePerfMetrics,
+        telemetryCpuPercent = processTelemetry.cpuPercent,
+        telemetryRamRssMb = processTelemetry.ramRssMb,
+        batteryTempC = batteryState.temperatureC,
+        onCloseWineWindow = { wid -> vmViewModel.closeWineWindow(wid) },
+        onRepairWineRegistry = { targetVm -> vmViewModel.repairWineRegistryAndShortcuts(targetVm) },
+        onRestartWineserver = { targetVm -> vmViewModel.restartActiveWineserver(targetVm) },
+        onCloneWineContainer = { targetVm, cloneName ->
+            vmViewModel.cloneWineContainer(targetVm, cloneName)
+        },
+        onUpdateWineAudioSettings = { targetVm, drv, rate, buf ->
+            vmViewModel.updateWineAudioQuickSettings(targetVm, drv, rate, buf)
+        },
+        onPinWineHomeShortcut = { targetVm ->
+            vmViewModel.pinWineContainerHomeShortcut(targetVm)
+        },
+        onLaunchWineAppForContainer = { targetVm, cmd ->
+            vmViewModel.launchWindowsProgramInWine(targetVm, cmd)
+        },
+        isAdvancedMode = isAdvancedMode,
+        onSnapWineWindowLeft = { wid -> vmViewModel.snapWineWindowLeft(wid) },
+        onSnapWineWindowRight = { wid -> vmViewModel.snapWineWindowRight(wid) },
+        onTileWineWindows = { vmViewModel.tileWineWindows() },
+        onCascadeWineWindows = { vmViewModel.cascadeWineWindows() },
+        onMinimizeAllWineWindows = { vmViewModel.minimizeAllWineWindows() },
+        onToggleAlwaysOnTopWindow = { wid -> vmViewModel.toggleAlwaysOnTopWineWindow(wid) },
+        onPlayTestSound = { cb -> vmViewModel.playWineTestSound(cb) },
+        onRestartExplorer = { targetVm -> vmViewModel.restartWineExplorerDesktop(targetVm) },
+        onForceKillHungApps = { targetVm, cb ->
+            vmViewModel.forceKillHungWineAppsAndRestartDesktop(targetVm, cb)
+        },
+        onRunWineBackgroundCmd = { targetVm, cmd ->
+            vmViewModel.runWineToolBackgroundCommand(targetVm, cmd)
+        },
+        onInstallFirefoxAndOpenUrl = { targetVm, url ->
+            vmViewModel.installFirefox115EsrAndOpenUrl(targetVm, url)
+        },
+        safeModeCrashPrompt = safeModeCrashPrompt,
+        onRelaunchSafeMode = { targetVm, prompt ->
+            vmViewModel.relaunchAppInSafeMode(targetVm, prompt)
+        },
+        onSaveSafeMode = { targetVm, prompt ->
+            vmViewModel.saveSafeModeForApp(targetVm, prompt)
+        },
+        onDismissSafeModePrompt = { vmViewModel.dismissSafeModeCrashPrompt() },
+        detectedMissingDll = detectedMissingDll,
+        onInstallMissingDllPackage = { targetVm, pkg ->
+            vmViewModel.installMissingDllPackage(targetVm, pkg)
+        },
+        onImportCustomDll = onImportCustomDll,
+        onDismissMissingDll = { vmViewModel.clearDetectedMissingDll() },
+        pendingDotNetMonoPrompt = pendingDotNetMonoPrompt,
+        onInstallDotNetMono = { targetVm ->
+            vmViewModel.installDotNetMonoForContainer(targetVm)
+        },
+        onLaunchIgnoringMonoPrompt = { targetVm, cmd ->
+            vmViewModel.launchDotNetAppIgnoringMonoPrompt(targetVm, cmd)
+        },
+        onDismissDotNetMonoPrompt = { vmViewModel.dismissPendingDotNetMonoPrompt() },
+        onRunBrowserFixAll = { targetVm ->
+            vmViewModel.runBrowserReadinessFixAll(targetVm)
+        },
+        onInstallWebCodecs = { vmViewModel.installWebVideoCodecs() },
+        verifiedGpuTier = verifiedGpuTier,
+        onSwitchToWineD3dOpenGl = { targetVm, prompt ->
+            vmViewModel.switchContainerToWineD3dOpenGl(targetVm, prompt)
+        },
+        onInstallRuntimePackage = { targetVm, pkg ->
+            vmViewModel.installRuntimePackageInWine(targetVm, pkg)
+        }
+    )
+}
+

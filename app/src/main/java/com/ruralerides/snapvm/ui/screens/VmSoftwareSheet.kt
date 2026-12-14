@@ -109,6 +109,17 @@ fun VmSoftwareBottomSheet(
         WineContainerConfigStore.isWineEnvironment(vm)
     }
 
+    val installedAppsInPrefix = remember(vm.id, softwareStates) {
+        val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}")
+        if (isWineEnv && prefixDir.isDirectory) {
+            runCatching {
+                com.ruralerides.snapvm.engine.WineInstalledAppsScanner.discoverInstalledApps(prefixDir)
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+    }
+
     val compatiblePackages = remember(vm.osFamily, vm.architecture, vm.name) {
         VmSoftwareManager.compatibleSoftwareForVm(vm)
     }
@@ -340,15 +351,30 @@ fun VmSoftwareBottomSheet(
                     items(visiblePackages, key = { it.name }) { pkg ->
                         val stateKey = "${vm.id}_${pkg.name}"
                         val state = softwareStates[stateKey] ?: VmSoftwareDownloadState(softwareId = pkg)
+                        val titleToken = pkg.title.substringBefore(" (").trim().lowercase()
+                        val matchedInstalled = installedAppsInPrefix.firstOrNull { app ->
+                            val appLow = "${app.title} ${app.guestCommand}".lowercase()
+                            titleToken.length >= 4 && (
+                                appLow.contains(titleToken) ||
+                                    titleToken.split(' ').firstOrNull { it.length >= 4 }?.let { firstWord ->
+                                        appLow.contains(firstWord)
+                                    } == true
+                                )
+                        }
                         PlayStoreAppRow(
                             pkg = pkg,
                             state = state,
+                            isAlreadyInstalled = matchedInstalled != null,
                             onGetClick = { onDownloadAndAutoPackage(vm, pkg) },
                             onCancelClick = { onCancelDownload(vm.id, pkg) },
                             onOpenClick = {
-                                val fileName = state.localFilePath?.let { File(it).name }?.takeIf { it.isNotBlank() }
-                                    ?: pkg.fileName
-                                onRunInWine(vm, fileName)
+                                if (matchedInstalled != null) {
+                                    onRunInWine(vm, matchedInstalled.guestCommand)
+                                } else {
+                                    val fileName = state.localFilePath?.let { File(it).name }?.takeIf { it.isNotBlank() }
+                                        ?: pkg.fileName
+                                    onRunInWine(vm, fileName)
+                                }
                             }
                         )
                     }
@@ -527,6 +553,7 @@ fun VmSoftwareBottomSheet(
 private fun PlayStoreAppRow(
     pkg: VmSoftwarePackageId,
     state: VmSoftwareDownloadState,
+    isAlreadyInstalled: Boolean = false,
     onGetClick: () -> Unit,
     onCancelClick: () -> Unit,
     onOpenClick: () -> Unit
@@ -538,7 +565,7 @@ private fun PlayStoreAppRow(
             .fillMaxWidth()
             .border(
                 width = 1.dp,
-                color = if (state.isDownloaded) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                color = if (isAlreadyInstalled || state.isDownloaded) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(12.dp)
             )
@@ -591,15 +618,20 @@ private fun PlayStoreAppRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val archTag = when {
+                        "x86_64" in pkg.supportedArchs -> "x64"
+                        "i386" in pkg.supportedArchs -> "x86"
+                        else -> "x64"
+                    }
                     Text(
-                        text = "${pkg.approxSizeLabel} • x64",
+                        text = "${pkg.approxSizeLabel} • $archTag",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    if (state.isDownloaded) {
+                    if (isAlreadyInstalled) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                         ) {
                             Text(
                                 text = "Installed",
@@ -609,41 +641,77 @@ private fun PlayStoreAppRow(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
                         }
+                    } else if (state.isDownloaded) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "Ready",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            // Right: ONE smart pill button (Get -> Progress -> Install / Open)
+            // Right: ONE smart pill button (Get -> Live MB/% + X -> Install -> Open)
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.width(96.dp)
+                modifier = Modifier.width(104.dp)
             ) {
                 when {
                     state.isDownloading -> {
+                        val mbDone = state.bytesDownloaded / 1_048_576L
+                        val progressLabel = if (state.totalBytes > 0L) {
+                            "${state.progressPercent}%"
+                        } else if (mbDone > 0L) {
+                            "${mbDone}MB"
+                        } else {
+                            "..."
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             CircularProgressIndicator(
                                 progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = progressLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
                             )
                             IconButton(
                                 onClick = onCancelClick,
                                 modifier = Modifier.size(24.dp).testTag("cancel_${pkg.name.lowercase()}")
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Cancel", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Close, contentDescription = "Cancel", modifier = Modifier.size(15.dp))
                             }
+                        }
+                    }
+                    isAlreadyInstalled -> {
+                        FilledTonalButton(
+                            onClick = onOpenClick,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp).testTag("open_${pkg.name.lowercase()}")
+                        ) {
+                            Text("Open", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
                     }
                     state.isDownloaded -> {
                         Button(
                             onClick = onOpenClick,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp).testTag("open_${pkg.name.lowercase()}")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp).testTag("install_${pkg.name.lowercase()}")
                         ) {
-                            Text("Open", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text("Install", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
                     }
                     else -> {

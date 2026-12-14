@@ -1927,7 +1927,8 @@ class WineRegressionGuardTest {
     fun `WineNetworkBridgeManager provisions CA bundle and configures Internet Settings`() {
         val filesDir = tempFolder.newFolder("files_net")
         val prefixDir = tempFolder.newFolder("prefix_net")
-        File(prefixDir, "user.reg").writeText("[Software]\n")
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + ";pad\n".repeat(12_000))
+        File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n[Software]\n")
 
         val env = mutableMapOf<String, String>()
         val diag = com.ruralerides.snapvm.engine.WineNetworkBridgeManager.applyNetworkEnvironment(filesDir, env)
@@ -1945,7 +1946,8 @@ class WineRegressionGuardTest {
     @Test
     fun `WineOleShortcutShim applies DLL overrides and suppresses OLE errors`() {
         val prefixDir = tempFolder.newFolder("prefix_ole")
-        File(prefixDir, "user.reg").writeText("[Software]\n")
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + ";pad\n".repeat(12_000))
+        File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n[Software]\n")
 
         val env = mutableMapOf<String, String>()
         com.ruralerides.snapvm.engine.WineOleShortcutShim.applyDllOverrides(env)
@@ -2154,7 +2156,8 @@ class WineRegressionGuardTest {
         val ids = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.items.map { it.id }.toSet()
         assertTrue(ids.containsAll(setOf("k_meleon", "pale_moon", "firefox_esr", "supermium", "core_fonts", "wine_mono", "wine_gecko", "steam", "cpu_z")))
 
-        // Core FontSubstitutes
+        // Core FontSubstitutes (requires healthy initialized post-boot system.reg)
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + ";pad\n".repeat(12_000))
         assertTrue(com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir))
         assertTrue(File(prefixDir, "system.reg").readText().contains("FontSubstitutes"))
         assertTrue(File(prefixDir, "system.reg").readText().contains("\"Segoe UI\"="))
@@ -2304,7 +2307,8 @@ class WineRegressionGuardTest {
     fun `Phase 9 - WineAudioBridgeServer exports PULSE_SERVER and ALSA_CONFIG_PATH and writes Audio registry`() {
         val filesDir = tempFolder.newFolder("files_audio")
         val prefixDir = tempFolder.newFolder("prefix_audio")
-        File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n")
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + ";pad\n".repeat(12_000))
+        File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n")
 
         val started = com.ruralerides.snapvm.engine.WineAudioBridgeServer.start(preferredPort = 0)
         try {

@@ -2364,8 +2364,7 @@ class VmSoftwareManager(
                 val archMatch = if (isBox64OrWine) {
                     pkg.supportedArchs.isEmpty() ||
                         QemuCommandBuilder.ARCH_X86_64 in pkg.supportedArchs ||
-                        QemuCommandBuilder.ARCH_I386 in pkg.supportedArchs ||
-                        vm.architecture in pkg.supportedArchs
+                        QemuCommandBuilder.ARCH_I386 in pkg.supportedArchs
                 } else {
                     pkg.supportedArchs.isEmpty() || vm.architecture in pkg.supportedArchs
                 }

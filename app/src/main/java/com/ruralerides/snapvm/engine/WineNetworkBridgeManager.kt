@@ -202,8 +202,9 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
     }
 
     fun configureInternetSettingsRegistry(prefixDir: File) {
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return
         val userReg = File(prefixDir, "user.reg")
-        if (!userReg.isFile) return
+        if (!userReg.isFile || userReg.length() == 0L) return
         runCatching {
             val content = userReg.readText(Charsets.UTF_8)
             if (!content.contains("GlobalUserOffline")) {

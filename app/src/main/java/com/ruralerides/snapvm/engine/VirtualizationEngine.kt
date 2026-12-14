@@ -222,22 +222,19 @@ object Box64WineRootfsHelper {
 
     fun isValidWineRootfs(dir: File): Boolean {
         if (!dir.exists() || !dir.isDirectory) return false
-        val wineBin = File(dir, "bin/wine")
-        val wine64Bin = File(dir, "bin/wine64")
-        val wineServer = File(dir, "bin/wineserver")
-        val wineLib = File(dir, "lib/wine")
-        val wineLib64 = File(dir, "lib64/wine")
-        return (wineBin.exists() || wine64Bin.exists()) &&
-            (wineServer.exists() || wineLib.exists() || wineLib64.exists())
+        val hasWine = WineEngineFutureGuard.resolveWineBinary(dir) != null ||
+            File(dir, "bin/wine").exists() ||
+            File(dir, "bin/wine64").exists()
+        val hasServerOrLib = WineEngineFutureGuard.resolveWineserverBinary(dir) != null ||
+            File(dir, "bin/wineserver").exists() ||
+            File(dir, "lib/wine").exists() ||
+            File(dir, "lib64/wine").exists()
+        return hasWine && hasServerOrLib
     }
 
     fun hasRealWineElfBinaries(dir: File): Boolean {
         if (!isValidWineRootfs(dir)) return false
-        val candidates = listOf(File(dir, "bin/wine64"), File(dir, "bin/wine"))
-        return candidates.any { bin ->
-            val target = runCatching { bin.canonicalFile }.getOrDefault(bin)
-            target.exists() && target.isFile && QemuVirtualizationEngine.isValidElfBinary(target)
-        }
+        return WineEngineFutureGuard.resolveWineBinary(dir) != null
     }
 
     fun findReadyWineRootfs(context: Context): File? =
@@ -1380,8 +1377,8 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             }
             WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
             WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
-            val wineBin = listOf(File(wineRootfs, "bin/wine64"), File(wineRootfs, "bin/wine"))
-                .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
+            val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+                ?: File(wineRootfs, "bin/wine").takeIf { it.exists() }
                 ?: File(wineRootfs, "bin/wine64")
             WineContainerConfigStore.ensureWineDosDevices(context.filesDir, prefixDir, wineConfig)
             WineContainerConfigStore.syncCatalogToWinePrefix(context.filesDir, vm.id, prefixDir)
@@ -1430,7 +1427,9 @@ class Box64FexTranslationEngine : VirtualizationEngine {
 
             val args = mutableListOf(binaryPath, wineBin.absolutePath)
             args.addAll(guestArgs)
-            env["WINESERVER"] = File(wineRootfs, "bin/wineserver").absolutePath
+            val wineServerBin = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
+                ?: File(wineRootfs, "bin/wineserver")
+            env["WINESERVER"] = wineServerBin.absolutePath
             env["WINEDLLPATH"] = "${wineRootfs.absolutePath}/lib/wine:${wineRootfs.absolutePath}/lib64/wine"
 
             // 1-line native dlopen pre-check

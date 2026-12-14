@@ -785,7 +785,7 @@ object WineSoftwareHubCatalog {
      * `<prefixDir>/user.reg` so missing Microsoft fonts cleanly fall back to DejaVu/Liberation/Noto.
      */
     fun applyCoreFontSubstitutes(prefixDir: File): Boolean {
-        if (!prefixDir.isDirectory) return false
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
         val sectionHeader = "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontSubstitutes]"
         val block = buildString {
             appendLine()
@@ -804,10 +804,7 @@ object WineSoftwareHubCatalog {
         }
         var updated = false
         listOf(File(prefixDir, "system.reg"), File(prefixDir, "user.reg")).forEach { regFile ->
-            if (!regFile.exists()) {
-                regFile.parentFile?.mkdirs()
-                regFile.writeText("WINE REGISTRY Version 2\n")
-            }
+            if (!regFile.isFile || regFile.length() == 0L) return@forEach
             val current = runCatching { regFile.readText() }.getOrDefault("")
             if (!current.contains("FontSubstitutes", ignoreCase = true) ||
                 !current.contains("\"Segoe UI\"=", ignoreCase = true) ||

@@ -208,6 +208,12 @@ class WineStudioAdvancedFeaturesTest {
             assertTrue(env["WINEDLLOVERRIDES"].orEmpty().contains("mscoree=d"))
             assertTrue(env["WINEDLLOVERRIDES"].orEmpty().contains(WineDxWrapperOption.DXVK_GPLASYNC.dllOverrides))
 
+            // Seed healthy post-boot Wine prefix registries (zero pre-boot .reg write invariant)
+            File(prefixDir, "system.reg").writeText(
+                "WINE REGISTRY Version 2\n#arch=win64\n" + ";pad\n".repeat(12_000)
+            )
+            File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n")
+
             // Apply twice to verify idempotent replacement of SNAPVM_APP_PROFILES block
             assertTrue(WineAppProfileStore.applyProfilesToUserReg(prefixDir, loaded))
             assertTrue(WineAppProfileStore.applyProfilesToUserReg(prefixDir, loaded))

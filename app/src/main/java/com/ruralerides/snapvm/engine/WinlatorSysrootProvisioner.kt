@@ -708,8 +708,8 @@ object WinlatorSysrootProvisioner {
     }
 
     /**
-     * Applies [ensureWineServerRelativeTmpPath] (`"/tmp/.wine-"` -> `"tmp//.wine-"`) to `bin/wineserver`
-     * (and `bin/wineserver.elf`) AS WELL AS `x86_64-unix/ntdll.so` and `i386-unix/ntdll.so` inside [wineRootfs].
+     * Applies [ensureWineServerRelativeTmpPath] (`"/tmp/.wine-"` -> `"tmp//.wine-"`) to the resolved
+     * `wineserver` ELF AS WELL AS `x86_64-unix/ntdll.so` and `i386-unix/ntdll.so` inside [wineRootfs].
      *
      * Without patching `ntdll.so`, `server_connect()` in `dlls/ntdll/unix/server.c` calls
      * `chdir("/tmp/.wine-<uid>/server-<dev>-<ino>")` which fails with `ENOENT` under `libqemu-x86_64.so`,
@@ -723,14 +723,14 @@ object WinlatorSysrootProvisioner {
         ) {
             return true
         }
-        val targets = listOf(
-            File(wineRootfs, "bin/wineserver.elf"),
-            File(wineRootfs, "bin/wineserver"),
-            File(wineRootfs, "lib/wine/x86_64-unix/ntdll.so"),
-            File(wineRootfs, "lib64/wine/x86_64-unix/ntdll.so"),
-            File(wineRootfs, "lib/wine/i386-unix/ntdll.so"),
-            File(wineRootfs, "lib32/wine/i386-unix/ntdll.so")
-        )
+        val targets = buildList {
+            WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)?.let { add(it) }
+            add(File(wineRootfs, "bin/wineserver"))
+            add(File(wineRootfs, "lib/wine/x86_64-unix/ntdll.so"))
+            add(File(wineRootfs, "lib64/wine/x86_64-unix/ntdll.so"))
+            add(File(wineRootfs, "lib/wine/i386-unix/ntdll.so"))
+            add(File(wineRootfs, "lib32/wine/i386-unix/ntdll.so"))
+        }
         val visitedCanonical = mutableSetOf<String>()
         var anyOk = false
         for (target in targets) {
@@ -2901,10 +2901,10 @@ object WinlatorSysrootProvisioner {
         }
 
         val missingExe = mutableListOf<String>()
-        if (wineRootfs == null || (!File(wineRootfs, "bin/wine").exists() && !File(wineRootfs, "bin/wine64").exists())) {
+        if (wineRootfs == null || (WineEngineFutureGuard.resolveWineBinary(wineRootfs) == null && !File(wineRootfs, "bin/wine").exists() && !File(wineRootfs, "bin/wine64").exists())) {
             missingExe += "bin/wine"
         }
-        if (wineRootfs == null || (!File(wineRootfs, "bin/wineserver").exists() && !File(wineRootfs, "bin/wineserver.elf").exists())) {
+        if (wineRootfs == null || (WineEngineFutureGuard.resolveWineserverBinary(wineRootfs) == null && !File(wineRootfs, "bin/wineserver").exists())) {
             missingExe += "bin/wineserver"
         }
         for (reqExe in listOf(

@@ -991,10 +991,9 @@ object WineFixesAndDxToolkit {
         sectionHeader: String,
         entries: List<String>
     ) {
-        if (!regFile.exists()) {
-            regFile.parentFile?.mkdirs()
-            regFile.writeText("WINE REGISTRY Version 2\n")
-        }
+        val prefixDir = regFile.parentFile ?: return
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return
+        if (!regFile.isFile || regFile.length() == 0L) return
         val current = runCatching { regFile.readText() }.getOrDefault("")
         val missing = entries.filter { entry ->
             val keyPart = entry.substringBefore('=')

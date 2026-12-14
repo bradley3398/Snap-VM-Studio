@@ -267,7 +267,9 @@ fun WineContainerViewerScreen(
     onDismissDotNetMonoPrompt: () -> Unit = {},
     onRunBrowserFixAll: (() -> Unit)? = null,
     onInstallWebCodecs: (() -> Unit)? = null,
-    onInstallRuntimePackage: (VmSoftwarePackageId) -> Unit = {}
+    onInstallRuntimePackage: (VmSoftwarePackageId) -> Unit = {},
+    verifiedGpuTier: com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier? = null,
+    onSwitchToWineD3dOpenGl: (SafeModeCrashPrompt?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -307,6 +309,26 @@ fun WineContainerViewerScreen(
     LaunchedEffect(isRunningForAutoSwitch, showLogsView) {
         if (!isRunningForAutoSwitch || showLogsView) {
             showStartMenu = false
+        }
+    }
+    LaunchedEffect(
+        showStartMenu,
+        showWindowsAppsSheet,
+        showTaskManagerSheet,
+        showFileBrowserSheet,
+        showSnapshotsSheet,
+        showAppProfilesSheet,
+        showAudioSwitcherSheet,
+        showDxToolsSheet,
+        showWineToolsSheet
+    ) {
+        if (showStartMenu || showWindowsAppsSheet || showTaskManagerSheet ||
+            showFileBrowserSheet || showSnapshotsSheet || showAppProfilesSheet ||
+            showAudioSwitcherSheet || showDxToolsSheet || showWineToolsSheet
+        ) {
+            if (safeModeCrashPrompt != null) {
+                onDismissSafeModePrompt()
+            }
         }
     }
 
@@ -667,16 +689,16 @@ fun WineContainerViewerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val isIcdMissing = !readiness.graphicsReady || readiness.graphicsDetail.contains("icd=none", ignoreCase = true) || readiness.graphicsDetail.contains("MISSING", ignoreCase = true)
-                    val driverLabel = if (isIcdMissing) {
-                        "WineD3D OpenGL"
-                    } else {
-                        readiness.config?.graphicsDriver?.label?.substringBefore(" (")
-                            ?: activeVm.adrenoDriverMode.ifBlank { "Turnip" }
+                    val driverLabel = when {
+                        verifiedGpuTier != null -> verifiedGpuTier.chipLabel
+                        isIcdMissing -> "WineD3D OpenGL"
+                        else -> readiness.config?.graphicsDriver?.label?.substringBefore(" (")
+                            ?: activeVm.adrenoDriverMode.ifBlank { "System Vulkan" }
                     }
-                    val dxLabel = if (isIcdMissing) {
-                        "WineD3D"
-                    } else {
-                        readiness.config?.dxWrapper?.label?.substringBefore(" (") ?: "DXVK"
+                    val dxLabel = when {
+                        verifiedGpuTier != null -> verifiedGpuTier.dxChipLabel
+                        isIcdMissing -> "WineD3D"
+                        else -> readiness.config?.dxWrapper?.label?.substringBefore(" (") ?: "DXVK"
                     }
                     val presetLabel = readiness.config?.box64Preset?.label ?: activeVm.box64DynarecPreset.ifBlank { "Compatibility" }
 
@@ -886,14 +908,34 @@ fun WineContainerViewerScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 safeModeCrashPrompt?.let { prompt ->
+                                    val diag = prompt.diagnosis
+                                        ?: com.ruralerides.snapvm.engine.WineEngineFutureGuard.diagnoseAppExit(
+                                            exeName = prompt.exeName,
+                                            exitCode = prompt.exitCode,
+                                            lastErrLine = prompt.customMessage,
+                                            activeGpuTier = verifiedGpuTier
+                                        )
+                                    val accentColor = when (diag.category) {
+                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.ARM64_PE -> Color(0xFFF59E0B)
+                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MISSING_DLL -> Color(0xFF818CF8)
+                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.WOW64_INSTALLER -> Color(0xFF38BDF8)
+                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.VULKAN_INIT -> Color(0xFF2DD4BF)
+                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.GENERIC_CRASH -> Color(0xFFF87171)
+                                    }
                                     Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = Color(0xEE450A0A),
-                                        border = BorderStroke(1.dp, Color(0xFFEF4444)),
-                                        shadowElevation = 8.dp,
-                                        modifier = Modifier.fillMaxWidth().testTag("wine_safe_mode_crash_banner")
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color(0xF00D1724),
+                                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                                        shadowElevation = 6.dp,
+                                        modifier = Modifier
+                                            .widthIn(max = 460.dp)
+                                            .align(Alignment.CenterHorizontally)
+                                            .testTag("wine_safe_mode_crash_banner")
                                     ) {
-                                        Column(modifier = Modifier.padding(10.dp)) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -901,55 +943,143 @@ fun WineContainerViewerScreen(
                                                 Icon(
                                                     imageVector = Icons.Default.ErrorOutline,
                                                     contentDescription = null,
-                                                    tint = Color(0xFFFCA5A5),
-                                                    modifier = Modifier.size(18.dp)
+                                                    tint = accentColor,
+                                                    modifier = Modifier.size(16.dp)
                                                 )
                                                 Text(
-                                                    text = "App Crash Detected: ${prompt.exeName}",
-                                                    style = MaterialTheme.typography.titleSmall,
+                                                    text = diag.title,
+                                                    style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
                                                     color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f)
                                                 )
                                                 IconButton(
                                                     onClick = onDismissSafeModePrompt,
-                                                    modifier = Modifier.size(24.dp).testTag("dismiss_safe_mode_banner")
+                                                    modifier = Modifier.size(22.dp).testTag("dismiss_safe_mode_banner")
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.Close,
                                                         contentDescription = "Dismiss",
                                                         tint = Color(0xFF94A3B8),
-                                                        modifier = Modifier.size(16.dp)
+                                                        modifier = Modifier.size(14.dp)
                                                     )
                                                 }
                                             }
                                             Text(
-                                                text = "Exited with code ${prompt.exitCode}. Would you like to relaunch with pure-interpreter Safe Mode (WineD3D, software rendering)?",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = Color(0xFFFECACA),
-                                                modifier = Modifier.padding(vertical = 4.dp)
+                                                text = diag.message,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFCBD5E1),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.padding(top = 4.dp)
-                                            ) {
-                                                Button(
-                                                    onClick = { onRelaunchSafeMode(prompt) },
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                    modifier = Modifier.testTag("relaunch_safe_mode_btn")
+                                            if (diag.primaryActionLabel != null || diag.secondaryActionLabel != null) {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
                                                 ) {
-                                                    Text("Relaunch in Safe Mode", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                                OutlinedButton(
-                                                    onClick = { onSaveSafeMode(prompt) },
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                    modifier = Modifier.testTag("save_safe_mode_btn")
-                                                ) {
-                                                    Text("Always Safe Mode", style = MaterialTheme.typography.labelSmall, color = Color(0xFFFCA5A5))
+                                                    when (diag.category) {
+                                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MISSING_DLL -> {
+                                                            Button(
+                                                                onClick = { onInstallRuntimePackage(VmSoftwarePackageId.VCREDIST_2015_2022_X64) },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_install_vcredist_btn")
+                                                            ) {
+                                                                Text("Install VC++ x64", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0A141A))
+                                                            }
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    onDismissSafeModePrompt()
+                                                                    onImportCustomDll()
+                                                                },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_import_dll_btn")
+                                                            ) {
+                                                                Text("Import .dll", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                                                            }
+                                                        }
+                                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.WOW64_INSTALLER -> {
+                                                            Button(
+                                                                onClick = { onInstallRuntimePackage(VmSoftwarePackageId.VCREDIST_2015_2022_X64) },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_install_vcredist_wow64_btn")
+                                                            ) {
+                                                                Text("Install VC++ x64", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0A141A))
+                                                            }
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    onDismissSafeModePrompt()
+                                                                    onInstallDotNetMono()
+                                                                },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_install_mono_btn")
+                                                            ) {
+                                                                Text("Wine Mono", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                                                            }
+                                                        }
+                                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.VULKAN_INIT -> {
+                                                            Button(
+                                                                onClick = { onSwitchToWineD3dOpenGl(prompt) },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_switch_wined3d_btn")
+                                                            ) {
+                                                                Text("Switch to WineD3D OpenGL", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0A141A))
+                                                            }
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                                    cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Crash Log", "${diag.title}\n${diag.message}"))
+                                                                    copiedNotice = true
+                                                                },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                border = BorderStroke(1.dp, Color(0xFF64748B)),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_copy_log_btn")
+                                                            ) {
+                                                                Text("Copy Log", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+                                                            }
+                                                        }
+                                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.GENERIC_CRASH -> {
+                                                            Button(
+                                                                onClick = { onRelaunchSafeMode(prompt) },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("relaunch_safe_mode_btn")
+                                                            ) {
+                                                                Text("Safe Mode", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0A141A))
+                                                            }
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                                    val snippet = buildString {
+                                                                        appendLine("${diag.title}: ${diag.message}")
+                                                                        wineOnlyLogs.takeLast(12).forEach { appendLine("[${it.stream}] ${it.text}") }
+                                                                    }
+                                                                    cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Crash Log", snippet))
+                                                                    copiedNotice = true
+                                                                },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                border = BorderStroke(1.dp, Color(0xFF64748B)),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("save_safe_mode_btn")
+                                                            ) {
+                                                                Text("Copy Log", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+                                                            }
+                                                        }
+                                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.ARM64_PE -> Unit
+                                                    }
                                                 }
                                             }
                                         }
@@ -1202,6 +1332,7 @@ fun WineContainerViewerScreen(
                                     selectedProfileExeKey = WineAppProfileStore.normalizeExeKey(guestCmd)
                                     showAppProfilesSheet = true
                                 },
+                                prefixDir = containerPrefixDir,
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
                                     .padding(start = 8.dp, bottom = 6.dp, end = 8.dp)
@@ -3578,9 +3709,29 @@ private fun WineDesktopStartMenuPopup(
     onRestartPrefix: () -> Unit,
     onShutDown: () -> Unit,
     onEditAppProfile: (String) -> Unit = {},
+    prefixDir: File? = null,
     modifier: Modifier = Modifier
 ) {
+    val menuContext = LocalContext.current
     var runCommandDraft by remember { mutableStateOf("") }
+    val visibleBuiltinApps = remember(prefixDir) {
+        val wineRoot = Box64WineRootfsHelper.findReadyWineRootfs(menuContext)
+        val sys32 = prefixDir?.let { File(it, "drive_c/windows/system32") }
+        val wineWin64 = wineRoot?.let { File(it, "lib/wine/x86_64-windows") }
+        val canVerify = (sys32 != null && sys32.isDirectory) || (wineWin64 != null && wineWin64.isDirectory)
+        if (!canVerify) {
+            START_MENU_BUILTIN_APPS
+        } else {
+            START_MENU_BUILTIN_APPS.filter { app ->
+                val rawTok = app.command.trim().substringBefore(' ').lowercase(Locale.ROOT)
+                val checkExe = if (rawTok == "wineconsole.exe" || rawTok == "wineconsole") "cmd.exe" else rawTok
+                val exeFileName = if (checkExe.endsWith(".exe")) checkExe else "$checkExe.exe"
+                val inSys32 = sys32?.let { File(it, exeFileName).isFile } == true
+                val inWine = wineWin64?.let { File(it, exeFileName).isFile } == true
+                inSys32 || inWine
+            }
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -3877,7 +4028,7 @@ private fun WineDesktopStartMenuPopup(
                     color = Color(0xFF94A3B8)
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    START_MENU_BUILTIN_APPS.forEach { app ->
+                    visibleBuiltinApps.forEach { app ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = Color(0xFF131E30),

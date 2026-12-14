@@ -366,21 +366,18 @@ object WineUserspaceTranslatorPipeline {
         val wineLib = File(wineRootfs, "lib/wine").takeIf { it.exists() }
             ?: File(wineRootfs, "lib64/wine").takeIf { it.exists() }
         val wineBinDir = File(wineRootfs, "bin").apply { mkdirs() }
-        val wineBin = listOf(File(wineBinDir, "wine64"), File(wineBinDir, "wine"))
-            .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
+        val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+            ?: File(wineBinDir, "wine").takeIf { it.exists() }
             ?: File(wineBinDir, "wine64")
-        val wineServerFile = File(wineBinDir, "wineserver")
-        val wineServerBackupElf = File(wineBinDir, "wineserver.elf")
-        if (wineServerFile.exists() && QemuVirtualizationEngine.isValidElfBinary(wineServerFile) && !wineServerBackupElf.exists()) {
+        val wineServerElf = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
+            ?: File(wineBinDir, "wineserver")
+        if (wineServerElf.exists() && WineEngineFutureGuard.isValidElfMagic(wineServerElf)) {
             runCatching {
-                wineServerFile.copyTo(wineServerBackupElf, overwrite = true)
-                wineServerBackupElf.setReadable(true, false)
-                wineServerBackupElf.setExecutable(true, false)
-                WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServerBackupElf)
+                wineServerElf.setReadable(true, false)
+                wineServerElf.setExecutable(true, false)
+                WinlatorSysrootProvisioner.ensureWineServerRelativeTmpPath(wineServerElf)
             }
         }
-        val wineServerElf = wineServerBackupElf.takeIf { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
-            ?: wineServerFile
 
         // Inherited guest environment variables (forwarded verbatim by libqemu-x86_64.so, commas safe!)
         val inheritedGuestEnv = linkedMapOf<String, String>()
@@ -535,7 +532,10 @@ object WineUserspaceTranslatorPipeline {
                     serverShim.writeText(serverTrampolineScript)
                     serverShim.setReadable(true, false)
                     serverShim.setExecutable(true, false)
-                    if (wineServerBackupElf.exists() && QemuVirtualizationEngine.isValidElfBinary(wineServerBackupElf)) {
+                    val wineServerFile = File(wineBinDir, "wineserver")
+                    if (wineServerElf.absolutePath != wineServerFile.absolutePath &&
+                        WineEngineFutureGuard.isValidElfMagic(wineServerElf)
+                    ) {
                         wineServerFile.writeText(serverTrampolineScript)
                         wineServerFile.setReadable(true, false)
                         wineServerFile.setExecutable(true, false)
@@ -556,8 +556,7 @@ object WineUserspaceTranslatorPipeline {
         }
         inheritedGuestEnv["SNAPVM_WINE_SHIMS_EXEC"] = if (shimsExecutable) "YES" else "NO"
 
-        // If caller requested guestBinary = bin/wineserver and we backed up the real ELF to bin/wineserver.elf,
-        // pass the real ELF binary to libqemu-x86_64.so!
+        // If caller requested guestBinary = bin/wineserver, pass the resolved ELF binary to libqemu-x86_64.so!
         val effectiveGuestBinary = if (guestBinary.name == "wineserver" && wineServerElf.exists()) {
             wineServerElf
         } else {
@@ -802,17 +801,16 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
         WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
         WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(wineRootfs, prefixDir)
 
-        // Android Bionic Proton ships bin/wine and/or bin/wine64; prefer valid ELF binary
-        val wineBin = listOf(File(wineRootfs, "bin/wine"), File(wineRootfs, "bin/wine64"))
-            .firstOrNull { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) }
+        // Dynamic ELF discovery supporting Wine 9.x, Wine 10/11+ Unified WoW64, and Proton
+        val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
             ?: File(wineRootfs, "bin/wine").takeIf { it.exists() }
             ?: File(wineRootfs, "bin/wine64")
-        val wineServerBin = File(wineRootfs, "bin/wineserver.elf").takeIf { it.exists() }
+        val wineServerBin = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
             ?: File(wineRootfs, "bin/wineserver")
         runCatching { wineBin.setExecutable(true, false) }
         if (wineServerBin.exists()) {
             runCatching { wineServerBin.setExecutable(true, false) }
-            env["WINESERVER"] = File(wineRootfs, "bin/wineserver").absolutePath
+            env["WINESERVER"] = wineServerBin.absolutePath
         }
 
         MicrodroidEl2RootfsBridge.provisionSnapVmWineThemeAndSoftware(
@@ -1073,13 +1071,8 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             }
         }
 
-        // Generate robust wineserver shell shim for Box64 / FEX-Emu so wineserver runs via translator safely
-        val wineServerFile = File(wineBinDir, "wineserver")
-        val wineServerBackup = File(wineBinDir, "wineserver.elf")
-        if (wineServerFile.exists() && QemuVirtualizationEngine.isValidElfBinary(wineServerFile) && !wineServerBackup.exists()) {
-            runCatching { wineServerFile.copyTo(wineServerBackup, overwrite = true) }
-        }
-        val wineServerElf = wineServerBackup.takeIf { it.exists() && QemuVirtualizationEngine.isValidElfBinary(it) } ?: wineServerFile
+        val wineServerElf = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
+            ?: File(wineBinDir, "wineserver")
         val translatorServerShim = File(wineBinDir, "snapvm_translator_wineserver.sh")
         runCatching { translatorServerShim.delete() }
         val resolvedWineLib = File(wineRootfs, "lib/wine").takeIf { it.exists() }

@@ -14,7 +14,8 @@ data class SafeModeCrashPrompt(
     val exitCode: Int,
     val elapsedMs: Long,
     val customMessage: String? = null,
-    val actionType: String? = null
+    val actionType: String? = null,
+    val diagnosis: WineEngineFutureGuard.AppCrashDiagnosis? = null
 ) {
     val commandLine: String get() = guestCommand
 }
@@ -352,8 +353,7 @@ object WineAppProfileStore {
 
     fun applyProfilesToUserReg(prefixDir: File, profiles: List<WineAppProfileOverride>): Boolean {
         if (profiles.isEmpty()) return true
-        val sysReg = File(prefixDir, "system.reg")
-        if (sysReg.exists() && !WineContainerConfigStore.hasValid64BitSystemReg(prefixDir, WineContainerConfigStore.MIN_NON_EMPTY_REG_BYTES)) {
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             return false
         }
         val userReg = File(prefixDir, "user.reg")

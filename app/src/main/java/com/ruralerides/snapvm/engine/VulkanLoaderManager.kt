@@ -317,128 +317,21 @@ object VulkanLoaderManager {
         systemVulkanPath: String = "/system/lib64/libvulkan.so",
         onLog: (String, String) -> Unit = { _, _ -> }
     ): ResolvedVulkanLoader {
-        val effectiveSource = config.effectiveGpuDriverSource()
-        val isTurnipOrSoftware = effectiveSource == WineGpuDriverSource.BUNDLED_TURNIP_A8XX ||
-            effectiveSource == WineGpuDriverSource.CUSTOM_TURNIP ||
-            effectiveSource == WineGpuDriverSource.LLVMPIPE_CPU
-
-        if (isTurnipOrSoftware) {
-            val khronosLib = findKhronosLoader(filesDir)
-            if (khronosLib != null && khronosLib.isFile) {
-                val khronosDir = khronosLib.parentFile ?: khronosLoaderDir(filesDir)
-
-                // Prepend <bionicSysroot>/usr/lib/vulkan_khronos FIRST in LD_LIBRARY_PATH
-                val currentLd = env["LD_LIBRARY_PATH"].orEmpty().split(':').filter { it.isNotBlank() }
-                val newLd = buildList {
-                    add(khronosDir.absolutePath)
-                    currentLd.filterNot { it == khronosDir.absolutePath || it.contains("vulkan_system") }.forEach { add(it) }
-                }.distinct().joinToString(":")
-                env["LD_LIBRARY_PATH"] = newLd
-
-                // Resolve ICD
-                val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(filesDir, nativeLibraryDir, config)
-                val icdPath = resolvedGpu.icdJsonPath
-                if (icdPath != null && File(icdPath).isFile) {
-                    val isValidIcd = runCatching {
-                        val obj = JSONObject(File(icdPath).readText(Charsets.UTF_8))
-                        val lib = obj.optJSONObject("ICD")?.optString("library_path")
-                        !lib.isNullOrBlank() && File(lib).isFile
-                    }.getOrDefault(false)
-                    if (isValidIcd) {
-                        env["VK_ICD_FILENAMES"] = icdPath
-                        env["VK_DRIVER_FILES"] = icdPath
-                    }
-                }
-
-                env["BOX64_VULKAN"] = "1"
-                cleanBox64EmulatedLibs(env)
-
-                val activeIcd = env["VK_ICD_FILENAMES"] ?: "none"
-                onLog("SYSTEM", "[WINE-VULKAN] loader=khronos | path=${khronosLib.absolutePath} | icd=$activeIcd")
-
-                return ResolvedVulkanLoader(
-                    type = VulkanLoaderType.KHRONOS,
-                    libFile = khronosLib,
-                    directory = khronosDir,
-                    isFallback = false,
-                    note = "Khronos Bionic libvulkan.so.1 active"
-                )
-            } else {
-                // Offline fallback to system loader
-                val sysLib = ensureSystemLoader(filesDir, systemVulkanPath)
-                onLog(
-                    "STDERR",
-                    "[WINE-VULKAN] Khronos libvulkan.so.1 not downloaded yet; temporarily using system libvulkan.so.1 symlink (connect online to enable Turnip ICD)"
-                )
-
-                if (sysLib != null) {
-                    val sysDir = sysLib.parentFile ?: systemLoaderDir(filesDir)
-                    val currentLd = env["LD_LIBRARY_PATH"].orEmpty().split(':').filter { it.isNotBlank() }
-                    val newLd = buildList {
-                        add(sysDir.absolutePath)
-                        currentLd.filterNot { it == sysDir.absolutePath || it.contains("vulkan_khronos") }.forEach { add(it) }
-                    }.distinct().joinToString(":")
-                    env["LD_LIBRARY_PATH"] = newLd
-                    env["BOX64_VULKAN"] = "1"
-                    cleanBox64EmulatedLibs(env)
-
-                    val activeIcd = env["VK_ICD_FILENAMES"] ?: "system"
-                    onLog("SYSTEM", "[WINE-VULKAN] loader=system | path=${sysLib.absolutePath} | icd=$activeIcd")
-
-                    return ResolvedVulkanLoader(
-                        type = VulkanLoaderType.SYSTEM,
-                        libFile = sysLib,
-                        directory = sysDir,
-                        isFallback = true,
-                        note = "[WINE-VULKAN] Khronos libvulkan.so.1 not downloaded yet; temporarily using system libvulkan.so.1 symlink (connect online to enable Turnip ICD)"
-                    )
-                } else {
-                    onLog("STDERR", "[WINE-VULKAN] loader=missing | path=none | icd=${env["VK_ICD_FILENAMES"] ?: "none"}")
-                    return ResolvedVulkanLoader(
-                        type = VulkanLoaderType.MISSING,
-                        libFile = null,
-                        directory = null,
-                        isFallback = true,
-                        note = "No Vulkan loader found"
-                    )
-                }
-            }
-        } else {
-            // System Vulkan (Qualcomm Adreno) selected
-            val sysLib = ensureSystemLoader(filesDir, systemVulkanPath)
-            env.remove("VK_ICD_FILENAMES")
-            env.remove("VK_DRIVER_FILES")
-            env["BOX64_VULKAN"] = "1"
-            cleanBox64EmulatedLibs(env)
-
-            if (sysLib != null) {
-                val sysDir = sysLib.parentFile ?: systemLoaderDir(filesDir)
-                val currentLd = env["LD_LIBRARY_PATH"].orEmpty().split(':').filter { it.isNotBlank() }
-                val newLd = buildList {
-                    add(sysDir.absolutePath)
-                    currentLd.filterNot { it == sysDir.absolutePath || it.contains("vulkan_khronos") }.forEach { add(it) }
-                }.distinct().joinToString(":")
-                env["LD_LIBRARY_PATH"] = newLd
-
-                onLog("SYSTEM", "[WINE-VULKAN] loader=system | path=${sysLib.absolutePath} | icd=system")
-
-                return ResolvedVulkanLoader(
-                    type = VulkanLoaderType.SYSTEM,
-                    libFile = sysLib,
-                    directory = sysDir,
-                    isFallback = false,
-                    note = "System Vulkan active"
-                )
-            } else {
-                onLog("STDERR", "[WINE-VULKAN] loader=missing | path=none | icd=system")
-                return ResolvedVulkanLoader(
-                    type = VulkanLoaderType.MISSING,
-                    libFile = null,
-                    directory = null,
-                    isFallback = false,
-                    note = "System Vulkan missing"
-                )
-            }
-        }
+        val verified = WineEngineFutureGuard.resolveVerifiedGpuStack(
+            filesDir = filesDir,
+            nativeLibraryDir = nativeLibraryDir,
+            config = config,
+            env = env,
+            forceSafeMode = false,
+            systemVulkanPath = systemVulkanPath,
+            onLog = onLog
+        )
+        return ResolvedVulkanLoader(
+            type = verified.loaderType,
+            libFile = verified.loaderLib,
+            directory = verified.loaderDir,
+            isFallback = verified.isFallback,
+            note = verified.logLine
+        )
     }
 }

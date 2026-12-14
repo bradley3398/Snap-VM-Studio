@@ -38,9 +38,9 @@ class WineDxToolsAndCatalogTest {
             File(this, "drive_c/windows/system32").mkdirs()
             File(this, "drive_c/windows/syswow64").mkdirs()
             File(this, "drive_c/windows/temp").mkdirs()
-            File(this, "system.reg").writeText("WINE REGISTRY Version 2\n")
-            File(this, "user.reg").writeText("WINE REGISTRY Version 2\n")
-            File(this, "userdef.reg").writeText("WINE REGISTRY Version 2\n")
+            File(this, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + ";pad\n".repeat(12_000))
+            File(this, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n")
+            File(this, "userdef.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n")
         }
         val config = WineContainerConfig(
             containerId = 99,
