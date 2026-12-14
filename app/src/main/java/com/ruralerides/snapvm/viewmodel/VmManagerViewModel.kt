@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -243,6 +244,7 @@ enum class SmartAssistantSection(val label: String) {
 data class SmartAssistantUiState(
     val selectedSection: SmartAssistantSection = SmartAssistantSection.HEALTH_CRASH,
     val selectedContainerId: Int? = null,
+    val targetFilter: String = "ALL",
     val isScanning: Boolean = false,
     val isApplyingFix: Boolean = false,
     val activeConfig: com.ruralerides.snapvm.engine.WineContainerConfig? = null,
@@ -251,6 +253,10 @@ data class SmartAssistantUiState(
     val recentCrashDiagnosis: com.ruralerides.snapvm.engine.SnapVmLocalDoctor.LocalDoctorDiagnosis? = null,
     val presetPreviews: List<com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.SmartTunePresetPreview> = emptyList(),
     val bottleneckReport: com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.BottleneckReport? = null,
+    val vmHealthReport: com.ruralerides.snapvm.engine.VmHealthReport? = null,
+    val vmBootCrashDiagnosis: com.ruralerides.snapvm.engine.QemuCrashDiagnosis? = null,
+    val vmBottleneckReport: com.ruralerides.snapvm.engine.SnappyVmFeaturePack.VmBottleneckReport? = null,
+    val logAnomalies: List<com.ruralerides.snapvm.engine.SnappyVmFeaturePack.LogAnomaly> = emptyList(),
     val discoveredExecutables: List<File> = emptyList(),
     val inspectedExeReport: com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.ExeCompatibilityReport? = null,
     val chatMessages: List<com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.AssistantChatMessage> = emptyList(),
@@ -359,6 +365,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val vncClient = SnapVmRuntimeHost.getVncClient()
     private val secondaryVncClient = SnapVmRuntimeHost.getSecondaryVncClient()
     private val shareServer = HostGuestShareServer(application)
+    private val lanNsdEngine = com.ruralerides.snapvm.engine.LanNsdDiscoveryEngine(application)
+    private val voiceAutoTunerEngine = com.ruralerides.snapvm.engine.SnappyVoiceAndAutoTunerEngine(application)
     private val usbHelper = UsbOtgHelper(application)
     private val micBridge = AndroidAudioInputBridge(application, viewModelScope)
     private val tactileHaptics = TactileHapticsEngine(application)
@@ -641,6 +649,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun runWineToolBackgroundCommand(vm: VirtualMachineEntity, command: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.ruralerides.snapvm.engine.SnappyVmFeaturePack.recordWineCmdHistory(
+                    getApplication<Application>().filesDir,
+                    vm.id,
+                    command
+                )
+            }
             val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
                 processManager.activeVmId.value == vm.id
             if (isRunning && processManager.launchWineExecutableInActiveSession(command)) {
@@ -828,18 +843,131 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     // Smart Assistant (100% Offline Local Diagnostics, Health, Auto-Tune & Log Chat)
     // -------------------------------------------------------------------------
 
+    val snappyApiStatus: StateFlow<com.ruralerides.snapvm.engine.SnappyCloudClient.ApiOnlineStatus> =
+        com.ruralerides.snapvm.engine.SnappyCloudClient.apiOnlineStatus
+
     private val _smartAssistantState = MutableStateFlow(SmartAssistantUiState())
     val smartAssistantState: StateFlow<SmartAssistantUiState> = _smartAssistantState.asStateFlow()
 
+    fun checkSnappyApiOnlineStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val settings = com.ruralerides.snapvm.engine.SnappyContextPacker.loadSettings(appCtx)
+            com.ruralerides.snapvm.engine.SnappyCloudClient.checkApiOnlineStatus(
+                userOverrideKey = settings.userApiKeyOverride,
+                preferredModel = settings.preferredModel
+            )
+        }
+    }
+
     fun selectSmartAssistantSection(section: SmartAssistantSection) {
         _smartAssistantState.value = _smartAssistantState.value.copy(selectedSection = section)
+    }
+
+    fun setSmartAssistantTargetFilter(filter: String) {
+        val normalized = when (filter.uppercase(java.util.Locale.ROOT)) {
+            "VM", "WINE", "ALL" -> filter.uppercase(java.util.Locale.ROOT)
+            else -> "ALL"
+        }
+        _smartAssistantState.value = _smartAssistantState.value.copy(targetFilter = normalized)
+        refreshSmartAssistant(resolveDefaultAssistantVm(null, normalized))
+    }
+
+    suspend fun updateVmEntityFromAi(updatedVm: VirtualMachineEntity) {
+        withContext(Dispatchers.IO) {
+            repository.updateVm(updatedVm)
+        }
+        withContext(Dispatchers.Main) {
+            _statusBanner.value = "Snappy updated '${updatedVm.name}'"
+        }
+        refreshSmartAssistant(updatedVm)
+    }
+
+    suspend fun handleVmAiAction(
+        actionId: com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyActionId,
+        vm: VirtualMachineEntity?
+    ): Pair<Boolean, String> {
+        val appCtx = getApplication<Application>()
+        return when (actionId) {
+            com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyActionId.VM_QMP_BALLOON_RECLAIM -> {
+                reclaimGuestRamViaQmpBalloon()
+                true to "Sent QMP virtio-balloon RAM reclaim request to active VM."
+            }
+            com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyActionId.VM_SEND_ACPI_WAKEUP -> {
+                systemWakeupViaQmp()
+                true to "Sent ACPI system wakeup signal via QMP."
+            }
+            com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyActionId.VM_CLEAN_STALE_SOCKETS -> {
+                val report = withContext(Dispatchers.IO) {
+                    com.ruralerides.snapvm.engine.SnappyVmFeaturePack.scanAndCleanStaleSockets(appCtx.filesDir)
+                }
+                true to report.summary
+            }
+            else -> false to "Action ${actionId.name} handled via container/VM executor."
+        }
+    }
+
+    fun cleanOrphanedSocketsAndLocks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = com.ruralerides.snapvm.engine.SnappyVmFeaturePack.scanAndCleanStaleSockets(
+                getApplication<Application>().filesDir
+            )
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = report.summary
+            }
+        }
+    }
+
+    fun autoOptimizeAllVms() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val vms = virtualMachines.value.filter {
+                !WineContainerConfigStore.isWineEnvironment(it) &&
+                    it.engineType != VirtualizationEngineType.FEX_WINE_DXVK
+            }
+            if (vms.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    _statusBanner.value = "No QEMU/AVF/UTM VMs found to optimize."
+                }
+                return@launch
+            }
+            val specs = _hostSpecs.value
+            val preFlight = preFlightStatus.value
+            var updatedCount = 0
+            vms.forEach { vm ->
+                val opt = VmBootHealthAdvisor.applyAutoOptimize(vm, specs, preFlight)
+                if (opt != vm) {
+                    repository.updateVm(opt)
+                    updatedCount++
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = if (updatedCount > 0) {
+                    "Auto-Optimized $updatedCount/${vms.size} VM configuration(s) cleanly."
+                } else {
+                    "All ${vms.size} VM(s) are already tuned for your device."
+                }
+            }
+        }
+    }
+
+    fun captureAndSavePngScreenshot(bitmap: android.graphics.Bitmap?, label: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = com.ruralerides.snapvm.engine.SnappyVmFeaturePack.captureBitmapToPicturesOrAppFiles(
+                context = getApplication<Application>(),
+                bitmap = bitmap,
+                label = label
+            )
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = res.message
+            }
+        }
     }
 
     fun refreshSmartAssistant(vm: VirtualMachineEntity?) {
         viewModelScope.launch(Dispatchers.IO) {
             val appCtx = getApplication<Application>()
             val current = _smartAssistantState.value
-            val targetVm = vm ?: resolveDefaultAssistantVm(current.selectedContainerId)
+            val targetVm = vm ?: resolveDefaultAssistantVm(current.selectedContainerId, current.targetFilter)
             _smartAssistantState.value = current.copy(
                 selectedContainerId = targetVm?.id ?: current.selectedContainerId,
                 isScanning = true
@@ -851,6 +979,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 com.ruralerides.snapvm.engine.TurnipDriverManager.readLiveGpuTelemetry(appCtx)
             }.getOrDefault(com.ruralerides.snapvm.engine.LiveGpuTelemetrySnapshot())
             val rawLogLines = consoleLogs.value.map { it.text }
+            val logAnomalies = com.ruralerides.snapvm.engine.SnappyVmFeaturePack.extractLogAnomalies(rawLogLines)
             val activePrompt = safeModeCrashPrompt.value
 
             if (targetVm == null) {
@@ -869,6 +998,55 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     healthReport = null,
                     presetPreviews = emptyList(),
                     bottleneckReport = bottleneck,
+                    vmHealthReport = null,
+                    vmBootCrashDiagnosis = null,
+                    vmBottleneckReport = null,
+                    logAnomalies = logAnomalies,
+                    discoveredExecutables = emptyList()
+                )
+                return@launch
+            }
+
+            val isWineTarget = WineContainerConfigStore.isWineEnvironment(targetVm) ||
+                targetVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                targetVm.engineType == VirtualizationEngineType.BOX64_FEX
+
+            if (!isWineTarget) {
+                val preFlight = preFlightStatus.value
+                val vmHealth = VmBootHealthAdvisor.auditVm(targetVm, freshHostSpecs, preFlight)
+                val vmErrLines = vmRuntimeErrors.value[targetVm.id].orEmpty().map { it.text }
+                val combinedVmLogs = rawLogLines + vmErrLines
+                val exit = if (activeVmId.value == targetVm.id) (lastExitCode.value ?: 0) else 0
+                val vmCrash = if (exit != 0 || vmErrLines.isNotEmpty() || logAnomalies.isNotEmpty()) {
+                    QemuCrashAnalyzer.analyze(combinedVmLogs, if (exit != 0) exit else 1)
+                } else {
+                    null
+                }
+                val vmBottlenecks = com.ruralerides.snapvm.engine.SnappyVmFeaturePack.analyzeVmHardwareBottlenecks(
+                    vm = targetVm,
+                    hostSpecs = freshHostSpecs
+                )
+                val bottleneck = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.analyzeBottlenecks(
+                    hostSpecs = freshHostSpecs,
+                    telemetry = _processTelemetry.value,
+                    liveGpu = liveGpu,
+                    config = null,
+                    gpuTier = null,
+                    recentLogs = combinedVmLogs
+                )
+                _smartAssistantState.value = _smartAssistantState.value.copy(
+                    selectedContainerId = targetVm.id,
+                    isScanning = false,
+                    activeConfig = null,
+                    activeGpuTier = null,
+                    healthReport = null,
+                    recentCrashDiagnosis = null,
+                    presetPreviews = emptyList(),
+                    bottleneckReport = bottleneck,
+                    vmHealthReport = vmHealth,
+                    vmBootCrashDiagnosis = vmCrash,
+                    vmBottleneckReport = vmBottlenecks,
+                    logAnomalies = logAnomalies,
                     discoveredExecutables = emptyList()
                 )
                 return@launch
@@ -941,19 +1119,37 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 recentCrashDiagnosis = crashDiag,
                 presetPreviews = presets,
                 bottleneckReport = bottleneck,
+                vmHealthReport = null,
+                vmBootCrashDiagnosis = null,
+                vmBottleneckReport = null,
+                logAnomalies = logAnomalies,
                 discoveredExecutables = discoveredExes
             )
         }
     }
 
-    private fun resolveDefaultAssistantVm(preferredId: Int?): VirtualMachineEntity? {
+    private fun resolveDefaultAssistantVm(
+        preferredId: Int?,
+        filter: String = _smartAssistantState.value.targetFilter
+    ): VirtualMachineEntity? {
         val all = virtualMachines.value
-        val wineOnly = all.filter { it.engineType == VirtualizationEngineType.FEX_WINE_DXVK }
-        return all.firstOrNull { it.id == preferredId }
-            ?: all.firstOrNull { it.id == _selectedWineVmId.value }
-            ?: all.firstOrNull { it.id == activeVmId.value }
-            ?: wineOnly.firstOrNull()
-            ?: all.firstOrNull()
+        val scoped = when (filter.uppercase(java.util.Locale.ROOT)) {
+            "VM" -> all.filter {
+                !WineContainerConfigStore.isWineEnvironment(it) &&
+                    it.engineType != VirtualizationEngineType.FEX_WINE_DXVK &&
+                    it.engineType != VirtualizationEngineType.BOX64_FEX
+            }
+            "WINE" -> all.filter {
+                WineContainerConfigStore.isWineEnvironment(it) ||
+                    it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
+            }
+            else -> all
+        }.ifEmpty { all }
+        val activeMatch = scoped.firstOrNull { it.id == activeVmId.value }
+        return scoped.firstOrNull { it.id == preferredId }
+            ?: activeMatch
+            ?: scoped.firstOrNull { it.id == _selectedWineVmId.value }
+            ?: scoped.firstOrNull()
     }
 
     fun applySmartAssistantFix(
@@ -1449,6 +1645,22 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val shareServerFiles: StateFlow<List<SharedFolderFileItem>> = shareServer.sharedFiles
     val shareServerStatus: StateFlow<String> = shareServer.statusText
     val shareServerRootLabel: StateFlow<String> = shareServer.activeRootLabel
+    val shareServerLanMode: StateFlow<Boolean> = shareServer.isLanMode
+    val shareServerAccessToken: StateFlow<String> = shareServer.activeAccessToken
+    val shareServerLanUrl: StateFlow<String> = shareServer.lanDropUrl
+
+    val lanNsdPeers: StateFlow<List<com.ruralerides.snapvm.engine.DiscoveredLanPeer>> = lanNsdEngine.peers
+    val lanNsdDiscovering: StateFlow<Boolean> = lanNsdEngine.isDiscovering
+    val lanNsdAdvertising: StateFlow<Boolean> = lanNsdEngine.isAdvertising
+    val lanNsdStatus: StateFlow<String> = lanNsdEngine.statusText
+
+    val voiceCopilotState: StateFlow<com.ruralerides.snapvm.engine.VoiceCopilotState> = voiceAutoTunerEngine.voiceState
+
+    private val _ultraAiLatestResponse = MutableStateFlow<com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyResponse?>(null)
+    val ultraAiLatestResponse: StateFlow<com.ruralerides.snapvm.engine.SnappyAiOrchestrator.SnappyResponse?> = _ultraAiLatestResponse.asStateFlow()
+
+    private val _ultraAiBusy = MutableStateFlow(false)
+    val ultraAiBusy: StateFlow<Boolean> = _ultraAiBusy.asStateFlow()
 
     private val _usbDevices = MutableStateFlow<List<UsbOtgDeviceInfo>>(emptyList())
     val usbDevices: StateFlow<List<UsbOtgDeviceInfo>> = _usbDevices.asStateFlow()
@@ -1925,6 +2137,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             if (_appUpdateAutoCheckEnabled.value) {
                 runCatching { checkForAppUpdates(userInitiated = false) }
             }
+            runCatching {
+                val snappySettings = com.ruralerides.snapvm.engine.SnappyContextPacker.loadSettings(application)
+                if (snappySettings.startupAutoCheckupEnabled && snappySettings.onlineModeEnabled) {
+                    com.ruralerides.snapvm.engine.SnappyCloudClient.checkApiOnlineStatus(
+                        userOverrideKey = snappySettings.userApiKeyOverride,
+                        preferredModel = snappySettings.preferredModel
+                    )
+                }
+            }
             runCatching { QemuFirmwareManager.ensureFirmwareExtracted(application) }
             runCatching { EngineBuildKitManager.ensureAllBuildKits(application) }
             runCatching { assetDownloadManager.refreshLocalAssetInventory() }
@@ -1990,6 +2211,23 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                         val cm = application.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Guest Clipboard", guestText))
                     }
+                }
+            }
+        }
+
+        // Persist Wine crash triage history whenever a Wine process fails
+        viewModelScope.launch(Dispatchers.IO + vmInitExceptionHandler) {
+            safeModeCrashPrompt.collect { prompt ->
+                if (prompt != null) {
+                    com.ruralerides.snapvm.engine.SnappyVmFeaturePack.recordWineCrashEvent(
+                        filesDir = application.filesDir,
+                        containerId = prompt.containerId,
+                        exeName = prompt.exeName,
+                        exitCode = prompt.exitCode,
+                        summary = prompt.diagnosis?.message
+                            ?: prompt.customMessage?.takeIf { it.isNotBlank() }
+                            ?: "Exit code ${prompt.exitCode}"
+                    )
                 }
             }
         }
@@ -5810,6 +6048,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun launchWindowsProgramInWine(vm: VirtualMachineEntity, executablePath: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
+            runCatching {
+                com.ruralerides.snapvm.engine.SnappyVmFeaturePack.recordWineCmdHistory(app.filesDir, vm.id, executablePath)
+            }
             val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
                 processManager.activeVmId.value == vm.id
             if (isRunning) {
@@ -6275,6 +6516,100 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun createFromSpecRecommendation(rec: com.ruralerides.snapvm.engine.SnappyVmFeaturePack.SpecRecommendation) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (rec.targetIsWineContainer) {
+                    val envType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.entries
+                        .firstOrNull { it.id.equals(rec.wineEnvironmentType, ignoreCase = true) }
+                        ?: com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
+                    val cfg = com.ruralerides.snapvm.engine.WineContainerConfig(
+                        containerId = 0,
+                        name = rec.title,
+                        environmentType = envType,
+                        dxWrapper = rec.wineDxWrapper,
+                        screenSize = "1280x720"
+                    )
+                    val entity = VirtualMachineEntity(
+                        name = rec.title,
+                        osFamily = "Windows",
+                        engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+                        architecture = QemuCommandBuilder.ARCH_AARCH64,
+                        cpuCores = rec.cpuCores,
+                        ramLimitMb = rec.ramMb,
+                        primaryImageUri = "",
+                        primaryImageName = "Wine 9.21 WoW64 Environment",
+                        primaryImageFormat = "ROOTFS",
+                        primaryImageSizeBytes = 0L,
+                        bootloaderMode = "WINE_USER_SPACE",
+                        gpuAccelMode = "TURNIP_ZINK_DXVK",
+                        displayResolution = "1280x720",
+                        wineEnvironmentType = envType.id
+                    )
+                    createWineEnvironment(cfg, entity, launchAfterCreate = false)
+                } else {
+                    val stamp = (System.currentTimeMillis() / 1000L) % 10000L
+                    val diskBaseName = rec.title.lowercase(java.util.Locale.US)
+                        .replace(Regex("[^a-z0-9]+"), "_")
+                        .trim('_')
+                        .take(18)
+                        .ifBlank { "ai_vm" } + "_$stamp"
+                    val diskSizeGb = if (rec.osFamily.equals("Windows", ignoreCase = true)) 64 else 32
+                    val createdDisk = runCatching {
+                        diskCreator.createVirtualDisk(
+                            rawName = diskBaseName,
+                            format = "QCOW2",
+                            virtualSizeGb = diskSizeGb,
+                            clusterSizeKb = 64,
+                            preallocation = "off",
+                            lazyRefcounts = true,
+                            targetDirectoryTreeUri = _diskTargetDirectoryUri.value
+                        )
+                    }.getOrNull()
+                    if (createdDisk != null) {
+                        refreshCreatedLocalDisks()
+                    }
+                    val useKvmHost = preFlightStatus.value.kvmAccessible &&
+                        rec.architecture == QemuCommandBuilder.ARCH_AARCH64
+                    val vm = VirtualMachineEntity(
+                        name = rec.title,
+                        osFamily = rec.osFamily,
+                        engineType = rec.engineType,
+                        architecture = rec.architecture,
+                        cpuCores = rec.cpuCores,
+                        ramLimitMb = rec.ramMb,
+                        primaryImageUri = createdDisk?.exportedSafUri ?: createdDisk?.file?.absolutePath ?: "",
+                        primaryImageName = createdDisk?.file?.name ?: "${diskBaseName}.qcow2",
+                        primaryImageFormat = "QCOW2",
+                        primaryImageSizeBytes = createdDisk?.file?.length() ?: 0L,
+                        useKvmIfAvailable = useKvmHost,
+                        vgaCard = rec.vgaCard,
+                        gpuAccelMode = rec.gpuAccelMode,
+                        virglOpenGlEs = rec.gpuAccelMode.contains("VIRGL", true) || rec.gpuAccelMode.contains("TURNIP", true),
+                        turnipZinkEnabled = rec.gpuAccelMode.contains("TURNIP", true),
+                        enable3dAcceleration = rec.gpuAccelMode.contains("VIRGL", true) || rec.gpuAccelMode.contains("TURNIP", true),
+                        bootloaderMode = rec.bootloaderMode,
+                        storageController = rec.storageController,
+                        nicModel = if (rec.bootloaderMode == "SEABIOS_LEGACY") "rtl8139" else "virtio-net-pci",
+                        displayResolution = if (rec.vgaCard == "std") "1024x768" else "1280x720",
+                        ioThreadEnabled = rec.storageController.contains("virtio", ignoreCase = true),
+                        hyperVEnlightenments = rec.osFamily.equals("Windows", ignoreCase = true) && rec.bootloaderMode != "SEABIOS_LEGACY",
+                        pinPerformanceCores = true,
+                        fastTrimDiscard = true,
+                        performancePreset = "TURBO_MAX"
+                    )
+                    repository.insertVm(vm)
+                    _workspaceMode.value = SnapVmWorkspaceMode.VIRTUAL_MACHINES
+                    _selectedTab.value = AppTab.MACHINES
+                    _statusBanner.value = "Created '${vm.name}' (${diskSizeGb}GB QCOW2 • ${vm.cpuCores} vCPU • ${vm.ramLimitMb}MB). Attach an ISO to boot!"
+                }
+            } catch (e: Exception) {
+                _statusBanner.value = "Failed to provision '${rec.title}': ${e.message}"
+            }
+        }
+    }
+
     fun exportRealFirmwareRomKitToUri(uri: Uri) {
         val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
@@ -6398,7 +6733,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun launchVmById(vmId: Int) {
+    fun launchVmById(vmId: Int, optionalGuestCommand: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val vm = virtualMachines.value.firstOrNull { it.id == vmId }
                 ?: AppDatabase.getDatabase(getApplication()).virtualMachineDao().getVmById(vmId)
@@ -6406,9 +6741,228 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 withContext(Dispatchers.Main) {
                     launchVm(vm)
                 }
+                val cleanCmd = optionalGuestCommand?.trim().orEmpty()
+                if (cleanCmd.isNotBlank()) {
+                    delay(1800L)
+                    launchWindowsProgramInWine(vm, cleanCmd)
+                }
             } else {
                 _statusBanner.value = "Pinned VM (#$vmId) was not found"
             }
+        }
+    }
+
+    fun toggleLanDropPortal(enable: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (enable) {
+                val activeVmFolder = virtualMachines.value.firstOrNull { it.id == activeVmId.value }?.sharedFolderUri
+                val res = shareServer.start(
+                    rootPathOrTreeUri = activeVmFolder,
+                    bindAllInterfaces = true
+                )
+                res.onSuccess { port ->
+                    val lanUrl = shareServer.lanDropUrl.value
+                    lanNsdEngine.registerSnapVmService(
+                        serviceName = "SnapVM-${android.os.Build.MODEL.take(18)}",
+                        port = port,
+                        kind = com.ruralerides.snapvm.engine.LanPeerServiceKind.SNAPVM_STUDIO,
+                        txtAttributes = mapOf("portal" to lanUrl, "proto" to "http")
+                    )
+                    _statusBanner.value = "LAN Drop Portal live: $lanUrl"
+                }.onFailure { err ->
+                    _statusBanner.value = "LAN Drop start failed: ${err.message}"
+                }
+            } else {
+                lanNsdEngine.unregisterAll()
+                shareServer.stop()
+                _statusBanner.value = "LAN Drop Portal stopped"
+            }
+        }
+    }
+
+    fun toggleLanNsdDiscovery(enable: Boolean) {
+        if (enable) {
+            lanNsdEngine.startDiscovery()
+        } else {
+            lanNsdEngine.stopDiscovery()
+        }
+    }
+
+    fun openLanPeer(context: Context, peer: com.ruralerides.snapvm.engine.DiscoveredLanPeer) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(peer.targetUri)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            _statusBanner.value = "No external handler for ${peer.targetUri}"
+        }
+    }
+
+    fun setBalloonMemoryViaQmp(targetMb: Int) {
+        processManager.setBalloonMemoryViaQmp(targetMb) { res ->
+            _statusBanner.value = res.message
+            refreshLiveInspector()
+        }
+    }
+
+    fun hotPlugUsbFileViaQmp(uri: Uri) {
+        safHelper.persistUriPermission(uri)
+        processManager.hotPlugUsbDriveViaQmp(uri.toString()) { res ->
+            _statusBanner.value = res.message
+            refreshLiveInspector()
+        }
+    }
+
+    fun hotUnplugUsbViaQmp() {
+        processManager.hotUnplugUsbDriveViaQmp { res ->
+            _statusBanner.value = res.message
+            refreshLiveInspector()
+        }
+    }
+
+    fun pinWineAppTileToHome(
+        context: Context,
+        vm: VirtualMachineEntity,
+        app: com.ruralerides.snapvm.engine.InstalledWineApp
+    ) {
+        com.ruralerides.snapvm.engine.WineAppTileCoordinator
+            .requestPinWineAppShortcut(context, vm, app)
+            .onSuccess { msg -> _statusBanner.value = msg }
+            .onFailure { err -> _statusBanner.value = err.message ?: "Unable to pin shortcut" }
+    }
+
+    fun buildQuickTelemetryForEntity(entity: VirtualMachineEntity?): com.ruralerides.snapvm.engine.SnappyContextPacker.TelemetryInput {
+        val specs = _hostSpecs.value
+        val logs = consoleLogs.value.takeLast(60).map { it.text }
+        val isVm = entity != null &&
+            !WineContainerConfigStore.isWineEnvironment(entity) &&
+            entity.engineType != VirtualizationEngineType.FEX_WINE_DXVK
+        val vncRunning = vncConnectionState.value is VncConnectionState.Connected
+        val wineMetrics = wineLivePerfMetrics.value
+        return com.ruralerides.snapvm.engine.SnappyContextPacker.TelemetryInput(
+            containerId = entity?.id ?: 0,
+            containerName = entity?.name ?: "SnapVM Session",
+            liveFps = if (vncCurrentFps.value > 0) vncCurrentFps.value.toFloat() else wineMetrics.fps,
+            frameTimeMs = wineMetrics.frameTimeMs,
+            freeRamMb = specs.availableRamMb.coerceAtLeast(256),
+            thermalStatus = thermalThrottleStatus.value.thermalStatusLabel,
+            lastExitCode = lastExitCode.value,
+            wineLogLines = logs,
+            isVmMode = isVm,
+            vmArchitecture = entity?.architecture.orEmpty(),
+            vmOsFamily = entity?.osFamily.orEmpty(),
+            vmEngineType = entity?.engineType.orEmpty(),
+            vmCpuCores = entity?.cpuCores ?: 0,
+            vmRamLimitMb = entity?.ramLimitMb ?: 0,
+            vmGpuAccelMode = entity?.gpuAccelMode.orEmpty(),
+            vmVgaCard = entity?.vgaCard.orEmpty(),
+            vmBootloaderMode = entity?.bootloaderMode.orEmpty(),
+            vmStorageController = entity?.storageController.orEmpty(),
+            vmNicModel = entity?.nicModel.orEmpty(),
+            vmVncConnected = vncRunning
+        )
+    }
+
+    fun startVoiceCopilotForEntity(
+        entity: VirtualMachineEntity?,
+        captureBitmap: () -> Bitmap?
+    ) {
+        voiceAutoTunerEngine.ensureTtsInitialized()
+        voiceAutoTunerEngine.startListening { transcript ->
+            val appCtx = getApplication<Application>()
+            viewModelScope.launch(Dispatchers.IO) {
+                _ultraAiBusy.value = true
+                val settings = com.ruralerides.snapvm.engine.SnappyContextPacker.loadSettings(appCtx)
+                val telemetry = buildQuickTelemetryForEntity(entity)
+                val response = com.ruralerides.snapvm.engine.SnappyVoiceAndAutoTunerEngine
+                    .runLiveVisionScreenInspection(
+                        bitmap = captureBitmap(),
+                        promptQuestion = transcript,
+                        telemetry = telemetry,
+                        settings = settings
+                    )
+                _ultraAiLatestResponse.value = response
+                _ultraAiBusy.value = false
+                withContext(Dispatchers.Main) {
+                    voiceAutoTunerEngine.speakSummary(response.spokenSummary)
+                }
+            }
+        }
+    }
+
+    fun stopVoiceCopilot() {
+        voiceAutoTunerEngine.stopListening()
+    }
+
+    fun toggleSpeakLatestUltraSummary() {
+        val vs = voiceAutoTunerEngine.voiceState.value
+        if (vs.isSpeaking) {
+            voiceAutoTunerEngine.stopSpeaking()
+        } else {
+            val txt = _ultraAiLatestResponse.value?.spokenSummary.orEmpty()
+            if (txt.isNotBlank()) voiceAutoTunerEngine.speakSummary(txt)
+        }
+    }
+
+    fun inspectLiveScreenWithVision(entity: VirtualMachineEntity?, bitmap: Bitmap?) {
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            _ultraAiBusy.value = true
+            val settings = com.ruralerides.snapvm.engine.SnappyContextPacker.loadSettings(appCtx)
+            val telemetry = buildQuickTelemetryForEntity(entity)
+            val response = com.ruralerides.snapvm.engine.SnappyVoiceAndAutoTunerEngine
+                .runLiveVisionScreenInspection(
+                    bitmap = bitmap,
+                    promptQuestion = "Inspect this live screen frame and give concise diagnostics and next fix.",
+                    telemetry = telemetry,
+                    settings = settings
+                )
+            _ultraAiLatestResponse.value = response
+            _ultraAiBusy.value = false
+        }
+    }
+
+    fun runLiveAutoTuner(entity: VirtualMachineEntity?) {
+        val target = entity ?: return
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            _ultraAiBusy.value = true
+            val telemetry = buildQuickTelemetryForEntity(target)
+            val proposal = com.ruralerides.snapvm.engine.SnappyVoiceAndAutoTunerEngine
+                .evaluateLiveAutoTuneProposal(telemetry)
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${target.id}").apply { mkdirs() }
+            val cfg = WineContainerConfigStore.loadOrCreate(appCtx, target)
+            val execCtx = com.ruralerides.snapvm.engine.SnappyActionExecutor.ExecutionContext(
+                context = appCtx,
+                filesDir = appCtx.filesDir,
+                containerId = target.id,
+                containerName = target.name,
+                prefixDir = prefixDir,
+                config = cfg,
+                freeRamMb = telemetry.freeRamMb,
+                vmEntity = target,
+                hostSpecs = _hostSpecs.value,
+                recentLogLines = telemetry.wineLogLines,
+                onUpdateVmEntity = { updated -> repository.updateVm(updated) },
+                onVmActionCallback = { actionId, vmEntity -> handleVmAiAction(actionId, vmEntity) }
+            )
+            val res = com.ruralerides.snapvm.engine.SnappyActionExecutor.executePlaybook(execCtx, proposal.steps)
+            _ultraAiBusy.value = false
+            _statusBanner.value = res.summary
+        }
+    }
+
+    fun rollbackLastSnappyPlaybook(entity: VirtualMachineEntity) {
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${entity.id}")
+            val (_, msg) = com.ruralerides.snapvm.engine.SnappyActionExecutor.rollbackLastPlaybook(
+                filesDir = appCtx.filesDir,
+                containerId = entity.id,
+                prefixDir = prefixDir
+            )
+            _statusBanner.value = msg
         }
     }
 
@@ -8241,6 +8795,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         snapUefiController.stopAll()
         micBridge.stopCapture()
         shareServer.stop()
+        lanNsdEngine.shutdown()
+        voiceAutoTunerEngine.release()
         // Keep SnapVmRuntimeHost (QemuProcessManager & VncClient) alive so active VMs keep running in the background.
     }
 }

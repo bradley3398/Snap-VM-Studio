@@ -3,6 +3,7 @@ package com.ruralerides.snapvm.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
@@ -62,11 +64,15 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -107,6 +113,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -115,6 +122,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import com.ruralerides.snapvm.engine.SnappyVmFeaturePack
+import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
+import com.ruralerides.snapvm.ui.theme.snapVmFilterChipColors
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -273,11 +283,26 @@ fun WineContainerViewerScreen(
     verifiedGpuTier: com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier? = null,
     onSwitchToWineD3dOpenGl: (SafeModeCrashPrompt?) -> Unit = {},
     onApplyAndroid39BitMemoryFix: (SafeModeCrashPrompt?) -> Unit = {},
-    onOpenSmartAssistantForCrash: (SafeModeCrashPrompt?) -> Unit = {}
+    onOpenSmartAssistantForCrash: (SafeModeCrashPrompt?) -> Unit = {},
+    onOpenPowerInspector: () -> Unit = {},
+    onCaptureScreenshotPng: (Bitmap?) -> Unit = {},
+    onOpenAppTilesSheet: (() -> Unit)? = null,
+    onOpenVoiceAiSheet: (() -> Unit)? = null,
+    onOpenLanDropSheet: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
     val scope = rememberCoroutineScope()
+    val fpsSamples = remember(activeVm.id) { mutableStateListOf<Float>() }
+    LaunchedEffect(wineLivePerfMetrics.fps) {
+        if (wineLivePerfMetrics.fps > 0f) {
+            fpsSamples.add(wineLivePerfMetrics.fps)
+            if (fpsSamples.size > 60) fpsSamples.removeAt(0)
+        }
+    }
+    val framePacing = remember(fpsSamples.size) {
+        SnappyVmFeaturePack.computeFramePacingSummary(fpsSamples)
+    }
 
     var showLogsView by remember(activeVm.id) { mutableStateOf(false) }
     var autoSwitchedToDesktopThisSession by remember(activeVm.id) { mutableStateOf(false) }
@@ -309,6 +334,10 @@ fun WineContainerViewerScreen(
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
     var appsRefreshTick by remember { mutableIntStateOf(0) }
     var configRefreshTick by remember { mutableIntStateOf(0) }
+    var showMoreControlsMenu by remember { mutableStateOf(false) }
+    var showFullscreenMoreMenu by remember { mutableStateOf(false) }
+    var showFullscreenTaskbar by remember(activeVm.id) { mutableStateOf(true) }
+    var fullscreenPillCollapsed by remember(activeVm.id) { mutableStateOf(false) }
 
     LaunchedEffect(isRunningForAutoSwitch, showLogsView) {
         if (!isRunningForAutoSwitch || showLogsView) {
@@ -502,220 +531,209 @@ fun WineContainerViewerScreen(
         else -> Color(0xFFF59E0B)
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF070B14))
             .testTag("wine_container_viewer_screen")
     ) {
-        // 1. Dedicated Wine X11 Viewer Top Bar (zero QEMU/BIOS/VNC controls)
-        AnimatedVisibility(visible = !isImmersiveFullscreen) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(tokens.surfaceColor)
-                    .border(1.dp, tokens.borderColor.copy(alpha = 0.45f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. Sleek Single-Row Compact Wine X11 Viewer Top Bar (zero duplicate strips)
+            AnimatedVisibility(visible = !isImmersiveFullscreen) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(tokens.surfaceColor)
+                        .border(1.dp, tokens.borderColor.copy(alpha = 0.45f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    IconButton(
+                        onClick = onBackToContainers,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("wine_viewer_back_btn")
                     ) {
-                        IconButton(
-                            onClick = onBackToContainers,
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Wine Containers",
+                            tint = tokens.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeVm.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val statusLabel = when {
+                            processState == QemuProcessState.RUNNING -> "Running"
+                            processState == QemuProcessState.STARTING -> "Starting"
+                            processState == QemuProcessState.STOPPED && lastExitCode != null -> "Exited ($lastExitCode)"
+                            else -> "Stopped"
+                        }
+                        val pacingNote = if (isRunning && fpsSamples.isNotEmpty()) {
+                            " • ${framePacing.stabilityPercent}% pace"
+                        } else ""
+                        Text(
+                            text = "${frameWidth}×${frameHeight} • $statusLabel$pacingNote",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (isRunning) {
+                        FilledTonalButton(
+                            onClick = onStopWine,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
+                                contentColor = Color(0xFFF87171)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier
-                                .size(36.dp)
-                                .testTag("wine_viewer_back_btn")
+                                .heightIn(min = 36.dp)
+                                .testTag("wine_viewer_stop_btn")
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = "Stop Wine", modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Stop", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    } else {
+                        Button(
+                            onClick = onLaunchWine,
+                            colors = snapVmPrimaryButtonColors(tokens),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("wine_viewer_launch_btn")
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Launch Wine", modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Launch", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+
+                    Surface(
+                        onClick = onCycleScalingMode,
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) {
+                            tokens.primaryAccent.copy(alpha = 0.18f)
+                        } else {
+                            Color.Transparent
+                        },
+                        border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("wine_viewer_scaling_btn")
+                    ) {
+                        Text(
+                            text = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) "Fill" else "Fit",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) tokens.primaryAccent else tokens.textSecondary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = { showMoreControlsMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("wine_viewer_more_menu_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back to Wine Containers",
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Container Controls & Tools",
                                 tint = tokens.textPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(statusDotColor)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeVm.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val statusLabel = when {
-                                processState == QemuProcessState.RUNNING -> "RUNNING"
-                                processState == QemuProcessState.STARTING -> "STARTING"
-                                processState == QemuProcessState.STOPPED && lastExitCode != null ->
-                                    "STOPPED (code $lastExitCode)"
-                                else -> processState.name
+                        WineQuickControlsDropdown(
+                            expanded = showMoreControlsMenu,
+                            onDismiss = { showMoreControlsMenu = false },
+                            isImmersiveFullscreen = false,
+                            showFullscreenTaskbar = showFullscreenTaskbar,
+                            onToggleFullscreenTaskbar = { showFullscreenTaskbar = !showFullscreenTaskbar },
+                            showGamepadOverlay = showGamepadOverlay,
+                            onToggleGamepadOverlay = { showGamepadOverlay = !showGamepadOverlay },
+                            showSoftKeyboardBar = showSoftKeyboardBar,
+                            onToggleSoftKeyboardBar = { showSoftKeyboardBar = !showSoftKeyboardBar },
+                            cursorMode = cursorMode,
+                            onToggleCursorMode = onToggleCursorMode,
+                            onRightClick = {
+                                val gx = cursorX.toInt().coerceIn(0, frameWidth - 1)
+                                val gy = cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                scope.launch {
+                                    onSendPointer(4, gx, gy)
+                                    delay(55L)
+                                    onSendPointer(0, gx, gy)
+                                }
+                            },
+                            onSendStartKey = { onSendKeyWithModifiers(0xFFEB, false, false, false, true) },
+                            onSendAltTab = { onSendKeyWithModifiers(0xFF09, false, true, false, false) },
+                            onSendAltF4 = { onSendKeyWithModifiers(0xFFC1, false, true, false, false) },
+                            hudDisplayMode = hudDisplayMode,
+                            onCycleHudMode = {
+                                hudDisplayMode = when (hudDisplayMode) {
+                                    PerfHudDisplayMode.OFF -> PerfHudDisplayMode.COMPACT
+                                    PerfHudDisplayMode.COMPACT -> PerfHudDisplayMode.FULL
+                                    PerfHudDisplayMode.FULL -> PerfHudDisplayMode.OFF
+                                }
+                            },
+                            scalingMode = scalingMode,
+                            onCycleScalingMode = onCycleScalingMode,
+                            isLandscapeWidescreen = isLandscapeWidescreen,
+                            onToggleOrientation = onToggleOrientation,
+                            showLogsView = showLogsView,
+                            onToggleLogsView = { showLogsView = !showLogsView },
+                            isAdvancedMode = isAdvancedMode,
+                            onOpenApps = { showWindowsAppsSheet = true },
+                            onOpenWineTools = { showWineToolsSheet = true },
+                            onOpenTaskManager = { showTaskManagerSheet = true },
+                            onOpenFiles = { showFileBrowserSheet = true },
+                            onOpenAudio = { showAudioSwitcherSheet = true },
+                            onOpenBackup = { showSnapshotsSheet = true },
+                            onOpenDxFixes = { showDxToolsSheet = true },
+                            onOpenAppProfiles = { showAppProfilesSheet = true },
+                            onOpenSoftwareCatalog = onOpenSoftwareCatalog,
+                            onEnterPipMode = onEnterPipMode,
+                            onOpenPowerInspector = onOpenPowerInspector,
+                            onCaptureScreenshot = {
+                                val bmp = runCatching { wineX11Frame?.asAndroidBitmap() }.getOrNull()
+                                onCaptureScreenshotPng(bmp)
                             }
-                            Text(
-                                text = buildString {
-                                    append("Wine X11 :0 • ${frameWidth}×${frameHeight}")
-                                    if (activePid != null && isRunning) append(" • PID $activePid")
-                                    append(" • $statusLabel")
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        )
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    IconButton(
+                        onClick = onToggleFullscreen,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("wine_viewer_fullscreen_btn")
                     ) {
-                        val badgeLabel = when {
-                            processState == QemuProcessState.RUNNING -> "RUNNING"
-                            processState == QemuProcessState.STARTING -> "STARTING"
-                            processState == QemuProcessState.STOPPED && lastExitCode != null ->
-                                "STOPPED (code $lastExitCode)"
-                            else -> "STOPPED"
-                        }
-                        val badgeColor = when {
-                            processState == QemuProcessState.RUNNING -> Color(0xFF34D399)
-                            processState == QemuProcessState.STARTING -> Color(0xFF38BDF8)
-                            processState == QemuProcessState.STOPPED && lastExitCode != null && lastExitCode != 0 ->
-                                Color(0xFFF87171)
-                            else -> Color(0xFFFBBF24)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = badgeColor.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
-                            modifier = Modifier.testTag("wine_viewer_status_badge")
-                        ) {
-                            Text(
-                                text = badgeLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = badgeColor,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { showWindowsAppsSheet = true },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("wine_viewer_top_apps_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Apps,
-                                contentDescription = "Windows Apps & GameHub",
-                                tint = tokens.primaryAccent
-                            )
-                        }
-                        IconButton(
-                            onClick = { showGamepadOverlay = !showGamepadOverlay },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("wine_viewer_top_gamepad_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Gamepad,
-                                contentDescription = "Toggle Touch Gamepad",
-                                tint = if (showGamepadOverlay) tokens.primaryAccent else tokens.textSecondary
-                            )
-                        }
-                        IconButton(
-                            onClick = onToggleOrientation,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("wine_viewer_top_orientation_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = "Toggle Landscape / Portrait",
-                                tint = if (isLandscapeWidescreen) tokens.primaryAccent else tokens.textSecondary
-                            )
-                        }
-                        IconButton(
-                            onClick = { showLogsView = !showLogsView },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("wine_viewer_toggle_logs_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (showLogsView) Icons.Default.DesktopWindows else Icons.Default.Terminal,
-                                contentDescription = if (showLogsView) "Show Wine Desktop" else "Show Wine Logs",
-                                tint = if (showLogsView) tokens.primaryAccent else tokens.textSecondary
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenSoftwareCatalog,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("wine_viewer_software_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = "Windows Software & EXE Installer",
-                                tint = tokens.secondaryAccent
-                            )
-                        }
-                        IconButton(
-                            onClick = onToggleFullscreen,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("wine_viewer_fullscreen_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fullscreen,
-                                contentDescription = "Enter Fullscreen Wine Desktop",
-                                tint = tokens.textPrimary
-                            )
-                        }
-                    }
-                }
-
-                // Live Wine Container Hardware & Graphics Spec Strip
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val isIcdMissing = !readiness.graphicsReady || readiness.graphicsDetail.contains("icd=none", ignoreCase = true) || readiness.graphicsDetail.contains("MISSING", ignoreCase = true)
-                    val driverLabel = when {
-                        verifiedGpuTier != null -> verifiedGpuTier.chipLabel
-                        isIcdMissing -> "WineD3D OpenGL"
-                        else -> readiness.config?.graphicsDriver?.label?.substringBefore(" (")
-                            ?: activeVm.adrenoDriverMode.ifBlank { "System Vulkan" }
-                    }
-                    val dxLabel = when {
-                        verifiedGpuTier != null -> verifiedGpuTier.dxChipLabel
-                        isIcdMissing -> "WineD3D"
-                        else -> readiness.config?.dxWrapper?.label?.substringBefore(" (") ?: "DXVK"
-                    }
-                    val presetLabel = readiness.config?.box64Preset?.label ?: activeVm.box64DynarecPreset.ifBlank { "Compatibility" }
-
-                    WineInfoChip("Zero QEMU", Color(0xFF38BDF8))
-                    WineInfoChip(driverLabel, Color(0xFF34D399))
-                    WineInfoChip(dxLabel, Color(0xFF60A5FA))
-                    WineInfoChip("Box64: $presetLabel", Color(0xFFA78BFA))
-                    if (activeAccelStatus.isNotBlank() && isRunning) {
-                        WineInfoChip(activeAccelStatus.take(36), Color(0xFF10B981))
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = "Enter Fullscreen Wine Desktop",
+                            tint = tokens.primaryAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
-        }
 
         // 2. Main Viewport: Either Dedicated Wine X11 Desktop Canvas OR Dedicated Wine Logs View
         Box(
@@ -855,21 +873,202 @@ fun WineContainerViewerScreen(
                             }
 
                             if (isImmersiveFullscreen) {
-                                IconButton(
-                                    onClick = onToggleFullscreen,
+                                if (fullscreenPillCollapsed) {
+                                    Surface(
+                                        onClick = { fullscreenPillCollapsed = false },
+                                        shape = CircleShape,
+                                        color = Color(0x990B1220),
+                                        border = BorderStroke(1.dp, Color(0x5538BDF8)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp)
+                                            .size(36.dp)
+                                            .testTag("wine_viewer_expand_fullscreen_pill_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Tune,
+                                                contentDescription = "Show Fullscreen Controls",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = Color(0xB80B1220),
+                                        border = BorderStroke(1.dp, Color(0x4438BDF8)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Surface(
+                                                onClick = onCycleScalingMode,
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) {
+                                                    Color(0x3300B4D8)
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                                modifier = Modifier.testTag("wine_viewer_scaling_btn")
+                                            ) {
+                                                Text(
+                                                    text = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) "Fill" else "Fit",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) {
+                                                        Color(0xFF38BDF8)
+                                                    } else {
+                                                        Color.White
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { showFullscreenTaskbar = !showFullscreenTaskbar },
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("wine_viewer_toggle_taskbar_btn")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (showFullscreenTaskbar) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                                                    contentDescription = if (showFullscreenTaskbar) "Hide Taskbar" else "Show Taskbar",
+                                                    tint = Color(0xFFCBD5E1),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Box {
+                                                IconButton(
+                                                    onClick = { showFullscreenMoreMenu = true },
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .testTag("wine_viewer_fullscreen_menu_btn")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.MoreVert,
+                                                        contentDescription = "Fullscreen Wine Controls",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
+                                                WineQuickControlsDropdown(
+                                                    expanded = showFullscreenMoreMenu,
+                                                    onDismiss = { showFullscreenMoreMenu = false },
+                                                    isImmersiveFullscreen = true,
+                                                    showFullscreenTaskbar = showFullscreenTaskbar,
+                                                    onToggleFullscreenTaskbar = { showFullscreenTaskbar = !showFullscreenTaskbar },
+                                                    showGamepadOverlay = showGamepadOverlay,
+                                                    onToggleGamepadOverlay = { showGamepadOverlay = !showGamepadOverlay },
+                                                    showSoftKeyboardBar = showSoftKeyboardBar,
+                                                    onToggleSoftKeyboardBar = { showSoftKeyboardBar = !showSoftKeyboardBar },
+                                                    cursorMode = cursorMode,
+                                                    onToggleCursorMode = onToggleCursorMode,
+                                                    onRightClick = {
+                                                        val gx = cursorX.toInt().coerceIn(0, frameWidth - 1)
+                                                        val gy = cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                        scope.launch {
+                                                            onSendPointer(4, gx, gy)
+                                                            delay(55L)
+                                                            onSendPointer(0, gx, gy)
+                                                        }
+                                                    },
+                                                    onSendStartKey = { onSendKeyWithModifiers(0xFFEB, false, false, false, true) },
+                                                    onSendAltTab = { onSendKeyWithModifiers(0xFF09, false, true, false, false) },
+                                                    onSendAltF4 = { onSendKeyWithModifiers(0xFFC1, false, true, false, false) },
+                                                    hudDisplayMode = hudDisplayMode,
+                                                    onCycleHudMode = {
+                                                        hudDisplayMode = when (hudDisplayMode) {
+                                                            PerfHudDisplayMode.OFF -> PerfHudDisplayMode.COMPACT
+                                                            PerfHudDisplayMode.COMPACT -> PerfHudDisplayMode.FULL
+                                                            PerfHudDisplayMode.FULL -> PerfHudDisplayMode.OFF
+                                                        }
+                                                    },
+                                                    scalingMode = scalingMode,
+                                                    onCycleScalingMode = onCycleScalingMode,
+                                                    isLandscapeWidescreen = isLandscapeWidescreen,
+                                                    onToggleOrientation = onToggleOrientation,
+                                                    showLogsView = showLogsView,
+                                                    onToggleLogsView = { showLogsView = !showLogsView },
+                                                    isAdvancedMode = isAdvancedMode,
+                                                    onOpenApps = { showWindowsAppsSheet = true },
+                                                    onOpenWineTools = { showWineToolsSheet = true },
+                                                    onOpenTaskManager = { showTaskManagerSheet = true },
+                                                    onOpenFiles = { showFileBrowserSheet = true },
+                                                    onOpenAudio = { showAudioSwitcherSheet = true },
+                                                    onOpenBackup = { showSnapshotsSheet = true },
+                                                    onOpenDxFixes = { showDxToolsSheet = true },
+                                                    onOpenAppProfiles = { showAppProfilesSheet = true },
+                                                    onOpenSoftwareCatalog = onOpenSoftwareCatalog,
+                                                    onEnterPipMode = onEnterPipMode,
+                                                    onOpenPowerInspector = onOpenPowerInspector,
+                                                    onCaptureScreenshot = {
+                                                        val bmp = runCatching { wineX11Frame?.asAndroidBitmap() }.getOrNull()
+                                                        onCaptureScreenshotPng(bmp)
+                                                    }
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = onToggleFullscreen,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("wine_viewer_exit_fullscreen_btn")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.FullscreenExit,
+                                                    contentDescription = "Exit Fullscreen",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { fullscreenPillCollapsed = true },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "Hide Controls Pill",
+                                                    tint = Color(0xFF94A3B8),
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (isImmersiveFullscreen && !showFullscreenTaskbar) {
+                                Surface(
+                                    onClick = { showFullscreenTaskbar = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0x990B1220),
+                                    border = BorderStroke(1.dp, Color(0x5500B4D8)),
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(12.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xAA0B1220))
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("wine_viewer_exit_fullscreen_btn")
+                                        .align(Alignment.BottomStart)
+                                        .padding(8.dp)
+                                        .testTag("wine_viewer_restore_taskbar_btn")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.FullscreenExit,
-                                        contentDescription = "Exit Fullscreen",
-                                        tint = Color.White
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Show Taskbar",
+                                            tint = Color(0xFF38BDF8),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Taskbar",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
+                                    }
                                 }
                             }
 
@@ -891,6 +1090,29 @@ fun WineContainerViewerScreen(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
                                     .padding(10.dp)
+                            )
+
+                            var quickPillExpanded by remember(activeVm.id) { mutableStateOf(false) }
+                            com.ruralerides.snapvm.ui.components.QuickPillDockOverlay(
+                                expanded = quickPillExpanded,
+                                onToggleExpanded = { quickPillExpanded = !quickPillExpanded },
+                                primaryDeckLabel = "App Tiles",
+                                primaryDeckIsVmHotplug = false,
+                                hudVisible = hudDisplayMode != PerfHudDisplayMode.OFF,
+                                onOpenPrimaryDeck = { onOpenAppTilesSheet?.invoke() ?: run { showWindowsAppsSheet = true } },
+                                onOpenAiVoiceSheet = { onOpenVoiceAiSheet?.invoke() ?: run { onOpenSmartAssistantForCrash(null) } },
+                                onOpenLanDropSheet = { onOpenLanDropSheet?.invoke() ?: run { showFileBrowserSheet = true } },
+                                onToggleHud = {
+                                    hudDisplayMode = when (hudDisplayMode) {
+                                        PerfHudDisplayMode.OFF -> PerfHudDisplayMode.COMPACT
+                                        PerfHudDisplayMode.COMPACT -> PerfHudDisplayMode.FULL
+                                        PerfHudDisplayMode.FULL -> PerfHudDisplayMode.OFF
+                                    }
+                                },
+                                onCycleScaling = onCycleScalingMode,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 8.dp)
                             )
 
                             if (showGamepadOverlay) {
@@ -1378,51 +1600,53 @@ fun WineContainerViewerScreen(
                         }
                     }
 
-                    WineDesktopTaskbar(
-                        startMenuOpen = showStartMenu,
-                        mappedWindows = wineMappedWindows,
-                        showSoftKeyboardBar = showSoftKeyboardBar,
-                        cursorMode = cursorMode,
-                        showLogsView = showLogsView,
-                        audioMuted = audioMuted,
-                        onToggleStartMenu = { showStartMenu = !showStartMenu },
-                        onClickWindowPill = { win ->
-                            showStartMenu = false
-                            if (win.isMinimized || !win.isFocused) {
-                                onFocusWineWindow(win.windowId)
-                            } else {
+                    if (!isImmersiveFullscreen || showFullscreenTaskbar) {
+                        WineDesktopTaskbar(
+                            startMenuOpen = showStartMenu,
+                            mappedWindows = wineMappedWindows,
+                            showSoftKeyboardBar = showSoftKeyboardBar,
+                            cursorMode = cursorMode,
+                            showLogsView = showLogsView,
+                            audioMuted = audioMuted,
+                            onToggleStartMenu = { showStartMenu = !showStartMenu },
+                            onClickWindowPill = { win ->
+                                showStartMenu = false
+                                if (win.isMinimized || !win.isFocused) {
+                                    onFocusWineWindow(win.windowId)
+                                } else {
+                                    onToggleMinimizeWineWindow(win.windowId)
+                                }
+                            },
+                            onToggleMinimizeWindow = { win ->
                                 onToggleMinimizeWineWindow(win.windowId)
-                            }
-                        },
-                        onToggleMinimizeWindow = { win ->
-                            onToggleMinimizeWineWindow(win.windowId)
-                        },
-                        onToggleMaximizeWindow = { win ->
-                            onToggleMaximizeWineWindow(win.windowId)
-                        },
-                        onSnapWindowLeft = { win ->
-                            onSnapWineWindowLeft(win.windowId)
-                        },
-                        onSnapWindowRight = { win ->
-                            onSnapWineWindowRight(win.windowId)
-                        },
-                        onToggleAlwaysOnTop = { win ->
-                            onToggleAlwaysOnTopWindow(win.windowId)
-                        },
-                        onTileAllWindows = onTileWineWindows,
-                        onCascadeAllWindows = onCascadeWineWindows,
-                        onMinimizeAllWindows = onMinimizeAllWineWindows,
-                        onCloseWindow = { win ->
-                            onCloseWineWindow(win.windowId)
-                        },
-                        onToggleKeyboard = { showSoftKeyboardBar = !showSoftKeyboardBar },
-                        onToggleCursorMode = onToggleCursorMode,
-                        onOpenLogs = {
-                            showStartMenu = false
-                            showLogsView = true
-                        },
-                        onToggleAudioMute = onToggleAudioMute
-                    )
+                            },
+                            onToggleMaximizeWindow = { win ->
+                                onToggleMaximizeWineWindow(win.windowId)
+                            },
+                            onSnapWindowLeft = { win ->
+                                onSnapWineWindowLeft(win.windowId)
+                            },
+                            onSnapWindowRight = { win ->
+                                onSnapWineWindowRight(win.windowId)
+                            },
+                            onToggleAlwaysOnTop = { win ->
+                                onToggleAlwaysOnTopWindow(win.windowId)
+                            },
+                            onTileAllWindows = onTileWineWindows,
+                            onCascadeAllWindows = onCascadeWineWindows,
+                            onMinimizeAllWindows = onMinimizeAllWineWindows,
+                            onCloseWindow = { win ->
+                                onCloseWineWindow(win.windowId)
+                            },
+                            onToggleKeyboard = { showSoftKeyboardBar = !showSoftKeyboardBar },
+                            onToggleCursorMode = onToggleCursorMode,
+                            onOpenLogs = {
+                                showStartMenu = false
+                                showLogsView = true
+                            },
+                            onToggleAudioMute = onToggleAudioMute
+                        )
+                    }
                 }
             } else {
                 // Dedicated Wine Runtime Readiness & Launch Panel (when stopped, starting, or missing components)
@@ -1501,188 +1725,11 @@ fun WineContainerViewerScreen(
             }
         }
 
-        // 4. Dedicated Wine Bottom Action & Input Strip (zero QEMU/BIOS/ACPI clutter)
-        AnimatedVisibility(visible = !isImmersiveFullscreen) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(tokens.surfaceColor)
-                    .border(1.dp, tokens.borderColor.copy(alpha = 0.45f))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isRunning) {
-                    Button(
-                        onClick = onStopWine,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = Color.White
-                        ),
-                        shape = tokens.buttonShape(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("wine_viewer_stop_btn")
-                    ) {
-                        Icon(Icons.Default.Stop, contentDescription = "Stop Wine", modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Stop Wine", maxLines = 1, softWrap = false)
-                    }
-                } else {
-                    Button(
-                        onClick = onLaunchWine,
-                        colors = snapVmPrimaryButtonColors(tokens),
-                        shape = tokens.buttonShape(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("wine_viewer_launch_btn")
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Launch Wine", modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Launch Wine", maxLines = 1, softWrap = false)
-                    }
-                }
-
-                WineControlChip(
-                    label = "Apps",
-                    icon = Icons.Default.Apps,
-                    testTag = "wine_viewer_apps_btn",
-                    onClick = { showWindowsAppsSheet = true }
-                )
-                WineControlChip(
-                    label = SnapVmUiCopy.wineToolsLabel(isAdvancedMode),
-                    icon = Icons.Default.Build,
-                    testTag = "wine_viewer_wine_tools_btn",
-                    onClick = { showWineToolsSheet = true }
-                )
-                WineControlChip(
-                    label = if (showGamepadOverlay) "Gamepad On" else "Gamepad",
-                    icon = Icons.Default.Gamepad,
-                    testTag = "wine_viewer_gamepad_chip",
-                    onClick = { showGamepadOverlay = !showGamepadOverlay }
-                )
-                WineControlChip(
-                    label = if (isLandscapeWidescreen) "Portrait" else "Landscape",
-                    icon = Icons.Default.Tune,
-                    testTag = "wine_viewer_orientation_chip",
-                    onClick = onToggleOrientation
-                )
-                WineControlChip(
-                    label = if (cursorMode == CursorInputMode.DIRECT_TOUCH) "Touch" else "Trackpad",
-                    icon = if (cursorMode == CursorInputMode.DIRECT_TOUCH) Icons.Default.TouchApp else Icons.Default.Mouse,
-                    testTag = "wine_viewer_cursor_mode_btn",
-                    onClick = onToggleCursorMode
-                )
-                WineControlChip(
-                    label = "R-Click",
-                    icon = Icons.Default.Mouse,
-                    testTag = "wine_viewer_right_click_btn",
-                    onClick = {
-                        val gx = cursorX.toInt().coerceIn(0, frameWidth - 1)
-                        val gy = cursorY.toInt().coerceIn(0, frameHeight - 1)
-                        scope.launch {
-                            onSendPointer(4, gx, gy)
-                            delay(55L)
-                            onSendPointer(0, gx, gy)
-                        }
-                    }
-                )
-                WineControlChip(
-                    label = "Keyboard",
-                    icon = Icons.Default.Keyboard,
-                    testTag = "wine_viewer_keyboard_toggle_btn",
-                    onClick = { showSoftKeyboardBar = !showSoftKeyboardBar }
-                )
-                WineControlChip(
-                    label = "Start",
-                    icon = Icons.Default.Apps,
-                    testTag = "wine_viewer_start_key_btn",
-                    onClick = { onSendKeyWithModifiers(0xFFEB, false, false, false, true) }
-                )
-                WineControlChip(
-                    label = "Alt+Tab",
-                    icon = Icons.Default.DesktopWindows,
-                    testTag = "wine_viewer_alttab_btn",
-                    onClick = { onSendKeyWithModifiers(0xFF09, false, true, false, false) }
-                )
-                WineControlChip(
-                    label = "Alt+F4",
-                    icon = Icons.Default.Stop,
-                    testTag = "wine_viewer_altf4_btn",
-                    onClick = { onSendKeyWithModifiers(0xFFC1, false, true, false, false) }
-                )
-                WineControlChip(
-                    label = "TaskMgr",
-                    icon = Icons.Default.Memory,
-                    testTag = "wine_viewer_taskmgr_btn",
-                    onClick = { showTaskManagerSheet = true }
-                )
-                WineControlChip(
-                    label = "Files",
-                    icon = Icons.Default.FolderOpen,
-                    testTag = "wine_viewer_files_btn",
-                    onClick = { showFileBrowserSheet = true }
-                )
-                WineControlChip(
-                    label = when (hudDisplayMode) {
-                        PerfHudDisplayMode.OFF -> "HUD"
-                        PerfHudDisplayMode.COMPACT -> "HUD: FPS"
-                        PerfHudDisplayMode.FULL -> "HUD: Full"
-                    },
-                    icon = Icons.Default.Speed,
-                    testTag = "wine_viewer_hud_btn",
-                    onClick = {
-                        hudDisplayMode = when (hudDisplayMode) {
-                            PerfHudDisplayMode.OFF -> PerfHudDisplayMode.COMPACT
-                            PerfHudDisplayMode.COMPACT -> PerfHudDisplayMode.FULL
-                            PerfHudDisplayMode.FULL -> PerfHudDisplayMode.OFF
-                        }
-                    }
-                )
-                WineControlChip(
-                    label = "Audio",
-                    icon = if (audioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    testTag = "wine_viewer_audio_btn",
-                    onClick = { showAudioSwitcherSheet = true }
-                )
-                WineControlChip(
-                    label = "Backup",
-                    icon = Icons.Default.Backup,
-                    testTag = "wine_viewer_backup_btn",
-                    onClick = { showSnapshotsSheet = true }
-                )
-                WineControlChip(
-                    label = "DX & Fixes",
-                    icon = Icons.Default.Build,
-                    testTag = "wine_viewer_dx_tools_btn",
-                    onClick = { showDxToolsSheet = true }
-                )
-                WineControlChip(
-                    label = "Profiles",
-                    icon = Icons.Default.Tune,
-                    testTag = "wine_viewer_profiles_btn",
-                    onClick = { showAppProfilesSheet = true }
-                )
-                WineControlChip(
-                    label = if (scalingMode == ResolutionScalingMode.STRETCH_FILL) "Fill" else "Fit",
-                    icon = Icons.Default.Fullscreen,
-                    testTag = "wine_viewer_scaling_btn",
-                    onClick = onCycleScalingMode
-                )
-                WineControlChip(
-                    label = "PiP",
-                    icon = Icons.Default.PictureInPictureAlt,
-                    testTag = "wine_viewer_pip_btn",
-                    onClick = onEnterPipMode
-                )
-            }
-        }
+        } // End outer Column (header + viewport + optional soft keyboard bar) — zero duplicate bottom action strip!
 
         if (showWindowsAppsSheet) {
             WindowsAppsQuickLaunchSheet(
+                containerId = activeVm.id,
                 installedApps = WINDOWS_DEFAULT_APPS,
                 onLaunchApp = { appExe ->
                     showWindowsAppsSheet = false
@@ -1872,7 +1919,7 @@ fun WineContainerViewerScreen(
             )
         }
 
-        // Snappy Floating Co-Pilot Orb + Smart Installer Tip Pill + Live Vision Modal
+        // Snappy Floating Co-Pilot Orb — sits as a true overlay inside the outer Box (steals 0dp height!)
         var showSnappyViewerModal by remember { mutableStateOf(false) }
         val snappySettings by com.ruralerides.snapvm.engine.SnappyContextPacker.settings.collectAsState()
         remember { com.ruralerides.snapvm.engine.SnappyContextPacker.loadSettings(context) }
@@ -1882,6 +1929,8 @@ fun WineContainerViewerScreen(
                 t.contains("setup") || t.contains("install") || t.contains("wizard") || t.contains("msiexec")
             }?.title
         }
+        val taskbarVisibleNow = wineX11Frame != null && isRunning && !showLogsView &&
+            (!isImmersiveFullscreen || showFullscreenTaskbar)
         SnappyFloatingCoPilotOverlay(
             enabled = snappySettings.floatingBubbleEnabled,
             hasCrashAlert = (lastExitCode != null && lastExitCode != 0) || !lastError.isNullOrBlank(),
@@ -1890,7 +1939,9 @@ fun WineContainerViewerScreen(
             audioUnderruns = 0,
             activeInstallerWindowTitle = installerWindowTitle,
             onOpenSnappy = { showSnappyViewerModal = true },
-            modifier = Modifier.align(Alignment.End)
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 6.dp, bottom = if (taskbarVisibleNow) 40.dp else 8.dp)
         )
         if (showSnappyViewerModal) {
             SnappyAssistantModalDialog(
@@ -1905,6 +1956,208 @@ fun WineContainerViewerScreen(
                 onDismiss = { showSnappyViewerModal = false }
             )
         }
+    }
+}
+
+@Composable
+private fun WineQuickControlsDropdown(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    isImmersiveFullscreen: Boolean,
+    showFullscreenTaskbar: Boolean,
+    onToggleFullscreenTaskbar: () -> Unit,
+    showGamepadOverlay: Boolean,
+    onToggleGamepadOverlay: () -> Unit,
+    showSoftKeyboardBar: Boolean,
+    onToggleSoftKeyboardBar: () -> Unit,
+    cursorMode: CursorInputMode,
+    onToggleCursorMode: () -> Unit,
+    onRightClick: () -> Unit,
+    onSendStartKey: () -> Unit,
+    onSendAltTab: () -> Unit,
+    onSendAltF4: () -> Unit,
+    hudDisplayMode: PerfHudDisplayMode,
+    onCycleHudMode: () -> Unit,
+    scalingMode: ResolutionScalingMode,
+    onCycleScalingMode: () -> Unit,
+    isLandscapeWidescreen: Boolean,
+    onToggleOrientation: () -> Unit,
+    showLogsView: Boolean,
+    onToggleLogsView: () -> Unit,
+    isAdvancedMode: Boolean,
+    onOpenApps: () -> Unit,
+    onOpenWineTools: () -> Unit,
+    onOpenTaskManager: () -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenAudio: () -> Unit,
+    onOpenBackup: () -> Unit,
+    onOpenDxFixes: () -> Unit,
+    onOpenAppProfiles: () -> Unit,
+    onOpenSoftwareCatalog: () -> Unit,
+    onEnterPipMode: () -> Unit,
+    onOpenPowerInspector: () -> Unit = {},
+    onCaptureScreenshot: () -> Unit = {}
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        DropdownMenuItem(
+            text = { Text("Apps & GameHub") },
+            leadingIcon = { Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenApps() }
+        )
+        DropdownMenuItem(
+            text = { Text(SnapVmUiCopy.wineToolsLabel(isAdvancedMode)) },
+            leadingIcon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenWineTools() }
+        )
+        DropdownMenuItem(
+            text = { Text(if (showGamepadOverlay) "Hide Touch Gamepad" else "Show Touch Gamepad") },
+            leadingIcon = { Icon(Icons.Default.Gamepad, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onToggleGamepadOverlay() }
+        )
+        DropdownMenuItem(
+            text = { Text(if (showSoftKeyboardBar) "Hide Keyboard Bar" else "Show Keyboard Bar") },
+            leadingIcon = { Icon(Icons.Default.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onToggleSoftKeyboardBar() }
+        )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
+                        "Input: Direct Touch (Tap to Trackpad)"
+                    } else {
+                        "Input: Trackpad (Tap to Direct Touch)"
+                    }
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    if (cursorMode == CursorInputMode.DIRECT_TOUCH) Icons.Default.TouchApp else Icons.Default.Mouse,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            onClick = { onDismiss(); onToggleCursorMode() }
+        )
+        DropdownMenuItem(
+            text = { Text("Send Right-Click") },
+            leadingIcon = { Icon(Icons.Default.Mouse, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onRightClick() }
+        )
+        DropdownMenuItem(
+            text = { Text("Keys: Start / Alt+Tab / Alt+F4") },
+            leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onSendAltTab() }
+        )
+        DropdownMenuItem(
+            text = { Text("Send Win Start Key") },
+            onClick = { onDismiss(); onSendStartKey() }
+        )
+        DropdownMenuItem(
+            text = { Text("Close Active App (Alt+F4)") },
+            onClick = { onDismiss(); onSendAltF4() }
+        )
+        HorizontalDivider()
+        if (isImmersiveFullscreen) {
+            DropdownMenuItem(
+                text = { Text(if (showFullscreenTaskbar) "Hide Bottom Taskbar" else "Show Bottom Taskbar") },
+                leadingIcon = {
+                    Icon(
+                        if (showFullscreenTaskbar) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = { onDismiss(); onToggleFullscreenTaskbar() }
+            )
+        }
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (scalingMode == ResolutionScalingMode.STRETCH_FILL) "Display: Stretch Fill" else "Display: Fit Aspect"
+                )
+            },
+            leadingIcon = { Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onCycleScalingMode() }
+        )
+        DropdownMenuItem(
+            text = { Text(if (isLandscapeWidescreen) "Switch to Portrait" else "Switch to Landscape") },
+            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onToggleOrientation() }
+        )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    when (hudDisplayMode) {
+                        PerfHudDisplayMode.OFF -> "Perf HUD: Off"
+                        PerfHudDisplayMode.COMPACT -> "Perf HUD: Compact FPS"
+                        PerfHudDisplayMode.FULL -> "Perf HUD: Full"
+                    }
+                )
+            },
+            leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onCycleHudMode() }
+        )
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("Task Manager") },
+            leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenTaskManager() }
+        )
+        DropdownMenuItem(
+            text = { Text("Files (C:\\)") },
+            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenFiles() }
+        )
+        DropdownMenuItem(
+            text = { Text("DX & Fixes") },
+            leadingIcon = { Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenDxFixes() }
+        )
+        DropdownMenuItem(
+            text = { Text("App Profiles") },
+            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenAppProfiles() }
+        )
+        DropdownMenuItem(
+            text = { Text("Audio Mixer") },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenAudio() }
+        )
+        DropdownMenuItem(
+            text = { Text("Backup & Clone") },
+            leadingIcon = { Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenBackup() }
+        )
+        DropdownMenuItem(
+            text = { Text("Software Installer") },
+            leadingIcon = { Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenSoftwareCatalog() }
+        )
+        DropdownMenuItem(
+            text = { Text(if (showLogsView) "Show Wine Desktop" else "Console Logs") },
+            leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onToggleLogsView() }
+        )
+        DropdownMenuItem(
+            text = { Text("Power Inspector (Reg/DLL/DPI)") },
+            leadingIcon = { Icon(Icons.Default.DeveloperBoard, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onOpenPowerInspector() },
+            modifier = Modifier.testTag("wine_menu_power_inspector")
+        )
+        DropdownMenuItem(
+            text = { Text("Save PNG Screenshot") },
+            leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onCaptureScreenshot() },
+            modifier = Modifier.testTag("wine_menu_save_png")
+        )
+        DropdownMenuItem(
+            text = { Text("Picture-in-Picture (PiP)") },
+            leadingIcon = { Icon(Icons.Default.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onEnterPipMode() }
+        )
     }
 }
 
@@ -2428,69 +2681,6 @@ private fun WineReadinessRow(
     }
 }
 
-@Composable
-private fun WineInfoChip(
-    label: String,
-    accent: Color
-) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = accent.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = accent,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-        )
-    }
-}
-
-@Composable
-private fun WineControlChip(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    val tokens = LocalSnapVmThemeTokens.current
-    Surface(
-        shape = tokens.buttonShape(),
-        color = tokens.surfaceColor,
-        border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.65f)),
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(tokens.buttonShape())
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = tokens.primaryAccent,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = tokens.textPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-    }
-}
-
 private data class RectF(val left: Float, val top: Float, val width: Float, val height: Float)
 
 private fun computeDestinationRect(
@@ -2737,19 +2927,24 @@ val EXTREME_PATCHES: List<ExtremePatchItem> = listOf(
     )
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun WindowsAppsQuickLaunchSheet(
+    containerId: Int = 0,
     installedApps: List<WindowsAppQuickLaunchItem>,
     onLaunchApp: (String) -> Unit,
     onOpenSoftwareCatalog: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
     var customExeDraft by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var appliedThemeName by remember { mutableStateOf<String?>(null) }
     var appliedPatchName by remember { mutableStateOf<String?>(null) }
+    val recentCmds = remember(containerId) {
+        if (containerId > 0) SnappyVmFeaturePack.loadWineCmdHistory(context.filesDir, containerId) else emptyList()
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val categories = remember(installedApps) {
@@ -2852,6 +3047,30 @@ private fun WindowsAppsQuickLaunchSheet(
                                 .testTag("wine_custom_exe_run_btn")
                         ) {
                             Text("Run")
+                        }
+                    }
+                    if (recentCmds.isNotEmpty()) {
+                        Text(
+                            text = "Recent Commands",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            recentCmds.take(6).forEach { cmd ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onLaunchApp(cmd) },
+                                    label = { Text(cmd, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    colors = snapVmFilterChipColors(tokens),
+                                    border = snapVmFilterChipBorder(tokens, false),
+                                    shape = tokens.buttonShape(),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -3464,7 +3683,7 @@ private fun WineDesktopTaskbar(
         border = BorderStroke(1.dp, Color(0xFF1E293B)),
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(36.dp)
             .testTag("wine_desktop_taskbar")
     ) {
         Row(
@@ -3472,36 +3691,36 @@ private fun WineDesktopTaskbar(
                 .fillMaxSize()
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // Left: Branded Start Button
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(7.dp),
                 color = if (startMenuOpen) Color(0xFF0E7490) else Color(0xFF132033),
                 border = BorderStroke(
                     1.dp,
                     if (startMenuOpen) Color(0xFF22D3EE) else Color(0xFF00B4D8).copy(alpha = 0.65f)
                 ),
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(28.dp)
                     .clickable(onClick = onToggleStartMenu)
                     .testTag("wine_taskbar_start_btn")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_app_icon_fg),
                         contentDescription = "SnapVM Start Icon",
                         modifier = Modifier
-                            .size(20.dp)
+                            .size(16.dp)
                             .clip(RoundedCornerShape(4.dp))
                     )
                     Text(
                         text = "Start",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1
@@ -3538,7 +3757,7 @@ private fun WineDesktopTaskbar(
                             color = pillBg,
                             border = BorderStroke(1.dp, pillBorder),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height(28.dp)
                                 .combinedClickable(
                                     onClick = { onClickWindowPill(win) },
                                     onLongClick = { menuWindowId = win.windowId }
@@ -3547,8 +3766,8 @@ private fun WineDesktopTaskbar(
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .padding(horizontal = 9.dp)
-                                    .height(32.dp),
+                                    .padding(horizontal = 8.dp)
+                                    .height(28.dp),
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Row(
@@ -3742,7 +3961,7 @@ private fun TaskbarTrayIconButton(
         shape = RoundedCornerShape(6.dp),
         color = if (active) activeTint.copy(alpha = 0.16f) else Color.Transparent,
         modifier = Modifier
-            .size(34.dp)
+            .size(30.dp)
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
@@ -3751,7 +3970,7 @@ private fun TaskbarTrayIconButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (active) activeTint else Color(0xFFCBD5E1),
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
         }
     }

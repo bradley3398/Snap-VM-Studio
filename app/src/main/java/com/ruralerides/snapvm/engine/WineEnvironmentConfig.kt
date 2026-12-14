@@ -2475,11 +2475,17 @@ object WineContainerConfigStore {
         // 1. Materialize lowercase POSIX symlinks (c:, d:, e:, z:, and custom f:..y:)
         ensureWineDosDevices(filesDir = filesDir, prefixDir = prefixDir, config = config)
 
-        // 1b. Write Branded SnapVM App-Icon Wallpaper BMP + Branded Theme REG
+        // 1b. Write Branded SnapVM App-Icon Wallpaper BMP matching exact container resolution + Branded Theme REG
+        val (wallW, wallH) = QemuCommandBuilder.parseResolution(config.screenSize.ifBlank { "1280x720" })
         val wallpaperFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
         runCatching {
             val bmpBytes = if (config.brandedAppIconWallpaperEnabled) {
-                MicrodroidEl2RootfsBridge.generateBrandedWineWallpaperBmp(context = context, width = 1280, height = 720)
+                MicrodroidEl2RootfsBridge.generateBrandedWineWallpaperBmp(
+                    context = context,
+                    width = wallW,
+                    height = wallH,
+                    ownerName = config.wallpaperOwnerName
+                )
             } else {
                 MicrodroidEl2RootfsBridge.generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
             }
@@ -2531,7 +2537,7 @@ object WineContainerConfigStore {
             appendLine()
             appendLine("[HKEY_CURRENT_USER\\Control Panel\\Desktop]")
             appendLine("\"Wallpaper\"=\"${MicrodroidEl2RootfsBridge.WALLPAPER_WIN_PATH}\"")
-            appendLine("\"WallpaperStyle\"=\"10\"")
+            appendLine("\"WallpaperStyle\"=\"2\"")
             appendLine("\"TileWallpaper\"=\"0\"")
             appendLine("\"LogPixels\"=dword:${config.dpiScale.toString(16).padStart(8, '0')}")
             appendLine("\"FontSmoothing\"=\"${if (config.clearTypeSubpixelEnabled) "2" else "0"}\"")
@@ -2755,7 +2761,7 @@ object WineContainerConfigStore {
             ),
             "Control Panel\\\\Desktop" to linkedMapOf(
                 "Wallpaper" to "\"${MicrodroidEl2RootfsBridge.WALLPAPER_WIN_PATH}\"",
-                "WallpaperStyle" to "\"10\"",
+                "WallpaperStyle" to "\"2\"",
                 "TileWallpaper" to "\"0\"",
                 "LogPixels" to "dword:${config.dpiScale.toString(16).padStart(8, '0')}",
                 "FontSmoothing" to "\"${if (config.clearTypeSubpixelEnabled) "2" else "0"}\"",

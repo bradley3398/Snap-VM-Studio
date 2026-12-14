@@ -42,7 +42,9 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -79,10 +82,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.ProcTelemetryReader
 import com.ruralerides.snapvm.engine.SnappyActionExecutor
 import com.ruralerides.snapvm.engine.SnappyAiOrchestrator
 import com.ruralerides.snapvm.engine.SnappyAutoDownloader
+import com.ruralerides.snapvm.engine.SnappyCloudClient
 import com.ruralerides.snapvm.engine.SnappyContextPacker
+import com.ruralerides.snapvm.engine.SnappyVmFeaturePack
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +112,11 @@ private data class OfflineGuideArticle(
 )
 
 private val OFFLINE_CHEAT_SHEET = listOf(
+    OfflineGuideArticle(
+        title = "QEMU / AVF / UTM Virtual Machines",
+        tags = "qemu avf kvm tcg vnc qmp balloon virtio vga acpi socket crash",
+        body = "Android 14+ pKVM/AVF delivers native speeds for ARM64 Linux guests when protected VMs are allowed; QEMU TCG handles x86_64/ARM64 Windows & legacy systems cleanly with Safe VGA (ramfb / VGA) fallback and QMP balloon RAM reclaim."
+    ),
     OfflineGuideArticle(
         title = "Box64 & Android 39-Bit Memory Guard",
         tags = "box64 mmap32 exit 137 crash firefox electron",
@@ -133,10 +144,12 @@ private val OFFLINE_CHEAT_SHEET = listOf(
     )
 )
 
-private val SNAPPY_STARTER_CHIPS = listOf(
+private val SNAPPY_WINE_STARTER_CHIPS = listOf(
     "Diagnose Last Crash",
     "Look at My Screen",
     "Auto-Download Missing Files",
+    "Repair Drive Symlinks",
+    "Clear Shader Cache",
     "Profile My App (30s)",
     "Will This App Run?",
     "Stretch Battery",
@@ -144,6 +157,19 @@ private val SNAPPY_STARTER_CHIPS = listOf(
     "Fix Audio / Bluetooth",
     "Offline Cheat-Sheet",
     "Run 16-Point Checkup"
+)
+
+private val SNAPPY_VM_STARTER_CHIPS = listOf(
+    "Diagnose VM Boot / Crash",
+    "Look at My Screen",
+    "Optimize VM Hardware",
+    "Safe VGA Fallback",
+    "Free Guest RAM (Balloon)",
+    "Clean Stale Sockets",
+    "Fix Fast Disk I/O",
+    "Enable Hyper-V Clocks",
+    "Export Sanitized Bug Report",
+    "Offline Cheat-Sheet"
 )
 
 @Composable
@@ -154,6 +180,8 @@ fun SnappyAssistantModalDialog(
     lastExitCode: Int?,
     liveFps: Float = 0f,
     captureViewerBitmap: (() -> Bitmap?)? = null,
+    onUpdateVmEntity: (suspend (VirtualMachineEntity) -> Unit)? = null,
+    onVmActionCallback: (suspend (SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)? = null,
     onDismiss: () -> Unit,
     onConfigUpdated: () -> Unit = {}
 ) {
@@ -177,6 +205,8 @@ fun SnappyAssistantModalDialog(
                 lastExitCode = lastExitCode,
                 liveFps = liveFps,
                 captureViewerBitmap = captureViewerBitmap,
+                onUpdateVmEntity = onUpdateVmEntity,
+                onVmActionCallback = onVmActionCallback,
                 onClose = onDismiss,
                 onConfigUpdated = onConfigUpdated
             )
@@ -192,6 +222,8 @@ fun SnappyAssistantPanel(
     lastExitCode: Int?,
     liveFps: Float = 0f,
     captureViewerBitmap: (() -> Bitmap?)? = null,
+    onUpdateVmEntity: (suspend (VirtualMachineEntity) -> Unit)? = null,
+    onVmActionCallback: (suspend (SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)? = null,
     onClose: (() -> Unit)? = null,
     onConfigUpdated: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -199,7 +231,24 @@ fun SnappyAssistantPanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by SnappyContextPacker.settings.collectAsState()
+    val apiStatus by SnappyCloudClient.apiOnlineStatus.collectAsState()
     remember { SnappyContextPacker.loadSettings(context) }
+
+    LaunchedEffect(settings.autoCheckApiOnOpen, settings.onlineModeEnabled) {
+        if (settings.onlineModeEnabled && settings.autoCheckApiOnOpen && apiStatus is SnappyCloudClient.ApiOnlineStatus.Idle) {
+            SnappyCloudClient.checkApiOnlineStatus(
+                userOverrideKey = settings.userApiKeyOverride,
+                preferredModel = settings.preferredModel
+            )
+        }
+    }
+
+    val isVmMode = remember(selectedVm) {
+        selectedVm != null && !WineContainerConfigStore.isWineEnvironment(selectedVm)
+    }
+    val logAnomalies = remember(recentLogLines) {
+        SnappyVmFeaturePack.extractLogAnomalies(recentLogLines)
+    }
 
     var activeTab by remember { mutableStateOf("chat") } // "chat" or "guide"
     var guideFilter by remember { mutableStateOf("") }
@@ -214,7 +263,7 @@ fun SnappyAssistantPanel(
         mutableStateListOf(
             SnappyChatEntry(
                 isUser = false,
-                text = "Hi, I'm Snappy — your hybrid SnapVM co-pilot. Tap any quick chip below, share your screen, speak via mic, or paste an error code."
+                text = "Hi, I'm Snappy — your hybrid SnapVM co-pilot (${if (isVmMode) "QEMU/AVF VM Mode" else "Wine & VM Mode"}). Tap any quick chip below, share your screen, speak via mic, or paste an error code."
             )
         )
     }
@@ -241,6 +290,10 @@ fun SnappyAssistantPanel(
             activeTab = "guide"
             return
         }
+        val historySnapshot = messages
+            .drop(1)
+            .takeLast(6)
+            .map { it.isUser to it.text }
         messages.add(SnappyChatEntry(isUser = true, text = clean, includedVision = attachVision))
         inputText = ""
         isThinking = true
@@ -250,6 +303,9 @@ fun SnappyAssistantPanel(
             val prefixDir = File(context.filesDir, "wine_prefix_vm_$containerId").apply { mkdirs() }
             val cfg = selectedVm?.let { WineContainerConfigStore.loadOrCreate(context, it) }
                 ?: WineContainerConfigStore.loadConfig(context.filesDir, containerId)
+            val specs = withContext(Dispatchers.IO) {
+                runCatching { ProcTelemetryReader(context).readHostSpecs() }.getOrNull()
+            }
             val telemetry = SnappyContextPacker.collectLiveTelemetry(
                 context = context,
                 containerId = containerId,
@@ -259,7 +315,9 @@ fun SnappyAssistantPanel(
                 gpuTier = activeGpuTier,
                 recentLogs = recentLogLines,
                 lastExitCode = lastExitCode,
-                liveFps = liveFps
+                liveFps = liveFps,
+                vmEntity = selectedVm,
+                hostSpecs = specs
             )
             val jpegBytes = if (attachVision && settings.visionEnabled) {
                 captureViewerBitmap?.invoke()?.let { bmp ->
@@ -271,7 +329,8 @@ fun SnappyAssistantPanel(
                 userMessage = clean,
                 telemetry = telemetry,
                 settings = settings,
-                visionJpegBytes = jpegBytes
+                visionJpegBytes = jpegBytes,
+                conversationHistory = historySnapshot
             )
             messages.add(SnappyChatEntry(isUser = false, text = response.reply, response = response))
             if (settings.twoWayVoiceEnabled && response.spokenSummary.isNotBlank()) {
@@ -335,16 +394,39 @@ fun SnappyAssistantPanel(
                 }
                 Column {
                     Text(
-                        text = "Snappy Hybrid Co-Pilot",
+                        text = if (isVmMode) "Snappy VM Co-Pilot" else "Snappy Hybrid Co-Pilot",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
-                    Text(
-                        text = settings.statusBadgeLabel(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (settings.isOnlineReady()) tealAccent else Color(0xFFFBBF24)
-                    )
+                    val statusTint = when (apiStatus) {
+                        is SnappyCloudClient.ApiOnlineStatus.Online -> tealAccent
+                        is SnappyCloudClient.ApiOnlineStatus.Checking -> Color(0xFF7DD3FC)
+                        is SnappyCloudClient.ApiOnlineStatus.AuthError, is SnappyCloudClient.ApiOnlineStatus.Offline -> Color(0xFFFCA5A5)
+                        else -> Color(0xFFFBBF24)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clickable {
+                                scope.launch {
+                                    SnappyCloudClient.checkApiOnlineStatus(
+                                        userOverrideKey = settings.userApiKeyOverride,
+                                        preferredModel = settings.preferredModel
+                                    )
+                                }
+                            }
+                            .testTag("snappy_sheet_api_status_badge")
+                    ) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusTint))
+                        Text(
+                            text = apiStatus.badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusTint
+                        )
+                        Icon(Icons.Default.Refresh, contentDescription = "Check API status", tint = statusTint, modifier = Modifier.size(12.dp))
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -366,8 +448,10 @@ fun SnappyAssistantPanel(
                             val cid = selectedVm?.id ?: 1
                             val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
                             val cfg = selectedVm?.let { WineContainerConfigStore.loadOrCreate(context, it) }
+                            val specs = withContext(Dispatchers.IO) { runCatching { ProcTelemetryReader(context).readHostSpecs() }.getOrNull() }
                             val telemetry = SnappyContextPacker.collectLiveTelemetry(
-                                context, cid, selectedVm?.name ?: "Default", prefixDir, cfg, activeGpuTier, recentLogLines, lastExitCode = lastExitCode, liveFps = liveFps
+                                context, cid, selectedVm?.name ?: "Default", prefixDir, cfg, activeGpuTier, recentLogLines,
+                                lastExitCode = lastExitCode, liveFps = liveFps, vmEntity = selectedVm, hostSpecs = specs
                             )
                             privacyPreviewJson = SnappyContextPacker.buildSanitizedContextJson(telemetry).toString(2)
                         }
@@ -434,12 +518,41 @@ fun SnappyAssistantPanel(
                 }
             }
         } else {
+            // Live Log Anomaly Quick Alert Strip
+            if (logAnomalies.isNotEmpty()) {
+                val topAnomaly = logAnomalies.first()
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF3B1D1D),
+                    border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.5f)),
+                        modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { sendPrompt("Analyze ${topAnomaly.tag}: ${topAnomaly.sampleLine}") }
+                        .testTag("snappy_log_anomaly_strip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "${topAnomaly.tag} (${topAnomaly.severity}): Tap to diagnose",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFECACA),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
             // Quick-Help Starter Chips
+            val starterChips = if (isVmMode) SNAPPY_VM_STARTER_CHIPS else SNAPPY_WINE_STARTER_CHIPS
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SNAPPY_STARTER_CHIPS.forEach { chip ->
+                starterChips.forEach { chip ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = tealSurface,
@@ -516,6 +629,7 @@ fun SnappyAssistantPanel(
                                 val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
                                 val cfg = selectedVm?.let { WineContainerConfigStore.loadOrCreate(context, it) }
                                     ?: WineContainerConfigStore.loadConfig(context.filesDir, cid)
+                                val specs = withContext(Dispatchers.IO) { runCatching { ProcTelemetryReader(context).readHostSpecs() }.getOrNull() }
                                 val execCtx = SnappyActionExecutor.ExecutionContext(
                                     context = context,
                                     filesDir = context.filesDir,
@@ -526,7 +640,12 @@ fun SnappyAssistantPanel(
                                     activeGpuTier = activeGpuTier ?: WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL,
                                     requiredPackageIds = resp.requiredFiles,
                                     touchLayoutProfile = resp.touchLayoutProfile,
-                                    gamepadMappingProfile = resp.gamepadMappingProfile
+                                    gamepadMappingProfile = resp.gamepadMappingProfile,
+                                    vmEntity = selectedVm,
+                                    hostSpecs = specs,
+                                    recentLogLines = recentLogLines,
+                                    onUpdateVmEntity = onUpdateVmEntity,
+                                    onVmActionCallback = onVmActionCallback
                                 )
                                 val res = SnappyActionExecutor.executePlaybook(
                                     execCtx = execCtx,

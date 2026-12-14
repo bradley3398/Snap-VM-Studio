@@ -7,6 +7,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +28,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +64,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.ProcTelemetryReader
+import com.ruralerides.snapvm.engine.SnappyCloudClient
 import com.ruralerides.snapvm.engine.SnappyContextPacker
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
@@ -69,9 +76,9 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * Settings -> Snappy AI configuration card with live Online/Offline status badge,
- * all hybrid co-pilot toggles, Explanation Style selector, Privacy Viewer, Memory clear,
- * and optional user API key override stored strictly in private app preferences.
+ * Settings -> Snappy AI configuration card with live API Online Status verification probe,
+ * round-trip latency pill, preferred Gemini model selector, hybrid co-pilot toggles,
+ * Explanation Style selector, Privacy Viewer, Memory clear, and optional user API key override.
  */
 @Composable
 fun SnappySettingsCard(
@@ -82,11 +89,33 @@ fun SnappySettingsCard(
     val tokens = LocalSnapVmThemeTokens.current
     val scope = rememberCoroutineScope()
     val settings by SnappyContextPacker.settings.collectAsState()
+    val apiStatus by SnappyCloudClient.apiOnlineStatus.collectAsState()
     remember { SnappyContextPacker.loadSettings(context) }
+
+    LaunchedEffect(settings.autoCheckApiOnOpen, settings.onlineModeEnabled, settings.userApiKeyOverride) {
+        if (settings.onlineModeEnabled && settings.autoCheckApiOnOpen && apiStatus is SnappyCloudClient.ApiOnlineStatus.Idle) {
+            SnappyCloudClient.checkApiOnlineStatus(
+                userOverrideKey = settings.userApiKeyOverride,
+                preferredModel = settings.preferredModel
+            )
+        }
+    }
 
     var apiKeyDraft by remember(settings.userApiKeyOverride) { mutableStateOf(settings.userApiKeyOverride) }
     var privacyJson by remember { mutableStateOf<String?>(null) }
     var feedbackMsg by remember { mutableStateOf<String?>(null) }
+
+    val (dotColor, pillBg, pillTextColor) = when (apiStatus) {
+        is SnappyCloudClient.ApiOnlineStatus.Online -> Triple(Color(0xFF10B981), Color(0xFF0D9488).copy(alpha = 0.22f), Color(0xFF2DD4BF))
+        is SnappyCloudClient.ApiOnlineStatus.Checking -> Triple(Color(0xFF38BDF8), Color(0xFF0284C7).copy(alpha = 0.22f), Color(0xFF7DD3FC))
+        is SnappyCloudClient.ApiOnlineStatus.RateLimited -> Triple(Color(0xFFF59E0B), Color(0xFFF59E0B).copy(alpha = 0.22f), Color(0xFFFBBF24))
+        is SnappyCloudClient.ApiOnlineStatus.AuthError, is SnappyCloudClient.ApiOnlineStatus.Offline ->
+            Triple(Color(0xFFEF4444), Color(0xFFEF4444).copy(alpha = 0.20f), Color(0xFFFCA5A5))
+        is SnappyCloudClient.ApiOnlineStatus.Idle ->
+            if (settings.isOnlineReady()) Triple(Color(0xFFF59E0B), Color(0xFFF59E0B).copy(alpha = 0.18f), Color(0xFFFBBF24))
+            else Triple(Color(0xFF94A3B8), Color(0xFF475569).copy(alpha = 0.22f), Color(0xFFCBD5E1))
+        SnappyCloudClient.ApiOnlineStatus.NoKeyConfigured -> Triple(Color(0xFF94A3B8), Color(0xFF475569).copy(alpha = 0.22f), Color(0xFFCBD5E1))
+    }
 
     Column(
         modifier = modifier
@@ -109,27 +138,77 @@ fun SnappySettingsCard(
                     color = tokens.textPrimary
                 )
                 Text(
-                    text = "Offline deterministic repair + optional Gemini REST reasoning",
+                    text = "Offline deterministic repair + live Gemini / Vertex REST",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary
                 )
             }
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (settings.isOnlineReady()) Color(0xFF0D9488).copy(alpha = 0.2f) else Color(0xFFF59E0B).copy(alpha = 0.2f)
+                color = pillBg,
+                modifier = Modifier.testTag("snappy_api_status_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                    Text(
+                        text = apiStatus.badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = pillTextColor
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = tokens.elevatedSurfaceColor.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, dotColor.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = settings.statusBadgeLabel(),
+                    text = apiStatus.detailLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (settings.isOnlineReady()) Color(0xFF2DD4BF) else Color(0xFFFBBF24),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    color = tokens.textSecondary,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            SnappyCloudClient.checkApiOnlineStatus(
+                                userOverrideKey = settings.userApiKeyOverride,
+                                preferredModel = settings.preferredModel
+                            )
+                        }
+                    },
+                    enabled = apiStatus !is SnappyCloudClient.ApiOnlineStatus.Checking,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_check_api_status_btn")
+                ) {
+                    if (apiStatus is SnappyCloudClient.ApiOnlineStatus.Checking) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.size(4.dp))
+                    Text("Check Status")
+                }
             }
         }
 
         SnappyToggleRow("Online Mode (Gemini REST + Auto-Failover)", settings.onlineModeEnabled) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(onlineModeEnabled = enabled) }
+        }
+        SnappyToggleRow("Auto-Check API Online Status on Open", settings.autoCheckApiOnOpen) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(autoCheckApiOnOpen = enabled) }
         }
         SnappyToggleRow("Snappy Vision (Screen Capture Diagnosis)", settings.visionEnabled) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(visionEnabled = enabled) }
@@ -137,7 +216,7 @@ fun SnappySettingsCard(
         SnappyToggleRow("Two-Way Voice (Mic + Spoken Replies)", settings.twoWayVoiceEnabled) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(twoWayVoiceEnabled = enabled) }
         }
-        SnappyToggleRow("Floating Co-Pilot Bubble in Viewer", settings.floatingBubbleEnabled) { enabled ->
+        SnappyToggleRow("Floating Co-Pilot Bubble in Viewer (VM & Wine)", settings.floatingBubbleEnabled) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(floatingBubbleEnabled = enabled) }
         }
         SnappyToggleRow("Auto-Download Missing Runtimes Silently", settings.autoDownloadRuntimesSilently) { enabled ->
@@ -146,6 +225,25 @@ fun SnappySettingsCard(
         SnappyToggleRow("Crash-Loop Breaker (Intercept 3rd Crash in 60s)", settings.crashLoopBreakerEnabled) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(crashLoopBreakerEnabled = enabled) }
         }
+        SnappyToggleRow("Startup Subsystem Auto-Checkup", settings.startupAutoCheckupEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(startupAutoCheckupEnabled = enabled) }
+        }
+
+        Text("Preferred Cloud Model", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "auto" to "Auto Failover",
+                "gemini-2.5-flash" to "2.5 Flash",
+                "gemini-2.0-flash-lite" to "2.0 Lite"
+            ).forEach { (id, label) ->
+                FilterChip(
+                    selected = settings.preferredModel.equals(id, true),
+                    onClick = { SnappyContextPacker.updateSettings(context) { it.copy(preferredModel = id) } },
+                    label = { Text(label) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_model_$id")
+                )
+            }
+        }
 
         Text("Explanation Style", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -153,7 +251,8 @@ fun SnappySettingsCard(
                 FilterChip(
                     selected = settings.explanationStyle == style,
                     onClick = { SnappyContextPacker.updateSettings(context) { it.copy(explanationStyle = style) } },
-                    label = { Text(style.label) }
+                    label = { Text(style.label) },
+                    modifier = Modifier.heightIn(min = 48.dp)
                 )
             }
         }
@@ -168,14 +267,21 @@ fun SnappySettingsCard(
             modifier = Modifier.fillMaxWidth().testTag("snappy_user_api_key_input")
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+            Button(
                 onClick = {
-                    SnappyContextPacker.updateSettings(context) { it.copy(userApiKeyOverride = apiKeyDraft.trim()) }
-                    feedbackMsg = if (apiKeyDraft.isBlank()) "Cleared personal API key override." else "Saved personal API key override in private app preferences."
+                    val updated = SnappyContextPacker.updateSettings(context) { it.copy(userApiKeyOverride = apiKeyDraft.trim()) }
+                    feedbackMsg = if (apiKeyDraft.isBlank()) "Cleared override key. Probing API..." else "Saved API key in private prefs. Probing API..."
+                    scope.launch {
+                        val st = SnappyCloudClient.checkApiOnlineStatus(
+                            userOverrideKey = updated.userApiKeyOverride,
+                            preferredModel = updated.preferredModel
+                        )
+                        feedbackMsg = st.detailLabel
+                    }
                 },
-                modifier = Modifier.weight(1f).height(48.dp)
+                modifier = Modifier.weight(1f).height(48.dp).testTag("snappy_save_and_test_key_btn")
             ) {
-                Text("Save Key")
+                Text("Save & Test")
             }
             OutlinedButton(
                 onClick = {
@@ -183,8 +289,17 @@ fun SnappySettingsCard(
                         val cid = activeContainer?.id ?: 1
                         val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
                         val cfg = activeContainer?.let { WineContainerConfigStore.loadOrCreate(context, it) }
+                        val specs = runCatching { ProcTelemetryReader(context).readHostSpecs() }.getOrNull()
                         val telemetry = SnappyContextPacker.collectLiveTelemetry(
-                            context, cid, activeContainer?.name ?: "Container #$cid", prefixDir, cfg, WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL, emptyList()
+                            context = context,
+                            containerId = cid,
+                            containerName = activeContainer?.name ?: "Container #$cid",
+                            prefixDir = prefixDir,
+                            config = cfg,
+                            gpuTier = WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL,
+                            recentLogs = emptyList(),
+                            vmEntity = activeContainer,
+                            hostSpecs = specs
                         )
                         privacyJson = SnappyContextPacker.buildSanitizedContextJson(telemetry).toString(2)
                     }
@@ -268,14 +383,14 @@ fun SnappyFloatingCoPilotOverlay(
     val pulseAlpha = if (shouldPulse) {
         val transition = rememberInfiniteTransition(label = "snappy_orb_pulse")
         val a by transition.animateFloat(
-            initialValue = 0.55f,
+            initialValue = 0.60f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
             label = "snappy_pulse_alpha"
         )
         a
     } else {
-        0.72f
+        0.58f
     }
 
     val orbColor = when {
@@ -285,25 +400,25 @@ fun SnappyFloatingCoPilotOverlay(
     }
 
     Column(
-        modifier = modifier.padding(12.dp),
+        modifier = modifier.padding(6.dp),
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!activeInstallerWindowTitle.isNullOrBlank()) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = Color(0xCC0A1922),
                 border = BorderStroke(1.dp, Color(0xFF2DD4BF).copy(alpha = 0.5f)),
                 modifier = Modifier.clickable(onClick = onOpenSnappy).testTag("snappy_installer_tip_pill")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(Icons.Default.Info, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Info, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(13.dp))
                     Text(
-                        text = "Installer tip: keep default C:\\Program Files path & skip reboot",
+                        text = "Installer tip: keep C:\\Program Files & skip reboot",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFE2E8F0)
                     )
@@ -315,9 +430,6 @@ fun SnappyFloatingCoPilotOverlay(
             modifier = Modifier
                 .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                 .size(48.dp)
-                .alpha(pulseAlpha)
-                .clip(CircleShape)
-                .background(orbColor.copy(alpha = 0.85f))
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
@@ -329,12 +441,22 @@ fun SnappyFloatingCoPilotOverlay(
                 .testTag("snappy_floating_copilot_orb"),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.AutoAwesome,
-                contentDescription = "Open Snappy Co-Pilot",
-                tint = Color.White,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .alpha(pulseAlpha)
+                    .clip(CircleShape)
+                    .background(orbColor.copy(alpha = 0.88f))
+                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Open Snappy Co-Pilot",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }

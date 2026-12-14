@@ -25,15 +25,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import android.graphics.Bitmap
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Extension
@@ -111,6 +114,7 @@ import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
 import com.ruralerides.snapvm.ui.components.SoLinkerInitialTab
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
 import com.ruralerides.snapvm.ui.components.WineDxToolsAndFixesSheet
+import com.ruralerides.snapvm.ui.components.WinePowerInspectorSheet
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSmokeTestCard
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
@@ -258,6 +262,8 @@ fun WineWorkspaceScreen(
     onApplyAndroid39BitMemoryFix: (VirtualMachineEntity, SafeModeCrashPrompt?) -> Unit = { _, _ -> },
     onOpenSmartAssistantForCrash: (VirtualMachineEntity, SafeModeCrashPrompt?) -> Unit = { _, _ -> },
     onInstallRuntimePackage: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit = { vm, pkg -> onDownloadWineSoftware(vm, pkg) },
+    onOpenAiAdvisor: () -> Unit = {},
+    onCaptureWineScreenshot: (Bitmap?, String) -> Unit = { _, _ -> },
     smartAssistantContent: @Composable () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -270,6 +276,8 @@ fun WineWorkspaceScreen(
     var profilesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var dxToolsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var wineToolsSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var powerInspectorTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    var appTilesSheetTarget by remember { mutableStateOf<VirtualMachineEntity?>(null) }
     var showSoLinkerSheet by remember { mutableStateOf(false) }
     var pinnedRefreshTick by remember { mutableIntStateOf(0) }
 
@@ -291,6 +299,7 @@ fun WineWorkspaceScreen(
                     pinnedRefreshTick = pinnedRefreshTick,
                     isAdvancedMode = isAdvancedMode,
                     onCreateNew = { envType -> createPresetType = envType },
+                    onOpenAiAdvisor = onOpenAiAdvisor,
                     onOpenBinaries = { onSelectWineTab(WineWorkspaceTab.BINARIES) },
                     onLaunch = { vm ->
                         onSelectWineContainer(vm.id)
@@ -308,6 +317,8 @@ fun WineWorkspaceScreen(
                     onOpenProfiles = { vm -> profilesSheetTarget = vm },
                     onOpenDxTools = { vm -> dxToolsSheetTarget = vm },
                     onOpenWineTools = { vm -> wineToolsSheetTarget = vm },
+                    onOpenPowerInspector = { vm -> powerInspectorTarget = vm },
+                    onOpenAppTiles = { vm -> appTilesSheetTarget = vm },
                     onPinHomeShortcut = onPinWineHomeShortcut,
                     onLaunchPinnedApp = { vm, cmd ->
                         onSelectWineContainer(vm.id)
@@ -408,7 +419,10 @@ fun WineWorkspaceScreen(
                         verifiedGpuTier = if (activeVmId == activeViewerVm.id) verifiedGpuTier else null,
                         onSwitchToWineD3dOpenGl = { prompt -> onSwitchToWineD3dOpenGl(activeViewerVm, prompt) },
                         onApplyAndroid39BitMemoryFix = { prompt -> onApplyAndroid39BitMemoryFix(activeViewerVm, prompt) },
-                        onOpenSmartAssistantForCrash = { prompt -> onOpenSmartAssistantForCrash(activeViewerVm, prompt) }
+                        onOpenSmartAssistantForCrash = { prompt -> onOpenSmartAssistantForCrash(activeViewerVm, prompt) },
+                        onOpenPowerInspector = { powerInspectorTarget = activeViewerVm },
+                        onCaptureScreenshotPng = { bmp -> onCaptureWineScreenshot(bmp, activeViewerVm.name) },
+                        onOpenAppTilesSheet = { appTilesSheetTarget = activeViewerVm }
                     )
                 } else {
                     WineViewerEmptyState(
@@ -655,6 +669,65 @@ fun WineWorkspaceScreen(
                 onDismiss = { showSoLinkerSheet = false }
             )
         }
+
+        powerInspectorTarget?.let { target ->
+            val targetRunning = activeVmId == target.id &&
+                (processState == QemuProcessState.RUNNING || processState == QemuProcessState.STARTING)
+            WinePowerInspectorSheet(
+                vm = target,
+                filesDir = context.filesDir,
+                prefixDir = File(context.filesDir, "wine_prefix_vm_${target.id}"),
+                isContainerRunning = targetRunning,
+                onStopContainer = onStopWine,
+                onLaunchCommand = { cmd ->
+                    powerInspectorTarget = null
+                    onSelectWineContainer(target.id)
+                    onLaunchWineAppForContainer(target, cmd)
+                },
+                onDismiss = {
+                    powerInspectorTarget = null
+                    pinnedRefreshTick++
+                }
+            )
+        }
+
+        appTilesSheetTarget?.let { target ->
+            val prefixDir = remember(target.id) { File(context.filesDir, "wine_prefix_vm_${target.id}") }
+            val tiles by produceState<List<com.ruralerides.snapvm.engine.WineAppTileModel>>(
+                initialValue = emptyList(),
+                target.id,
+                pinnedRefreshTick
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    com.ruralerides.snapvm.engine.WineAppTileCoordinator.loadAppTiles(context.filesDir, target.id, prefixDir)
+                }
+            }
+            com.ruralerides.snapvm.ui.components.WineAppTilesSheet(
+                containerName = target.name,
+                tiles = tiles,
+                onDismiss = { appTilesSheetTarget = null },
+                onRefreshTiles = { pinnedRefreshTick++ },
+                onLaunchAppTile = { tile ->
+                    appTilesSheetTarget = null
+                    onSelectWineContainer(target.id)
+                    onLaunchWineAppForContainer(target, tile.app.guestCommand)
+                },
+                onAutoProfileAppTile = { tile ->
+                    scope.launch(Dispatchers.IO) {
+                        com.ruralerides.snapvm.engine.WineAppTileCoordinator.synthesizeAndSaveProfileForApp(
+                            filesDir = context.filesDir,
+                            prefixDir = prefixDir,
+                            containerId = target.id,
+                            app = tile.app
+                        )
+                        pinnedRefreshTick++
+                    }
+                },
+                onPinAppTileToHome = { tile ->
+                    com.ruralerides.snapvm.engine.WineAppTileCoordinator.requestPinWineAppShortcut(context, target, tile.app)
+                }
+            )
+        }
     }
 }
 
@@ -669,6 +742,7 @@ private fun WineContainersListTab(
     pinnedRefreshTick: Int,
     isAdvancedMode: Boolean,
     onCreateNew: (WineEnvironmentType) -> Unit,
+    onOpenAiAdvisor: () -> Unit,
     onOpenBinaries: () -> Unit,
     onLaunch: (VirtualMachineEntity) -> Unit,
     onOpenViewer: (VirtualMachineEntity) -> Unit,
@@ -680,6 +754,8 @@ private fun WineContainersListTab(
     onOpenProfiles: (VirtualMachineEntity) -> Unit,
     onOpenDxTools: (VirtualMachineEntity) -> Unit,
     onOpenWineTools: (VirtualMachineEntity) -> Unit,
+    onOpenPowerInspector: (VirtualMachineEntity) -> Unit,
+    onOpenAppTiles: (VirtualMachineEntity) -> Unit = {},
     onPinHomeShortcut: (VirtualMachineEntity) -> Unit,
     onLaunchPinnedApp: (VirtualMachineEntity, String) -> Unit,
     onUnpinShortcut: (VirtualMachineEntity, String) -> Unit,
@@ -766,6 +842,17 @@ private fun WineContainersListTab(
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("New Wine Container", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAiAdvisor,
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_mode_ai_advisor_btn")
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("AI Spec Advisor")
                     }
                     if (!translatorInstalled || !wineInstalled) {
                         FilledTonalButton(
@@ -876,6 +963,8 @@ private fun WineContainersListTab(
                     onOpenProfiles = { onOpenProfiles(vm) },
                     onOpenDxTools = { onOpenDxTools(vm) },
                     onOpenWineTools = { onOpenWineTools(vm) },
+                    onOpenPowerInspector = { onOpenPowerInspector(vm) },
+                    onOpenAppTiles = { onOpenAppTiles(vm) },
                     onPinHomeShortcut = { onPinHomeShortcut(vm) },
                     onLaunchPinnedApp = { cmd -> onLaunchPinnedApp(vm, cmd) },
                     onUnpinShortcut = { pinId -> onUnpinShortcut(vm, pinId) },
@@ -903,6 +992,8 @@ private fun WineContainerCard(
     onOpenProfiles: () -> Unit,
     onOpenDxTools: () -> Unit,
     onOpenWineTools: () -> Unit,
+    onOpenPowerInspector: () -> Unit,
+    onOpenAppTiles: () -> Unit = {},
     onPinHomeShortcut: () -> Unit,
     onLaunchPinnedApp: (String) -> Unit,
     onUnpinShortcut: (String) -> Unit,
@@ -1079,6 +1170,18 @@ private fun WineContainerCard(
                 Text("App Profiles")
             }
 
+            OutlinedButton(
+                onClick = onOpenAppTiles,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_app_tiles_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("App Tiles")
+            }
+
             FilledTonalButton(
                 onClick = onOpenWineTools,
                 colors = snapVmTonalButtonColors(tokens),
@@ -1103,6 +1206,18 @@ private fun WineContainerCard(
                 Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("DX & Fixes")
+            }
+
+            OutlinedButton(
+                onClick = onOpenPowerInspector,
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_power_inspector_btn_${vm.id}")
+            ) {
+                Icon(Icons.Default.DeveloperBoard, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Power Inspector")
             }
 
             OutlinedButton(

@@ -3284,7 +3284,14 @@ class WinlatorXServer(
             if ((mask and (1 shl bit)) == 0 || bb.remaining() < 4) continue
             val value = bb.int
             when (bit) {
-                1 -> win.backgroundPixel = value
+                1 -> {
+                    val isWhite = (value and 0x00FFFFFF) == 0x00FFFFFF
+                    win.backgroundPixel = if (isWhite && isDesktopShellWindowTitle(win.title)) {
+                        Color.rgb(10, 20, 26)
+                    } else {
+                        value
+                    }
+                }
                 9 -> win.overrideRedirect = (value != 0)
                 11 -> win.eventMask = value
             }

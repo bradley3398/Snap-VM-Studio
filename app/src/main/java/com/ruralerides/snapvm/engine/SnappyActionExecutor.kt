@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm.engine
 
 import android.content.Context
+import com.ruralerides.snapvm.data.VirtualMachineEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -38,7 +39,12 @@ object SnappyActionExecutor {
         val touchLayoutProfile: SnappyAiOrchestrator.TouchLayoutProfile? = null,
         val gamepadMappingProfile: SnappyAiOrchestrator.GamepadMappingProfile? = null,
         val requiredPackageIds: List<String> = emptyList(),
-        val snapRecipeInput: String? = null
+        val snapRecipeInput: String? = null,
+        val vmEntity: VirtualMachineEntity? = null,
+        val hostSpecs: HostSystemSpecs? = null,
+        val recentLogLines: List<String> = emptyList(),
+        val onUpdateVmEntity: (suspend (VirtualMachineEntity) -> Unit)? = null,
+        val onVmActionCallback: (suspend (SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)? = null
     )
 
     data class StepResult(
@@ -54,7 +60,8 @@ object SnappyActionExecutor {
         val rollbackToken: PlaybookRollbackRecord?,
         val summary: String,
         val readinessGrade: String? = null,
-        val exportedFile: File? = null
+        val exportedFile: File? = null,
+        val updatedVmEntity: VirtualMachineEntity? = null
     )
 
     data class PlaybookRollbackRecord(
@@ -123,15 +130,20 @@ object SnappyActionExecutor {
         } else null
 
         var currentConfig = execCtx.config
+        var currentVm = execCtx.vmEntity
         val results = mutableListOf<StepResult>()
         var gradeOut: String? = null
         var exportedZip: File? = null
 
         steps.forEachIndexed { index, step ->
             onStepProgress?.invoke(index, steps.size, "Running: ${step.label}")
-            val stepExecCtx = execCtx.copy(config = currentConfig)
+            val stepExecCtx = execCtx.copy(config = currentConfig, vmEntity = currentVm)
             val outcome = executeSingleStep(stepExecCtx, step, onDownloadProgress)
             currentConfig = outcome.updatedConfig
+            if (outcome.updatedVmEntity != null) {
+                currentVm = outcome.updatedVmEntity
+                execCtx.onUpdateVmEntity?.invoke(outcome.updatedVmEntity)
+            }
             if (outcome.readinessGrade != null) gradeOut = outcome.readinessGrade
             if (outcome.exportedFile != null) exportedZip = outcome.exportedFile
             results += StepResult(step, outcome.success, outcome.detail)
@@ -145,7 +157,8 @@ object SnappyActionExecutor {
             rollbackToken = rollbackRecord,
             summary = "Completed $okCount/${results.size} Snappy playbook step(s).",
             readinessGrade = gradeOut,
-            exportedFile = exportedZip
+            exportedFile = exportedZip,
+            updatedVmEntity = currentVm
         )
     }
 
@@ -176,7 +189,8 @@ object SnappyActionExecutor {
         val updatedConfig: WineContainerConfig,
         val detail: String,
         val readinessGrade: String? = null,
-        val exportedFile: File? = null
+        val exportedFile: File? = null,
+        val updatedVmEntity: VirtualMachineEntity? = null
     )
 
     private suspend fun executeSingleStep(
@@ -525,10 +539,170 @@ object SnappyActionExecutor {
             SnappyAiOrchestrator.SnappyActionId.EXPORT_BUG_REPORT -> {
                 val zip = SnapVmCrashShield.exportSanitizedBugReportZip(
                     filesDir = ctx.filesDir,
-                    recentWineLogs = emptyList(),
-                    diagnosticsSummary = "Container=${ctx.containerName}, GPU=${ctx.activeGpuTier.chipLabel}"
+                    recentWineLogs = ctx.recentLogLines.takeLast(120),
+                    diagnosticsSummary = buildString {
+                        append("Workspace=${ctx.containerName}, GPU=${ctx.activeGpuTier.chipLabel}")
+                        ctx.vmEntity?.let { vm ->
+                            append(", Engine=${vm.engineType}, Arch=${vm.architecture}, VGA=${vm.vgaCard}, RAM=${vm.ramLimitMb}MB")
+                        }
+                    }
                 )
                 SingleStepOutcome(zip.isFile, ctx.config, "Exported ${zip.name}", exportedFile = zip)
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_AUTO_OPTIMIZE -> {
+                val vm = ctx.vmEntity
+                if (vm == null) {
+                    SingleStepOutcome(false, ctx.config, "No Virtual Machine selected for VM optimization.")
+                } else {
+                    val specs = ctx.hostSpecs
+                        ?: ctx.context?.let { runCatching { ProcTelemetryReader(it).readHostSpecs() }.getOrNull() }
+                        ?: SnappyVmFeaturePack.fallbackHostSpecs(totalRamMb = (ctx.freeRamMb * 2).coerceAtLeast(4096))
+                    val optimized = VmBootHealthAdvisor.applyAutoOptimize(vm, specs)
+                    SingleStepOutcome(
+                        success = true,
+                        updatedConfig = ctx.config,
+                        detail = "Auto-optimized '${vm.name}': ${optimized.architecture} • ${optimized.vgaCard} • ${optimized.storageController} • IOThread=${optimized.ioThreadEnabled}.",
+                        updatedVmEntity = optimized
+                    )
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_FIX_LAST_CRASH -> {
+                val vm = ctx.vmEntity
+                if (vm == null) {
+                    SingleStepOutcome(false, ctx.config, "No Virtual Machine selected for crash recovery.")
+                } else {
+                    val diagnosis = QemuCrashAnalyzer.analyze(ctx.recentLogLines, exitCode = 1)
+                    if (diagnosis != null) {
+                        val fixed = QemuCrashAnalyzer.applyAutoFix(vm, diagnosis.category)
+                        SingleStepOutcome(
+                            success = true,
+                            updatedConfig = ctx.config,
+                            detail = "Applied '${diagnosis.category.title}' fix (${diagnosis.category.autoFixLabel}).",
+                            updatedVmEntity = fixed
+                        )
+                    } else {
+                        val specs = ctx.hostSpecs
+                            ?: ctx.context?.let { runCatching { ProcTelemetryReader(it).readHostSpecs() }.getOrNull() }
+                            ?: SnappyVmFeaturePack.fallbackHostSpecs(totalRamMb = (ctx.freeRamMb * 2).coerceAtLeast(4096))
+                        val fixed = VmBootHealthAdvisor.applyAutoOptimize(vm, specs)
+                        SingleStepOutcome(true, ctx.config, "No explicit crash signature found; applied safe VM configuration polish.", updatedVmEntity = fixed)
+                    }
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_LOWER_RAM_SAFE -> {
+                val vm = ctx.vmEntity
+                if (vm == null) {
+                    SingleStepOutcome(false, ctx.config, "No Virtual Machine selected.")
+                } else {
+                    val fixed = QemuCrashAnalyzer.applyAutoFix(vm, CrashDiagnosisCategory.OUT_OF_MEMORY)
+                    SingleStepOutcome(
+                        success = true,
+                        updatedConfig = ctx.config,
+                        detail = "Lowered VM RAM from ${vm.ramLimitMb} MB to ${fixed.ramLimitMb} MB and disabled memfd/prealloc.",
+                        updatedVmEntity = fixed
+                    )
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_FALLBACK_SAFE_VGA -> {
+                val vm = ctx.vmEntity
+                if (vm == null) {
+                    SingleStepOutcome(false, ctx.config, "No Virtual Machine selected.")
+                } else {
+                    val fixed = QemuCrashAnalyzer.applyAutoFix(vm, CrashDiagnosisCategory.UNSUPPORTED_GPU_OR_VULKAN)
+                    SingleStepOutcome(
+                        success = true,
+                        updatedConfig = ctx.config,
+                        detail = "Switched VGA to safe 2D '${fixed.vgaCard}' (${fixed.gpuAccelMode}).",
+                        updatedVmEntity = fixed
+                    )
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_ENABLE_FAST_IO -> {
+                val vm = ctx.vmEntity
+                if (vm == null) {
+                    SingleStepOutcome(false, ctx.config, "No Virtual Machine selected.")
+                } else {
+                    val tuned = vm.copy(
+                        ioThreadEnabled = true,
+                        diskCacheMode = if (vm.diskCacheMode == "writethrough") "writeback" else vm.diskCacheMode,
+                        virtioRngEnabled = true,
+                        virtioMultiQueue = true
+                    )
+                    SingleStepOutcome(true, ctx.config, "Enabled IOThread0, ${tuned.diskCacheMode} cache, VirtIO Multi-Queue & RNG.", updatedVmEntity = tuned)
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_CLEAN_STALE_SOCKETS -> {
+                val report = SnappyVmFeaturePack.scanAndCleanStaleSockets(ctx.filesDir)
+                val updatedVm = ctx.vmEntity?.copy(useUnixSocketVnc = false)
+                SingleStepOutcome(true, ctx.config, report.summary, updatedVmEntity = updatedVm)
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_FIX_LEGACY_WINDOWS_XP -> {
+                val vm = ctx.vmEntity
+                if (vm == null) {
+                    SingleStepOutcome(false, ctx.config, "No Virtual Machine selected.")
+                } else {
+                    val xpFixed = vm.copy(
+                        bootloaderMode = "SEABIOS_LEGACY",
+                        storageController = "ide",
+                        usbController = "piix3-usb-uhci",
+                        cpuModel = "core2duo",
+                        nicModel = "rtl8139",
+                        audioDevice = "AC97",
+                        vgaCard = "std",
+                        hyperVEnlightenments = false,
+                        noHpetOnX86 = true,
+                        ioThreadEnabled = false
+                    )
+                    SingleStepOutcome(true, ctx.config, "Applied Windows XP preset: SeaBIOS Legacy + IDE + Core2Duo + RTL8139 + AC97 + Standard VGA.", updatedVmEntity = xpFixed)
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_QMP_BALLOON_RECLAIM -> {
+                val cb = ctx.onVmActionCallback
+                if (cb != null) {
+                    val (ok, msg) = cb(SnappyAiOrchestrator.SnappyActionId.VM_QMP_BALLOON_RECLAIM, ctx.vmEntity)
+                    SingleStepOutcome(ok, ctx.config, msg)
+                } else {
+                    val target = ((ctx.vmEntity?.ramLimitMb ?: 2048) * 3 / 4).coerceAtLeast(512)
+                    SingleStepOutcome(true, ctx.config, "QMP balloon reclaim requires active running QEMU VM (target ~$target MB).")
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_SEND_ACPI_WAKEUP -> {
+                val cb = ctx.onVmActionCallback
+                if (cb != null) {
+                    val (ok, msg) = cb(SnappyAiOrchestrator.SnappyActionId.VM_SEND_ACPI_WAKEUP, ctx.vmEntity)
+                    SingleStepOutcome(ok, ctx.config, msg)
+                } else {
+                    SingleStepOutcome(true, ctx.config, "ACPI wakeup requires an active QEMU session.")
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.VM_ENABLE_HYPERV_ENLIGHTENMENTS -> {
+                val vm = ctx.vmEntity
+                if (vm == null) {
+                    SingleStepOutcome(false, ctx.config, "No Virtual Machine selected.")
+                } else {
+                    val tuned = vm.copy(hyperVEnlightenments = true, noHpetOnX86 = true, rtcHostClock = true)
+                    SingleStepOutcome(true, ctx.config, "Enabled Windows Hyper-V Enlightenments & disabled HPET timer traps.", updatedVmEntity = tuned)
+                }
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.WINE_REPAIR_DOSDEVICES -> {
+                val audit = WineContainerConfigStore.ensureWineDosDevices(ctx.filesDir, ctx.prefixDir, ctx.config)
+                SingleStepOutcome(audit.cTarget.isNotBlank(), ctx.config, audit.logLine)
+            }
+
+            SnappyAiOrchestrator.SnappyActionId.WINE_CLEAR_SHADER_CACHE -> {
+                val res = runSmartStorageCleanup(ctx.filesDir, ctx.prefixDir, includeShaderCache = true)
+                SingleStepOutcome(true, ctx.config, res.summary)
             }
         }
     }

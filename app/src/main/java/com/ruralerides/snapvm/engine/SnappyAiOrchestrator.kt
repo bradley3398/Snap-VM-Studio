@@ -47,7 +47,19 @@ object SnappyAiOrchestrator {
         SAVE_SNAPPY_PREFERENCE("Remember Preference in Snappy Memory"),
         ROLLBACK_LAST_PLAYBOOK("Undo Entire Last Snappy Playbook"),
         RUN_FULL_SELF_TEST("Run 16-Point Live Diagnostic Checkup", isMutating = false),
-        EXPORT_BUG_REPORT("Export Sanitized Bug Report (.zip)", isMutating = false);
+        EXPORT_BUG_REPORT("Export Sanitized Bug Report (.zip)", isMutating = false),
+        VM_AUTO_OPTIMIZE("Auto-Optimize VM Hardware & Boot"),
+        VM_FIX_LAST_CRASH("Auto-Fix Last QEMU Crash"),
+        VM_LOWER_RAM_SAFE("Lower VM RAM by 25% (OOM Safe)"),
+        VM_FALLBACK_SAFE_VGA("Switch VM Display to Safe 2D VGA"),
+        VM_ENABLE_FAST_IO("Enable VirtIO IOThread & Writeback"),
+        VM_CLEAN_STALE_SOCKETS("Clean Stale QEMU / VNC Sockets"),
+        VM_FIX_LEGACY_WINDOWS_XP("Apply Windows XP Legacy Preset (SeaBIOS+IDE)"),
+        VM_QMP_BALLOON_RECLAIM("Reclaim Guest RAM via QMP Balloon"),
+        VM_SEND_ACPI_WAKEUP("Send ACPI Wakeup via QMP"),
+        VM_ENABLE_HYPERV_ENLIGHTENMENTS("Enable Windows Hyper-V Enlightenments"),
+        WINE_REPAIR_DOSDEVICES("Repair Wine C:/D:/E:/Z: Drive Symlinks"),
+        WINE_CLEAR_SHADER_CACHE("Clear Wine DXVK/Mesa Shader Cache");
 
         companion object {
             fun fromWhitelistedName(raw: String?): SnappyActionId? =
@@ -297,7 +309,8 @@ object SnappyAiOrchestrator {
         telemetry: SnappyContextPacker.TelemetryInput,
         settings: SnappyContextPacker.SnappySettings,
         visionJpegBytes: ByteArray? = null,
-        explicitKeyChain: List<Pair<String, String>>? = null
+        explicitKeyChain: List<Pair<String, String>>? = null,
+        conversationHistory: List<Pair<Boolean, String>> = emptyList()
     ): SnappyResponse = withContext(Dispatchers.IO) {
         val contextJson = SnappyContextPacker.buildSanitizedContextJson(telemetry)
         val canTryOnline = settings.onlineModeEnabled &&
@@ -311,6 +324,9 @@ object SnappyAiOrchestrator {
                 isAdvancedMode = telemetry.isAdvancedMode,
                 visionJpegBytes = if (settings.visionEnabled) visionJpegBytes else null,
                 userOverrideKey = settings.userApiKeyOverride,
+                preferredModel = settings.preferredModel,
+                conversationHistory = conversationHistory,
+                isVmMode = telemetry.isVmMode,
                 explicitKeyChain = explicitKeyChain
             )
             if (cloud.success && !cloud.rawJsonResponse.isNullOrBlank()) {
@@ -320,7 +336,7 @@ object SnappyAiOrchestrator {
                 )
                 if (parsed != null) {
                     return@withContext parsed.copy(
-                        technicalProof = "Model=${cloud.modelUsed}, KeyTier=${cloud.keyTierUsed}, Failovers=${cloud.failoversAttempted}, ContextTags=${contextJson.optJSONObject("targetApp")?.optJSONArray("diagnosticTags")}"
+                        technicalProof = "Model=${cloud.modelUsed}, KeyTier=${cloud.keyTierUsed}, Latency=${cloud.latencyMs}ms, Failovers=${cloud.failoversAttempted}, Workspace=${if (telemetry.isVmMode) "VM" else "Wine"}"
                     )
                 }
             }
@@ -345,6 +361,87 @@ object SnappyAiOrchestrator {
         val reply: String
 
         when {
+            telemetry.isVmMode -> {
+                val combinedLogs = (telemetry.wineLogLines + telemetry.vmSerialTail).joinToString("\n").lowercase(Locale.ROOT)
+                when {
+                    low.contains("socket") || low.contains("address already in use") || combinedLogs.contains("eaddrinuse") -> {
+                        rootCause = "Stale QEMU / VNC Unix Socket Lock"
+                        steps += PlaybookStep(SnappyActionId.VM_CLEAN_STALE_SOCKETS, "Remove orphaned .sock locks across SnapVM")
+                        steps += PlaybookStep(SnappyActionId.VM_FIX_LAST_CRASH, "Reset VM socket flags for safe boot")
+                        reply = "Detected leftover Unix socket locks blocking QMP/VNC/VirGL binding. Clean orphaned sockets and switch VNC to TCP loopback if needed."
+                    }
+                    low.contains("ram") || low.contains("oom") || low.contains("137") || low.contains("memory") ||
+                        telemetry.lastExitCode == 137 ||
+                        combinedLogs.contains("cannot set up guest memory") -> {
+                        rootCause = "VM RAM Pressure / Android LMK OOM Risk"
+                        steps += PlaybookStep(SnappyActionId.VM_LOWER_RAM_SAFE, "Trim guest RAM by 25% & disable memfd prealloc")
+                        steps += PlaybookStep(SnappyActionId.VM_QMP_BALLOON_RECLAIM, "Trigger live QMP VirtIO-Balloon reclaim")
+                        reply = "${telemetry.containerName} requests ${telemetry.vmRamLimitMb} MB RAM while Android has ~${telemetry.freeRamMb} MB free. Lowering RAM or pulsing VirtIO-Balloon prevents SIGKILL/Exit 137."
+                    }
+                    low.contains("wake") || low.contains("sleep") || low.contains("freeze") || low.contains("unresponsive") -> {
+                        rootCause = "Guest Sleep / Suspended Screen Wakeup"
+                        steps += PlaybookStep(SnappyActionId.VM_SEND_ACPI_WAKEUP, "Send QMP system_wakeup to guest ACPI")
+                        reply = "If the guest OS entered display sleep or suspend, sending a QMP ACPI system_wakeup immediately restores the framebuffer."
+                    }
+                    low.contains("xp") || low.contains("2003") || low.contains("2000") || low.contains("legacy") -> {
+                        rootCause = "Legacy Windows (XP/2003) Hardware Preset"
+                        steps += PlaybookStep(SnappyActionId.VM_FIX_LEGACY_WINDOWS_XP, "Apply SeaBIOS Legacy + IDE + RTL8139 + AC97 preset")
+                        reply = "Windows XP/2003 requires SeaBIOS Legacy, i440FX IDE storage, RTL8139 Ethernet, USB UHCI, and AC97 audio instead of modern VirtIO/UEFI."
+                    }
+                    low.contains("black") || low.contains("display") || low.contains("screen") ||
+                        low.contains("vga") || low.contains("virgl") || low.contains("venus") ||
+                        low.contains("gpu") || includedScreenCapture -> {
+                        rootCause = "VM Display / VGA / 3D Backend Mismatch"
+                        steps += PlaybookStep(SnappyActionId.VM_FALLBACK_SAFE_VGA, "Switch VGA to architecture-safe 2D (${telemetry.vmArchitecture})")
+                        steps += PlaybookStep(SnappyActionId.VM_FIX_LAST_CRASH, "Inspect last QEMU stderr crash & apply recovery")
+                        reply = "Checked ${telemetry.vmEngineType} display (${telemetry.vmVgaCard}, GPU=${telemetry.vmGpuAccelMode}, VNC=${if (telemetry.vmVncConnected) "Connected" else "Waiting"}). Stepping down to guaranteed 2D VGA fixes blank/stalled guest framebuffers."
+                    }
+                    low.contains("slow") || low.contains("lag") || low.contains("boot") || low.contains("disk") ||
+                        low.contains("io") || low.contains("performance") || low.contains("fps") || low.contains("hyper-v") -> {
+                        rootCause = "VM Disk I/O & Hypervisor Acceleration Tuning"
+                        steps += PlaybookStep(SnappyActionId.VM_ENABLE_FAST_IO, "Enable IOThread0, writeback cache & VirtIO-RNG")
+                        if (telemetry.vmOsFamily.equals("Windows", true) && telemetry.vmArchitecture.contains("86")) {
+                            steps += PlaybookStep(SnappyActionId.VM_ENABLE_HYPERV_ENLIGHTENMENTS, "Enable Windows Hyper-V Enlightenments (-no-hpet)")
+                        }
+                        steps += PlaybookStep(SnappyActionId.VM_AUTO_OPTIMIZE, "Run full VmBootHealthAdvisor optimization")
+                        reply = "Turning on asynchronous VirtIO IOThread0, writeback disk caching, VirtIO-RNG entropy, and architecture-safe Hyper-V enlightenments accelerates ${telemetry.vmOsFamily} boot times noticeably."
+                    }
+                    low.contains("crash") || low.contains("fail") || (telemetry.lastExitCode != null && telemetry.lastExitCode != 0) -> {
+                        rootCause = "QEMU Crash Recovery & Health Audit"
+                        steps += PlaybookStep(SnappyActionId.VM_FIX_LAST_CRASH, "Analyze stderr exit ${telemetry.lastExitCode ?: "?"} & apply 1-tap fix")
+                        steps += PlaybookStep(SnappyActionId.EXPORT_BUG_REPORT, "Export sanitized VM diagnostic bundle (.zip)")
+                        reply = "Audited ${telemetry.containerName} (${telemetry.vmArchitecture}, exit=${telemetry.lastExitCode ?: "none"}). Run Auto-Fix Last QEMU Crash to resolve OOM, GPU/VirGL, firmware, or socket errors."
+                    }
+                    telemetry.vmRamLimitMb > telemetry.freeRamMb && telemetry.freeRamMb > 0 -> {
+                        rootCause = "VM RAM Pressure / Android LMK OOM Risk"
+                        steps += PlaybookStep(SnappyActionId.VM_LOWER_RAM_SAFE, "Trim guest RAM by 25% & disable memfd prealloc")
+                        steps += PlaybookStep(SnappyActionId.VM_QMP_BALLOON_RECLAIM, "Trigger live QMP VirtIO-Balloon reclaim")
+                        reply = "${telemetry.containerName} requests ${telemetry.vmRamLimitMb} MB RAM while Android has ~${telemetry.freeRamMb} MB free. Lowering RAM or pulsing VirtIO-Balloon prevents SIGKILL/Exit 137."
+                    }
+                    else -> {
+                        val findingsCount = telemetry.vmHealthFindings.size
+                        grade = when {
+                            findingsCount >= 3 || (telemetry.lastExitCode != null && telemetry.lastExitCode != 0) -> "C"
+                            findingsCount >= 1 -> "B"
+                            else -> "A"
+                        }
+                        rootCause = "VM Hypervisor Health Advisor (Grade $grade)"
+                        steps += PlaybookStep(SnappyActionId.VM_AUTO_OPTIMIZE, "Auto-Optimize VM Hardware, RAM & I/O")
+                        steps += PlaybookStep(SnappyActionId.VM_CLEAN_STALE_SOCKETS, "Clean orphaned QEMU/VNC sockets")
+                        reply = "${telemetry.containerName} is configured for ${telemetry.vmEngineType} (${telemetry.vmArchitecture}, ${telemetry.vmCpuCores} cores, ${telemetry.vmRamLimitMb} MB RAM, VGA=${telemetry.vmVgaCard}). Health grade $grade with $findingsCount finding(s); tap Auto-Optimize to tune automatically."
+                    }
+                }
+            }
+            low.contains("dosdevice") || low.contains("drive c") || low.contains("symlink") -> {
+                rootCause = "Wine Drive Symlinks (C:/D:/E:/Z:)"
+                steps += PlaybookStep(SnappyActionId.WINE_REPAIR_DOSDEVICES, "Enforce lowercase POSIX symlinks in dosdevices/")
+                reply = "Tap below to verify and recreate clean lowercase POSIX symlinks (`c:`, `d:`, `e:`, `z:`) inside this container's prefix."
+            }
+            low.contains("shader") -> {
+                rootCause = "Shader Cache Refresh"
+                steps += PlaybookStep(SnappyActionId.WINE_CLEAR_SHADER_CACHE, "Wipe stale DXVK & Mesa shader caches")
+                reply = "Clearing corrupted `.shader_cache` files resolves frozen frames and graphical glitches after driver updates while preserving all installed apps."
+            }
             low.contains("137") || telemetry.lastExitCode == 137 ||
                 telemetry.wineLogLines.any { it.contains("map_fixed_area", true) || it.contains("try_map_free_area", true) } -> {
                 rootCause = "Android 39-Bit Memory Limit (Exit Code 137)"

@@ -54,8 +54,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.HealthFindingSeverity
 import com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor
 import com.ruralerides.snapvm.engine.SnapVmLocalDoctor
+import com.ruralerides.snapvm.engine.VirtualizationEngineType
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.ui.theme.AmberWarning
 import com.ruralerides.snapvm.ui.theme.CoralError
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
@@ -68,7 +71,8 @@ internal fun HealthAndCrashPane(
     state: SmartAssistantUiState,
     selectedVm: VirtualMachineEntity?,
     onApplyFix: (VirtualMachineEntity, SnapVmLocalDoctor.DoctorFixAction) -> Unit,
-    onRepairAll: (VirtualMachineEntity) -> Unit
+    onRepairAll: (VirtualMachineEntity) -> Unit,
+    onAutoOptimizeVm: (VirtualMachineEntity) -> Unit = {}
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -147,11 +151,174 @@ internal fun HealthAndCrashPane(
             }
         }
 
+        // VM Boot / QEMU Crash Diagnosis Card (non-Wine VMs)
+        val vmCrash = state.vmBootCrashDiagnosis
+        if (vmCrash != null && selectedVm != null) {
+            Surface(
+                shape = RoundedCornerShape(tokens.cardTopCornerRadius),
+                color = CoralError.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, CoralError.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("smart_assistant_vm_crash_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Error,
+                            contentDescription = "VM crash detected",
+                            tint = CoralError,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = vmCrash.category.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                    }
+                    Text(
+                        text = vmCrash.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                    if (vmCrash.rootCauseLine.isNotBlank()) {
+                        MonospaceLogBox(lines = listOf(vmCrash.rootCauseLine))
+                    }
+                    Button(
+                        onClick = { onAutoOptimizeVm(selectedVm) },
+                        enabled = !state.isApplyingFix,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CoralError,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("smart_assistant_vm_crash_autofix_btn")
+                    ) {
+                        Text(vmCrash.category.autoFixLabel, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // Live Log Anomalies Card
+        if (state.logAnomalies.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(tokens.cardTopCornerRadius),
+                color = AmberWarning.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("smart_assistant_log_anomalies_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Live Log Anomalies (${state.logAnomalies.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary
+                    )
+                    state.logAnomalies.forEach { anomaly ->
+                        Text(
+                            text = "[${anomaly.severity}] ${anomaly.tag}: ${anomaly.summary}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textPrimary
+                        )
+                        MonospaceLogBox(lines = listOf(anomaly.sampleLine))
+                    }
+                }
+            }
+        }
+
+        val isWineVm = selectedVm != null && (
+            WineContainerConfigStore.isWineEnvironment(selectedVm) ||
+                selectedVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK
+            )
+
+        if (selectedVm != null && !isWineVm) {
+            val vmReport = state.vmHealthReport
+            if (vmReport == null) {
+                AssistantEmptyCard(
+                    title = "VM Pre-Flight Audit Ready",
+                    subtitle = "Tap Scan to inspect QEMU/AVF hardware drivers, RAM LMK limits, I/O data-plane, and bootloader compatibility."
+                )
+            } else {
+                if (vmReport.canAutoOptimize) {
+                    Button(
+                        onClick = { onAutoOptimizeVm(selectedVm) },
+                        enabled = !state.isApplyingFix,
+                        shape = RoundedCornerShape(tokens.buttonCornerRadius),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.primaryActionContainer,
+                            contentColor = tokens.primaryActionContent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("smart_assistant_vm_optimize_btn")
+                    ) {
+                        Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Auto-Optimize VM (${vmReport.badgeLabel})", fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (vmReport.findings.isEmpty()) {
+                    AssistantEmptyCard(
+                        title = "${selectedVm.name} — Score ${vmReport.score}/100",
+                        subtitle = "Architecture, RAM budget, firmware, storage I/O, and display settings look optimal for this device."
+                    )
+                } else {
+                    vmReport.findings.forEach { finding ->
+                        val accent = when (finding.severity) {
+                            HealthFindingSeverity.INFO -> MaterialTheme.colorScheme.secondary
+                            HealthFindingSeverity.OPTIMIZATION -> AmberWarning
+                            HealthFindingSeverity.WARNING -> CoralError
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(tokens.cardTopCornerRadius),
+                            color = tokens.cardContainerColor,
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = finding.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = finding.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         val report = state.healthReport
         if (selectedVm == null || report == null) {
             AssistantEmptyCard(
-                title = "No Container Selected",
-                subtitle = "Create or open a Wine container to run live prefix, registry, GPU, and 39-bit memory health checks."
+                title = "No VM or Container Selected",
+                subtitle = "Create a VM or Wine container to run live boot, RAM, GPU, and registry health checks."
             )
             return
         }
@@ -495,6 +662,74 @@ internal fun BottleneckAdvisorPane(
                                 .testTag("bottleneck_fix_${adv.id}")
                         ) {
                             Text(adv.fixAction.label, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        state.vmBottleneckReport?.let { vmReport ->
+            Surface(
+                shape = RoundedCornerShape(tokens.cardTopCornerRadius),
+                color = tokens.cardContainerColor,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vm_bottleneck_report_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "VM Hardware Bottleneck Audit",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                        AssistantMiniBadge(
+                            text = "Score ${vmReport.score}/100",
+                            accent = if (vmReport.score >= 80) MaterialTheme.colorScheme.secondary else AmberWarning
+                        )
+                    }
+                    vmReport.findings.forEach { finding ->
+                        val fAccent = when (finding.severity) {
+                            "CRITICAL" -> CoralError
+                            "WARN" -> AmberWarning
+                            else -> MaterialTheme.colorScheme.secondary
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = tokens.elevatedSurfaceColor,
+                            border = BorderStroke(1.dp, fAccent.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "${finding.area} • ${finding.severity}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = fAccent
+                                )
+                                Text(
+                                    text = finding.finding,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = finding.remediation,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
                         }
                     }
                 }

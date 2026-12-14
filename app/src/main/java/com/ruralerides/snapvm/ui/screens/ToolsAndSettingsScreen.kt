@@ -145,9 +145,12 @@ import com.ruralerides.snapvm.engine.AdrenoGpuFamily
 import com.ruralerides.snapvm.engine.AppUpdateManager
 import com.ruralerides.snapvm.engine.AppUpdateUiState
 import com.ruralerides.snapvm.engine.AudioLatencyMode
+import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
 import com.ruralerides.snapvm.engine.DisplayShaderFilter
 import com.ruralerides.snapvm.engine.HostGpuProbeResult
 import com.ruralerides.snapvm.engine.InstalledTurnipDriver
+import com.ruralerides.snapvm.engine.SnappyCloudClient
+import com.ruralerides.snapvm.engine.SnappyVmFeaturePack
 import com.ruralerides.snapvm.engine.StudioCheatSheetCatalog
 import com.ruralerides.snapvm.engine.TouchCalibrationConfig
 import com.ruralerides.snapvm.engine.UtmBundleCodec
@@ -342,7 +345,9 @@ fun ToolsAndSettingsScreen(
     onSetAudioLatencyMode: (AudioLatencyMode) -> Unit = {},
     onResetAllSettingsToDefaults: () -> Unit = {},
     isAdvancedMode: Boolean = false,
-    onSetAdvancedMode: (Boolean) -> Unit = {}
+    onSetAdvancedMode: (Boolean) -> Unit = {},
+    apiStatus: SnappyCloudClient.ApiOnlineStatus = SnappyCloudClient.ApiOnlineStatus.Idle(false),
+    onCheckApiStatus: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -500,7 +505,10 @@ fun ToolsAndSettingsScreen(
                 onBuildFolderToIsoClick = onBuildFolderToIsoClick,
                 utmUpstreamStatus = utmUpstreamStatus,
                 onCheckUtmUpstream = onCheckUtmUpstream,
-                onQuickCreateUtmVm = onQuickCreateUtmVm
+                onQuickCreateUtmVm = onQuickCreateUtmVm,
+                turnipReady = installedTurnipDrivers.isNotEmpty() || preFlightStatus.virglServerExists,
+                apiStatus = apiStatus,
+                onCheckApiStatus = onCheckApiStatus
             )
 
             1 -> SettingsSectionContent(
@@ -719,7 +727,10 @@ private fun ToolsSectionContent(
     onBuildFolderToIsoClick: () -> Unit = {},
     utmUpstreamStatus: UtmUpstreamStatus = UtmUpstreamStatus(),
     onCheckUtmUpstream: () -> Unit = {},
-    onQuickCreateUtmVm: (windowsArm64: Boolean) -> Unit = {}
+    onQuickCreateUtmVm: (windowsArm64: Boolean) -> Unit = {},
+    turnipReady: Boolean = false,
+    apiStatus: SnappyCloudClient.ApiOnlineStatus = SnappyCloudClient.ApiOnlineStatus.Idle(false),
+    onCheckApiStatus: () -> Unit = {}
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     var showCheatSheetDialog by remember { mutableStateOf(false) }
@@ -776,6 +787,73 @@ private fun ToolsSectionContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (showCat("VM Health & Fleet")) {
+                item {
+                    val wineReady = remember(context) { Box64WineRootfsHelper.isWineRuntimeReady(context) }
+                    val readinessRows = remember(preFlightStatus, wineReady, turnipReady, apiStatus) {
+                        SnappyVmFeaturePack.buildSubsystemReadinessReport(
+                            preFlight = preFlightStatus,
+                            wineInstalled = wineReady,
+                            turnipReady = turnipReady,
+                            apiStatus = apiStatus
+                        )
+                    }
+                    ThemedToolCard(
+                        headerTitle = "5-Point Subsystem Readiness",
+                        headerSubtitle = "${readinessRows.count { it.ok }}/${readinessRows.size} online",
+                        tokens = tokens,
+                        highlighted = true
+                    ) {
+                        readinessRows.forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (row.ok) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = if (row.ok) Color(0xFF10B981) else Color(0xFFF59E0B),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(row.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text(row.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onCheckApiStatus,
+                                colors = snapVmTonalButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tools_check_ai_api_btn")
+                            ) {
+                                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Check AI API")
+                            }
+                            OutlinedButton(
+                                onClick = onCleanCacheAndSockets,
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tools_clean_orphaned_sockets_btn")
+                            ) {
+                                Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Clean Orphaned Sockets")
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. Host CPU & Memory Speed Benchmark (Bench & Speed)
             if (showCat("Bench & Speed")) {
                 item {

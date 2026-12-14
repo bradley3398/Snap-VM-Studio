@@ -27,19 +27,26 @@ import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +57,7 @@ import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.ProcessTelemetrySnapshot
 import com.ruralerides.snapvm.engine.QemuProcessState
+import com.ruralerides.snapvm.engine.SnappyVmFeaturePack
 import com.ruralerides.snapvm.engine.ThermalThrottleStatus
 import com.ruralerides.snapvm.ui.components.CircularResourceGauge
 import com.ruralerides.snapvm.ui.components.RealTimeWaveformChart
@@ -57,6 +65,7 @@ import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.SnapVmWindowHeaderStrip
 import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -68,8 +77,18 @@ fun TelemetryDashboardScreen(
     showNetworkStatus: Boolean,
     onToggleShowNetworkStatus: (Boolean) -> Unit,
     thermalThrottleStatus: ThermalThrottleStatus = ThermalThrottleStatus(),
+    vncFpsHistory: List<Float> = emptyList(),
+    thermalThresholdC: Float = 43f,
+    onUpdateThermalThresholdC: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val pacingSummary = remember(vncFpsHistory) {
+        SnappyVmFeaturePack.computeFramePacingSummary(vncFpsHistory)
+    }
+    var thermalSliderValue by remember(thermalThresholdC) {
+        mutableFloatStateOf(thermalThresholdC.coerceIn(36f, 52f))
+    }
     val allocatedRamMb = activeVm?.ramLimitMb?.coerceAtLeast(256) ?: hostSpecs.totalRamMb
     val ramUsagePercent = if (telemetry.isRunning) {
         (telemetry.ramRssMb.toFloat() / allocatedRamMb.toFloat() * 100f).coerceIn(0f, 100f)
@@ -323,6 +342,35 @@ fun TelemetryDashboardScreen(
             )
         }
 
+        // 3B. Live Display Frame Pacing Analytics
+        item {
+            DeviceInfoSectionCard(
+                icon = Icons.Default.Speed,
+                title = "Frame Pacing & Stutter Analytics",
+                subtitle = if (vncFpsHistory.isNotEmpty()) {
+                    "${vncFpsHistory.size} live samples • ${pacingSummary.stabilityPercent}% stability"
+                } else {
+                    "Connect VNC or Wine X11 display to stream live FPS pacing"
+                },
+                testTag = "telemetry_frame_pacing_card"
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    NetStatTile(
+                        label = "AVG FPS",
+                        value = String.format(Locale.US, "%.1f", pacingSummary.avgFps),
+                        sub = "${String.format(Locale.US, "%.1f", pacingSummary.frameTimeMs)} ms/frame",
+                        modifier = Modifier.weight(1f)
+                    )
+                    NetStatTile(
+                        label = "1% LOW / PACE",
+                        value = String.format(Locale.US, "%.1f FPS", pacingSummary.onePercentLowFps),
+                        sub = "Stability ${pacingSummary.stabilityPercent}%",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         // 4. Comprehensive Live Device & Android Build Information
         item {
             DeviceInfoSectionCard(
@@ -560,6 +608,36 @@ fun TelemetryDashboardScreen(
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = "Thermal Guard Trip Threshold",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${thermalSliderValue.roundToInt()}°C",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = thermalSliderValue,
+                        onValueChange = { thermalSliderValue = it },
+                        onValueChangeFinished = {
+                            val clamped = thermalSliderValue.roundToInt().toFloat().coerceIn(36f, 52f)
+                            SnappyVmFeaturePack.saveThermalGuardC(context, clamped)
+                            onUpdateThermalThresholdC(clamped)
+                        },
+                        valueRange = 36f..52f,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("telemetry_thermal_guard_slider")
                     )
                 }
             }

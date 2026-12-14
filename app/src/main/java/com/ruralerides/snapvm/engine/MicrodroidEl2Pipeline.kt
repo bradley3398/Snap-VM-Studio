@@ -485,7 +485,7 @@ object MicrodroidEl2RootfsBridge {
         appendLine("")
         appendLine("[HKEY_CURRENT_USER\\Control Panel\\Desktop]")
         appendLine("\"Wallpaper\"=\"$WALLPAPER_WIN_PATH\"")
-        appendLine("\"WallpaperStyle\"=\"10\"")
+        appendLine("\"WallpaperStyle\"=\"2\"")
         appendLine("\"TileWallpaper\"=\"0\"")
         appendLine("\"FontSmoothing\"=\"2\"")
         appendLine("\"FontSmoothingType\"=dword:00000002")
@@ -587,58 +587,57 @@ object MicrodroidEl2RootfsBridge {
                 val composite = android.graphics.Bitmap.createBitmap(targetW, targetH, android.graphics.Bitmap.Config.ARGB_8888)
                 val canvas = android.graphics.Canvas(composite)
 
-                // 1. Draw base wallpaper background (or cyber gradient fallback)
+                // 1. Center-crop base wallpaper edge-to-edge (eliminates white sidebars on 20:9 / ultra-wide screens)
                 val baseWallpaper = android.graphics.BitmapFactory.decodeResource(
                     context.resources,
                     com.ruralerides.snapvm.R.drawable.img_wine_wallpaper
                 )
                 if (baseWallpaper != null) {
-                    canvas.drawBitmap(baseWallpaper, null, android.graphics.Rect(0, 0, targetW, targetH), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                    canvas.drawColor(android.graphics.Color.rgb(10, 20, 26))
+                    val srcW = baseWallpaper.width.toFloat().coerceAtLeast(1f)
+                    val srcH = baseWallpaper.height.toFloat().coerceAtLeast(1f)
+                    val scale = maxOf(targetW.toFloat() / srcW, targetH.toFloat() / srcH)
+                    val scaledW = srcW * scale
+                    val scaledH = srcH * scale
+                    val left = ((targetW - scaledW) / 2f).toInt()
+                    val top = ((targetH - scaledH) / 2f).toInt()
+                    canvas.drawBitmap(
+                        baseWallpaper,
+                        null,
+                        android.graphics.Rect(left, top, (left + scaledW).toInt(), (top + scaledH).toInt()),
+                        android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    )
                     baseWallpaper.recycle()
                 } else {
                     canvas.drawColor(android.graphics.Color.rgb(8, 14, 26))
+                    val appIcon = android.graphics.BitmapFactory.decodeResource(
+                        context.resources,
+                        com.ruralerides.snapvm.R.drawable.img_app_icon_fg
+                    )
+                    if (appIcon != null) {
+                        val iconSize = (targetH * 0.28f).toInt().coerceIn(90, 240)
+                        val ix = (targetW - iconSize) / 2
+                        val iy = (targetH * 0.20f).toInt()
+                        canvas.drawBitmap(appIcon, null, android.graphics.Rect(ix, iy, ix + iconSize, iy + iconSize), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                        appIcon.recycle()
+                    }
+                    val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.WHITE
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        textSize = (targetH * 0.055f).coerceIn(24f, 52f)
+                        isFakeBoldText = true
+                        setShadowLayer(10f, 0f, 2f, android.graphics.Color.argb(200, 0, 229, 255))
+                    }
+                    val namePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = android.graphics.Color.rgb(52, 211, 153)
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        textSize = (targetH * 0.042f).coerceIn(18f, 38f)
+                        isFakeBoldText = true
+                        setShadowLayer(8f, 0f, 2f, android.graphics.Color.argb(180, 16, 185, 129))
+                    }
+                    canvas.drawText("SnapVM Studio", targetW / 2f, targetH * 0.56f, titlePaint)
+                    canvas.drawText(safeOwner, targetW / 2f, targetH * 0.63f, namePaint)
                 }
-
-                // 2. Overlay centered SnapVM Studio holographic app icon
-                val appIcon = android.graphics.BitmapFactory.decodeResource(
-                    context.resources,
-                    com.ruralerides.snapvm.R.drawable.img_app_icon_fg
-                )
-                if (appIcon != null) {
-                    val iconSize = (targetH * 0.28f).toInt().coerceIn(90, 240)
-                    val ix = (targetW - iconSize) / 2
-                    val iy = (targetH * 0.20f).toInt()
-                    canvas.drawBitmap(appIcon, null, android.graphics.Rect(ix, iy, ix + iconSize, iy + iconSize), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
-                    appIcon.recycle()
-                }
-
-                // 3. Draw branded Bradley Callison typography & cyber badge
-                val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.WHITE
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    textSize = (targetH * 0.055f).coerceIn(24f, 52f)
-                    isFakeBoldText = true
-                    setShadowLayer(10f, 0f, 2f, android.graphics.Color.argb(200, 0, 229, 255))
-                }
-                val namePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.rgb(52, 211, 153) // emerald
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    textSize = (targetH * 0.042f).coerceIn(18f, 38f)
-                    isFakeBoldText = true
-                    setShadowLayer(8f, 0f, 2f, android.graphics.Color.argb(180, 16, 185, 129))
-                }
-                val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = android.graphics.Color.rgb(148, 163, 184)
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    textSize = (targetH * 0.026f).coerceIn(12f, 22f)
-                }
-
-                val dynamicRuntime = ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(
-                    Box64WineRootfsHelper.findWineRootfs(context)
-                )
-                canvas.drawText("SnapVM Studio", targetW / 2f, targetH * 0.56f, titlePaint)
-                canvas.drawText(safeOwner, targetW / 2f, targetH * 0.63f, namePaint)
-                canvas.drawText("$dynamicRuntime • $safeOwner Edition", targetW / 2f, targetH * 0.69f, subPaint)
 
                 val bytes = encodeBitmapTo24BitBmp(composite)
                 composite.recycle()
@@ -771,12 +770,20 @@ object MicrodroidEl2RootfsBridge {
             vm.wineEnvironmentType.equals("GAMING", ignoreCase = true) ||
             vm.name.contains("gaming", ignoreCase = true)
 
-        // 1. Write Branded SnapVM App-Icon Wallpaper BMP (1280x720 real image when Context available)
+        // 1. Write Branded SnapVM App-Icon Wallpaper BMP matching container resolution
+        val (wallW, wallH) = QemuCommandBuilder.parseResolution(
+            wineConfig?.screenSize?.ifBlank { vm.displayResolution } ?: vm.displayResolution.ifBlank { "1280x720" }
+        )
         val wallpaperBmpFile = File(wallpaperDir, "snapvm_cyber_wallpaper.bmp")
         runCatching {
             val useAppIconWallpaper = wineConfig?.brandedAppIconWallpaperEnabled ?: true
             val bmpBytes = if (useAppIconWallpaper) {
-                generateBrandedWineWallpaperBmp(context = context, width = 1280, height = 720)
+                generateBrandedWineWallpaperBmp(
+                    context = context,
+                    width = wallW,
+                    height = wallH,
+                    ownerName = wineConfig?.wallpaperOwnerName ?: "Lord Bradley Callison"
+                )
             } else {
                 generateSnapVmCyberWallpaperBmp(width = 320, height = 180)
             }

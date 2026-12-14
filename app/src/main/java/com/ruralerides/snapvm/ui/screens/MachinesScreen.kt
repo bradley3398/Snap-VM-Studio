@@ -57,6 +57,8 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
@@ -93,6 +95,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.ruralerides.snapvm.engine.SnappyVmFeaturePack
 import com.ruralerides.snapvm.engine.SystemToolsRunner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -246,8 +249,16 @@ fun MachinesScreen(
     onGenerateLinuxCloudInitIso: (com.ruralerides.snapvm.engine.LinuxCloudInitConfig, (String) -> Unit) -> Unit = { _, _ -> },
     onResetUefiNvram: (Int) -> Unit = {},
     onRecommendHardware: (String, String) -> Triple<Int, Int, String>? = { _, _ -> null },
+    onOpenAiAdvisor: () -> Unit = {},
+    onOptimizeAllVms: () -> Unit = {},
+    onCleanSockets: () -> Unit = {},
+    onOpenVmInspector: (VirtualMachineEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val machinesContext = LocalContext.current
+    var favoriteIds by remember {
+        mutableStateOf(SnappyVmFeaturePack.loadFavoriteIds(machinesContext))
+    }
     var showCreateSheet by remember { mutableStateOf(false) }
     LaunchedEffect(openCreateVmRequested) {
         if (openCreateVmRequested) {
@@ -660,6 +671,40 @@ fun MachinesScreen(
                             shape = tokens.buttonShape(),
                             modifier = Modifier.testTag("vm_sort_ram")
                         )
+                        FilledTonalButton(
+                            onClick = onOpenAiAdvisor,
+                            colors = snapVmTonalButtonColors(tokens),
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("machines_ai_spec_advisor_btn")
+                        ) {
+                            Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("AI Spec Advisor", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onOptimizeAllVms,
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("machines_optimize_all_btn")
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Optimize All", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onCleanSockets,
+                            shape = tokens.buttonShape(),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("machines_clean_sockets_btn")
+                        ) {
+                            Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Clean Sockets", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -727,7 +772,7 @@ fun MachinesScreen(
                 "NAME" -> queryFiltered.sortedBy { it.name.lowercase() }
                 "RAM" -> queryFiltered.sortedByDescending { it.ramLimitMb }
                 else -> queryFiltered.sortedByDescending { it.id }
-            }
+            }.sortedByDescending { it.id in favoriteIds }
 
             items(filteredList, key = { it.id }) { vm ->
                 val isThisActive = activeVmId == vm.id
@@ -747,6 +792,11 @@ fun MachinesScreen(
                     activePid = if (isThisActive) activePid else null,
                     errorCount = vmErrCount,
                     cliPreview = safeCliPreview,
+                    isFavorite = vm.id in favoriteIds,
+                    onToggleFavorite = {
+                        favoriteIds = SnappyVmFeaturePack.toggleFavoriteId(machinesContext, vm.id)
+                    },
+                    onOpenDeepInspector = { onOpenVmInspector(vm) },
                     onLaunch = { launchWithGuards(vm, false, false) },
                     onQuickResume = {
                         if (vm.biometricLocked) {
@@ -1521,6 +1571,9 @@ private fun VmConfigCard(
     activePid: Int?,
     errorCount: Int = 0,
     cliPreview: String,
+    isFavorite: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
+    onOpenDeepInspector: () -> Unit = {},
     onLaunch: () -> Unit,
     onQuickResume: () -> Unit = onLaunch,
     onColdLaunch: () -> Unit = onLaunch,
@@ -1700,8 +1753,18 @@ private fun VmConfigCard(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.size(48.dp).testTag("favorite_vm_${vm.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = if (isFavorite) "Unfavorite ${vm.name}" else "Favorite ${vm.name}",
+                            tint = if (isFavorite) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
                         onClick = onEdit,
-                        modifier = Modifier.testTag("edit_vm_${vm.id}")
+                        modifier = Modifier.size(48.dp).testTag("edit_vm_${vm.id}")
                     ) {
                         Icon(
                             imageVector = if (isWineEnv) Icons.Default.Tune else Icons.Default.Edit,
@@ -1712,7 +1775,7 @@ private fun VmConfigCard(
                     Box {
                         IconButton(
                             onClick = { showOverflowMenu = true },
-                            modifier = Modifier.testTag("more_actions_vm_${vm.id}")
+                            modifier = Modifier.size(48.dp).testTag("more_actions_vm_${vm.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
@@ -1724,6 +1787,15 @@ private fun VmConfigCard(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Deep Hypervisor Inspector") },
+                                leadingIcon = { Icon(Icons.Default.DeveloperBoard, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenDeepInspector()
+                                },
+                                modifier = Modifier.testTag("deep_inspector_vm_${vm.id}")
+                            )
                             DropdownMenuItem(
                                 text = { Text("Native Speed Boost") },
                                 leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null) },

@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.ui.screens
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -71,9 +72,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor
 import com.ruralerides.snapvm.engine.SnapVmLocalDoctor
+import com.ruralerides.snapvm.engine.SnappyAiOrchestrator
+import com.ruralerides.snapvm.engine.SnappyCloudClient
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.ui.theme.AmberWarning
 import com.ruralerides.snapvm.ui.theme.CoralError
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
@@ -96,15 +101,37 @@ fun SmartAssistantScreen(
     onLaunchInspected: (VirtualMachineEntity, SnapVmAssistantAdvisor.ExeCompatibilityReport) -> Unit,
     onSendQuery: (VirtualMachineEntity?, String) -> Unit,
     onClearChat: () -> Unit,
+    apiStatus: SnappyCloudClient.ApiOnlineStatus = SnappyCloudClient.apiOnlineStatus.value,
+    onCheckApiStatus: () -> Unit = {},
+    onSelectTargetFilter: (String) -> Unit = {},
+    recentLogLines: List<String> = emptyList(),
+    lastExitCode: Int? = null,
+    liveFps: Float = 0f,
+    hostSpecs: HostSystemSpecs? = null,
+    captureViewerBitmap: (() -> Bitmap?)? = null,
+    onAutoOptimizeVm: (VirtualMachineEntity) -> Unit = {},
+    onUpdateVmEntity: (suspend (VirtualMachineEntity) -> Unit)? = null,
+    onVmActionCallback: (suspend (SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalSnapVmThemeTokens.current
-    val wineContainers = remember(containers) {
-        val wine = containers.filter { it.engineType == VirtualizationEngineType.FEX_WINE_DXVK }
-        wine.ifEmpty { containers }
+    val filteredTargets = remember(containers, state.targetFilter) {
+        val scoped = when (state.targetFilter.uppercase()) {
+            "VM" -> containers.filter {
+                !WineContainerConfigStore.isWineEnvironment(it) &&
+                    it.engineType != VirtualizationEngineType.FEX_WINE_DXVK &&
+                    it.engineType != VirtualizationEngineType.BOX64_FEX
+            }
+            "WINE" -> containers.filter {
+                WineContainerConfigStore.isWineEnvironment(it) ||
+                    it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
+            }
+            else -> containers
+        }
+        scoped.ifEmpty { containers }
     }
-    val selectedVm = remember(wineContainers, state.selectedContainerId) {
-        wineContainers.firstOrNull { it.id == state.selectedContainerId } ?: wineContainers.firstOrNull()
+    val selectedVm = remember(filteredTargets, state.selectedContainerId) {
+        filteredTargets.firstOrNull { it.id == state.selectedContainerId } ?: filteredTargets.firstOrNull()
     }
 
     LaunchedEffect(selectedVm?.id) {
@@ -141,8 +168,11 @@ fun SmartAssistantScreen(
                     SmartAssistantHeroHeader(
                         state = state,
                         selectedVm = selectedVm,
-                        containers = wineContainers,
+                        containers = filteredTargets,
                         liveLogCount = liveLogCount,
+                        apiStatus = apiStatus,
+                        onCheckApiStatus = onCheckApiStatus,
+                        onSelectTargetFilter = onSelectTargetFilter,
                         onSelectContainer = { vm -> onRefresh(vm) },
                         onRefresh = { onRefresh(selectedVm) }
                     )
@@ -151,7 +181,14 @@ fun SmartAssistantScreen(
                         selectedVm = selectedVm,
                         activeGpuTier = state.activeGpuTier,
                         onApplyFix = onApplyFix,
-                        onRefresh = { onRefresh(selectedVm) }
+                        onRefresh = { onRefresh(selectedVm) },
+                        recentLogLines = recentLogLines,
+                        lastExitCode = lastExitCode,
+                        liveFps = liveFps,
+                        hostSpecs = hostSpecs,
+                        captureViewerBitmap = captureViewerBitmap,
+                        onUpdateVmEntity = onUpdateVmEntity,
+                        onVmActionCallback = onVmActionCallback
                     )
                 }
                 Column(
@@ -170,6 +207,7 @@ fun SmartAssistantScreen(
                         liveLogCount = liveLogCount,
                         onApplyFix = onApplyFix,
                         onRepairAll = onRepairAll,
+                        onAutoOptimizeVm = onAutoOptimizeVm,
                         onApplyPreset = onApplyPreset,
                         onInspectFile = onInspectFile,
                         onPickExternalFile = {
@@ -196,8 +234,11 @@ fun SmartAssistantScreen(
                     SmartAssistantHeroHeader(
                         state = state,
                         selectedVm = selectedVm,
-                        containers = wineContainers,
+                        containers = filteredTargets,
                         liveLogCount = liveLogCount,
+                        apiStatus = apiStatus,
+                        onCheckApiStatus = onCheckApiStatus,
+                        onSelectTargetFilter = onSelectTargetFilter,
                         onSelectContainer = { vm -> onRefresh(vm) },
                         onRefresh = { onRefresh(selectedVm) }
                     )
@@ -218,6 +259,7 @@ fun SmartAssistantScreen(
                         liveLogCount = liveLogCount,
                         onApplyFix = onApplyFix,
                         onRepairAll = onRepairAll,
+                        onAutoOptimizeVm = onAutoOptimizeVm,
                         onApplyPreset = onApplyPreset,
                         onInspectFile = onInspectFile,
                         onPickExternalFile = {
@@ -234,7 +276,14 @@ fun SmartAssistantScreen(
                         selectedVm = selectedVm,
                         activeGpuTier = state.activeGpuTier,
                         onApplyFix = onApplyFix,
-                        onRefresh = { onRefresh(selectedVm) }
+                        onRefresh = { onRefresh(selectedVm) },
+                        recentLogLines = recentLogLines,
+                        lastExitCode = lastExitCode,
+                        liveFps = liveFps,
+                        hostSpecs = hostSpecs,
+                        captureViewerBitmap = captureViewerBitmap,
+                        onUpdateVmEntity = onUpdateVmEntity,
+                        onVmActionCallback = onVmActionCallback
                     )
                 }
             }
@@ -248,11 +297,15 @@ private fun SmartAssistantHeroHeader(
     selectedVm: VirtualMachineEntity?,
     containers: List<VirtualMachineEntity>,
     liveLogCount: Int,
+    apiStatus: SnappyCloudClient.ApiOnlineStatus,
+    onCheckApiStatus: () -> Unit,
+    onSelectTargetFilter: (String) -> Unit,
     onSelectContainer: (VirtualMachineEntity) -> Unit,
     onRefresh: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
-    val score = state.healthReport?.scorePercent ?: 100
+    val hasAudit = state.healthReport != null || state.vmHealthReport != null
+    val score = state.healthReport?.scorePercent ?: state.vmHealthReport?.score ?: 100
     val animatedScore by animateFloatAsState(
         targetValue = (score / 100f).coerceIn(0f, 1f),
         animationSpec = spring(stiffness = 280f, dampingRatio = 0.85f),
@@ -321,7 +374,7 @@ private fun SmartAssistantHeroHeader(
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = if (state.healthReport != null) "$score" else "--",
+                                text = if (hasAudit) "$score" else "--",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = tokens.textPrimary
@@ -358,7 +411,7 @@ private fun SmartAssistantHeroHeader(
                             )
                         }
                         Text(
-                            text = "Offline Local Doctor • $liveLogCount live log lines",
+                            text = "Snappy Hybrid AI + Local Doctor • $liveLogCount log lines",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textSecondary,
                             maxLines = 1,
@@ -366,13 +419,41 @@ private fun SmartAssistantHeroHeader(
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
+                            val apiAccent = when (apiStatus) {
+                                is SnappyCloudClient.ApiOnlineStatus.Online -> Color(0xFF10B981)
+                                is SnappyCloudClient.ApiOnlineStatus.Checking -> AmberWarning
+                                is SnappyCloudClient.ApiOnlineStatus.RateLimited -> AmberWarning
+                                is SnappyCloudClient.ApiOnlineStatus.AuthError,
+                                is SnappyCloudClient.ApiOnlineStatus.Offline -> CoralError
+                                else -> tokens.textSecondary
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = apiAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, apiAccent.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onCheckApiStatus() }
+                                    .testTag("smart_assistant_api_status_chip")
+                            ) {
+                                Text(
+                                    text = apiStatus.badgeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = apiAccent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                             AssistantMiniBadge(
-                                text = state.activeGpuTier?.chipLabel ?: "GPU Ready",
+                                text = state.activeGpuTier?.chipLabel ?: (selectedVm?.architecture ?: "VM/Wine"),
                                 accent = MaterialTheme.colorScheme.primary
                             )
-                            val issuesCount = (state.healthReport?.failCount ?: 0) + (state.healthReport?.warnCount ?: 0)
+                            val issuesCount = (state.healthReport?.failCount ?: 0) +
+                                (state.healthReport?.warnCount ?: 0) +
+                                (state.vmHealthReport?.findings?.size ?: 0)
                             AssistantMiniBadge(
                                 text = if (issuesCount == 0) "All Clear" else "$issuesCount Issue(s)",
                                 accent = if (issuesCount == 0) MaterialTheme.colorScheme.secondary else AmberWarning
@@ -411,8 +492,30 @@ private fun SmartAssistantHeroHeader(
                     }
                 }
 
-                // Container Selector Row
+                // Scope Filter Chips: All / VMs / Wine
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf("ALL" to "All Targets", "VM" to "VMs (QEMU/AVF)", "WINE" to "Wine Containers").forEach { (key, label) ->
+                        FilterChip(
+                            selected = state.targetFilter.equals(key, ignoreCase = true),
+                            onClick = { onSelectTargetFilter(key) },
+                            label = { Text(label, maxLines = 1, softWrap = false) },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("smart_assistant_filter_${key.lowercase()}")
+                        )
+                    }
+                }
+
+                // Target Selector Row
                 Box(modifier = Modifier.fillMaxWidth()) {
+                    val targetPrefix = selectedVm?.let {
+                        val isWine = WineContainerConfigStore.isWineEnvironment(it) ||
+                            it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
+                        if (isWine) "[Wine] " else "[VM] "
+                    }.orEmpty()
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = tokens.elevatedSurfaceColor.copy(alpha = 0.85f),
@@ -445,7 +548,7 @@ private fun SmartAssistantHeroHeader(
                                         )
                                 )
                                 Text(
-                                    text = selectedVm?.name ?: "No container created yet",
+                                    text = selectedVm?.let { "$targetPrefix${it.name}" } ?: "No VM or container created yet",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.textPrimary,
@@ -456,7 +559,7 @@ private fun SmartAssistantHeroHeader(
                             if (containers.size > 1) {
                                 Icon(
                                     imageVector = Icons.Default.ExpandMore,
-                                    contentDescription = "Select container",
+                                    contentDescription = "Select target",
                                     tint = tokens.textSecondary
                                 )
                             }
@@ -468,10 +571,12 @@ private fun SmartAssistantHeroHeader(
                         onDismissRequest = { dropdownOpen = false }
                     ) {
                         containers.forEach { vm ->
+                            val isWine = WineContainerConfigStore.isWineEnvironment(vm) ||
+                                vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = vm.name,
+                                        text = "${if (isWine) "[Wine]" else "[VM]"} ${vm.name}",
                                         fontWeight = if (vm.id == selectedVm?.id) FontWeight.Bold else FontWeight.Normal
                                     )
                                 },
@@ -586,6 +691,7 @@ private fun SmartAssistantActivePaneHost(
     liveLogCount: Int,
     onApplyFix: (VirtualMachineEntity, SnapVmLocalDoctor.DoctorFixAction) -> Unit,
     onRepairAll: (VirtualMachineEntity) -> Unit,
+    onAutoOptimizeVm: (VirtualMachineEntity) -> Unit,
     onApplyPreset: (VirtualMachineEntity, SnapVmAssistantAdvisor.SmartTunePresetId) -> Unit,
     onInspectFile: (VirtualMachineEntity, File) -> Unit,
     onPickExternalFile: () -> Unit,
@@ -607,6 +713,7 @@ private fun SmartAssistantActivePaneHost(
                 liveLogCount = liveLogCount,
                 onApplyFix = onApplyFix,
                 onRepairAll = onRepairAll,
+                onAutoOptimizeVm = onAutoOptimizeVm,
                 onApplyPreset = onApplyPreset,
                 onInspectFile = onInspectFile,
                 onPickExternalFile = onPickExternalFile,
@@ -626,6 +733,7 @@ private fun SmartAssistantActivePaneContent(
     liveLogCount: Int,
     onApplyFix: (VirtualMachineEntity, SnapVmLocalDoctor.DoctorFixAction) -> Unit,
     onRepairAll: (VirtualMachineEntity) -> Unit,
+    onAutoOptimizeVm: (VirtualMachineEntity) -> Unit,
     onApplyPreset: (VirtualMachineEntity, SnapVmAssistantAdvisor.SmartTunePresetId) -> Unit,
     onInspectFile: (VirtualMachineEntity, File) -> Unit,
     onPickExternalFile: () -> Unit,
@@ -639,7 +747,8 @@ private fun SmartAssistantActivePaneContent(
             state = state,
             selectedVm = selectedVm,
             onApplyFix = onApplyFix,
-            onRepairAll = onRepairAll
+            onRepairAll = onRepairAll,
+            onAutoOptimizeVm = onAutoOptimizeVm
         )
         SmartAssistantSection.AUTO_TUNE -> AutoTunePresetsPane(
             state = state,

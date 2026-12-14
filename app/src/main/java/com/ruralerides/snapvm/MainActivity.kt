@@ -49,9 +49,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.DeveloperBoard
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.rememberScrollState
@@ -129,6 +131,9 @@ import com.ruralerides.snapvm.ui.screens.WelcomeScreen
 import com.ruralerides.snapvm.ui.screens.WineContainerViewerScreen
 import com.ruralerides.snapvm.ui.screens.WineWorkspaceScreen
 import com.ruralerides.snapvm.ui.screens.snapcore.SnapUefiStudioSheet
+import com.ruralerides.snapvm.ui.components.AiVmAdvisorDialog
+import com.ruralerides.snapvm.ui.components.StudioCommandPaletteDialog
+import com.ruralerides.snapvm.ui.components.VmDeepInspectorDialog
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.HorizontalDivider
 import com.ruralerides.snapvm.ui.theme.LocalOsVisualTheme
@@ -148,6 +153,7 @@ class MainActivity : FragmentActivity() {
     companion object {
         const val ACTION_LAUNCH_PINNED_VM = "com.ruralerides.snapvm.ACTION_LAUNCH_PINNED_VM"
         const val EXTRA_LAUNCH_VM_ID = "extra_launch_vm_id"
+        const val EXTRA_LAUNCH_GUEST_CMD = "extra_launch_guest_cmd"
     }
 
     private val vmViewModel: VmManagerViewModel by viewModels()
@@ -231,8 +237,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val pinnedVmId = intent?.getIntExtra(EXTRA_LAUNCH_VM_ID, -1) ?: -1
+        val pinnedGuestCmd = intent?.getStringExtra(EXTRA_LAUNCH_GUEST_CMD)
         if (pinnedVmId > 0) {
-            vmViewModel.launchVmById(pinnedVmId)
+            vmViewModel.launchVmById(pinnedVmId, pinnedGuestCmd)
         }
         handleIncomingWindowsFileIntent(intent)
         setContent {
@@ -252,8 +259,9 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val pinnedVmId = intent.getIntExtra(EXTRA_LAUNCH_VM_ID, -1)
+        val pinnedGuestCmd = intent.getStringExtra(EXTRA_LAUNCH_GUEST_CMD)
         if (pinnedVmId > 0) {
-            vmViewModel.launchVmById(pinnedVmId)
+            vmViewModel.launchVmById(pinnedVmId, pinnedGuestCmd)
         }
         handleIncomingWindowsFileIntent(intent)
     }
@@ -602,6 +610,18 @@ fun SnapVmStudioApp(
     var openCreateVmFromSetup by remember { mutableStateOf(false) }
     var driversSheetVmId by remember { mutableStateOf<Int?>(null) }
     var softwareSheetVmId by remember { mutableStateOf<Int?>(null) }
+    var showCommandPalette by remember { mutableStateOf(false) }
+    var showAiAdvisorDialog by remember { mutableStateOf(false) }
+    var deepInspectorTargetVm by remember { mutableStateOf<VirtualMachineEntity?>(null) }
+    val vncFpsHistory = remember { androidx.compose.runtime.mutableStateListOf<Float>() }
+    LaunchedEffect(vncCurrentFps, processState) {
+        if (processState == QemuProcessState.RUNNING && vncCurrentFps > 0) {
+            vncFpsHistory.add(vncCurrentFps.toFloat())
+            while (vncFpsHistory.size > 120) {
+                vncFpsHistory.removeAt(0)
+            }
+        }
+    }
 
     if (!welcomeCompleted) {
         WelcomeScreen(
@@ -955,6 +975,9 @@ fun SnapVmStudioApp(
     BackHandler(enabled = true) {
         when {
             showSnapCoreStudio -> vmViewModel.closeSnapCoreStudio()
+            showCommandPalette -> showCommandPalette = false
+            showAiAdvisorDialog -> showAiAdvisorDialog = false
+            deepInspectorTargetVm != null -> deepInspectorTargetVm = null
             driversSheetVmId != null -> driversSheetVmId = null
             softwareSheetVmId != null -> softwareSheetVmId = null
             isImmersiveFullscreen -> vmViewModel.setImmersiveFullscreen(false)
@@ -1025,7 +1048,9 @@ fun SnapVmStudioApp(
             contentWindowInsets = if (isImmersiveFullscreen) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
             modifier = Modifier.fillMaxSize(),
             topBar = {
-                if (!isImmersiveFullscreen) {
+                val hideGlobalTopBarForWineViewer = workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS &&
+                    wineTab == WineWorkspaceTab.VIEWER
+                if (!isImmersiveFullscreen && !hideGlobalTopBarForWineViewer) {
                     val jumpToLive: (() -> Unit)? = when {
                         activeRunningIsWine && (workspaceMode != SnapVmWorkspaceMode.WINE_CONTAINERS || wineTab != WineWorkspaceTab.VIEWER) -> {
                             {
@@ -1053,6 +1078,7 @@ fun SnapVmStudioApp(
                         bannerMessage = bannerMessage,
                         onDismissBanner = { vmViewModel.clearBanner() },
                         onOpenSettings = { vmViewModel.openSettingsDirectly() },
+                        onOpenCommandPalette = { showCommandPalette = true },
                         onJumpToLiveDisplay = jumpToLive,
                         appUpdateState = appUpdateState,
                         showUpdateBanner = appUpdateState.updateAvailable &&
@@ -1126,6 +1152,10 @@ fun SnapVmStudioApp(
                             onImportCustomDll = { targetVm ->
                                 pendingCustomDllTargetVm = targetVm
                                 customDllPickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            onOpenAiAdvisor = { showAiAdvisorDialog = true },
+                            onCaptureWineScreenshot = { bmp, label ->
+                                vmViewModel.captureAndSavePngScreenshot(bmp, label)
                             }
                         )
                     } else {
@@ -1447,7 +1477,11 @@ fun SnapVmStudioApp(
                                 onRecommendHardware = { osFam, arch ->
                                     val rec = vmViewModel.recommendHardwareForHost(osFam, arch)
                                     Triple(rec.cpuCores, rec.ramLimitMb, rec.summaryLine)
-                                }
+                                },
+                                onOpenAiAdvisor = { showAiAdvisorDialog = true },
+                                onOptimizeAllVms = { vmViewModel.autoOptimizeAllVms() },
+                                onCleanSockets = { vmViewModel.cleanOrphanedSocketsAndLocks() },
+                                onOpenVmInspector = { vm -> deepInspectorTargetVm = vm }
                             )
                         }
 
@@ -1529,7 +1563,10 @@ fun SnapVmStudioApp(
                                 hostSpecs = hostSpecs,
                                 showNetworkStatus = showNetworkStatus,
                                 onToggleShowNetworkStatus = { vmViewModel.toggleNetworkStatus(it) },
-                                thermalThrottleStatus = thermalThrottleStatus
+                                thermalThrottleStatus = thermalThrottleStatus,
+                                vncFpsHistory = vncFpsHistory.toList(),
+                                thermalThresholdC = thermalThresholdC,
+                                onUpdateThermalThresholdC = { vmViewModel.setThermalThresholdC(it) }
                             )
                         }
 
@@ -1557,7 +1594,8 @@ fun SnapVmStudioApp(
                                     mountTargetVm = activeVm
                                     currentSafTarget = SafPickerTarget.MOUNT_VM_DISK
                                     safPickerLauncher.launch(arrayOf("*/*"))
-                                }
+                                },
+                                onOpenDeepInspector = { vm -> deepInspectorTargetVm = vm }
                             )
                         }
 
@@ -1665,6 +1703,91 @@ fun SnapVmStudioApp(
                 onDismiss = { vmViewModel.closeSnapCoreStudio() }
             )
         }
+
+        if (showCommandPalette) {
+            StudioCommandPaletteDialog(
+                onExecuteCommand = { cmdId ->
+                    showCommandPalette = false
+                    when (cmdId) {
+                        "tab_machines" -> {
+                            vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                            vmViewModel.selectTab(AppTab.MACHINES)
+                        }
+                        "tab_wine" -> {
+                            vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS)
+                            vmViewModel.selectWineTab(WineWorkspaceTab.CONTAINERS)
+                        }
+                        "tab_display" -> {
+                            if (activeRunningIsWine) {
+                                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS)
+                                vmViewModel.selectWineTab(WineWorkspaceTab.VIEWER)
+                            } else {
+                                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                                vmViewModel.selectTab(AppTab.DISPLAY_CONSOLE)
+                            }
+                        }
+                        "tab_ai" -> {
+                            if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                                vmViewModel.selectWineTab(WineWorkspaceTab.ASSISTANT)
+                            } else {
+                                vmViewModel.selectTab(AppTab.ASSISTANT)
+                            }
+                        }
+                        "tab_telemetry" -> {
+                            vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                            vmViewModel.selectTab(AppTab.TELEMETRY)
+                        }
+                        "tab_tools" -> {
+                            vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                            vmViewModel.selectTab(AppTab.SETUP_ASSETS_LICENSES)
+                        }
+                        "action_check_api" -> {
+                            vmViewModel.checkSnappyApiOnlineStatus()
+                            vmViewModel.selectTab(AppTab.ASSISTANT)
+                        }
+                        "action_ai_advisor" -> {
+                            showAiAdvisorDialog = true
+                        }
+                        "action_clean_sockets" -> {
+                            vmViewModel.cleanOrphanedSocketsAndLocks()
+                        }
+                        "action_capture_screenshot" -> {
+                            val bmp = if (activeRunningIsWine) {
+                                wineX11Framebuffer?.asAndroidBitmap()
+                            } else {
+                                vmViewModel.displayVncClient.latestNativeBitmap()
+                            }
+                            vmViewModel.captureAndSavePngScreenshot(bmp, activeRunningEntity?.name ?: "snapvm")
+                        }
+                    }
+                },
+                onDismiss = { showCommandPalette = false }
+            )
+        }
+
+        if (showAiAdvisorDialog) {
+            AiVmAdvisorDialog(
+                hostSpecs = hostSpecs,
+                onApplyRecommendation = { rec ->
+                    showAiAdvisorDialog = false
+                    vmViewModel.createFromSpecRecommendation(rec)
+                },
+                onDismiss = { showAiAdvisorDialog = false }
+            )
+        }
+
+        deepInspectorTargetVm?.let { target ->
+            val currentTarget = virtualMachines.firstOrNull { it.id == target.id } ?: target
+            VmDeepInspectorDialog(
+                vm = currentTarget,
+                hostSpecs = hostSpecs,
+                snapshotsCount = snapshots.count { it.vmId == currentTarget.id },
+                onAutoOptimize = { vmViewModel.autoOptimizeVm(currentTarget) },
+                onQmpBalloonReclaim = { vmViewModel.reclaimGuestRamViaQmpBalloon() },
+                onQmpWakeup = { vmViewModel.systemWakeupViaQmp() },
+                onDismiss = { deepInspectorTargetVm = null }
+            )
+        }
     }
 }
 
@@ -1676,7 +1799,8 @@ private fun SnapVmDisplayTabHost(
     onHotSwapIsoClick: () -> Unit,
     onMountDriversIsoClick: () -> Unit,
     onOpenSoftwareCatalogClick: () -> Unit,
-    onMountDiskClick: () -> Unit
+    onMountDiskClick: () -> Unit,
+    onOpenDeepInspector: (VirtualMachineEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1907,7 +2031,13 @@ private fun SnapVmDisplayTabHost(
         onUpdateTouchCalibration = { transform -> vmViewModel.updateTouchCalibration(transform) },
         onResetTouchCalibration = { vmViewModel.resetTouchCalibration() },
         showPerfHudDefault = showPerfHudByDefault,
-        onShowPerfHudDefaultChange = { vmViewModel.setShowPerfHudByDefault(it) }
+        onShowPerfHudDefaultChange = { vmViewModel.setShowPerfHudByDefault(it) },
+        onUpdateVmEntity = { updated -> vmViewModel.updateVmEntityFromAi(updated) },
+        onVmAiAction = { id, vm -> vmViewModel.handleVmAiAction(id, vm) },
+        onCaptureScreenshotPng = { bmp ->
+            vmViewModel.captureAndSavePngScreenshot(bmp, activeVm?.name ?: "vm")
+        },
+        onOpenVmDeepInspector = { activeVm?.let(onOpenDeepInspector) }
     )
 }
 
@@ -1997,6 +2127,7 @@ private fun SnapVmToolsTabHost(
     val audioVolume by vmViewModel.audioVolume.collectAsStateWithLifecycle()
     val audioLatencyMode by vmViewModel.audioLatencyMode.collectAsStateWithLifecycle()
     val isAdvancedMode by vmViewModel.isAdvancedMode.collectAsStateWithLifecycle()
+    val apiStatus by vmViewModel.snappyApiStatus.collectAsStateWithLifecycle()
 
     ToolsAndSettingsScreen(
         selectedSection = toolsHubSection,
@@ -2163,7 +2294,9 @@ private fun SnapVmToolsTabHost(
         onSetAudioLatencyMode = { vmViewModel.setAudioLatencyMode(it) },
         onResetAllSettingsToDefaults = { vmViewModel.resetAllSettingsToDefaults() },
         isAdvancedMode = isAdvancedMode,
-        onSetAdvancedMode = { vmViewModel.setAdvancedMode(it) }
+        onSetAdvancedMode = { vmViewModel.setAdvancedMode(it) },
+        apiStatus = apiStatus,
+        onCheckApiStatus = { vmViewModel.checkSnappyApiOnlineStatus() }
     )
 }
 
@@ -2180,6 +2313,7 @@ private fun SnapVmTopAppBar(
     bannerMessage: String?,
     onDismissBanner: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenCommandPalette: () -> Unit = {},
     onJumpToLiveDisplay: (() -> Unit)? = null,
     appUpdateState: AppUpdateUiState? = null,
     showUpdateBanner: Boolean = false,
@@ -2330,28 +2464,46 @@ private fun SnapVmTopAppBar(
                     }
                 }
 
-                Box(contentAlignment = Alignment.TopEnd) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IconButton(
-                        onClick = onOpenSettings,
+                        onClick = onOpenCommandPalette,
                         modifier = Modifier
                             .size(48.dp)
-                            .testTag("top_bar_settings_button")
+                            .testTag("top_bar_command_palette_btn")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Open Settings",
-                            tint = if (appUpdateState?.updateAvailable == true) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "Open Studio Command Palette",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )
                     }
-                    if (appUpdateState?.updateAvailable == true) {
-                        Box(
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        IconButton(
+                            onClick = onOpenSettings,
                             modifier = Modifier
-                                .padding(top = 10.dp, end = 10.dp)
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF10B981))
-                        )
+                                .size(48.dp)
+                                .testTag("top_bar_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Open Settings",
+                                tint = if (appUpdateState?.updateAvailable == true) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        if (appUpdateState?.updateAvailable == true) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 10.dp, end = 10.dp)
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF10B981))
+                            )
+                        }
                     }
                 }
             }
@@ -2930,7 +3082,9 @@ private fun WineWorkspaceHost(
     onImportTranslatorBinary: (String) -> Unit,
     onImportLocalWineWcp: (com.ruralerides.snapvm.engine.BionicWineRuntimeOption) -> Unit,
     onImportCustomTurnip: () -> Unit,
-    onImportCustomDll: (VirtualMachineEntity) -> Unit
+    onImportCustomDll: (VirtualMachineEntity) -> Unit,
+    onOpenAiAdvisor: () -> Unit = {},
+    onCaptureWineScreenshot: (android.graphics.Bitmap?, String) -> Unit = { _, _ -> }
 ) {
     val selectedWineVmId by vmViewModel.selectedWineVmId.collectAsStateWithLifecycle()
     val activeVmId by vmViewModel.activeVmId.collectAsStateWithLifecycle()
@@ -3129,6 +3283,8 @@ private fun WineWorkspaceHost(
         onInstallRuntimePackage = { targetVm, pkg ->
             vmViewModel.installRuntimePackageInWine(targetVm, pkg)
         },
+        onOpenAiAdvisor = onOpenAiAdvisor,
+        onCaptureWineScreenshot = onCaptureWineScreenshot,
         smartAssistantContent = {
             SmartAssistantTabHost(vmViewModel = vmViewModel)
         }
@@ -3142,6 +3298,16 @@ private fun SmartAssistantTabHost(
     val assistantState by vmViewModel.smartAssistantState.collectAsStateWithLifecycle()
     val allVms by vmViewModel.virtualMachines.collectAsStateWithLifecycle()
     val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+    val apiStatus by vmViewModel.snappyApiStatus.collectAsStateWithLifecycle()
+    val hostSpecs by vmViewModel.hostSpecs.collectAsStateWithLifecycle()
+    val lastExitCode by vmViewModel.lastExitCode.collectAsStateWithLifecycle()
+    val vncCurrentFps by vmViewModel.vncCurrentFps.collectAsStateWithLifecycle()
+    val wineLivePerfMetrics by vmViewModel.wineLivePerfMetrics.collectAsStateWithLifecycle()
+    val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
+
+    val logStrings = remember(consoleLogs.size) {
+        consoleLogs.takeLast(80).map { "[${it.stream}] ${it.text}" }
+    }
 
     SmartAssistantScreen(
         state = assistantState,
@@ -3156,7 +3322,21 @@ private fun SmartAssistantTabHost(
         onInspectUri = { targetVm, uri -> vmViewModel.inspectSmartAssistantUri(targetVm, uri) },
         onLaunchInspected = { targetVm, report -> vmViewModel.launchInspectedExecutable(targetVm, report) },
         onSendQuery = { targetVm, query -> vmViewModel.sendSmartAssistantQuery(targetVm, query) },
-        onClearChat = { vmViewModel.clearSmartAssistantChat() }
+        onClearChat = { vmViewModel.clearSmartAssistantChat() },
+        apiStatus = apiStatus,
+        onCheckApiStatus = { vmViewModel.checkSnappyApiOnlineStatus() },
+        onSelectTargetFilter = { filter -> vmViewModel.setSmartAssistantTargetFilter(filter) },
+        recentLogLines = logStrings,
+        lastExitCode = lastExitCode,
+        liveFps = if (vncCurrentFps > 0) vncCurrentFps.toFloat() else wineLivePerfMetrics.fps,
+        hostSpecs = hostSpecs,
+        captureViewerBitmap = {
+            vmViewModel.displayVncClient.latestNativeBitmap()
+                ?: vmViewModel.wineX11Framebuffer.value?.asAndroidBitmap()
+        },
+        onAutoOptimizeVm = { targetVm -> vmViewModel.autoOptimizeVm(targetVm) },
+        onUpdateVmEntity = { updated -> vmViewModel.updateVmEntityFromAi(updated) },
+        onVmActionCallback = { actionId, targetVm -> vmViewModel.handleVmAiAction(actionId, targetVm) }
     )
 }
 

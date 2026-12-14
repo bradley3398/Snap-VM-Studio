@@ -49,7 +49,10 @@ object SnappyContextPacker {
         val autoDownloadRuntimesSilently: Boolean = false,
         val crashLoopBreakerEnabled: Boolean = true,
         val explanationStyle: ExplanationStyle = ExplanationStyle.AUTO,
-        val userApiKeyOverride: String = ""
+        val userApiKeyOverride: String = "",
+        val preferredModel: String = "auto",
+        val autoCheckApiOnOpen: Boolean = true,
+        val startupAutoCheckupEnabled: Boolean = false
     ) {
         fun hasAnyOnlineKey(): Boolean =
             userApiKeyOverride.isNotBlank() ||
@@ -151,7 +154,22 @@ object SnappyContextPacker {
         val storage: StorageBreakdown = StorageBreakdown(2048L, 0L, 0L, 0L, 0L),
         val memoryPreferences: Map<String, String> = emptyMap(),
         val recentScorecards: List<SessionScorecard> = emptyList(),
-        val isAdvancedMode: Boolean = false
+        val isAdvancedMode: Boolean = false,
+        val isVmMode: Boolean = false,
+        val vmArchitecture: String = "",
+        val vmOsFamily: String = "",
+        val vmEngineType: String = "",
+        val vmCpuCores: Int = 0,
+        val vmRamLimitMb: Int = 0,
+        val vmGpuAccelMode: String = "",
+        val vmVgaCard: String = "",
+        val vmBootloaderMode: String = "",
+        val vmStorageController: String = "",
+        val vmNicModel: String = "",
+        val vmPortForwards: String = "",
+        val vmVncConnected: Boolean = false,
+        val vmSerialTail: List<String> = emptyList(),
+        val vmHealthFindings: List<String> = emptyList()
     )
 
     private val _settings = MutableStateFlow(SnappySettings())
@@ -167,7 +185,10 @@ object SnappyContextPacker {
             autoDownloadRuntimesSilently = prefs.getBoolean("auto_download_silent", false),
             crashLoopBreakerEnabled = prefs.getBoolean("crash_loop_breaker", true),
             explanationStyle = ExplanationStyle.fromId(prefs.getString("explanation_style", "auto")),
-            userApiKeyOverride = prefs.getString("user_api_key_override", "").orEmpty().trim()
+            userApiKeyOverride = prefs.getString("user_api_key_override", "").orEmpty().trim(),
+            preferredModel = prefs.getString("preferred_model", "auto").orEmpty().ifBlank { "auto" },
+            autoCheckApiOnOpen = prefs.getBoolean("auto_check_api_on_open", true),
+            startupAutoCheckupEnabled = prefs.getBoolean("startup_auto_checkup", false)
         )
         _settings.value = loaded
         return loaded
@@ -185,6 +206,9 @@ object SnappyContextPacker {
             .putBoolean("crash_loop_breaker", updated.crashLoopBreakerEnabled)
             .putString("explanation_style", updated.explanationStyle.id)
             .putString("user_api_key_override", updated.userApiKeyOverride.trim())
+            .putString("preferred_model", updated.preferredModel)
+            .putBoolean("auto_check_api_on_open", updated.autoCheckApiOnOpen)
+            .putBoolean("startup_auto_checkup", updated.startupAutoCheckupEnabled)
             .apply()
         _settings.value = updated
         return updated
@@ -226,13 +250,19 @@ object SnappyContextPacker {
         val filteredLogs = input.wineLogLines
             .filter { l ->
                 l.contains("err:", true) ||
+                    l.contains("error", true) ||
+                    l.contains("fail", true) ||
                     l.contains("fixme:", true) ||
                     l.contains("exit", true) ||
                     l.contains("0x", true) ||
                     l.contains("not found", true) ||
                     l.contains("map_fixed_area", true) ||
                     l.contains("try_map_free_area", true) ||
-                    l.contains("vulkan", true)
+                    l.contains("vulkan", true) ||
+                    l.contains("qemu", true) ||
+                    l.contains("kvm", true) ||
+                    l.contains("virgl", true) ||
+                    l.contains("panic", true)
             }
             .takeLast(40)
             .map { sanitizeText(it).take(220) }
@@ -251,11 +281,18 @@ object SnappyContextPacker {
         if ("0xc000007b" in detectedHex) diagnosticTags += "HEX_0xC000007B_BITNESS_OR_VCPP_MISMATCH"
         if ("0xc0000135" in detectedHex) diagnosticTags += "HEX_0xC0000135_MISSING_DLL_OR_DOTNET"
         if ("0x80070005" in detectedHex) diagnosticTags += "HEX_0x80070005_ACCESS_DENIED_OR_SYMLINK"
-        if (!input.systemRegHealthy) diagnosticTags += "SYSTEM_REG_UNHEALTHY"
+        if (!input.systemRegHealthy && !input.isVmMode) diagnosticTags += "SYSTEM_REG_UNHEALTHY"
         if (input.targetPeArch.contains("ARM64", true)) diagnosticTags += "BLOCKED_ARM64_WINDOWS_PE"
+        if (input.isVmMode) {
+            diagnosticTags += "WORKSPACE_VM_HYPERVISOR"
+            if (input.vmRamLimitMb > input.freeRamMb && input.freeRamMb > 0) {
+                diagnosticTags += "VM_RAM_OVER_FREE_HOST_RAM"
+            }
+        }
 
         return JSONObject().apply {
-            put("schema", "snappy_context_v1")
+            put("schema", "snappy_context_v2")
+            put("workspaceType", if (input.isVmMode) "VIRTUAL_MACHINE" else "WINE_CONTAINER")
             put("container", JSONObject().apply {
                 put("id", input.containerId)
                 put("name", sanitizeText(input.containerName))
@@ -269,6 +306,24 @@ object SnappyContextPacker {
                 put("brokenShortcutCount", input.brokenShortcutCount)
                 put("advancedMode", input.isAdvancedMode)
             })
+            if (input.isVmMode) {
+                put("vmHypervisor", JSONObject().apply {
+                    put("engine", input.vmEngineType)
+                    put("arch", input.vmArchitecture)
+                    put("osFamily", input.vmOsFamily)
+                    put("cpuCores", input.vmCpuCores)
+                    put("ramLimitMb", input.vmRamLimitMb)
+                    put("gpuAccelMode", input.vmGpuAccelMode)
+                    put("vgaCard", input.vmVgaCard)
+                    put("bootloaderMode", input.vmBootloaderMode)
+                    put("storageController", input.vmStorageController)
+                    put("nicModel", input.vmNicModel)
+                    put("portForwards", sanitizeText(input.vmPortForwards))
+                    put("vncConnected", input.vmVncConnected)
+                    put("healthFindings", JSONArray(input.vmHealthFindings.map { sanitizeText(it).take(180) }))
+                    put("serialTail", JSONArray(input.vmSerialTail.takeLast(16).map { sanitizeText(it).take(180) }))
+                })
+            }
             put("gpuAndPerformance", JSONObject().apply {
                 put("verifiedGpuTier", input.gpuTier)
                 put("adrenoDriver", input.adrenoDriverLabel)
@@ -320,7 +375,7 @@ object SnappyContextPacker {
     }
 
     /**
-     * Collects live device/container telemetry on Dispatchers.IO for both the
+     * Collects live device/container/VM telemetry on Dispatchers.IO for both the
      * Privacy Viewer ("Inspect What Snappy Sees") and Snappy Online / Offline reasoning.
      */
     suspend fun collectLiveTelemetry(
@@ -335,17 +390,27 @@ object SnappyContextPacker {
         lastExitCode: Int? = null,
         liveFps: Float = 0f,
         onePercentLowFps: Float = 0f,
-        audioUnderruns: Int = 0
+        audioUnderruns: Int = 0,
+        vmEntity: com.ruralerides.snapvm.data.VirtualMachineEntity? = null,
+        vncConnected: Boolean = false,
+        serialLines: List<String> = emptyList(),
+        hostSpecs: HostSystemSpecs? = null
     ): TelemetryInput = withContext(Dispatchers.IO) {
+        val isVm = vmEntity != null && vmEntity.engineType != VirtualizationEngineType.FEX_WINE_DXVK &&
+            !WineContainerConfigStore.isWineEnvironment(vmEntity)
         val wineRoot = Box64WineRootfsHelper.findReadyWineRootfs(context)
-        val runtimeLabel = ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(wineRoot)
+        val runtimeLabel = if (isVm) {
+            "${vmEntity?.engineType ?: "QEMU"} (${vmEntity?.architecture ?: "aarch64"})"
+        } else {
+            ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(wineRoot)
+        }
         val cpuTopo = WineSyncAndTopologyEngine.probeCpuTopology()
         val syncProbe = WineSyncAndTopologyEngine.probeKernelSync(config?.syncPrimitive ?: WineSyncPrimitiveOption.AUTO)
         val hodll = WineEngineFutureGuard.detectTranslatorModules(wineRoot, prefixDir)
         val vkCaps = VulkanCapabilityProber.probeHostCapabilities(context)
         val battery = readBatterySnapshot(context)
         val storage = inspectStorageBreakdown(context.filesDir, prefixDir)
-        val brokenShortcuts = countBrokenShortcuts(prefixDir)
+        val brokenShortcuts = if (isVm) 0 else countBrokenShortcuts(prefixDir)
 
         val memInfo = android.app.ActivityManager.MemoryInfo()
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
@@ -370,6 +435,15 @@ object SnappyContextPacker {
             else -> "Nominal (${"%.1f".format(battery.tempC)}°C)"
         }
 
+        val vmFindings = if (isVm && vmEntity != null) {
+            val specs = hostSpecs ?: ProcTelemetryReader(context).readHostSpecs()
+            runCatching {
+                VmBootHealthAdvisor.auditVm(vmEntity, specs).findings.map { "[${it.severity}] ${it.title}: ${it.detail}" }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
         TelemetryInput(
             containerId = containerId,
             containerName = containerName,
@@ -379,7 +453,7 @@ object SnappyContextPacker {
             cpuTopology = cpuTopo.wineCpuTopology,
             syncMode = syncProbe.activeMode.label,
             governorState = SnapVmAdaptiveGovernor.currentDecision.value.state.label,
-            gpuTier = gpuTier?.chipLabel ?: "WineD3D OpenGL",
+            gpuTier = if (isVm) (vmEntity?.gpuAccelMode ?: "VIRTIO_2D") else (gpuTier?.chipLabel ?: "WineD3D OpenGL"),
             adrenoDriverLabel = config?.gpuDriverSource?.label ?: "System",
             bcnGate = if (vkCaps.gpuFamily.isAdreno) "DISABLE_BCN=all (Native Adreno)" else "Software BCn Emulation",
             dxvkConfPresent = File(prefixDir, "dxvk.conf").isFile,
@@ -397,15 +471,34 @@ object SnappyContextPacker {
             lastExitCode = lastExitCode,
             detectedHexErrorCodes = extractHexErrorCodes(recentLogs),
             wineLogLines = recentLogs,
-            runningWinePidCount = WineProcessHibernator.scanLiveWineGuestProcesses().size,
-            hibernatedPidCount = WineProcessHibernator.hibernatedProcesses.value.size,
-            x11WindowBoundsSummary = "Managed X11 desktop (${config?.screenSize ?: "1280x720"})",
-            systemRegHealthy = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir),
+            runningWinePidCount = if (isVm) 0 else WineProcessHibernator.scanLiveWineGuestProcesses().size,
+            hibernatedPidCount = if (isVm) 0 else WineProcessHibernator.hibernatedProcesses.value.size,
+            x11WindowBoundsSummary = if (isVm) {
+                "VM Display (${vmEntity?.displayResolution ?: "1280x720"}, VNC=${if (vncConnected) "Connected" else "Waiting"})"
+            } else {
+                "Managed X11 desktop (${config?.screenSize ?: "1280x720"})"
+            },
+            systemRegHealthy = if (isVm) true else WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir),
             brokenShortcutCount = brokenShortcuts,
             storage = storage,
             memoryPreferences = loadMemory(context.filesDir),
             recentScorecards = loadScorecards(prefixDir),
-            isAdvancedMode = SmartWindowContextEngine.isAdvancedMode(context)
+            isAdvancedMode = SmartWindowContextEngine.isAdvancedMode(context),
+            isVmMode = isVm,
+            vmArchitecture = vmEntity?.architecture.orEmpty(),
+            vmOsFamily = vmEntity?.osFamily.orEmpty(),
+            vmEngineType = vmEntity?.engineType.orEmpty(),
+            vmCpuCores = vmEntity?.cpuCores ?: 0,
+            vmRamLimitMb = vmEntity?.ramLimitMb ?: 0,
+            vmGpuAccelMode = vmEntity?.gpuAccelMode.orEmpty(),
+            vmVgaCard = vmEntity?.vgaCard.orEmpty(),
+            vmBootloaderMode = vmEntity?.bootloaderMode.orEmpty(),
+            vmStorageController = vmEntity?.storageController.orEmpty(),
+            vmNicModel = vmEntity?.nicModel.orEmpty(),
+            vmPortForwards = vmEntity?.portForwardRules.orEmpty(),
+            vmVncConnected = vncConnected,
+            vmSerialTail = serialLines.takeLast(16),
+            vmHealthFindings = vmFindings
         )
     }
 

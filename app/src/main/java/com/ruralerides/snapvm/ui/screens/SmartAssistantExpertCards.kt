@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -43,9 +44,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.CrossOsSmartBridge
+import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.SnapVmAssistantExpertEngine
 import com.ruralerides.snapvm.engine.SnapVmCrashShield
 import com.ruralerides.snapvm.engine.SnapVmLocalDoctor
+import com.ruralerides.snapvm.engine.SnappyAiOrchestrator
+import com.ruralerides.snapvm.engine.SnappyCloudClient
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.ui.theme.CoralError
@@ -67,6 +71,13 @@ fun SmartAssistantExpert30Panel(
     activeGpuTier: WineEngineFutureGuard.VerifiedGpuTier?,
     onApplyFix: (VirtualMachineEntity, SnapVmLocalDoctor.DoctorFixAction) -> Unit,
     onRefresh: () -> Unit,
+    recentLogLines: List<String> = emptyList(),
+    lastExitCode: Int? = null,
+    liveFps: Float = 0f,
+    hostSpecs: HostSystemSpecs? = null,
+    captureViewerBitmap: (() -> Bitmap?)? = null,
+    onUpdateVmEntity: (suspend (VirtualMachineEntity) -> Unit)? = null,
+    onVmActionCallback: (suspend (SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -91,9 +102,13 @@ fun SmartAssistantExpert30Panel(
         SnappyAssistantPanel(
             selectedVm = selectedVm,
             activeGpuTier = activeGpuTier,
-            recentLogLines = emptyList(),
-            lastExitCode = null,
-            onConfigUpdated = onRefresh
+            recentLogLines = recentLogLines,
+            lastExitCode = lastExitCode,
+            liveFps = liveFps,
+            captureViewerBitmap = captureViewerBitmap,
+            onConfigUpdated = onRefresh,
+            onUpdateVmEntity = onUpdateVmEntity,
+            onVmActionCallback = onVmActionCallback
         )
 
         // 1. Plain-English Symptom & Question Search Bar
@@ -343,8 +358,8 @@ fun SmartAssistantExpert30Panel(
                                 val zip = withContext(Dispatchers.IO) {
                                     SnapVmCrashShield.exportSanitizedBugReportZip(
                                         filesDir = context.filesDir,
-                                        recentWineLogs = emptyList(),
-                                        diagnosticsSummary = "Container=${selectedVm?.name ?: "None"}, GPU=${activeGpuTier?.chipLabel ?: "Auto"}"
+                                        recentWineLogs = recentLogLines,
+                                        diagnosticsSummary = "Target=${selectedVm?.name ?: "None"}, Arch=${selectedVm?.architecture ?: "N/A"}, Engine=${selectedVm?.engineType ?: "N/A"}, GPU=${activeGpuTier?.chipLabel ?: "Auto"}, API=${SnappyCloudClient.apiOnlineStatus.value.badgeLabel}"
                                     )
                                 }
                                 if (zip.isFile) {

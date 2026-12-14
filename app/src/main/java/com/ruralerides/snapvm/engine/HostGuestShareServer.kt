@@ -72,17 +72,32 @@ class HostGuestShareServer(
     private val _activeRootLabel = MutableStateFlow("App Shared Folder")
     val activeRootLabel: StateFlow<String> = _activeRootLabel.asStateFlow()
 
+    private val _isLanMode = MutableStateFlow(false)
+    val isLanMode: StateFlow<Boolean> = _isLanMode.asStateFlow()
+
+    private val _activeAccessToken = MutableStateFlow("")
+    val activeAccessToken: StateFlow<String> = _activeAccessToken.asStateFlow()
+
+    private val _lanDropUrl = MutableStateFlow("")
+    val lanDropUrl: StateFlow<String> = _lanDropUrl.asStateFlow()
+
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
     private var backingDir: File? = null
     private var backingTreeUri: Uri? = null
+    private var configuredToken: String? = null
 
     fun defaultShareDir(): File? {
         val ctx = context ?: return null
         return File(ctx.filesDir, "shared_drop").apply { mkdirs() }
     }
 
-    fun start(rootPathOrTreeUri: String? = null, preferredPort: Int = 8085): Result<Int> {
+    fun start(
+        rootPathOrTreeUri: String? = null,
+        preferredPort: Int = 8085,
+        bindAllInterfaces: Boolean = false,
+        accessToken: String? = null
+    ): Result<Int> {
         stop()
 
         val raw = rootPathOrTreeUri?.trim().orEmpty()
@@ -102,24 +117,51 @@ class HostGuestShareServer(
             _activeRootLabel.value = dir.name.ifBlank { "shared_drop" }
         }
 
+        val bindAddress = if (bindAllInterfaces) {
+            InetAddress.getByName("0.0.0.0")
+        } else {
+            InetAddress.getByName("127.0.0.1")
+        }
+
         val socket = try {
-            ServerSocket(preferredPort, 32, InetAddress.getByName("127.0.0.1"))
+            ServerSocket(preferredPort, 32, bindAddress)
         } catch (_: Exception) {
             try {
-                ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+                ServerSocket(0, 32, bindAddress)
             } catch (e: Exception) {
                 _statusText.value = "Failed to bind share server: ${e.message}"
                 return Result.failure(e)
             }
         }
 
+        val resolvedToken = if (bindAllInterfaces) {
+            accessToken?.trim()?.takeIf { it.isNotEmpty() }
+                ?: LanRemoteServerAndQr.generateOneTimePassword(8)
+        } else {
+            accessToken?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        configuredToken = resolvedToken
+        _activeAccessToken.value = resolvedToken.orEmpty()
+        _isLanMode.value = bindAllInterfaces
+
         serverSocket = socket
         val boundPort = socket.localPort
         _listenPort.value = boundPort
         _guestHttpUrl.value = "http://10.0.2.2:$boundPort"
         _guestWebDavPath.value = "\\\\10.0.2.2@$boundPort\\DavWWWRoot"
+        _lanDropUrl.value = if (bindAllInterfaces) {
+            val lanIp = LanRemoteServerAndQr.findLocalLanIpv4()
+            val tok = resolvedToken.orEmpty()
+            if (tok.isNotBlank()) "http://$lanIp:$boundPort/?token=$tok" else "http://$lanIp:$boundPort/"
+        } else {
+            ""
+        }
         _isRunning.value = true
-        _statusText.value = "Serving ${_activeRootLabel.value} on 127.0.0.1:$boundPort"
+        _statusText.value = if (bindAllInterfaces) {
+            "LAN Drop Portal on ${_lanDropUrl.value}"
+        } else {
+            "Serving ${_activeRootLabel.value} on 127.0.0.1:$boundPort"
+        }
         refreshFiles()
 
         acceptJob = scope.launch {
@@ -145,7 +187,11 @@ class HostGuestShareServer(
         } catch (_: Exception) {
         }
         serverSocket = null
+        configuredToken = null
         _isRunning.value = false
+        _isLanMode.value = false
+        _activeAccessToken.value = ""
+        _lanDropUrl.value = ""
         _statusText.value = "Stopped"
     }
 
@@ -220,7 +266,10 @@ class HostGuestShareServer(
             val parts = requestLine.split(' ')
             if (parts.size < 2) return
             val method = parts[0].uppercase(Locale.US)
-            val rawTarget = parts[1].substringBefore('?')
+            val rawUri = parts[1]
+            val rawTarget = rawUri.substringBefore('?')
+            val rawQuery = rawUri.substringAfter('?', "")
+            val queryParams = parseQueryParams(rawQuery)
 
             val headers = LinkedHashMap<String, String>()
             while (true) {
@@ -233,6 +282,17 @@ class HostGuestShareServer(
                 }
             }
 
+            if (!isAuthorized(sock, queryParams, headers)) {
+                writeSimpleResponse(
+                    output,
+                    "401 Unauthorized",
+                    "text/plain; charset=utf-8",
+                    "Unauthorized: missing or invalid SnapVM LAN token\n"
+                )
+                output.flush()
+                return
+            }
+
             val contentLength = headers["content-length"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
             val requestBody = if (contentLength in 1L..64L * 1024L * 1024L) {
                 readExactBytes(input, contentLength.toInt())
@@ -242,6 +302,7 @@ class HostGuestShareServer(
 
             val cleanPath = decodeAndNormalizeDavPath(rawTarget)
             val segments = splitCleanSegments(cleanPath)
+            val activeToken = configuredToken.orEmpty()
 
             when (method) {
                 "OPTIONS" -> {
@@ -260,7 +321,13 @@ class HostGuestShareServer(
                     handlePropFind(output, cleanPath, segments, depth)
                 }
                 "GET", "HEAD" -> {
-                    handleGetOrHead(output, segments, sendBody = method == "GET")
+                    handleGetOrHead(
+                        output = output,
+                        segments = segments,
+                        sendBody = method == "GET",
+                        wantsJson = queryParams["format"].equals("json", ignoreCase = true),
+                        tokenParam = activeToken
+                    )
                 }
                 "PUT" -> {
                     val ok = writeEntryBytes(segments, requestBody)
@@ -277,7 +344,8 @@ class HostGuestShareServer(
                         writeEntryBytes(targetSegs, requestBody)
                     }
                     if (ok) {
-                        val html = "<html><body><p>Upload complete. <a href=\"/\">Back</a></p></body></html>"
+                        val suffix = if (activeToken.isNotBlank()) "?token=${URLEncoder.encode(activeToken, "UTF-8")}" else ""
+                        val html = "<html><body><p>Upload complete. <a href=\"/$suffix\">Back</a></p></body></html>"
                         writeSimpleResponse(output, "200 OK", "text/html; charset=utf-8", html)
                     } else {
                         writeSimpleResponse(output, "400 Bad Request", "text/plain", "Upload failed\n")
@@ -342,7 +410,13 @@ class HostGuestShareServer(
         }
     }
 
-    private fun handleGetOrHead(output: OutputStream, segments: List<String>, sendBody: Boolean) {
+    private fun handleGetOrHead(
+        output: OutputStream,
+        segments: List<String>,
+        sendBody: Boolean,
+        wantsJson: Boolean = false,
+        tokenParam: String = ""
+    ) {
         val dir = backingDir
         val treeUri = backingTreeUri
 
@@ -353,7 +427,13 @@ class HostGuestShareServer(
                 return
             }
             if (target.isDirectory) {
-                val html = buildDirectoryHtml(segments, listEntries(segments.joinToString("/")))
+                val entries = listEntries(segments.joinToString("/"))
+                if (wantsJson) {
+                    val json = buildDirectoryJson(segments, entries)
+                    writeSimpleResponse(output, "200 OK", "application/json; charset=utf-8", if (sendBody) json else "")
+                    return
+                }
+                val html = buildDirectoryHtml(segments, entries, tokenParam)
                 writeSimpleResponse(output, "200 OK", "text/html; charset=utf-8", if (sendBody) html else "")
                 return
             }
@@ -374,7 +454,13 @@ class HostGuestShareServer(
                 return
             }
             if (doc.isDirectory) {
-                val html = buildDirectoryHtml(segments, listEntries(segments.joinToString("/")))
+                val entries = listEntries(segments.joinToString("/"))
+                if (wantsJson) {
+                    val json = buildDirectoryJson(segments, entries)
+                    writeSimpleResponse(output, "200 OK", "application/json; charset=utf-8", if (sendBody) json else "")
+                    return
+                }
+                val html = buildDirectoryHtml(segments, entries, tokenParam)
                 writeSimpleResponse(output, "200 OK", "text/html; charset=utf-8", if (sendBody) html else "")
                 return
             }
@@ -735,35 +821,143 @@ class HostGuestShareServer(
         return out
     }
 
-    private fun buildDirectoryHtml(segments: List<String>, entries: List<SharedFolderFileItem>): String {
+    private fun isAuthorized(
+        sock: Socket,
+        queryParams: Map<String, String>,
+        headers: Map<String, String>
+    ): Boolean {
+        val expected = configuredToken?.takeIf { it.isNotBlank() } ?: return true
+        // Preserve zero-token localhost/QEMU SLIRP guest access unless client arrives from non-loopback or supplies bad token.
+        val remoteAddr = sock.inetAddress
+        val suppliedQuery = queryParams["token"]
+        val suppliedHeader = headers["x-snapvm-token"]
+        val bearer = headers["authorization"]
+            ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+            ?.substring(7)
+            ?.trim()
+        val candidate = suppliedQuery ?: suppliedHeader ?: bearer
+        if (candidate != null) {
+            return constantTimeEquals(expected, candidate)
+        }
+        return remoteAddr != null && remoteAddr.isLoopbackAddress
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        val ab = a.toByteArray(StandardCharsets.UTF_8)
+        val bb = b.toByteArray(StandardCharsets.UTF_8)
+        var diff = ab.size xor bb.size
+        val max = maxOf(ab.size, bb.size)
+        for (i in 0 until max) {
+            val x = if (i < ab.size) ab[i].toInt() else 0
+            val y = if (i < bb.size) bb[i].toInt() else 0
+            diff = diff or (x xor y)
+        }
+        return diff == 0
+    }
+
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isBlank()) return emptyMap()
+        val map = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                val k = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }.getOrDefault(pair.substring(0, eq))
+                val v = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault(pair.substring(eq + 1))
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun buildDirectoryJson(segments: List<String>, entries: List<SharedFolderFileItem>): String {
+        val path = "/" + segments.joinToString("/")
+        val sb = StringBuilder()
+        sb.append("{\"path\":\"").append(escapeJson(path)).append("\",\"entries\":[")
+        entries.forEachIndexed { idx, item ->
+            if (idx > 0) sb.append(',')
+            sb.append("{\"name\":\"").append(escapeJson(item.name)).append('"')
+            sb.append(",\"relativePath\":\"").append(escapeJson(item.relativePath)).append('"')
+            sb.append(",\"isDirectory\":").append(item.isDirectory)
+            sb.append(",\"sizeBytes\":").append(item.sizeBytes)
+            sb.append(",\"lastModifiedMs\":").append(item.lastModifiedMs).append('}')
+        }
+        sb.append("]}")
+        return sb.toString()
+    }
+
+    private fun escapeJson(s: String): String = buildString(s.length + 4) {
+        for (ch in s) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun buildDirectoryHtml(
+        segments: List<String>,
+        entries: List<SharedFolderFileItem>,
+        tokenParam: String = ""
+    ): String {
         val currentRel = "/" + segments.joinToString("/")
+        val tokenSuffix = if (tokenParam.isNotBlank()) {
+            "?token=" + URLEncoder.encode(tokenParam, "UTF-8")
+        } else {
+            ""
+        }
+        val postAction = escapeHtml(currentRel + tokenSuffix)
         return buildString {
             append("<!DOCTYPE html><html><head><meta charset=\"utf-8\">")
-            append("<title>SnapVM Shared Folder</title>")
-            append("<style>body{font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:24px;}")
+            append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+            append("<title>SnapVM LAN Drop Portal</title>")
+            append("<style>body{font-family:system-ui,sans-serif;background:#0b1120;color:#e2e8f0;padding:24px;max-width:860px;margin:auto;}")
+            append("h2{margin:0 0 8px;color:#7dd3fc;}code{background:#1e293b;padding:2px 6px;border-radius:6px;}")
             append("a{color:#38bdf8;text-decoration:none;}table{width:100%;border-collapse:collapse;margin-top:16px;}")
-            append("th,td{text-align:left;padding:8px;border-bottom:1px solid #334155;}</style></head><body>")
-            append("<h2>SnapVM Studio Shared Folder (").append(escapeHtml(currentRel)).append(")</h2>")
-            append("<p>Windows WebDAV Path: <code>\\\\10.0.2.2@").append(_listenPort.value).append("\\DavWWWRoot</code></p>")
-            append("<form method=\"POST\" enctype=\"multipart/form-data\" action=\"").append(escapeHtml(currentRel)).append("\">")
-            append("<input type=\"file\" name=\"file\" required/> <button type=\"submit\">Upload to Host</button></form>")
-            append("<table><tr><th>Name</th><th>Size</th></tr>")
+            append("th,td{text-align:left;padding:10px 8px;border-bottom:1px solid #1e293b;}")
+            append(".drop{border:2px dashed #38bdf8;border-radius:14px;padding:22px;text-align:center;margin:16px 0;background:#0f172a;}")
+            append(".btn{background:#0284c7;color:#fff;border:none;border-radius:8px;padding:10px 16px;font-weight:600;cursor:pointer;}")
+            append("</style></head><body>")
+            append("<h2>SnapVM Studio File Drop (").append(escapeHtml(currentRel)).append(")</h2>")
+            append("<p>Guest WebDAV: <code>\\\\10.0.2.2@").append(_listenPort.value).append("\\DavWWWRoot</code></p>")
+            append("<div class=\"drop\" id=\"dz\">")
+            append("<form id=\"uf\" method=\"POST\" enctype=\"multipart/form-data\" action=\"").append(postAction).append("\">")
+            append("<p>Drop installers, ISOs, or saves here, or select files:</p>")
+            append("<input type=\"file\" id=\"fi\" name=\"file\" multiple required/> ")
+            append("<button class=\"btn\" type=\"submit\">Upload to Device</button></form>")
+            append("<p id=\"st\" style=\"color:#94a3b8;font-size:13px;\"></p></div>")
+            append("<table><tr><th>Name</th><th>Size</th><th>Action</th></tr>")
             if (segments.isNotEmpty()) {
-                val parentHref = "/" + segments.dropLast(1).joinToString("/")
-                append("<tr><td><a href=\"").append(escapeHtml(parentHref)).append("\">[Parent Directory]</a></td><td>-</td></tr>")
+                val parentHref = "/" + segments.dropLast(1).joinToString("/") + tokenSuffix
+                append("<tr><td><a href=\"").append(escapeHtml(parentHref)).append("\">[Parent Directory]</a></td><td>-</td><td></td></tr>")
             }
             for (entry in entries) {
                 val encoded = entry.relativePath.split('/').joinToString("/") {
                     URLEncoder.encode(it, "UTF-8").replace("+", "%20")
                 }
                 val suffix = if (entry.isDirectory) "/" else ""
-                append("<tr><td><a href=\"/").append(encoded).append(suffix).append("\">")
+                val itemHref = "/$encoded$suffix$tokenSuffix"
+                append("<tr><td><a href=\"").append(escapeHtml(itemHref)).append("\">")
                 append(escapeHtml(entry.name)).append(suffix)
                 append("</a></td><td>")
                 append(if (entry.isDirectory) "DIR" else "${entry.sizeBytes} B")
+                append("</td><td>")
+                if (!entry.isDirectory) {
+                    append("<a href=\"").append(escapeHtml(itemHref)).append("\" download>Download</a>")
+                }
                 append("</td></tr>")
             }
-            append("</table></body></html>")
+            append("</table>")
+            append("<script>const dz=document.getElementById('dz'),fi=document.getElementById('fi'),st=document.getElementById('st');")
+            append("dz.ondragover=e=>{e.preventDefault();dz.style.borderColor='#a5f3fc';};")
+            append("dz.ondragleave=()=>{dz.style.borderColor='#38bdf8';};")
+            append("dz.ondrop=async e=>{e.preventDefault();dz.style.borderColor='#38bdf8';for(const f of e.dataTransfer.files){st.textContent='Uploading '+f.name+'...';const fd=new FormData();fd.append('file',f);await fetch('")
+                .append(postAction)
+                .append("',{method:'POST',body:fd});}location.reload();};</script>")
+            append("</body></html>")
         }
     }
 
