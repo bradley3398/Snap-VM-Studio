@@ -1880,11 +1880,13 @@ class VmAssetDownloadManager(
             VmAssetId.WINE_MONO_PACKAGE -> {
                 val monoDir = File(context.filesDir, "wine_rootfs/share/wine/mono").apply { mkdirs() }
                 targetFile.copyTo(File(monoDir, targetFile.name), overwrite = true)
+                WineMonoGeckoProvisioner.deployMonoAndGecko(context.filesDir)
             }
 
             VmAssetId.WINE_GECKO_PACKAGE -> {
                 val geckoDir = File(context.filesDir, "wine_rootfs/share/wine/gecko").apply { mkdirs() }
                 targetFile.copyTo(File(geckoDir, targetFile.name), overwrite = true)
+                WineMonoGeckoProvisioner.deployMonoAndGecko(context.filesDir)
             }
 
             VmAssetId.DXVK_VULKAN_D3D_PACK -> {

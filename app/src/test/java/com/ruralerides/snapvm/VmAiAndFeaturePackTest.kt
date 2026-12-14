@@ -83,8 +83,9 @@ class VmAiAndFeaturePackTest {
         assertFalse(noKey.isOnline)
 
         // 2. HTTP 200 with AQ.* key -> Online + Vertex AI Express + latencyMs > 0
-        SnappyCloudClient.transportOverride = { _, _, _ ->
-            SnappyCloudClient.HttpAttemptResult(200, """{"candidates":[]}""")
+        SnappyCloudClient.transportOverride = { _, apiKey, _ ->
+            val gw = if (apiKey.startsWith("AQ.")) "Vertex AI Express" else "Gemini Developer API"
+            SnappyCloudClient.HttpAttemptResult(200, """{"candidates":[]}""", gatewayUsed = gw)
         }
         val vertexOnline = SnappyCloudClient.checkApiOnlineStatus(
             explicitKeyChain = listOf("user_override" to "AQ.FakeVertexExpressTestKey123456")
@@ -408,7 +409,7 @@ class VmAiAndFeaturePackTest {
             preFlight = preFlight,
             wineInstalled = true,
             turnipReady = true,
-            apiStatus = SnappyCloudClient.ApiOnlineStatus.Online(42L, "gemini-2.5-flash", "primary", "Vertex AI Express")
+            apiStatus = SnappyCloudClient.ApiOnlineStatus.Online(42L, "gemini-2.0-flash", "primary", "Vertex AI Express")
         )
         assertEquals(5, readiness.size)
         assertTrue(readiness.last().ok)

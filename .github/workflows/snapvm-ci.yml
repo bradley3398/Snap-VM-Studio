@@ -63,6 +63,7 @@ jobs:
         env:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
+          SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
         run: ./gradlew :app:verifyPermanentSigningKey :app:testDebugUnitTest :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 --console=plain --stacktrace
 
       - name: Upload Debug APK artifact

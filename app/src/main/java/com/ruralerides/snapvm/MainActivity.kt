@@ -3262,6 +3262,9 @@ private fun WineWorkspaceHost(
         onInstallDotNetMono = { targetVm ->
             vmViewModel.installDotNetMonoForContainer(targetVm)
         },
+        onInstallWineGecko = { targetVm ->
+            vmViewModel.installWineGeckoForContainer(targetVm)
+        },
         onLaunchIgnoringMonoPrompt = { targetVm, cmd ->
             vmViewModel.launchDotNetAppIgnoringMonoPrompt(targetVm, cmd)
         },

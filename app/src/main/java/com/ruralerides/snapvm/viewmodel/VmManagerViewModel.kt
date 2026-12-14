@@ -1400,6 +1400,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val cleanName = File(pkgId.fileName).name
                 val winPath = "E:\\$cleanName"
+                if (pkgId == VmSoftwarePackageId.WINE_MONO_RUNTIME || pkgId == VmSoftwarePackageId.WINE_GECKO_X64) {
+                    com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.deployMonoAndGecko(appCtx.filesDir, prefixDir)
+                }
                 val guestCmd = when (pkgId) {
                     VmSoftwarePackageId.VCREDIST_2015_2022_X64,
                     VmSoftwarePackageId.VCREDIST_2015_2022_X86,
@@ -1412,9 +1415,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     VmSoftwarePackageId.WINE_MONO_RUNTIME,
                     VmSoftwarePackageId.WINE_GECKO_X64 ->
-                        "msiexec.exe /i \"$winPath\" /qb /norestart"
+                        "msiexec.exe /i \"$winPath\""
                     else -> if (cleanName.endsWith(".msi", ignoreCase = true)) {
-                        "msiexec.exe /i \"$winPath\" /qb /norestart"
+                        "msiexec.exe /i \"$winPath\""
                     } else {
                         winPath
                     }
@@ -1540,10 +1543,51 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun installDotNetMonoForContainer(vm: VirtualMachineEntity) {
         processManager.dismissPendingDotNetMonoPrompt()
-        _statusBanner.value = "Installing Wine Mono for container '${vm.name}'..."
+        _statusBanner.value = "Preparing Wine Mono (.NET) for '${vm.name}'..."
+        val app = getApplication<Application>()
+        val prefixDir = File(app.filesDir, "wine_prefix_vm_${vm.id}")
+        com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.deployMonoAndGecko(app.filesDir, prefixDir)
+        val monoMsi = com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.findMonoMsi(app.filesDir)
+        if (monoMsi != null && monoMsi.isFile) {
+            val winPath = "E:\\${monoMsi.name}"
+            launchWindowsProgramInWine(vm, "msiexec.exe /i \"$winPath\"")
+            _statusBanner.value = "Launching Wine Mono installer inside '${vm.name}'..."
+            return
+        }
+        _statusBanner.value = "Downloading Wine Mono runtime..."
         softwareManager.downloadAndAutoPackageSoftware(vm, VmSoftwarePackageId.WINE_MONO_RUNTIME) { isoFile, summary ->
+            com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.deployMonoAndGecko(app.filesDir, prefixDir)
+            val downloadedMsi = com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.findMonoMsi(app.filesDir)
+            if (downloadedMsi != null) {
+                launchWindowsProgramInWine(vm, "msiexec.exe /i \"E:\\${downloadedMsi.name}\"")
+            }
             viewModelScope.launch(Dispatchers.Main) {
                 _statusBanner.value = if (isoFile.isFile) "Installed Wine Mono: $summary" else "Failed to install Wine Mono: $summary"
+            }
+        }
+    }
+
+    fun installWineGeckoForContainer(vm: VirtualMachineEntity) {
+        _statusBanner.value = "Preparing Wine Gecko (HTML Engine) for '${vm.name}'..."
+        val app = getApplication<Application>()
+        val prefixDir = File(app.filesDir, "wine_prefix_vm_${vm.id}")
+        com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.deployMonoAndGecko(app.filesDir, prefixDir)
+        val geckoMsi = com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.findGeckoMsi(app.filesDir)
+        if (geckoMsi != null && geckoMsi.isFile) {
+            val winPath = "E:\\${geckoMsi.name}"
+            launchWindowsProgramInWine(vm, "msiexec.exe /i \"$winPath\"")
+            _statusBanner.value = "Launching Wine Gecko installer inside '${vm.name}'..."
+            return
+        }
+        _statusBanner.value = "Downloading Wine Gecko web engine..."
+        softwareManager.downloadAndAutoPackageSoftware(vm, VmSoftwarePackageId.WINE_GECKO_X64) { isoFile, summary ->
+            com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.deployMonoAndGecko(app.filesDir, prefixDir)
+            val downloadedMsi = com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.findGeckoMsi(app.filesDir)
+            if (downloadedMsi != null) {
+                launchWindowsProgramInWine(vm, "msiexec.exe /i \"E:\\${downloadedMsi.name}\"")
+            }
+            viewModelScope.launch(Dispatchers.Main) {
+                _statusBanner.value = if (isoFile.isFile) "Installed Wine Gecko: $summary" else "Failed to install Wine Gecko: $summary"
             }
         }
     }

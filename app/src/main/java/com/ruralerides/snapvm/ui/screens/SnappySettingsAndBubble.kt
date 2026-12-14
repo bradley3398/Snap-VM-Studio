@@ -21,18 +21,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -170,36 +175,90 @@ fun SnappySettingsCard(
             border = BorderStroke(1.dp, dotColor.copy(alpha = 0.35f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = apiStatus.detailLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.textSecondary,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                )
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            SnappyCloudClient.checkApiOnlineStatus(
-                                userOverrideKey = settings.userApiKeyOverride,
-                                preferredModel = settings.preferredModel
+            Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = apiStatus.detailLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (apiStatus is SnappyCloudClient.ApiOnlineStatus.AuthError) MaterialTheme.colorScheme.error else tokens.textSecondary,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                SnappyCloudClient.attachContext(context)
+                                SnappyCloudClient.checkApiOnlineStatus(
+                                    userOverrideKey = settings.userApiKeyOverride,
+                                    preferredModel = settings.preferredModel
+                                )
+                            }
+                        },
+                        enabled = apiStatus !is SnappyCloudClient.ApiOnlineStatus.Checking,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_check_api_status_btn")
+                    ) {
+                        if (apiStatus is SnappyCloudClient.ApiOnlineStatus.Checking) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.size(4.dp))
+                        Text("Check Status")
+                    }
+                }
+
+                if (apiStatus is SnappyCloudClient.ApiOnlineStatus.AuthError) {
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.error.copy(alpha = 0.25f))
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Google Cloud Console Setup Checklist",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
-                    },
-                    enabled = apiStatus !is SnappyCloudClient.ApiOnlineStatus.Checking,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_check_api_status_btn")
-                ) {
-                    if (apiStatus is SnappyCloudClient.ApiOnlineStatus.Checking) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            "1. Enable 'Generative Language API' or 'Vertex AI API' in your GCP project (APIs & Services > Library).\n" +
+                            "2. If your API key has API restrictions, check 'Generative Language API'.\n" +
+                            "3. If key is restricted to Android apps, register package name & SHA-1 below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textPrimary
+                        )
+                        val clipboardManager = LocalClipboardManager.current
+                        val diag = SnappyCloudClient.getClientDiagnostics()
+                        Button(
+                            onClick = {
+                                val textToCopy = "Package: ${diag["packageName"]}\nSHA-1: ${diag["sha1"]}\nSHA-256: ${diag["sha256"]}"
+                                clipboardManager.setText(AnnotatedString(textToCopy))
+                                feedbackMsg = "Copied package & fingerprints to clipboard!"
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).testTag("snappy_copy_gcp_fingerprint_btn")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Package & SHA-1 Fingerprint", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
-                    Spacer(Modifier.size(4.dp))
-                    Text("Check Status")
                 }
             }
         }
@@ -233,8 +292,8 @@ fun SnappySettingsCard(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
                 "auto" to "Auto Failover",
-                "gemini-2.5-flash" to "2.5 Flash",
-                "gemini-2.0-flash-lite" to "2.0 Lite"
+                "gemini-3.5-flash-lite" to "3.5 Flash-Lite",
+                "gemini-3.1-flash-lite" to "3.1 Flash-Lite"
             ).forEach { (id, label) ->
                 FilterChip(
                     selected = settings.preferredModel.equals(id, true),

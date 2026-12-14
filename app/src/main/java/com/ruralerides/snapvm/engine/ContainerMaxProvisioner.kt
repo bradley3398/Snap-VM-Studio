@@ -270,14 +270,13 @@ object ContainerMaxProvisioner {
             installed += "Open-source DX/Audio DLLs synced ($syncedDlls files, symlink-safe)"
 
             // Step 5: Wine Mono + Wine Gecko (x64/x86)
-            report(5, "Wine Mono & Gecko", "Verifying .NET (Mono) and HTML (Gecko) packages...")
-            val monoDir = File(context.filesDir, "wine_mono")
-            val geckoDir = File(context.filesDir, "wine_gecko")
-            if (monoDir.isDirectory && !monoDir.listFiles().isNullOrEmpty()) {
-                installed += "Wine Mono (.NET)"
+            report(5, "Wine Mono & Gecko", "Verifying and deploying .NET (Mono) and HTML (Gecko) packages...")
+            val monoGeckoSummary = WineMonoGeckoProvisioner.deployMonoAndGecko(context.filesDir, prefixDir)
+            if (monoGeckoSummary.monoReady || WineMonoGeckoProvisioner.isMonoInstalled(context.filesDir, prefixDir)) {
+                installed += "Wine Mono (.NET Runtime)"
             }
-            if (geckoDir.isDirectory && !geckoDir.listFiles().isNullOrEmpty()) {
-                installed += "Wine Gecko (HTML)"
+            if (monoGeckoSummary.geckoReady || WineMonoGeckoProvisioner.isGeckoInstalled(context.filesDir, prefixDir)) {
+                installed += "Wine Gecko (HTML Web Engine)"
             }
 
             // Step 6: Metric-compatible Core Windows Fonts + FontSubstitutes + ClearType + safe Media Foundation

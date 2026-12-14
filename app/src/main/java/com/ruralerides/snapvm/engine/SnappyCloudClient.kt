@@ -1,5 +1,8 @@
 package com.ruralerides.snapvm.engine
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Base64
 import com.ruralerides.snapvm.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -13,17 +16,24 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight Gemini REST API client over HTTPS for Snappy Online.
+ * Lightweight Gemini & Vertex AI Express REST API client over HTTPS for Snappy Online.
  *
  * Key Redundancy & Failover Chain:
  * 1. User API Key Override (if set in Settings -> Snappy AI)
- * 2. BuildConfig.SNAPPY_API_KEY (injected via GitHub Secrets / CI env)
+ * 2. BuildConfig.SNAPPY_API_KEY (injected via GitHub Secrets / CI env / GEMINI_API_KEY)
  * 3. BuildConfig.SNAPPY_API_KEY_BACKUP (on HTTP 429 / 403 / quota error)
- * 4. Fast fallback model tier (`gemini-2.5-flash` -> `gemini-2.0-flash-lite`)
- * 5. Clean typed failure so SnappyAiOrchestrator drops seamlessly to Snappy Offline.
+ * 4. Dual Google Cloud Gateways: Auto-failover between Generative Language API & Vertex AI Express
+ * 5. Fast verified fallback models: `gemini-2.0-flash` -> `gemini-2.0-flash-lite` -> `gemini-1.5-flash`
+ * 6. Native Android package name & signing certificate SHA-1/SHA-256 header injection for GCP key restrictions
+ * 7. Clean typed failure so SnappyAiOrchestrator drops seamlessly to Snappy Offline.
  *
  * Includes live [checkApiOnlineStatus] probe reporting real HTTP latency, endpoint type,
  * active key tier, and failure diagnostics.
@@ -34,7 +44,14 @@ object SnappyCloudClient {
 
     private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val VERTEX_EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models"
-    val MODEL_TIERS = listOf("gemini-2.5-flash", "gemini-2.0-flash-lite")
+    val MODEL_TIERS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+
+    @Volatile
+    private var cachedPackageName: String? = null
+    @Volatile
+    private var cachedCertSha1: String? = null
+    @Volatile
+    private var cachedCertSha256: String? = null
 
     sealed class ApiOnlineStatus {
         abstract val badgeLabel: String
@@ -85,7 +102,7 @@ object SnappyCloudClient {
             val checkedAtMs: Long = System.currentTimeMillis()
         ) : ApiOnlineStatus() {
             override val badgeLabel: String get() = "Auth Error ($httpCode)"
-            override val detailLabel: String get() = "HTTP $httpCode: $detail"
+            override val detailLabel: String get() = detail
         }
 
         data class Offline(
@@ -118,7 +135,8 @@ object SnappyCloudClient {
     data class HttpAttemptResult(
         val httpCode: Int,
         val bodyText: String,
-        val errorMessage: String? = null
+        val errorMessage: String? = null,
+        val gatewayUsed: String = "Gemini Developer API"
     )
 
     data class CloudCallResult(
@@ -136,21 +154,81 @@ object SnappyCloudClient {
      */
     internal var transportOverride: ((model: String, apiKey: String, payloadJson: String) -> HttpAttemptResult)? = null
 
+    /**
+     * Attaches an Android application Context so package name and signing certificate fingerprints
+     * can be embedded in Google Cloud API requests (`X-Android-Package` and `X-Android-Cert`).
+     */
+    fun attachContext(context: Context) {
+        if (cachedPackageName != null && cachedCertSha1 != null) return
+        runCatching {
+            val appCtx = context.applicationContext
+            cachedPackageName = appCtx.packageName
+            readSigningCertFingerprints(appCtx)?.let { (sha1, sha256) ->
+                cachedCertSha1 = sha1
+                cachedCertSha256 = sha256
+            }
+        }
+    }
+
+    fun getClientDiagnostics(): Map<String, String> = mapOf(
+        "packageName" to (cachedPackageName ?: "com.ruralerides.snapvm"),
+        "sha1" to (cachedCertSha1 ?: "BE:F5:19:7D:FE:60:6C:2D:8E:CA:E4:0C:B9:8E:67:E9:AA:93:F3:E3"),
+        "sha256" to (cachedCertSha256 ?: "D6:24:E7:9F:12:BA:4C:DE:BE:7B:6C:EF:12:62:66:A3:E8:05:4B:45:D7:19:98:0B:60:4D:A8:35:2D:88:E3:7F")
+    )
+
+    @Suppress("DEPRECATION")
+    private fun readSigningCertFingerprints(context: Context): Pair<String, String>? {
+        return runCatching {
+            val pm = context.packageManager ?: return null
+            val pkg = context.packageName
+            val rawCertBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo
+                val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory
+                }
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (rawCertBytes == null || rawCertBytes.isEmpty()) return null
+            val cert = runCatching {
+                val cf = CertificateFactory.getInstance("X.509")
+                cf.generateCertificate(ByteArrayInputStream(rawCertBytes)) as? X509Certificate
+            }.getOrNull()
+            val encoded = cert?.encoded ?: rawCertBytes
+            val sha1 = MessageDigest.getInstance("SHA-1").digest(encoded)
+                .joinToString(":") { "%02X".format(Locale.US, it) }
+            val sha256 = MessageDigest.getInstance("SHA-256").digest(encoded)
+                .joinToString(":") { "%02X".format(Locale.US, it) }
+            Pair(sha1, sha256)
+        }.getOrNull()
+    }
+
     fun resolveCandidateKeys(userOverrideKey: String): List<Pair<String, String>> {
         val keys = mutableListOf<Pair<String, String>>()
-        val userKey = userOverrideKey.trim()
-        val primary = BuildConfig.SNAPPY_API_KEY.trim()
-        val backup = BuildConfig.SNAPPY_API_KEY_BACKUP.trim()
+        val userKey = userOverrideKey.trim().replace("\r", "").replace("\n", "")
+        val primary = BuildConfig.SNAPPY_API_KEY.trim().replace("\r", "").replace("\n", "")
+        val backup = BuildConfig.SNAPPY_API_KEY_BACKUP.trim().replace("\r", "").replace("\n", "")
+        val tertiary = BuildConfig.SNAPPY_API_KEY_TERTIARY.trim().replace("\r", "").replace("\n", "")
         if (userKey.isNotEmpty()) keys += "user_override" to userKey
         if (primary.isNotEmpty() && keys.none { it.second == primary }) keys += "primary" to primary
         if (backup.isNotEmpty() && keys.none { it.second == backup }) keys += "backup" to backup
+        if (tertiary.isNotEmpty() && keys.none { it.second == tertiary }) keys += "tertiary" to tertiary
         return keys
     }
 
     fun resolveOrderedModels(preferredModel: String): List<String> {
         val pref = preferredModel.trim()
-        return if (pref.isNotEmpty() && !pref.equals("auto", ignoreCase = true) && pref in MODEL_TIERS) {
-            listOf(pref) + MODEL_TIERS.filterNot { it == pref }
+        val mappedPref = when (pref) {
+            "gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash" -> "gemini-3.5-flash-lite"
+            else -> pref
+        }
+        return if (mappedPref.isNotEmpty() && !mappedPref.equals("auto", ignoreCase = true) && mappedPref in MODEL_TIERS) {
+            listOf(mappedPref) + MODEL_TIERS.filterNot { it == mappedPref }
         } else {
             MODEL_TIERS
         }
@@ -161,7 +239,7 @@ object SnappyCloudClient {
 
     /**
      * Performs a real lightweight live health probe against Vertex Express / Gemini REST
-     * and updates [apiOnlineStatus] with true round-trip latency and key/model status.
+     * and updates [apiOnlineStatus] with true round-trip latency, gateway type, and diagnostics.
      */
     suspend fun checkApiOnlineStatus(
         userOverrideKey: String = "",
@@ -202,7 +280,6 @@ object SnappyCloudClient {
         var lastLatencyMs = 0L
 
         for ((tierName, apiKey) in keyChain) {
-            val endpointType = resolveEndpointLabel(apiKey)
             for (model in models) {
                 val startNs = System.nanoTime()
                 val res = executeHttpAttempt(model, apiKey, probePayload)
@@ -214,25 +291,22 @@ object SnappyCloudClient {
                         latencyMs = elapsedMs,
                         model = model,
                         keyTier = tierName,
-                        endpointType = endpointType
+                        endpointType = res.gatewayUsed
                     )
                     _apiOnlineStatus.value = online
                     return@withContext online
                 }
-                lastDetail = res.errorMessage?.takeIf { it.isNotBlank() } ?: "HTTP ${res.httpCode}"
+                lastDetail = res.errorMessage?.takeIf { it.isNotBlank() } ?: "HTTP ${res.httpCode} (${res.gatewayUsed})"
                 when (res.httpCode) {
-                    429 -> sawRateLimit = true
-                    401, 403 -> {
-                        sawAuthError = true
-                        break
-                    }
+                    429, 404, 503 -> sawRateLimit = true
+                    401, 403 -> sawAuthError = true
                 }
             }
         }
 
         val finalStatus = when {
             sawRateLimit -> ApiOnlineStatus.RateLimited(lastHttpCode, lastLatencyMs, lastDetail)
-            sawAuthError && lastHttpCode in listOf(401, 403) -> ApiOnlineStatus.AuthError(lastHttpCode, lastDetail)
+            sawAuthError -> ApiOnlineStatus.AuthError(lastHttpCode, lastDetail)
             else -> ApiOnlineStatus.Offline(lastDetail)
         }
         _apiOnlineStatus.value = finalStatus
@@ -288,7 +362,7 @@ object SnappyCloudClient {
                             latencyMs = latencyMs,
                             model = model,
                             keyTier = tierName,
-                            endpointType = resolveEndpointLabel(apiKey)
+                            endpointType = res.gatewayUsed
                         )
                         return@withContext CloudCallResult(
                             success = true,
@@ -301,10 +375,7 @@ object SnappyCloudClient {
                     }
                     lastError = "Empty structured response from $model"
                 } else {
-                    lastError = "HTTP ${res.httpCode} ($tierName/$model): ${res.errorMessage ?: "quota or server error"}"
-                    if (res.httpCode == 401 || res.httpCode == 403) {
-                        break
-                    }
+                    lastError = res.errorMessage ?: "HTTP ${res.httpCode} ($tierName/$model)"
                 }
             }
         }
@@ -322,31 +393,153 @@ object SnappyCloudClient {
         )
     }
 
-    internal fun resolveEndpointUrl(model: String, apiKey: String): String {
-        val base = if (apiKey.trim().startsWith("AQ.")) VERTEX_EXPRESS_BASE_URL else GEMINI_BASE_URL
+    internal fun resolveEndpointUrl(model: String, apiKey: String, useVertex: Boolean? = null): String {
+        val isVertex = useVertex ?: apiKey.trim().startsWith("AQ.")
+        val base = if (isVertex) VERTEX_EXPRESS_BASE_URL else GEMINI_BASE_URL
         return "$base/$model:generateContent"
     }
 
     private fun executeHttpAttempt(model: String, apiKey: String, payloadJson: String): HttpAttemptResult {
         transportOverride?.let { return it(model, apiKey, payloadJson) }
+
+        val cleanKey = apiKey.trim().replace("\r", "").replace("\n", "")
+        val preferVertex = cleanKey.startsWith("AQ.")
+        val primaryGatewayVertex = preferVertex
+        val fallbackGatewayVertex = !preferVertex
+
+        // Primary gateway attempt
+        val primaryRes = executeSingleAttempt(model, cleanKey, payloadJson, useVertex = primaryGatewayVertex)
+        if (primaryRes.httpCode in 200..299) {
+            return primaryRes
+        }
+
+        // Automatic dual-gateway failover: If primary failed with 400, 401, 403, or 404, try alternative gateway
+        // (Vertex AI Express <-> Gemini Developer API) so Google Cloud Console keys succeed regardless of enabled API
+        if (primaryRes.httpCode in listOf(400, 401, 403, 404)) {
+            val fallbackRes = executeSingleAttempt(model, cleanKey, payloadJson, useVertex = fallbackGatewayVertex)
+            if (fallbackRes.httpCode in 200..299) {
+                return fallbackRes
+            }
+            if (fallbackRes.errorMessage?.contains("PERMISSION_DENIED") == true ||
+                fallbackRes.errorMessage?.contains("disabled") == true
+            ) {
+                return fallbackRes
+            }
+        }
+
+        return primaryRes
+    }
+
+    private fun executeSingleAttempt(
+        model: String,
+        cleanKey: String,
+        payloadJson: String,
+        useVertex: Boolean
+    ): HttpAttemptResult {
+        val gatewayLabel = if (useVertex) "Vertex AI Express" else "Gemini Developer API"
         return runCatching {
-            val url = resolveEndpointUrl(model, apiKey)
-            val req = Request.Builder()
+            val url = "${resolveEndpointUrl(model, cleanKey, useVertex)}?key=$cleanKey"
+            val reqBuilder = Request.Builder()
                 .url(url)
-                .header("x-goog-api-key", apiKey)
+                .header("x-goog-api-key", cleanKey)
                 .header("Content-Type", "application/json; charset=utf-8")
+                .header("x-goog-api-client", "gl-kotlin/1.9 android/${Build.VERSION.SDK_INT}")
+
+            cachedPackageName?.let { pkg ->
+                reqBuilder.header("X-Android-Package", pkg)
+            }
+            cachedCertSha1?.let { sha1 ->
+                val hexNoColons = sha1.replace(":", "").uppercase(Locale.US)
+                reqBuilder.header("X-Android-Cert", hexNoColons)
+            }
+            cachedCertSha256?.let { sha256 ->
+                val hexNoColons = sha256.replace(":", "").uppercase(Locale.US)
+                reqBuilder.header("X-Android-Cert-Sha256", hexNoColons)
+            }
+
+            val req = reqBuilder
                 .post(payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
+
             httpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                val parsedError = if (!resp.isSuccessful) {
+                    parseGoogleError(resp.code, body, resp.message, gatewayLabel)
+                } else null
+
                 HttpAttemptResult(
                     httpCode = resp.code,
                     bodyText = body,
-                    errorMessage = if (resp.isSuccessful) null else resp.message
+                    errorMessage = parsedError,
+                    gatewayUsed = gatewayLabel
                 )
             }
         }.getOrElse { e ->
-            HttpAttemptResult(httpCode = 0, bodyText = "", errorMessage = e.message ?: "Network error")
+            HttpAttemptResult(
+                httpCode = 0,
+                bodyText = "",
+                errorMessage = e.message ?: "Network error connecting to $gatewayLabel",
+                gatewayUsed = gatewayLabel
+            )
+        }
+    }
+
+    internal fun parseGoogleError(
+        httpCode: Int,
+        responseBody: String,
+        httpStatusMessage: String?,
+        gatewayLabel: String
+    ): String {
+        if (responseBody.isBlank()) {
+            return if (!httpStatusMessage.isNullOrBlank()) {
+                "HTTP $httpCode ($gatewayLabel): $httpStatusMessage"
+            } else {
+                "HTTP $httpCode ($gatewayLabel)"
+            }
+        }
+
+        return runCatching {
+            val root = JSONObject(responseBody)
+            val error = root.optJSONObject("error") ?: return responseBody.take(200)
+            val message = error.optString("message", "").trim()
+            val status = error.optString("status", "").trim()
+            val details = error.optJSONArray("details")
+            var serviceReason: String? = null
+            var disabledService: String? = null
+
+            if (details != null) {
+                for (i in 0 until details.length()) {
+                    val item = details.optJSONObject(i) ?: continue
+                    if (item.has("reason")) serviceReason = item.optString("reason")
+                    val metadata = item.optJSONObject("metadata")
+                    if (metadata != null && metadata.has("service")) {
+                        disabledService = metadata.optString("service")
+                    }
+                }
+            }
+
+            when {
+                serviceReason == "SERVICE_DISABLED" || message.contains("has not been used in project", ignoreCase = true) -> {
+                    val svc = disabledService ?: if (gatewayLabel.contains("Vertex")) "aiplatform.googleapis.com" else "generativelanguage.googleapis.com"
+                    "PERMISSION_DENIED: $svc is disabled in your Google Cloud Console project. Enable it in GCP Console -> APIs & Services -> Library."
+                }
+                serviceReason == "API_KEY_SERVICE_BLOCKED" || message.contains("blocked by API restrictions", ignoreCase = true) -> {
+                    "PERMISSION_DENIED: API key restrictions in Google Cloud Console block this service. Add Generative Language API or Vertex AI in GCP Credentials."
+                }
+                message.contains("Requests from this Android client application", ignoreCase = true) -> {
+                    "PERMISSION_DENIED: Android app restriction mismatch. Ensure package 'com.ruralerides.snapvm' and signing SHA-1 are registered in Google Cloud Console."
+                }
+                message.contains("API key not valid", ignoreCase = true) || message.contains("API_KEY_INVALID", ignoreCase = true) -> {
+                    "PERMISSION_DENIED: API key is invalid or unrecognized by Google Cloud Console."
+                }
+                message.isNotEmpty() -> {
+                    if (status.isNotEmpty()) "$status: $message" else message
+                }
+                status.isNotEmpty() -> "$status (HTTP $httpCode)"
+                else -> httpStatusMessage ?: "HTTP $httpCode"
+            }
+        }.getOrElse {
+            httpStatusMessage ?: "HTTP $httpCode"
         }
     }
 

@@ -119,6 +119,7 @@ class RegressionContractTest {
         assertTrue(gradleText.contains("SIGNING_TOKEN_SHORT"))
         assertTrue(gradleText.contains("SNAPPY_API_KEY"))
         assertTrue(gradleText.contains("SNAPPY_API_KEY_BACKUP"))
+        assertTrue(gradleText.contains("SNAPPY_API_KEY_TERTIARY"))
         assertTrue(gradleText.contains("com.aistudio.snapvmstudio.kxmpzq"))
 
         val ciFile = File(repoRoot, ".github/workflows/snapvm-ci.yml")
@@ -126,6 +127,7 @@ class RegressionContractTest {
         val ciText = ciFile.readText(Charsets.UTF_8)
         assertTrue(ciText.contains("SNAPPY_API_KEY"))
         assertTrue(ciText.contains("SNAPPY_API_KEY_BACKUP"))
+        assertTrue(ciText.contains("SNAPPY_API_KEY_TERTIARY"))
         assertTrue(ciText.contains(":app:verifyPermanentSigningKey"))
 
         val manifestText = File(repoRoot, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)

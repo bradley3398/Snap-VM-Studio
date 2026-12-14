@@ -253,6 +253,7 @@ fun WineWorkspaceScreen(
     onDismissMissingDll: () -> Unit = {},
     pendingDotNetMonoPrompt: Pair<Int, String>? = null,
     onInstallDotNetMono: (VirtualMachineEntity) -> Unit = {},
+    onInstallWineGecko: (VirtualMachineEntity) -> Unit = {},
     onLaunchIgnoringMonoPrompt: (VirtualMachineEntity, String) -> Unit = { _, _ -> },
     onDismissDotNetMonoPrompt: () -> Unit = {},
     onRunBrowserFixAll: (VirtualMachineEntity) -> Unit = {},
@@ -443,7 +444,11 @@ fun WineWorkspaceScreen(
                     onDeleteAsset = onDeleteAsset,
                     onImportTranslatorBinary = onImportTranslatorBinary,
                     onImportLocalWineWcp = onImportLocalWineWcp,
-                    onOpenSoLinker = { showSoLinkerSheet = true }
+                    onOpenSoLinker = { showSoLinkerSheet = true },
+                    wineContainers = wineContainers,
+                    selectedWineVmId = selectedWineVmId,
+                    onInstallDotNetMono = onInstallDotNetMono,
+                    onInstallWineGecko = onInstallWineGecko
                 )
             }
 
@@ -1359,7 +1364,11 @@ private fun WineBinariesTab(
     onDeleteAsset: (VmAssetId) -> Unit,
     onImportTranslatorBinary: (String) -> Unit,
     onImportLocalWineWcp: (BionicWineRuntimeOption) -> Unit,
-    onOpenSoLinker: () -> Unit = {}
+    onOpenSoLinker: () -> Unit = {},
+    wineContainers: List<VirtualMachineEntity> = emptyList(),
+    selectedWineVmId: Int? = null,
+    onInstallDotNetMono: (VirtualMachineEntity) -> Unit = {},
+    onInstallWineGecko: (VirtualMachineEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -1429,19 +1438,12 @@ private fun WineBinariesTab(
     val box86Ok = remember(box86File, box86State?.phase) { box86File.exists() && box86File.length() > 0L }
 
     val monoInstalled = remember(monoState?.phase, monoState?.downloadedBytes, context) {
-        val prefixDirs = context.filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_vm_") }.orEmpty()
         monoState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_rootfs/share/wine/mono").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) } == true ||
-            prefixDirs.any { File(it, "drive_c/windows/mono").listFiles()?.isNotEmpty() == true }
+            com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.isMonoInstalled(context.filesDir)
     }
     val geckoInstalled = remember(geckoState?.phase, geckoState?.downloadedBytes, context) {
-        val prefixDirs = context.filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_vm_") }.orEmpty()
         geckoState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) } == true ||
-            prefixDirs.any {
-                File(it, "drive_c/windows/system32/gecko").listFiles()?.isNotEmpty() == true ||
-                    File(it, "drive_c/windows/syswow64/gecko").listFiles()?.isNotEmpty() == true
-            }
+            com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.isGeckoInstalled(context.filesDir)
     }
     val gstreamerInstalled = remember(gstreamerState?.phase, gstreamerState?.downloadedBytes, context) {
         gstreamerState?.phase == AssetDownloadPhase.VERIFIED_READY ||
@@ -1814,9 +1816,11 @@ private fun WineBinariesTab(
             onImportFile = { onImportTranslatorBinary(VirtualizationEngineType.BOX64_FEX) }
         )
 
-        // 6. Wine Mono 9.2.0 (.NET Framework)
+        val activeTargetContainer = wineContainers.firstOrNull { it.id == selectedWineVmId } ?: wineContainers.firstOrNull()
+
+        // 6. Wine Mono 11.3 (.NET Framework)
         WineAssetDownloadCard(
-            title = "Wine Mono 9.2.0 (.NET Framework Runtime)",
+            title = "Wine Mono 11.3 (.NET Framework Runtime)",
             subtitle = if (monoInstalled) {
                 "Verified Wine Mono .NET package installed in wine_rootfs/share/wine/mono"
             } else {
@@ -1827,7 +1831,11 @@ private fun WineBinariesTab(
             testTagPrefix = "wine_setup_mono",
             onDownload = { onDownloadAsset(VmAssetId.WINE_MONO_PACKAGE) },
             onCancel = { onCancelAssetDownload(VmAssetId.WINE_MONO_PACKAGE) },
-            onDelete = { onDeleteAsset(VmAssetId.WINE_MONO_PACKAGE) }
+            onDelete = { onDeleteAsset(VmAssetId.WINE_MONO_PACKAGE) },
+            onOpenInContainer = if (activeTargetContainer != null) {
+                { onInstallDotNetMono(activeTargetContainer) }
+            } else null,
+            openButtonLabel = "Open / Install in Wine"
         )
 
         // 7. Wine Gecko 2.47.4 (MSHTML Web Engine)
@@ -1843,7 +1851,11 @@ private fun WineBinariesTab(
             testTagPrefix = "wine_setup_gecko",
             onDownload = { onDownloadAsset(VmAssetId.WINE_GECKO_PACKAGE) },
             onCancel = { onCancelAssetDownload(VmAssetId.WINE_GECKO_PACKAGE) },
-            onDelete = { onDeleteAsset(VmAssetId.WINE_GECKO_PACKAGE) }
+            onDelete = { onDeleteAsset(VmAssetId.WINE_GECKO_PACKAGE) },
+            onOpenInContainer = if (activeTargetContainer != null) {
+                { onInstallWineGecko(activeTargetContainer) }
+            } else null,
+            openButtonLabel = "Open / Install in Wine"
         )
 
         // 8. GStreamer, Mesa GL/EGL & Audio Codecs Pack
@@ -2341,7 +2353,9 @@ private fun WineAssetDownloadCard(
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onImportFile: (() -> Unit)? = null,
-    importButtonLabel: String = "Import Local .wcp"
+    importButtonLabel: String = "Import Local .wcp",
+    onOpenInContainer: (() -> Unit)? = null,
+    openButtonLabel: String = "Open in Wine"
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     val isDownloading = state?.phase == AssetDownloadPhase.DOWNLOADING || state?.phase == AssetDownloadPhase.VERIFYING_SHA256
@@ -2427,6 +2441,20 @@ private fun WineAssetDownloadCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (onOpenInContainer != null && isReady) {
+                    Button(
+                        onClick = onOpenInContainer,
+                        colors = snapVmPrimaryButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("${testTagPrefix}_open_btn")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(openButtonLabel)
+                    }
+                }
                 Button(
                     onClick = onDownload,
                     colors = if (isReady) snapVmTonalButtonColors(tokens) else snapVmPrimaryButtonColors(tokens),

@@ -361,6 +361,13 @@ object WineLaunchSpecBuilder {
         env["PROTON_NO_FSYNC"] = "1"
         env["WINEDEBUG"] = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
 
+        WineMonoGeckoProvisioner.resolveMonoCacheDir(filesDir, wineRootfs)?.let {
+            env["WINE_MONO_CACHE_DIR"] = it.absolutePath
+        }
+        WineMonoGeckoProvisioner.resolveGeckoCacheDir(filesDir, wineRootfs)?.let {
+            env["WINE_GECKO_CACHE_DIR"] = it.absolutePath
+        }
+
         env["BOX64_CPUNAME"] = BOX64_CPU_NAME
         env["BOX64_BOGOMIPS"] = "100"
         env["BOX64_PREFER_WRAPPED"] = "1"

@@ -378,8 +378,8 @@ class EngineAndAssistantLogicTest {
 
         assertFalse("Must redact Google API keys", raw.contains("AIzaSy"))
         assertFalse("Must redact Vertex AQ. API keys", raw.contains("AQ.SampleFake"))
-        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-2.5-flash", "AQ.TestKey123").startsWith("https://aiplatform.googleapis.com/"))
-        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-2.5-flash", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.5-flash-lite", "AQ.TestKey123").startsWith("https://aiplatform.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.5-flash-lite", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
         assertFalse("Must redact emails", raw.contains("user@example.com"))
         assertFalse("Must redact /storage/emulated/0", raw.contains("/storage/emulated/0"))
         assertFalse("Must redact Windows username Alice", raw.contains("Alice"))
