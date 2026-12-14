@@ -132,7 +132,7 @@ class RegressionContractTest {
         assertTrue(manifestText.contains("android.intent.action.VIEW"))
         assertTrue(manifestText.contains("SnapVmSessionService"))
 
-        val hardcodedKeyRegex = Regex("""AIza[0-9A-Za-z_\-]{20,}""")
+        val hardcodedKeyRegex = Regex("""(?:AIza[0-9A-Za-z_\-]{20,}|AQ\.[0-9A-Za-z._\-]{20,})""")
         val keyLeaks = mutableListOf<String>()
         File(repoRoot, "app/src/main").walkTopDown()
             .filter { it.isFile && it.extension in setOf("kt", "java", "xml", "json") }

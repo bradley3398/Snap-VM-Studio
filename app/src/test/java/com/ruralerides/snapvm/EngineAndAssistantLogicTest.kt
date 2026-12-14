@@ -369,7 +369,7 @@ class EngineAndAssistantLogicTest {
             targetPeArch = "x64",
             lastExitCode = 137,
             wineLogLines = listOf(
-                "0024:err:module:import_dll Library vcruntime140.dll not found (0xc000007b) token AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234",
+                "0024:err:module:import_dll Library vcruntime140.dll not found (0xc000007b) token AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234 AQ.SampleFakeVertexKeyForUnitTest123456",
                 "0124:err:virtual:map_fixed_area out of memory in C:\\Users\\Alice\\AppData\\Local\\Temp code 0xc0000135"
             )
         )
@@ -377,6 +377,9 @@ class EngineAndAssistantLogicTest {
         val raw = json.toString()
 
         assertFalse("Must redact Google API keys", raw.contains("AIzaSy"))
+        assertFalse("Must redact Vertex AQ. API keys", raw.contains("AQ.SampleFake"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-2.5-flash", "AQ.TestKey123").startsWith("https://aiplatform.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-2.5-flash", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
         assertFalse("Must redact emails", raw.contains("user@example.com"))
         assertFalse("Must redact /storage/emulated/0", raw.contains("/storage/emulated/0"))
         assertFalse("Must redact Windows username Alice", raw.contains("Alice"))

@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit
 object SnappyCloudClient {
 
     private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    private const val VERTEX_EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models"
     val MODEL_TIERS = listOf("gemini-2.5-flash", "gemini-2.0-flash-lite")
 
     private val httpClient: OkHttpClient by lazy {
@@ -129,10 +130,15 @@ object SnappyCloudClient {
         )
     }
 
+    internal fun resolveEndpointUrl(model: String, apiKey: String): String {
+        val base = if (apiKey.trim().startsWith("AQ.")) VERTEX_EXPRESS_BASE_URL else GEMINI_BASE_URL
+        return "$base/$model:generateContent"
+    }
+
     private fun executeHttpAttempt(model: String, apiKey: String, payloadJson: String): HttpAttemptResult {
         transportOverride?.let { return it(model, apiKey, payloadJson) }
         return runCatching {
-            val url = "$GEMINI_BASE_URL/$model:generateContent"
+            val url = resolveEndpointUrl(model, apiKey)
             val req = Request.Builder()
                 .url(url)
                 .header("x-goog-api-key", apiKey)

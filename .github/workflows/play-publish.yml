@@ -67,25 +67,22 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Prepare Android SDK licenses and keystores
+        env:
+          SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 --decode debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore -storepass android \
-                -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
-                -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-            fi
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
           fi
           if [ ! -f app/snapvm-dev.jks ]; then
-            echo "app/snapvm-dev.jks not present in checkout; generating persistent CI dev keystore..."
-            keytool -genkeypair -v -keystore app/snapvm-dev.jks -storepass snapvm123 \
-              -alias snapvm -keypass snapvm123 -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=SnapVM Studio Dev,O=SnapVM Studio,C=US"
+            if [ -f app/snapvm-dev.jks.b64 ]; then
+              base64 --decode app/snapvm-dev.jks.b64 > app/snapvm-dev.jks
+            elif [ -n "${SNAPVM_KEYSTORE_BASE64:-}" ]; then
+              echo "$SNAPVM_KEYSTORE_BASE64" | base64 --decode > app/snapvm-dev.jks
+            fi
           fi
 
       - name: Decode upload keystore & verify SHA-1
@@ -127,8 +124,10 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
+          SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
         run: |
-          gradle :app:testDebugUnitTest :app:bundleRelease --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+          gradle :app:verifyPermanentSigningKey :app:testDebugUnitTest :app:bundleRelease --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
 
       - name: Print JUnit Test Failure Details

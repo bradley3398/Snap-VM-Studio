@@ -27,6 +27,9 @@ jobs:
         env:
           SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
         run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 --decode debug.keystore.base64 > debug.keystore
+          fi
           if [ ! -f app/snapvm-dev.jks ] && [ -f app/snapvm-dev.jks.b64 ]; then
             base64 --decode app/snapvm-dev.jks.b64 > app/snapvm-dev.jks
           elif [ ! -f app/snapvm-dev.jks ] && [ -n "$SNAPVM_KEYSTORE_BASE64" ]; then
