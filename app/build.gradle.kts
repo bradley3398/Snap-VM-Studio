@@ -236,33 +236,50 @@ tasks.register("verifyPermanentSigningKey") {
   val snapVmKs = layout.projectDirectory.file("snapvm-dev.jks").asFile
   val snapVmKsB64 = layout.projectDirectory.file("snapvm-dev.jks.b64").asFile
   val debugKs = rootProject.layout.projectDirectory.file("debug.keystore").asFile
+  val debugKsB64 = rootProject.layout.projectDirectory.file("debug.keystore.base64").asFile
   val fingerprintFile = layout.projectDirectory.file("signing-fingerprint.txt").asFile
   doLast {
     if (snapVmKsB64.isFile && (!snapVmKs.isFile || snapVmKs.length() < 500L)) {
       val decoded = Base64.getMimeDecoder().decode(snapVmKsB64.readText().trim())
       snapVmKs.writeBytes(decoded)
     }
-    val target = when {
-      snapVmKs.isFile && snapVmKs.length() > 500L -> Triple(snapVmKs, "snapvm123", "snapvm")
-      debugKs.isFile && debugKs.length() > 500L -> Triple(debugKs, "android", "androiddebugkey")
-      else -> throw GradleException("Persistent signing keystore not found (expected app/snapvm-dev.jks or debug.keystore).")
+    fun readSha256(bytes: ByteArray, password: String, alias: String, label: String): String {
+      val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+      bytes.inputStream().use { input -> ks.load(input, password.toCharArray()) }
+      val cert = ks.getCertificate(alias)
+        ?: throw GradleException("Keystore $label does not contain expected alias '$alias'.")
+      val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+      return digest.joinToString(":") { b -> "%02X".format(b) }
     }
-    val (ksFile, password, alias) = target
-    val ks = KeyStore.getInstance(KeyStore.getDefaultType())
-    ksFile.inputStream().use { input -> ks.load(input, password.toCharArray()) }
-    val cert = ks.getCertificate(alias)
-      ?: throw GradleException("Keystore ${ksFile.name} does not contain expected alias '$alias'.")
-    val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-    val sha256 = digest.joinToString(":") { b -> "%02X".format(b) }
-    if (fingerprintFile.isFile) {
-      val expected = fingerprintFile.readText().trim().uppercase()
-      if (expected.isNotEmpty() && expected != sha256.uppercase()) {
-        throw GradleException(
-          "Signing certificate mismatch! Expected pinned fingerprint $expected (app/signing-fingerprint.txt) but ${ksFile.name} has $sha256."
+
+    val expected = if (fingerprintFile.isFile) fingerprintFile.readText().trim().uppercase() else ""
+    val foundFingerprints = mutableListOf<Pair<String, String>>()
+    if (debugKs.isFile && debugKs.length() > 500L) {
+      runCatching { readSha256(debugKs.readBytes(), "android", "androiddebugkey", "${debugKs.name} (alias=androiddebugkey)") }
+        .onSuccess { sha -> foundFingerprints += "${debugKs.name} (alias=androiddebugkey)" to sha }
+    } else if (debugKsB64.isFile && debugKsB64.length() > 500L) {
+      runCatching {
+        val decoded = Base64.getMimeDecoder().decode(debugKsB64.readText().trim())
+        readSha256(decoded, "android", "androiddebugkey", "debug.keystore.base64 (alias=androiddebugkey)")
+      }.onSuccess { sha -> foundFingerprints += "debug.keystore.base64 (alias=androiddebugkey)" to sha }
+    }
+    if (snapVmKs.isFile && snapVmKs.length() > 500L) {
+      runCatching { readSha256(snapVmKs.readBytes(), "snapvm123", "snapvm", "${snapVmKs.name} (alias=snapvm)") }
+        .onSuccess { sha -> foundFingerprints += "${snapVmKs.name} (alias=snapvm)" to sha }
+    }
+    if (foundFingerprints.isEmpty()) {
+      throw GradleException("Persistent signing keystore not found (expected debug.keystore, debug.keystore.base64, or app/snapvm-dev.jks).")
+    }
+    val matched = if (expected.isNotEmpty()) {
+      foundFingerprints.firstOrNull { (_, sha) -> sha.uppercase() == expected }
+        ?: throw GradleException(
+          "Signing certificate mismatch! Expected pinned fingerprint $expected (app/signing-fingerprint.txt) but found: " +
+            foundFingerprints.joinToString("; ") { (lbl, sha) -> "$lbl -> $sha" }
         )
-      }
+    } else {
+      foundFingerprints.first()
     }
-    logger.lifecycle("[SNAPVM-SIGNING] Verified permanent signing key ${ksFile.name} (alias=$alias) SHA-256: $sha256")
+    logger.lifecycle("[SNAPVM-SIGNING] Verified permanent signing key ${matched.first} SHA-256: ${matched.second}")
   }
 }
 
