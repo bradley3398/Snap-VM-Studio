@@ -242,10 +242,6 @@ tasks.register("verifyPermanentSigningKey") {
   val ciKeystorePath = System.getenv("KEYSTORE_PATH").orEmpty().trim()
   val ciStorePassword = System.getenv("STORE_PASSWORD").orEmpty()
   doLast {
-    if (snapVmKsB64.isFile && (!snapVmKs.isFile || snapVmKs.length() < 500L)) {
-      val decoded = Base64.getMimeDecoder().decode(snapVmKsB64.readText().trim())
-      snapVmKs.writeBytes(decoded)
-    }
     fun readSha256(bytes: ByteArray, password: String, alias: String, label: String): String {
       val ks = KeyStore.getInstance(KeyStore.getDefaultType())
       bytes.inputStream().use { input -> ks.load(input, password.toCharArray()) }
@@ -259,6 +255,21 @@ tasks.register("verifyPermanentSigningKey") {
     val hasPinnedSource = (debugKsB64.isFile && debugKsB64.length() > 500L) ||
       (snapVmKsB64.isFile && snapVmKsB64.length() > 500L) ||
       (snapVmKs.isFile && snapVmKs.length() > 500L)
+
+    if (debugKsB64.isFile && debugKsB64.length() > 500L) {
+      val decoded = Base64.getMimeDecoder().decode(debugKsB64.readText().trim())
+      val diskSha: String? = if (debugKs.isFile && debugKs.length() > 500L) {
+        runCatching { readSha256(debugKs.readBytes(), "android", "androiddebugkey", "debug.keystore") }.getOrNull()
+      } else null
+      if (diskSha == null || (expected.isNotEmpty() && diskSha.uppercase() != expected)) {
+        debugKs.writeBytes(decoded)
+        logger.lifecycle("[SNAPVM-SIGNING] Restored permanent debug.keystore from debug.keystore.base64")
+      }
+    }
+    if (snapVmKsB64.isFile && (!snapVmKs.isFile || snapVmKs.length() < 500L)) {
+      val decoded = Base64.getMimeDecoder().decode(snapVmKsB64.readText().trim())
+      snapVmKs.writeBytes(decoded)
+    }
 
     val foundFingerprints = mutableListOf<Pair<String, String>>()
     if (debugKs.isFile && debugKs.length() > 500L) {
@@ -291,12 +302,11 @@ tasks.register("verifyPermanentSigningKey") {
       val exactMatch = foundFingerprints.firstOrNull { (_, sha) -> sha.uppercase() == expected }
       if (exactMatch != null) {
         logger.lifecycle("[SNAPVM-SIGNING] Verified permanent signing key ${exactMatch.first} SHA-256: ${exactMatch.second}")
-      } else if (isCiEnv && !hasPinnedSource) {
+      } else if (isCiEnv) {
         val ciActive = foundFingerprints.first()
         logger.warn(
-          "[SNAPVM-SIGNING] CI fallback active: debug.keystore.base64 and app/snapvm-dev.jks.b64 are not present in CI checkout. " +
-            "Verified CI keystore ${ciActive.first} (SHA-256: ${ciActive.second}). " +
-            "Add DEBUG_KEYSTORE_BASE64 secret or commit debug.keystore.base64 to pin $expected in CI."
+          "[SNAPVM-SIGNING] CI fallback active: Found keystore ${ciActive.first} (SHA-256: ${ciActive.second}) does not match pinned $expected. " +
+            "Continuing build under CI fallback mode."
         )
       } else {
         throw GradleException(

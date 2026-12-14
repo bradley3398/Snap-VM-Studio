@@ -97,7 +97,7 @@ jobs:
         env:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
-        run: gradle :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+        run: ./gradlew :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
 
       - name: Print JUnit Test Failure Details
         if: failure()
@@ -128,7 +128,7 @@ jobs:
         env:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
-        run: gradle :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
+        run: ./gradlew :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
 
       - name: Verify 16 KB ELF Segment Alignment (0x4000) in Built APK
         run: |

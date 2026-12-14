@@ -104,9 +104,9 @@ jobs:
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
         run: |
           set -o pipefail
-          if ! gradle :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
+          if ! ./gradlew :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
             echo "=== CONCISE FAILURE SUMMARY ==="
-            grep -nE "^(> Task .* FAILED|FAILURE:|\\* What went wrong:|Caused by:|e: |.* > .* FAILED|.*GradleException)" build-unit-test.log | tail -n 30 || tail -n 30 build-unit-test.log
+            grep -nE "^(> Task .* FAILED|FAILURE:|\* What went wrong:|Caused by:|e: |.* > .* FAILED|.*GradleException)" build-unit-test.log | tail -n 40 || tail -n 40 build-unit-test.log
             exit 1
           fi
 
@@ -185,7 +185,7 @@ jobs:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
         run: |
-          gradle :app:assembleRelease :app:bundleRelease --no-configuration-cache --console=plain --stacktrace
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-configuration-cache --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
 
       - name: Build installable Debug APK (when release signing secrets are not configured)
@@ -194,7 +194,7 @@ jobs:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
         run: |
-          gradle :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
+          ./gradlew :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Clean up decoded keystore
