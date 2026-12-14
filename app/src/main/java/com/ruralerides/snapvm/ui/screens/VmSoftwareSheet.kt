@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -18,17 +19,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,8 +62,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.FolderOpen
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.VmPackagedSoftwareIsoInfo
@@ -68,7 +70,6 @@ import com.ruralerides.snapvm.engine.VmSoftwareDownloadState
 import com.ruralerides.snapvm.engine.VmSoftwareManager
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
-import com.ruralerides.snapvm.ui.components.WineBrowserReadinessCard
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -102,7 +103,7 @@ fun VmSoftwareBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedFilter by remember { mutableStateOf("RECOMMENDED") }
     var searchQuery by remember { mutableStateOf("") }
-    var customSoftwareUrl by remember { mutableStateOf("") }
+    var showDownloadsSheet by remember { mutableStateOf(false) }
 
     val isWineEnv = remember(vm.id, vm.engineType, vm.osFamily, vm.customCliFlags, vm.wineEnvironmentType) {
         WineContainerConfigStore.isWineEnvironment(vm)
@@ -112,17 +113,48 @@ fun VmSoftwareBottomSheet(
         VmSoftwareManager.compatibleSoftwareForVm(vm)
     }
 
-    val downloadedCountForVm = remember(softwareStates, vm.id) {
-        softwareStates.entries.count { (k, st) -> k.startsWith("${vm.id}_") && st.isDownloaded }
+    val downloadedPackagesForVm = remember(softwareStates, vm.id) {
+        compatiblePackages.filter { pkg ->
+            softwareStates["${vm.id}_${pkg.name}"]?.isDownloaded == true
+        }
     }
+    val downloadedCountForVm = downloadedPackagesForVm.size
 
     val visiblePackages = remember(selectedFilter, recommendedIds, compatiblePackages, searchQuery) {
         val base = when (selectedFilter) {
             "RECOMMENDED" -> compatiblePackages.filter { it in recommendedIds }.ifEmpty { compatiblePackages }
-            "ALL" -> compatiblePackages.sortedByDescending { it in recommendedIds }
+            "BROWSERS" -> compatiblePackages.filter { it.category == VmSoftwareCategory.BROWSERS }
+            "MEDIA" -> compatiblePackages.filter { it.category == VmSoftwareCategory.MEDIA }
+            "GAMING" -> compatiblePackages.filter {
+                it.category == VmSoftwareCategory.GAMING_RUNTIMES && (
+                    it.title.contains("Steam", true) ||
+                        it.title.contains("Heroic", true) ||
+                        it.title.contains("Playnite", true) ||
+                        it.title.contains("RetroArch", true) ||
+                        it.title.contains("PPSSPP", true) ||
+                        it.title.contains("GZDoom", true) ||
+                        it.title.contains("OpenTTD", true) ||
+                        it.title.contains("Mod", true)
+                    )
+            }
+            "TOOLS" -> compatiblePackages.filter {
+                it.category == VmSoftwareCategory.UTILITIES ||
+                    it.category == VmSoftwareCategory.DEVELOPMENT ||
+                    it.category == VmSoftwareCategory.OFFICE_GRAPHICS
+            }
+            "RUNTIMES" -> compatiblePackages.filter {
+                it.category == VmSoftwareCategory.GAMING_RUNTIMES && !(
+                    it.title.contains("Steam", true) ||
+                        it.title.contains("Heroic", true) ||
+                        it.title.contains("Playnite", true) ||
+                        it.title.contains("RetroArch", true) ||
+                        it.title.contains("PPSSPP", true) ||
+                        it.title.contains("GZDoom", true) ||
+                        it.title.contains("OpenTTD", true) ||
+                        it.title.contains("Mod", true)
+                    )
+            }
             else -> compatiblePackages
-                .filter { it.category.name == selectedFilter }
-                .sortedByDescending { it in recommendedIds }
         }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) base else base.filter {
@@ -146,7 +178,7 @@ fun VmSoftwareBottomSheet(
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header
+            // Header with Clean App Store title & Downloads Queue Badge Button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -161,17 +193,17 @@ fun VmSoftwareBottomSheet(
                         imageVector = Icons.Default.Apps,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "VM Software Catalog",
+                            text = "Software Catalog",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${vm.name} • ${vm.osFamily} • ${vm.architecture.uppercase()} (Per-VM Library)",
+                            text = "${vm.name} • ${vm.architecture.uppercase()}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -179,121 +211,46 @@ fun VmSoftwareBottomSheet(
                         )
                     }
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.testTag("close_vm_software_sheet")
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close Software Catalog")
-                }
-            }
 
-            // Top Status Card: Wine Software Injector (E:\ & C:\SnapVM_Apps) vs QEMU CD-ROM ISO
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Downloads / Queue Badge Icon Button
+                    IconButton(
+                        onClick = { showDownloadsSheet = true },
+                        modifier = Modifier.testTag("software_downloads_queue_btn")
                     ) {
-                        Icon(
-                            imageVector = if (isWineEnv) Icons.Default.FolderOpen else Icons.Default.Album,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isWineEnv) {
-                                    "Wine Software Injector (E:\\ & C:\\SnapVM_Apps)"
-                                } else if (packagedIsoInfo != null) {
-                                    "Software ISO: ${packagedIsoInfo.isoFileName} (${DiskImageParser.formatSize(packagedIsoInfo.isoSizeBytes)})"
-                                } else {
-                                    "Per-VM Software CD-ROM (SNAPVM_APPS)"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isWineEnv) {
-                                    if (downloadedCountForVm > 0) {
-                                        "$downloadedCountForVm cached installer(s) ready — synced directly into Wine E:\\, C:\\SnapVM_Apps & Public Downloads (no ISO needed)."
-                                    } else {
-                                        "Downloads are injected directly into Wine E:\\ & C:\\SnapVM_Apps live without restarting or mounting a CD-ROM ISO."
-                                    }
-                                } else if (isPackagingIso) {
-                                    "Building ISO-9660 CD-ROM with downloaded apps for ${vm.name}..."
-                                } else if (packagedIsoInfo != null && packagedIsoInfo.includedFiles.isNotEmpty()) {
-                                    "${packagedIsoInfo.includedFiles.size} app(s) bundled: ${packagedIsoInfo.includedFiles.take(3).joinToString(", ")}"
-                                } else {
-                                    "Download any app below — it is saved only to this VM, auto-packed into a CD-ROM ISO, and hot-mounted immediately."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isPackagingIso) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isWineEnv) {
-                            FilledTonalButton(
-                                onClick = { onSyncAllToWine(vm) },
-                                enabled = !isPackagingIso,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("sync_all_to_wine_button")
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Sync All to Wine", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        BadgedBox(
+                            badge = {
+                                if (downloadedCountForVm > 0) {
+                                    Badge { Text("$downloadedCountForVm") }
+                                }
                             }
-                        } else {
-                            FilledTonalButton(
-                                onClick = { onRepackageAndMountIso(vm) },
-                                enabled = !isPackagingIso,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).testTag("repackage_vm_software_iso_button")
-                            ) {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Build & Mount ISO", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { onClearCache(vm.id) },
-                            enabled = !isPackagingIso && (if (isWineEnv) downloadedCountForVm > 0 else packagedIsoInfo != null),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("clear_vm_software_cache_button")
                         ) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "Clear VM Software Cache", modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Clear", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = "Downloads & Queue",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
+                    }
+
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("close_vm_software_sheet")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Catalog")
                     }
                 }
             }
 
-            // Search Field
+            // Slim Search Bar
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search browsers, tools, media, dev apps...", style = MaterialTheme.typography.bodySmall) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search software", modifier = Modifier.size(18.dp)) },
+                placeholder = { Text("Search apps, runtimes, tools...", style = MaterialTheme.typography.bodySmall) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", modifier = Modifier.size(18.dp)) },
                 trailingIcon = if (searchQuery.isNotEmpty()) {
                     {
                         IconButton(onClick = { searchQuery = "" }) {
@@ -307,7 +264,7 @@ fun VmSoftwareBottomSheet(
                     .testTag("vm_software_search_field")
             )
 
-            // Category Filter Chips
+            // Clean Category Chips: Recommended, Browsers, Media, Gaming, Tools, Runtimes
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -315,6 +272,22 @@ fun VmSoftwareBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val recCount = compatiblePackages.count { it in recommendedIds }
+                val browserCount = compatiblePackages.count { it.category == VmSoftwareCategory.BROWSERS }
+                val mediaCount = compatiblePackages.count { it.category == VmSoftwareCategory.MEDIA }
+                val gamingCount = compatiblePackages.count {
+                    it.category == VmSoftwareCategory.GAMING_RUNTIMES && (
+                        it.title.contains("Steam", true) || it.title.contains("Heroic", true) ||
+                            it.title.contains("Playnite", true) || it.title.contains("RetroArch", true) ||
+                            it.title.contains("PPSSPP", true) || it.title.contains("GZDoom", true)
+                        )
+                }
+                val toolCount = compatiblePackages.count {
+                    it.category == VmSoftwareCategory.UTILITIES ||
+                        it.category == VmSoftwareCategory.DEVELOPMENT ||
+                        it.category == VmSoftwareCategory.OFFICE_GRAPHICS
+                }
+                val runtimeCount = compatiblePackages.size - browserCount - mediaCount - gamingCount - toolCount
+
                 FilterChip(
                     selected = selectedFilter == "RECOMMENDED",
                     onClick = { selectedFilter = "RECOMMENDED" },
@@ -322,127 +295,225 @@ fun VmSoftwareBottomSheet(
                     modifier = Modifier.testTag("software_filter_recommended")
                 )
                 FilterChip(
-                    selected = selectedFilter == "ALL",
-                    onClick = { selectedFilter = "ALL" },
-                    label = { Text("All (${compatiblePackages.size})", style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.testTag("software_filter_all")
+                    selected = selectedFilter == "BROWSERS",
+                    onClick = { selectedFilter = "BROWSERS" },
+                    label = { Text("Browsers ($browserCount)", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("software_filter_browsers")
                 )
-                VmSoftwareCategory.entries.forEach { cat ->
-                    val count = compatiblePackages.count { it.category == cat }
-                    if (count > 0) {
-                        FilterChip(
-                            selected = selectedFilter == cat.name,
-                            onClick = { selectedFilter = cat.name },
-                            label = { Text("${cat.label} ($count)", style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("software_filter_${cat.name.lowercase()}")
+                FilterChip(
+                    selected = selectedFilter == "MEDIA",
+                    onClick = { selectedFilter = "MEDIA" },
+                    label = { Text("Media ($mediaCount)", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("software_filter_media")
+                )
+                FilterChip(
+                    selected = selectedFilter == "GAMING",
+                    onClick = { selectedFilter = "GAMING" },
+                    label = { Text("Gaming ($gamingCount)", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("software_filter_gaming")
+                )
+                FilterChip(
+                    selected = selectedFilter == "TOOLS",
+                    onClick = { selectedFilter = "TOOLS" },
+                    label = { Text("Tools ($toolCount)", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("software_filter_tools")
+                )
+                FilterChip(
+                    selected = selectedFilter == "RUNTIMES",
+                    onClick = { selectedFilter = "RUNTIMES" },
+                    label = { Text("Runtimes ($runtimeCount)", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("software_filter_runtimes")
+                )
+            }
+
+            // Sleek Play Store–Style App Rows (LazyColumn)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+            ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = if (downloadedCountForVm > 0) 64.dp else 8.dp)
+                ) {
+                    items(visiblePackages, key = { it.name }) { pkg ->
+                        val stateKey = "${vm.id}_${pkg.name}"
+                        val state = softwareStates[stateKey] ?: VmSoftwareDownloadState(softwareId = pkg)
+                        PlayStoreAppRow(
+                            pkg = pkg,
+                            state = state,
+                            onGetClick = { onDownloadAndAutoPackage(vm, pkg) },
+                            onCancelClick = { onCancelDownload(vm.id, pkg) },
+                            onOpenClick = {
+                                val fileName = state.localFilePath?.let { File(it).name }?.takeIf { it.isNotBlank() }
+                                    ?: pkg.fileName
+                                onRunInWine(vm, fileName)
+                            }
                         )
+                    }
+                }
+
+                // Sticky Bottom Bar for Downloaded/Ready Installers
+                if (downloadedCountForVm > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$downloadedCountForVm ready to install",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Cached in Wine E:\\ & C:\\SnapVM_Apps",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onSyncAllToWine(vm) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("install_all_software_btn")
+                                ) {
+                                    Text("Install All", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onSyncAllToWine(vm)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("open_viewer_software_btn")
+                                ) {
+                                    Text("Open Viewer", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
 
-            // Scrollable Software List + Custom URL Card
-            LazyColumn(
+    // Downloads / Queue Bottom Sheet
+    if (showDownloadsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showDownloadsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 8.dp)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (isWineEnv && selectedFilter == "BROWSERS") {
-                    item(key = "wine_browser_readiness_header") {
-                        val prefixDir = remember(context, vm.id) {
-                            File(context.filesDir, "wine_prefix_vm_${vm.id}")
-                        }
-                        val cfg = remember(context, vm.id) {
-                            runCatching { WineContainerConfigStore.loadOrCreate(context, vm) }.getOrNull()
-                        }
-                        WineBrowserReadinessCard(
-                            vm = vm,
-                            prefixDir = prefixDir,
-                            isAdvancedMode = isAdvancedMode,
-                            containerConfig = cfg,
-                            nativeLibraryDir = nativeLibraryDir,
-                            onInstallRuntimePackage = { pkg -> onDownloadAndAutoPackage(vm, pkg) },
-                            onRunFixAll = onRunBrowserFixAll?.let { cb -> { cb(vm) } },
-                            onInstallWebCodecs = onInstallWebCodecs
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Downloads & Queue ($downloadedCountForVm)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = { showDownloadsSheet = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Queue")
                     }
                 }
-                items(visiblePackages, key = { it.name }) { pkg ->
-                    val stateKey = "${vm.id}_${pkg.name}"
-                    val state = softwareStates[stateKey] ?: VmSoftwareDownloadState(softwareId = pkg)
-                    SoftwarePackageCard(
-                        pkg = pkg,
-                        state = state,
-                        isRecommended = pkg in recommendedIds,
-                        isWineEnv = isWineEnv,
-                        onDownloadClick = { onDownloadAndAutoPackage(vm, pkg) },
-                        onRunInWineClick = {
-                            val fileName = state.localFilePath?.let { File(it).name }?.takeIf { it.isNotBlank() }
-                                ?: pkg.fileName
-                            onRunInWine(vm, fileName)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            onSyncAllToWine(vm)
+                            showDownloadsSheet = false
                         },
-                        onCancelClick = { onCancelDownload(vm.id, pkg) },
-                        onDeleteClick = { onDeleteSoftware(vm.id, pkg) }
-                    )
+                        modifier = Modifier.weight(1f).testTag("queue_sync_all_btn")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Sync All to Wine", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onClearCache(vm.id)
+                        },
+                        enabled = downloadedCountForVm > 0,
+                        modifier = Modifier.testTag("queue_clear_cache_btn")
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Clear Cache", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
 
-                item(key = "custom_software_url_card") {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(downloadedPackagesForVm, key = { it.name }) { pkg ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(Icons.Default.Link, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = if (isWineEnv) {
-                                        "Custom Software URL -> Inject into Wine E:\\"
-                                    } else {
-                                        "Custom Software URL -> Auto-Package to VM ISO"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                text = if (isWineEnv) {
-                                    "Paste any direct .exe, .msi, .zip, .bat, or .reg link to download and inject directly into ${vm.name}'s E:\\ & C:\\SnapVM_Apps."
-                                } else {
-                                    "Paste any direct .exe, .msi, .zip, .deb, .AppImage, or .iso link to download and auto-mount it inside ${vm.name}."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedTextField(
-                                value = customSoftwareUrl,
-                                onValueChange = { customSoftwareUrl = it },
-                                placeholder = { Text("https://.../installer.exe", style = MaterialTheme.typography.bodySmall) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("custom_software_url_field")
-                            )
-                            Button(
-                                onClick = {
-                                    val url = customSoftwareUrl.trim()
-                                    if (url.isNotEmpty()) {
-                                        onDownloadCustomUrl(vm, url)
-                                    }
-                                },
-                                enabled = customSoftwareUrl.trim().startsWith("http", ignoreCase = true) && !isPackagingIso,
-                                modifier = Modifier.fillMaxWidth().testTag("download_custom_software_url_button")
-                            ) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isWineEnv) "Download to Wine E:\\" else "Download & Mount to VM CD-ROM")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pkg.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = pkg.approxSizeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteSoftware(vm.id, pkg) },
+                                    modifier = Modifier.size(32.dp).testTag("queue_delete_${pkg.name.lowercase()}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Delete",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -453,195 +524,135 @@ fun VmSoftwareBottomSheet(
 }
 
 @Composable
-private fun SoftwarePackageCard(
+private fun PlayStoreAppRow(
     pkg: VmSoftwarePackageId,
     state: VmSoftwareDownloadState,
-    isRecommended: Boolean,
-    isWineEnv: Boolean,
-    onDownloadClick: () -> Unit,
-    onRunInWineClick: () -> Unit,
+    onGetClick: () -> Unit,
     onCancelClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onOpenClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
         modifier = Modifier
             .fillMaxWidth()
             .border(
                 width = 1.dp,
-                color = if (state.isDownloaded) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                else if (isRecommended) MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
-                else MaterialTheme.colorScheme.outlineVariant,
+                color = if (state.isDownloaded) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(12.dp)
             )
-            .testTag("software_card_${pkg.name.lowercase()}")
+            .testTag("app_row_${pkg.name.lowercase()}")
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Left: 40dp Rounded Category/App Icon Badge
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Apps,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // Center: Bold 1-line title, crisp 1-line subtitle, metadata tag
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = pkg.title,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                val isYoutubePick = pkg == VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64 ||
-                    pkg == VmSoftwarePackageId.FREETUBE_PORTABLE_ZIP
-                if (state.isDownloaded) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "Downloaded",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                Text(
+                    text = pkg.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${pkg.approxSizeLabel} • x64",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                } else if (isYoutubePick) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "RECOMMENDED FOR YOUTUBE",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                } else if (isRecommended) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.secondaryContainer)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "RECOMMENDED",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+                    if (state.isDownloaded) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                        ) {
+                            Text(
+                                text = "Installed",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            Text(
-                text = pkg.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Right: ONE smart pill button (Get -> Progress -> Install / Open)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.width(96.dp)
             ) {
-                Text(
-                    text = "${pkg.category.label} • ${pkg.targetOsHint} • ${pkg.approxSizeLabel}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            if (state.isDownloading || state.isPackagingIso) {
-                Spacer(modifier = Modifier.height(2.dp))
-                if (state.totalBytes > 0L && state.isDownloading) {
-                    LinearProgressIndicator(
-                        progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = state.statusMessage,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (state.statusMessage.startsWith("Download failed")) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                if (state.isDownloading) {
-                    OutlinedButton(
-                        onClick = onCancelClick,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("software_cancel_${pkg.name.lowercase()}")
-                    ) {
-                        Text("Cancel", style = MaterialTheme.typography.labelSmall)
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (state.isDownloaded) {
+                when {
+                    state.isDownloading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                progress = { (state.progressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp
+                            )
                             IconButton(
-                                onClick = onDeleteClick,
-                                modifier = Modifier.size(36.dp).testTag("software_delete_${pkg.name.lowercase()}")
+                                onClick = onCancelClick,
+                                modifier = Modifier.size(24.dp).testTag("cancel_${pkg.name.lowercase()}")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "Delete cached ${pkg.title}",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(Icons.Default.Close, contentDescription = "Cancel", modifier = Modifier.size(16.dp))
                             }
                         }
-                        if (isWineEnv && state.isDownloaded) {
-                            Button(
-                                onClick = onRunInWineClick,
-                                enabled = !state.isPackagingIso,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("software_run_wine_${pkg.name.lowercase()}")
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Run / Install in Wine",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        } else {
-                            FilledTonalButton(
-                                onClick = onDownloadClick,
-                                enabled = !state.isPackagingIso,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("software_download_${pkg.name.lowercase()}")
-                            ) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = when {
-                                        isWineEnv -> "Download to Wine"
-                                        state.isDownloaded -> "Re-Download & Mount"
-                                        else -> "Download & Mount"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                    }
+                    state.isDownloaded -> {
+                        Button(
+                            onClick = onOpenClick,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp).testTag("open_${pkg.name.lowercase()}")
+                        ) {
+                            Text("Open", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onGetClick,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp).testTag("get_${pkg.name.lowercase()}")
+                        ) {
+                            Text("Get", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
                     }
                 }

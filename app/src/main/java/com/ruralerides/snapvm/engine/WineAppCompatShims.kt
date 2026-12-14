@@ -70,6 +70,7 @@ object WineAppCompatShims {
                 extraEnv["MOZ_DISABLE_NPAPI_SANDBOX"] = "1"
                 extraEnv["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"] = "1"
                 extraEnv["MOZ_WEBRENDER"] = "0"
+                extraEnv["WINEDLLOVERRIDES"] = "d3d9,d3d10,d3d11,d3d12,dxgi=b;mfplat,mfreadwrite,winegstreamer=d"
                 if (!caBundlePath.isNullOrBlank()) {
                     extraEnv["SSL_CERT_FILE"] = caBundlePath
                     extraEnv["CURL_CA_BUNDLE"] = caBundlePath

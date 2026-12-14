@@ -666,9 +666,18 @@ fun WineContainerViewerScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val driverLabel = readiness.config?.graphicsDriver?.label?.substringBefore(" (")
-                        ?: activeVm.adrenoDriverMode.ifBlank { "Turnip" }
-                    val dxLabel = readiness.config?.dxWrapper?.label?.substringBefore(" (") ?: "DXVK"
+                    val isIcdMissing = !readiness.graphicsReady || readiness.graphicsDetail.contains("icd=none", ignoreCase = true) || readiness.graphicsDetail.contains("MISSING", ignoreCase = true)
+                    val driverLabel = if (isIcdMissing) {
+                        "WineD3D OpenGL"
+                    } else {
+                        readiness.config?.graphicsDriver?.label?.substringBefore(" (")
+                            ?: activeVm.adrenoDriverMode.ifBlank { "Turnip" }
+                    }
+                    val dxLabel = if (isIcdMissing) {
+                        "WineD3D"
+                    } else {
+                        readiness.config?.dxWrapper?.label?.substringBefore(" (") ?: "DXVK"
+                    }
                     val presetLabel = readiness.config?.box64Preset?.label ?: activeVm.box64DynarecPreset.ifBlank { "Compatibility" }
 
                     WineInfoChip("Zero QEMU", Color(0xFF38BDF8))

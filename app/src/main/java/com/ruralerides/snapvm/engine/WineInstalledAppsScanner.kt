@@ -23,7 +23,8 @@ object WineInstalledAppsScanner {
     private val EXCLUDE_EXACT_PREFIXES = listOf(
         "unins", "uninstall", "setup", "updater", "update", "crashreporter",
         "maintenanceservice", "elevation_service", "notification_helper",
-        "chrome_proxy", "vcredist", "dxsetup", "redist"
+        "chrome_proxy", "vcredist", "dxsetup", "redist",
+        "openal-info", "makemhr", "alsoft-config", "cnc-ddraw", "config", "info"
     )
 
     private val KNOWN_RELATIVE_APP_PATHS: List<Pair<String, String>> = listOf(

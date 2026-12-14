@@ -744,6 +744,43 @@ object WineSoftwareHubCatalog {
     }
 
     /**
+     * Silently extracts 64-bit .dll files to drive_c/windows/system32/ and 32-bit .dll files to drive_c/windows/syswow64/.
+     */
+    fun extractDllPackToSystem32(
+        zipFile: File,
+        prefixDir: File
+    ): Result<Int> = runCatching {
+        require(zipFile.isFile) { "ZIP archive does not exist: ${zipFile.absolutePath}" }
+        val system32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+        val syswow64 = File(prefixDir, "drive_c/windows/syswow64").apply { mkdirs() }
+        var extractedCount = 0
+        ZipFile(zipFile).use { zf ->
+            val entries = zf.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val name = entry.name
+                if (name.endsWith(".dll", ignoreCase = true) || name.endsWith(".so", ignoreCase = true) || name.endsWith(".fon", ignoreCase = true)) {
+                    val fileName = File(name).name
+                    val targetDir = if (name.contains("x86", ignoreCase = true) || name.contains("32", ignoreCase = true) || name.contains("syswow64", ignoreCase = true)) {
+                        syswow64
+                    } else {
+                        system32
+                    }
+                    val outFile = File(targetDir, fileName)
+                    zf.getInputStream(entry).use { input ->
+                        FileOutputStream(outFile).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    extractedCount++
+                }
+            }
+        }
+        extractedCount
+    }
+
+    /**
      * Writes standard Windows `FontSubstitutes` mappings into `<prefixDir>/system.reg` and
      * `<prefixDir>/user.reg` so missing Microsoft fonts cleanly fall back to DejaVu/Liberation/Noto.
      */

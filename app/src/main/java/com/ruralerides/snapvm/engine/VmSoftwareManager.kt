@@ -1586,14 +1586,20 @@ class VmSoftwareManager(
                     )
                 }
                 val injectedFile = File(File(prefixDir, "drive_c/SnapVM_Apps"), finalFile.name)
+                val isDllPack = softwareId.name.contains("DLL_PACK") || softwareId == VmSoftwarePackageId.OPENAL_SOFT_DLL_PACK || softwareId.name.contains("CNC_DDRAW")
                 val extractedPortableDir = if (finalFile.name.endsWith(".zip", ignoreCase = true)) {
-                    val folderName = softwareId.title.substringBefore(" (").substringBefore(" —").trim()
-                        .ifBlank { finalFile.nameWithoutExtension }
-                    WineSoftwareHubCatalog.extractPortableZipToProgramFiles(
-                        zipFile = finalFile,
-                        prefixDir = prefixDir,
-                        appFolderName = folderName
-                    ).getOrNull()
+                    if (isDllPack) {
+                        WineSoftwareHubCatalog.extractDllPackToSystem32(finalFile, prefixDir).getOrNull()
+                        null
+                    } else {
+                        val folderName = softwareId.title.substringBefore(" (").substringBefore(" —").trim()
+                            .ifBlank { finalFile.nameWithoutExtension }
+                        WineSoftwareHubCatalog.extractPortableZipToProgramFiles(
+                            zipFile = finalFile,
+                            prefixDir = prefixDir,
+                            appFolderName = folderName
+                        ).getOrNull()
+                    }
                 } else {
                     null
                 }
@@ -1601,7 +1607,9 @@ class VmSoftwareManager(
                     it.copy(
                         isPackagingIso = false,
                         localFilePath = if (injectedFile.isFile) injectedFile.absolutePath else finalFile.absolutePath,
-                        statusMessage = if (extractedPortableDir != null) {
+                        statusMessage = if (isDllPack && finalFile.name.endsWith(".zip", ignoreCase = true)) {
+                            "Applied DLL pack to system32/syswow64 (${DiskImageParser.formatSize(finalFile.length())})"
+                        } else if (extractedPortableDir != null) {
                             "Extracted to C:\\Program Files\\${extractedPortableDir.name} (${DiskImageParser.formatSize(finalFile.length())})"
                         } else {
                             "Ready in Wine E:\\ (${DiskImageParser.formatSize(finalFile.length())})"
@@ -1611,7 +1619,9 @@ class VmSoftwareManager(
                 val syncedCount = syncReport?.inSnapVmAppsCount ?: 1
                 onPackagedIsoReady(
                     if (injectedFile.isFile) injectedFile else finalFile,
-                    if (extractedPortableDir != null) {
+                    if (isDllPack && finalFile.name.endsWith(".zip", ignoreCase = true)) {
+                        "Applied DLL pack '${finalFile.name}' to Wine system32 & syswow64!"
+                    } else if (extractedPortableDir != null) {
                         "Extracted portable app '${finalFile.name}' into C:\\Program Files\\${extractedPortableDir.name} & E:\\!"
                     } else {
                         "Injected '${finalFile.name}' (${DiskImageParser.formatSize(finalFile.length())}) into Wine E:\\ & C:\\SnapVM_Apps ($syncedCount app(s) ready)!"
@@ -2329,6 +2339,16 @@ class VmSoftwareManager(
         private const val DOWNLOAD_BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+        private val EXCLUDED_DLL_PACKS = setOf(
+            VmSoftwarePackageId.OPENAL_SOFT_DLL_PACK,
+            VmSoftwarePackageId.DXVK_OFFICIAL_DLL_PACK,
+            VmSoftwarePackageId.VKD3D_PROTON_DLL_PACK,
+            VmSoftwarePackageId.DXVK_GPLASYNC_DLL_PACK,
+            VmSoftwarePackageId.DXVK_NVAPI_DLL_PACK,
+            VmSoftwarePackageId.CNC_DDRAW_WIN_ZIP,
+            VmSoftwarePackageId.DIRECTX_END_USER_RUNTIME
+        )
+
         fun compatibleSoftwareForVm(vm: VirtualMachineEntity): List<VmSoftwarePackageId> {
             val isBox64OrWine = MicrodroidEl2RootfsBridge.isBox64WineEl2Profile(vm) ||
                 vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
@@ -2339,7 +2359,7 @@ class VmSoftwareManager(
             val isWindows = isBox64OrWine ||
                 vm.osFamily.equals("Windows", ignoreCase = true) ||
                 vm.name.contains("Win", ignoreCase = true)
-            val all = VmSoftwarePackageId.entries.toList()
+            val all = VmSoftwarePackageId.entries.filter { it !in EXCLUDED_DLL_PACKS }
             val filtered = all.filter { pkg ->
                 val archMatch = if (isBox64OrWine) {
                     pkg.supportedArchs.isEmpty() ||

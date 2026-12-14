@@ -248,7 +248,25 @@ object WineToolsLauncher {
         )
     )
 
-    fun allSystemTools(): List<WineSystemTool> = WineSystemTool.entries
+    fun allSystemTools(prefixDir: File? = null, wineRoot: File? = null): List<WineSystemTool> {
+        if (prefixDir == null) return WineSystemTool.entries
+        val sys32 = File(prefixDir, "drive_c/windows/system32")
+        val syswow64 = File(prefixDir, "drive_c/windows/syswow64")
+        return WineSystemTool.entries.filter { tool ->
+            val exeName = tool.command.split(' ').firstOrNull().orEmpty()
+                .replace('\\', '/').substringAfterLast('/').lowercase(Locale.ROOT)
+            if (exeName.isBlank()) return@filter true
+            val existsInSys32 = File(sys32, exeName).isFile
+            val existsInSysWow = File(syswow64, exeName).isFile
+            val existsInWineLib = wineRoot != null && (
+                File(wineRoot, "lib/wine/x86_64-windows/$exeName").isFile ||
+                File(wineRoot, "lib/wine/i386-windows/$exeName").isFile ||
+                File(wineRoot, "bin/$exeName").isFile
+            )
+            existsInSys32 || existsInSysWow || existsInWineLib ||
+                tool == WineSystemTool.CMD || tool == WineSystemTool.JOY_CPL
+        }
+    }
 
     fun toolCommand(tool: WineSystemTool): String = tool.command
 

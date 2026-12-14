@@ -1750,7 +1750,7 @@ class QemuProcessManager(
                     plan.commandArgs.any { arg -> WineBrowserReadinessManager.isBrowserExecutable(arg) }
 
                 if (isSafeMode && isWineSession) {
-                    env["WINEDLLOVERRIDES"] = "d3d9,d3d10,d3d10_1,d3d10core,d3d11,d3d12,d3d12core,dxgi=b"
+                    env["WINEDLLOVERRIDES"] = "d3d9,d3d10,d3d10_1,d3d10core,d3d11,d3d12,d3d12core,dxgi=b;mfplat,mfreadwrite,winegstreamer=d"
                 }
                 val virglLibFile = File(preFlight.nativeLibraryDir, "libvirglrenderer.so")
                 val virglRenderServerFile = File(preFlight.nativeLibraryDir, "libvirgl_render_server.so")
@@ -1878,6 +1878,38 @@ class QemuProcessManager(
                             "[WINE-FIX-V2] Sanitizer active | system.reg=${sysBytes}B (exists=$sysExists, win64=$hasWin64Header) user.reg=$userExists userdef.reg=$userdefExists"
                         )
 
+                        val currentRuntimeId = readyWineRootfsForEnv?.name ?: "default_wine"
+                        val runtimeIdFile = File(winePrefixDir, ".snapvm_runtime_id")
+                        val previousRuntimeId = runCatching { runtimeIdFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+                        val needsRuntimeUpdate = previousRuntimeId.isNotBlank() && previousRuntimeId != currentRuntimeId
+                        if (needsRuntimeUpdate) {
+                            appendLog("SYSTEM", "[WINE-RUNTIME-SWITCH] Detected runtime switch ($previousRuntimeId -> $currentRuntimeId) — running wineboot -u")
+                            runCatching {
+                                val wineElfUpdate = readyWineRootfsForEnv?.let { rfs ->
+                                    listOf(File(rfs, "bin/wine"), File(rfs, "bin/wine64"))
+                                        .firstOrNull { it.isFile && QemuVirtualizationEngine.isValidElfBinary(it) }
+                                } ?: File(readyWineRootfsForEnv, "bin/wine")
+                                val updateEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                                    baseEnv = env,
+                                    filesDir = context.filesDir,
+                                    wineRootfs = readyWineRootfsForEnv,
+                                    nativeLibraryDir = preFlight.nativeLibraryDir,
+                                    prefixDir = winePrefixDir,
+                                    isWinebootInit = true
+                                )
+                                updateEnv["WINEARCH"] = "win64"
+                                updateEnv["WINEPREFIX"] = winePrefixDir.absolutePath
+                                updateEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d"
+                                val updateArgs = listOf(plan.binaryPath, wineElfUpdate.absolutePath, "wineboot", "-u")
+                                ProcessBuilder(updateArgs).apply {
+                                    directory(winePrefixDir)
+                                    environment().clear()
+                                    environment().putAll(updateEnv)
+                                }.start().waitFor(35L, java.util.concurrent.TimeUnit.SECONDS)
+                            }
+                        }
+                        runCatching { runtimeIdFile.writeText(currentRuntimeId, Charsets.UTF_8) }
+
                         val needsInit = !sysExists || sysBytes < 50_000L || !hasWin64Header
                         if (needsInit) {
                             appendLog("SYSTEM", "[WINE-FIX-V2] Cleared incomplete/mismatched .reg files (bytes=$sysBytes) — running fresh WINEARCH=win64 wineboot --init")
@@ -1993,6 +2025,16 @@ class QemuProcessManager(
                                     virtualDesktopEnabled = !effectiveVm.customCliFlags.contains("--snapvm-wine-direct-safe"),
                                     writeUserReg = true
                                 )
+                                runCatching {
+                                    WineBrowserReadinessManager.fixAllForBrowsers(
+                                        filesDir = context.filesDir,
+                                        prefixDir = winePrefixDir,
+                                        containerId = effectiveVm.id,
+                                        nativeLibraryDir = preFlight.nativeLibraryDir,
+                                        config = cfgNow,
+                                        context = context
+                                    )
+                                }
                             }
                         }
                     }

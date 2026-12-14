@@ -12,7 +12,9 @@ data class SafeModeCrashPrompt(
     val exeName: String,
     val displayName: String,
     val exitCode: Int,
-    val elapsedMs: Long
+    val elapsedMs: Long,
+    val customMessage: String? = null,
+    val actionType: String? = null
 ) {
     val commandLine: String get() = guestCommand
 }

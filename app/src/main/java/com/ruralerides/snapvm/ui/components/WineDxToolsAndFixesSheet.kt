@@ -237,19 +237,19 @@ fun WineDxToolsAndFixesSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("DX & dxdiag", fontWeight = FontWeight.Bold, maxLines = 1) },
+                    text = { Text("Graphics", fontWeight = FontWeight.Bold, maxLines = 1) },
                     modifier = Modifier.testTag("wine_dx_tab_diag")
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("1-Tap Fixes", fontWeight = FontWeight.Bold, maxLines = 1) },
+                    text = { Text("Fixes", fontWeight = FontWeight.Bold, maxLines = 1) },
                     modifier = Modifier.testTag("wine_dx_tab_fixes")
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("Wine Tools", fontWeight = FontWeight.Bold, maxLines = 1) },
+                    text = { Text("Tools", fontWeight = FontWeight.Bold, maxLines = 1) },
                     modifier = Modifier.testTag("wine_dx_tab_tools")
                 )
             }
@@ -841,13 +841,20 @@ private fun WineBuiltinToolsTabContent(
     onOpenSoftwareCatalog: () -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
+    var showAdvancedTools by remember { mutableStateOf(false) }
+
+    val everydayCommands = setOf(
+        "winefile.exe D:\\", "winefile.exe", "explorer.exe", "winecfg.exe",
+        "taskmgr.exe", "dxdiag.exe", "wineconsole.exe cmd", "cmd.exe",
+        "regedit.exe", "control.exe", "notepad.exe", "control.exe joy.cpl",
+        "winemine.exe", "winver.exe", "calc.exe", "write.exe"
+    )
+
     val allTools = WineBuiltinExeCatalog.ALL_EXES
-    val categories = remember(allTools) {
-        listOf("All") + allTools.map { it.category }.distinct()
-    }
-    val filteredTools = remember(searchQuery, selectedCategory, allTools) {
+    val visibleTools = remember(allTools, showAdvancedTools, searchQuery, selectedCategory) {
+        val base = if (showAdvancedTools) allTools else allTools.filter { it.command in everydayCommands || it.pinToStartMenu }
         val q = searchQuery.trim().lowercase(Locale.ROOT)
-        allTools.filter { tool ->
+        base.filter { tool ->
             val catOk = selectedCategory == "All" || tool.category == selectedCategory
             val qOk = q.isEmpty() ||
                 tool.title.lowercase(Locale.ROOT).contains(q) ||
@@ -857,11 +864,15 @@ private fun WineBuiltinToolsTabContent(
         }
     }
 
+    val categories = remember(allTools) {
+        listOf("All") + allTools.map { it.category }.distinct()
+    }
+
     OutlinedTextField(
         value = searchQuery,
         onValueChange = onSearchQueryChange,
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-        placeholder = { Text("Search ${allTools.size} Wine apps, dxdiag, .cpl & admin tools...") },
+        placeholder = { Text("Search Wine tools & system applets...") },
         singleLine = true,
         modifier = Modifier
             .fillMaxWidth()
@@ -887,7 +898,19 @@ private fun WineBuiltinToolsTabContent(
         }
     }
 
-    // Banner linking to full 80+ Windows Software Catalog
+    // Toggle for Advanced CLI Tools (default collapsed)
+    OutlinedButton(
+        onClick = { showAdvancedTools = !showAdvancedTools },
+        shape = tokens.buttonShape(),
+        modifier = Modifier.fillMaxWidth().testTag("toggle_advanced_cli_tools_btn")
+    ) {
+        Text(
+            text = if (showAdvancedTools) "Hide Advanced CLI Tools (71 Utilities)" else "Show Advanced CLI Tools (71 Utilities) — Hidden by default",
+            style = MaterialTheme.typography.labelSmall
+        )
+    }
+
+    // Banner linking to full Windows Software Catalog
     Surface(
         shape = tokens.nestedPanelShape(),
         color = Color(0x1F38BDF8),
@@ -931,7 +954,7 @@ private fun WineBuiltinToolsTabContent(
 
     HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
 
-    filteredTools.forEach { tool ->
+    visibleTools.forEach { tool ->
         Surface(
             shape = tokens.nestedPanelShape(),
             color = tokens.cardContainerColor,

@@ -2780,6 +2780,9 @@ object WineContainerConfigStore {
                 "SnapVmTheme" to "\"$normalizedTheme\"",
                 "SnapVmBrand" to "\"SnapVM Studio • By Lord Bradley Callison\""
             ),
+            "Software\\\\Wine\\\\WineDbg" to linkedMapOf(
+                "ShowCrashDialog" to "dword:00000000"
+            ),
             "Software\\\\Wine\\\\Direct3D" to linkedMapOf(
                 "VideoMemorySize" to "\"${config.videoMemorySizeMb}\"",
                 "VideoDescription" to "\"${card.name}\"",

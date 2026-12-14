@@ -258,7 +258,8 @@ object WineLaunchSpecBuilder {
         existingOverrides: String?,
         isWinebootInit: Boolean,
         hasLibGl: Boolean,
-        disableWineVulkan: Boolean = false
+        disableWineVulkan: Boolean = false,
+        filesDir: File? = null
     ): String {
         if (isWinebootInit) {
             return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
@@ -269,13 +270,22 @@ object WineLaunchSpecBuilder {
             .filter { it.isNotEmpty() }
             .toMutableList()
 
-        if (!hasLibGl) {
-            // Never allow winegstreamer to initialize libgstgl-1.0.so when libGL.so.1 is missing
+        val hasGst = filesDir?.let { dir ->
+            val usrLib = File(dir, "bionic_arm64_sysroot/usr/lib")
+            File(usrLib, "libgstreamer-1.0.so").isFile && File(usrLib, "libgstvideo-1.0.so").isFile
+        } ?: true
+
+        if (!hasLibGl || !hasGst) {
+            // Never allow winegstreamer or Media Foundation to initialize when native GStreamer is absent
             tokens.removeAll { token ->
                 val key = token.substringBefore('=').trim()
                 key.equals("winegstreamer", ignoreCase = true) ||
-                    key.equals("winegstreamer.dll", ignoreCase = true)
+                    key.equals("winegstreamer.dll", ignoreCase = true) ||
+                    key.equals("mfplat", ignoreCase = true) ||
+                    key.equals("mfreadwrite", ignoreCase = true)
             }
+            tokens.add("mfplat=d")
+            tokens.add("mfreadwrite=d")
             tokens.add("winegstreamer=d")
         }
 
@@ -398,7 +408,8 @@ object WineLaunchSpecBuilder {
             existingOverrides = env["WINEDLLOVERRIDES"],
             isWinebootInit = isWinebootInit,
             hasLibGl = hasLibGl,
-            disableWineVulkan = disableWineVulkan || swLlvm
+            disableWineVulkan = disableWineVulkan || swLlvm,
+            filesDir = filesDir
         )
 
         if (isWinebootInit) {
