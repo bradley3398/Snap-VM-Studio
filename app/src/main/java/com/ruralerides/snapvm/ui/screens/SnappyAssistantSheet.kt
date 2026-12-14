@@ -527,7 +527,35 @@ fun SnappyAssistantPanel(
                     border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.5f)),
                         modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { sendPrompt("Analyze ${topAnomaly.tag}: ${topAnomaly.sampleLine}") }
+                        .clickable {
+                            if (topAnomaly.tag.contains("OOM", true) || topAnomaly.tag.contains("39-Bit", true)) {
+                                scope.launch {
+                                    val cid = selectedVm?.id ?: 1
+                                    val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
+                                    val cfg = selectedVm?.let { WineContainerConfigStore.loadOrCreate(context, it) } ?: WineContainerConfigStore.loadConfig(context.filesDir, cid)
+                                    val execCtx = SnappyActionExecutor.ExecutionContext(
+                                        context = context,
+                                        filesDir = context.filesDir,
+                                        containerId = cid,
+                                        containerName = selectedVm?.name ?: "Container #$cid",
+                                        prefixDir = prefixDir,
+                                        config = cfg,
+                                        activeGpuTier = activeGpuTier ?: WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL,
+                                        vmEntity = selectedVm,
+                                        onUpdateVmEntity = onUpdateVmEntity,
+                                        onVmActionCallback = onVmActionCallback
+                                    )
+                                    val step = SnappyAiOrchestrator.PlaybookStep(
+                                        actionId = SnappyAiOrchestrator.SnappyActionId.FIX_39BIT_BROWSER_OOM,
+                                        label = "Apply Global 39-Bit Memory Fix"
+                                    )
+                                    SnappyActionExecutor.executePlaybook(execCtx, listOf(step))
+                                    onConfigUpdated()
+                                }
+                            } else {
+                                sendPrompt("Analyze ${topAnomaly.tag}: ${topAnomaly.sampleLine}")
+                            }
+                        }
                         .testTag("snappy_log_anomaly_strip")
                 ) {
                     Row(

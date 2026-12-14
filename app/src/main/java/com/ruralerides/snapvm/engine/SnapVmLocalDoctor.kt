@@ -707,6 +707,16 @@ object SnapVmLocalDoctor {
         runCatching {
             WineContainerConfigStore.save(filesDir, updatedConfig)
         }
+        runCatching {
+            val tmpDir = File(prefixDir, "tmp")
+            if (tmpDir.isDirectory) {
+                tmpDir.listFiles()?.forEach { f ->
+                    if (f.name.startsWith(".wine-") || f.name.startsWith("server-") || f.isDirectory) {
+                        f.deleteRecursively()
+                    }
+                }
+            }
+        }
         val (autoConfigDirs, userJsFiles) = ExePreflightAutoDetector.writeFirefoxAutoConfigAndUserJs(
             prefixDir = prefixDir,
             hostExeFile = hostExeFile
@@ -716,7 +726,7 @@ object SnapVmLocalDoctor {
             updatedConfig = updatedConfig,
             autoConfigDirsWritten = autoConfigDirs,
             userJsFilesUpdated = userJsFiles,
-            summary = "Enabled BOX64_MMAP32=1 and wrote low-memory snapvm.cfg (${autoConfigDirs.size} install dir(s), ${userJsFiles.size} profile user.js)."
+            summary = "Applied Global 39-Bit Memory Fix: BOX64_MMAP32=1, strongmem=1, tight 384 MB heap/WASM-off caps, and cleaned stale socket state. Recommended: use 32-bit (x86) browser build."
         )
     }
 

@@ -4,10 +4,10 @@
   "profiles": [
     {
       "id": "chromium_electron",
-      "engineName": "Chromium / Electron",
-      "exePatterns": ["chrome.exe", "brave.exe", "msedge.exe", "freetube.exe", "code.exe", "discord.exe", "thorium.exe"],
-      "siblingMarkers": ["v8_context_snapshot.bin", "LICENSES.chromium.html", "chrome_100_percent.pak"],
-      "extraArgs": ["--no-sandbox", "--disable-gpu", "--disable-gpu-sandbox", "--disable-dev-shm-usage", "--single-process", "--js-flags=--max-old-space-size=512"],
+      "engineName": "Chromium / Supermium / Electron",
+      "exePatterns": ["chrome.exe", "supermium.exe", "thorium.exe", "brave.exe", "msedge.exe", "vivaldi.exe", "opera.exe", "freetube.exe", "code.exe", "discord.exe"],
+      "siblingMarkers": ["v8_context_snapshot.bin", "chrome_elf.dll", "progwrp.dll", "LICENSES.chromium.html", "chrome_100_percent.pak"],
+      "extraArgs": ["--no-sandbox", "--disable-gpu", "--disable-gpu-sandbox", "--disable-dev-shm-usage", "--single-process", "--test-type", "--no-first-run", "--disable-background-networking", "--disable-features=RendererCodeIntegrity,CalculateNativeWinOcclusion", "--js-flags=--max-old-space-size=512"],
       "env": {
         "BOX64_MMAP32": "1",
         "BOX64_DYNAREC_STRONGMEM": "1",

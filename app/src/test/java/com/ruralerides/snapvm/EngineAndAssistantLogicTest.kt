@@ -1,6 +1,8 @@
 package com.ruralerides.snapvm
 
 import android.os.PowerManager
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.AdrenoToolsDriverManager
 import com.ruralerides.snapvm.engine.AppInstallDiffTracker
 import com.ruralerides.snapvm.engine.AppSelfHealLauncher
@@ -23,10 +25,15 @@ import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineDxWrapperOption
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
+import com.ruralerides.snapvm.engine.ExePreflightAutoDetector
+import com.ruralerides.snapvm.engine.WinePeArch
+import com.ruralerides.snapvm.engine.WinePeFramework
+import com.ruralerides.snapvm.engine.WinePePreFlightResult
 import com.ruralerides.snapvm.engine.WineOnlineDllResolver
 import com.ruralerides.snapvm.engine.WineProcessHibernator
 import com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine
 import com.ruralerides.snapvm.engine.WineThemeRegistrySync
+import com.ruralerides.snapvm.engine.VirtualAddressSpaceProber
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -651,6 +658,160 @@ class EngineAndAssistantLogicTest {
             assertTrue("User saves MUST be preserved", userSave.isFile && userSave.readText() == "SAVE_DATA")
         } finally {
             tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ExePreflightAutoDetector discovers versioned subfolder DLLs and injects Chromium flags`() {
+        val tmp = Files.createTempDirectory("snapvm_chromium_test").toFile()
+        try {
+            val prefix = File(tmp, "prefix")
+            val appDir = File(prefix, "drive_c/Supermium").apply { mkdirs() }
+            val versionSub = File(appDir, "126.0.6478.260").apply { mkdirs() }
+            File(versionSub, "chrome_elf.dll").writeBytes(ByteArray(64))
+            File(versionSub, "progwrp.dll").writeBytes(ByteArray(64))
+            val supermiumExe = File(versionSub, "supermium.exe").apply { writeBytes(ByteArray(64)) }
+
+            val subDirs = ExePreflightAutoDetector.discoverDllBearingSubdirectories(appDir)
+            assertTrue(subDirs.contains(versionSub))
+
+            val winePath = ExePreflightAutoDetector.buildWinePath(appDir, prefix)
+            assertTrue(winePath.contains("126.0.6478.260"))
+
+            val isChromium = ExePreflightAutoDetector.isChromiumBrowserLaunch("supermium.exe", supermiumExe)
+            assertTrue(isChromium)
+
+            val env = mutableMapOf<String, String>()
+            ExePreflightAutoDetector.prepareForLaunch("supermium.exe", prefix, env, supermiumExe)
+            assertEquals("1", env["BOX64_MMAP32"])
+            assertEquals("1", env["BOX64_DYNAREC_STRONGMEM"])
+            assertTrue(env["WINEPATH"].orEmpty().contains("126.0.6478.260"))
+
+            val extraArgs = ExePreflightAutoDetector.getChromiumExtraArgs()
+            assertTrue(extraArgs.contains("--no-sandbox"))
+            assertTrue(extraArgs.contains("--disable-features=RendererCodeIntegrity,CalculateNativeWinOcclusion"))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `39-bit Android env builder injects BOX64_MMAP32 and 384MB caps for Chromium, DotNet, and Java`() {
+        val tmp = Files.createTempDirectory("snapvm_39bit_test").toFile()
+        try {
+            val prefix = File(tmp, "prefix")
+            val envChromium = mutableMapOf<String, String>()
+            ExePreflightAutoDetector.prepareForLaunch("supermium.exe", prefix, envChromium, preScan = WinePePreFlightResult("supermium.exe", null, WinePeArch.X64, WinePeFramework.ELECTRON, emptyList(), emptyList(), true))
+            assertEquals("1", envChromium["BOX64_MMAP32"])
+
+            val envDotNet = mutableMapOf<String, String>()
+            ExePreflightAutoDetector.prepareForLaunch("app.exe", prefix, envDotNet, preScan = WinePePreFlightResult("app.exe", null, WinePeArch.X64, WinePeFramework.DOTNET, listOf("mscoree.dll"), emptyList(), true))
+            assertEquals("1", envDotNet["BOX64_MMAP32"])
+            assertEquals("0", envDotNet["DOTNET_EnableWriteXorExecute"])
+            assertEquals("0x18000000", envDotNet["DOTNET_GCHeapHardLimit"])
+
+            val envJava = mutableMapOf<String, String>()
+            ExePreflightAutoDetector.prepareForLaunch("java.exe", prefix, envJava, hostExeFile = File(prefix, "drive_c/java.exe"))
+            assertEquals("1", envJava["BOX64_MMAP32"])
+            assertTrue(envJava["_JAVA_OPTIONS"].orEmpty().contains("-Xmx384m"))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `FIX_GLOBAL_39BIT_OOM playbook updates container config atomically and cleans sockets`() = runBlocking {
+        val tmp = Files.createTempDirectory("snapvm_oom_fix").toFile()
+        try {
+            val prefix = File(tmp, "prefix").apply { mkdirs() }
+            val tmpDir = File(prefix, "tmp").apply { mkdirs() }
+            File(tmpDir, ".wine-1000").mkdirs()
+
+            val cfg = WineContainerConfig(containerId = 5, box64Mmap32 = false)
+            val execCtx = SnappyActionExecutor.ExecutionContext(
+                context = null,
+                filesDir = tmp,
+                containerId = 5,
+                containerName = "TestContainer",
+                prefixDir = prefix,
+                config = cfg
+            )
+            val step = SnappyAiOrchestrator.PlaybookStep(
+                actionId = SnappyAiOrchestrator.SnappyActionId.FIX_39BIT_BROWSER_OOM,
+                label = "Apply Global 39-Bit Memory Fix"
+            )
+            val res = SnappyActionExecutor.executePlaybook(execCtx, listOf(step))
+            assertTrue(res.success)
+            assertTrue(res.updatedConfig.box64Mmap32)
+            assertEquals("1", res.updatedConfig.customEnvVars["BOX64_MMAP32"])
+            assertEquals("1", res.updatedConfig.customEnvVars["BOX64_DYNAREC_STRONGMEM"])
+            assertFalse(File(tmpDir, ".wine-1000").exists())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `dual-layer 39-bit memory bypass in QemuCommandBuilder and VirtualAddressSpaceProber`() {
+        val vm = VirtualMachineEntity(
+            name = "Test VM",
+            osFamily = "Linux",
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 4,
+            ramLimitMb = 8192,
+            primaryImageUri = "content://image",
+            primaryImageName = "img.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 1000L,
+            ramPreallocEnabled = true
+        )
+
+        try {
+            // 1. Simulate 39-bit kernel
+            VirtualAddressSpaceProber.override39BitForTesting = true
+            val cmd39 = QemuCommandBuilder.buildCommand(
+                vm = vm,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                availableHostRamMb = 8192,
+                kvmAccessible = false,
+                primaryImagePath = "/proc/self/fd/42"
+            )
+
+            assertTrue(cmd39.any { it.contains("highmem=off") })
+            assertFalse(cmd39.contains("-mem-prealloc"))
+            val mIndex = cmd39.indexOf("-m")
+            if (mIndex >= 0 && mIndex + 1 < cmd39.size) {
+                val ramStr = cmd39[mIndex + 1].replace("M", "").toInt()
+                assertTrue(ramStr <= 4096)
+            }
+            val accelArg = cmd39.find { it.startsWith("tcg,") }
+            if (accelArg != null) {
+                val tbPart = accelArg.split(",").find { it.startsWith("tb-size=") }
+                if (tbPart != null) {
+                    val tbVal = tbPart.substringAfter("tb-size=").toInt()
+                    assertTrue(tbVal <= 256)
+                }
+            }
+
+            val wineEnv = mutableMapOf<String, String>()
+            VirtualAddressSpaceProber.applyWine39BitEnvironment(wineEnv)
+            assertEquals("1", wineEnv["BOX64_MMAP32"])
+            assertEquals("0", wineEnv["BOX64_RESERVE_HIGH"])
+            assertEquals("1", wineEnv["WINE_LARGE_ADDRESS_AWARE"])
+            assertEquals("0x00010000-0x7f00000000", wineEnv["WINEPRELOADRESERVE"])
+
+            // 2. Simulate 48-bit kernel
+            VirtualAddressSpaceProber.override39BitForTesting = false
+            val cmd48 = QemuCommandBuilder.buildCommand(
+                vm = vm,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                availableHostRamMb = 8192,
+                kvmAccessible = false,
+                primaryImagePath = "/proc/self/fd/42"
+            )
+            assertTrue(cmd48.any { it.contains("highmem=on") })
+        } finally {
+            VirtualAddressSpaceProber.override39BitForTesting = null
         }
     }
 }

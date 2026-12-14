@@ -2082,12 +2082,19 @@ object QemuCommandBuilder {
         }
 
         // OOM-Safe dynamic RAM & TCG translation buffer governor so Android lmkd never kills the VM
-        val safeRamMb = if (availableHostRamMb != null && availableHostRamMb > 768) {
+        val is39BitHost = VirtualAddressSpaceProber.is39BitKernel()
+        val baseSafeRam = if (availableHostRamMb != null && availableHostRamMb > 768) {
             val safeRatio = if (availableHostRamMb >= 4096) 0.78 else 0.72
             val maxSafeGuest = ((availableHostRamMb * safeRatio).toInt()).coerceAtLeast(512)
             vm.ramLimitMb.coerceIn(256, maxSafeGuest)
         } else {
             vm.ramLimitMb.coerceAtLeast(256)
+        }
+        val safeRamMb = if (is39BitHost) {
+            val physical50Pct = if (availableHostRamMb != null) (availableHostRamMb * 0.50).toInt() else 4096
+            baseSafeRam.coerceAtMost(4096).coerceAtMost(physical50Pct.coerceAtLeast(256))
+        } else {
+            baseSafeRam
         }
 
         val maxSafeTbMb = if (availableHostRamMb != null && availableHostRamMb > 768) {
@@ -2099,6 +2106,12 @@ object QemuCommandBuilder {
             ((availableHostRamMb * 0.18).toInt()).coerceIn(256, ceiling)
         } else {
             1024
+        }
+        val effectiveMaxTb = if (is39BitHost) {
+            val ramLimit = availableHostRamMb ?: 8192
+            if (ramLimit <= 6144) 128 else 256.coerceAtMost(maxSafeTbMb)
+        } else {
+            maxSafeTbMb
         }
         val isArm64 = vm.architecture == ARCH_AARCH64
         val isX86Family = vm.architecture == ARCH_X86_64 || vm.architecture == ARCH_I386
@@ -2112,11 +2125,11 @@ object QemuCommandBuilder {
 
         val requestedTbMb = when {
             (isWindowsArm64 || (isX86Family && vm.osFamily.equals("Windows", ignoreCase = true))) && vm.nativeSpeedMode ->
-                vm.tcgTbSizeMb.coerceAtLeast(if (maxSafeTbMb >= 1024) 1024 else 768)
+                vm.tcgTbSizeMb.coerceAtLeast(if (effectiveMaxTb >= 1024) 1024 else 768)
             vm.nativeSpeedMode -> vm.tcgTbSizeMb.coerceAtLeast(384)
             else -> vm.tcgTbSizeMb
         }
-        val tbSize = requestedTbMb.coerceIn(128, maxSafeTbMb)
+        val tbSize = requestedTbMb.coerceIn(128, effectiveMaxTb)
 
         val gunyahNodeReadable = try {
             val gFile = File("/dev/gunyah")
@@ -2494,7 +2507,8 @@ object QemuCommandBuilder {
                     vm.experimentalGicV5 -> 5
                     else -> vm.gicVersion.coerceIn(2, 3)
                 }
-                val virtOpts = StringBuilder("virt,gic-version=$gic,highmem=on")
+                val highmemVal = if (VirtualAddressSpaceProber.is39BitKernel()) "off" else "on"
+                val virtOpts = StringBuilder("virt,gic-version=$gic,highmem=$highmemVal")
                 if (gic == 3 && !isWindowsArm64) {
                     virtOpts.append(",its=on")
                 }
@@ -2546,7 +2560,7 @@ object QemuCommandBuilder {
         args.add("-m")
         args.add("${safeRamMb}M")
 
-        if (vm.ramPreallocEnabled) {
+        if (vm.ramPreallocEnabled && !VirtualAddressSpaceProber.is39BitKernel()) {
             args.add("-mem-prealloc")
         }
 

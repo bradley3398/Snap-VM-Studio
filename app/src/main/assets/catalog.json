@@ -15,6 +15,18 @@
       "installType": "exe"
     },
     {
+      "id": "supermium_win32",
+      "name": "Supermium Browser (32-bit)",
+      "category": "Browsers",
+      "recommended": true,
+      "subtitle": "Modern Chromium 32-bit build tuned for Windows under Wine & Box64",
+      "arch": "x86",
+      "sizeMb": 75,
+      "url": "https://github.com/win32ss/supermium/releases/download/v126.0/supermium_126_32.zip",
+      "fileName": "supermium_126_32.zip",
+      "installType": "zip"
+    },
+    {
       "id": "palemoon_win32",
       "name": "Pale Moon Browser (32-bit)",
       "category": "Browsers",

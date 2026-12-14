@@ -6,18 +6,23 @@ import java.util.Locale
 
 /**
  * Executable preflight auto-detector and stability configurator for SnapVM Studio's Wine/Box64 runtime.
- *
- * Prevents Firefox 115 ESR / Pale Moon / Gecko multiprocess & sandbox crashes
- * (`effectiveContentProcessLevel: 6`, `GPUProcessStatus: Running`, `RDDProcessStatus: Running`,
- * `UtilityProcessStatus: Running`, high RAM exhaustion under Box64) by:
- * 1. Injecting sandbox-disable, software-WebRender, crash-reporter-disable, and GStreamer-guard env vars
- *    on EVERY Firefox / Pale Moon / Gecko launch.
- * 2. Writing a global Firefox AutoConfig (`<firefoxDir>/defaults/pref/snapvm-autoconfig.js` +
- *    `<firefoxDir>/snapvm.cfg`) so prefs apply BEFORE Firefox creates a brand-new `*.default-esr` profile.
- * 3. Mirroring those exact prefs into all existing `AppData/Roaming/Mozilla/Firefox/Profiles/<profile>/user.js`
- *    (and Pale Moon profiles), plus pre-seeding `snapvm.default-esr/user.js` when no profile exists yet.
+ * Handles Gecko browsers, Chromium/Supermium browsers, .NET, Java, app-private DLL & versioned subfolder resolution,
+ * WINEPATH injection, App Paths registry registration, and allowlisting.
  */
 object ExePreflightAutoDetector {
+
+    val APP_PRIVATE_DLL_ALLOWLIST: Set<String> = setOf(
+        "chrome_elf.dll", "chrome.dll", "progwrp.dll", "ffmpeg.dll",
+        "xul.dll", "mozglue.dll", "unityplayer.dll", "libcef.dll",
+        "electron.dll", "libegl.dll", "libglesv2.dll", "vk_swiftshader.dll"
+    )
+
+    fun isAppPrivateOrWildcardDll(dllName: String): Boolean {
+        val low = dllName.lowercase(Locale.ROOT)
+        if (low in APP_PRIVATE_DLL_ALLOWLIST) return true
+        if (low.startsWith("qt5") || low.startsWith("qt6")) return true
+        return false
+    }
 
     private val GECKO_EXE_NAMES: Set<String> = setOf(
         "firefox.exe",
@@ -30,6 +35,17 @@ object ExePreflightAutoDetector {
         "thunderbird.exe",
         "floorp.exe",
         "zen.exe"
+    )
+
+    private val CHROMIUM_EXE_NAMES: Set<String> = setOf(
+        "chrome.exe",
+        "supermium.exe",
+        "thorium.exe",
+        "brave.exe",
+        "msedge.exe",
+        "vivaldi.exe",
+        "opera.exe",
+        "electron.exe"
     )
 
     private val FIREFOX_AUTOCONFIG_PREFS: List<Pair<String, String>> = listOf(
@@ -65,10 +81,6 @@ object ExePreflightAutoDetector {
         val logLine: String? = null
     )
 
-    /**
-     * Returns true when [commandOrExe], [hostExeFile], or [preScan] identifies a Firefox,
-     * Pale Moon, Waterfox, LibreWolf, or other Mozilla Gecko browser launch.
-     */
     fun isGeckoBrowserLaunch(
         commandOrExe: String,
         hostExeFile: File? = null,
@@ -92,10 +104,175 @@ object ExePreflightAutoDetector {
         return false
     }
 
-    /**
-     * Detects whether the user explicitly installed/configured native Media Foundation (`mfplat.dll`)
-     * for this container so we do not disable it unexpectedly.
-     */
+    fun isChromiumBrowserLaunch(
+        commandOrExe: String,
+        hostExeFile: File? = null,
+        preScan: WinePePreFlightResult? = null
+    ): Boolean {
+        if (preScan?.framework == WinePeFramework.ELECTRON) return true
+        val cleanName = (hostExeFile?.name ?: extractExecutableName(commandOrExe)).lowercase(Locale.ROOT)
+        if (cleanName in CHROMIUM_EXE_NAMES) return true
+        val lowCmd = commandOrExe.lowercase(Locale.ROOT)
+        if (CHROMIUM_EXE_NAMES.any { lowCmd.contains(it) }) return true
+        val appDir = hostExeFile?.parentFile ?: return false
+        if (appDir.isDirectory) {
+            val hasChromiumMarkers = File(appDir, "chrome_elf.dll").isFile ||
+                File(appDir, "progwrp.dll").isFile ||
+                File(appDir, "v8_context_snapshot.bin").isFile ||
+                File(appDir, "chrome_100_percent.pak").isFile
+            if (hasChromiumMarkers) return true
+            val subDirs = discoverDllBearingSubdirectories(appDir)
+            if (subDirs.any { sub -> File(sub, "chrome_elf.dll").isFile || File(sub, "progwrp.dll").isFile || File(sub, "v8_context_snapshot.bin").isFile }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun isDotNetApp(hostExeFile: File? = null, preScan: WinePePreFlightResult? = null): Boolean {
+        if (preScan?.framework == WinePeFramework.DOTNET) return true
+        if (preScan?.importedDlls?.any { it.equals("mscoree.dll", true) } == true) return true
+        return false
+    }
+
+    fun isJavaApp(commandOrExe: String, hostExeFile: File? = null, preScan: WinePePreFlightResult? = null): Boolean {
+        if (preScan?.framework == WinePeFramework.JAVA) return true
+        val name = (hostExeFile?.name ?: extractExecutableName(commandOrExe)).lowercase(Locale.ROOT)
+        return name == "java.exe" || name == "javaw.exe" || name == "jvm.dll"
+    }
+
+    fun buildChromiumEnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "BOX64_DYNAREC_STRONGMEM" to "1"
+    )
+
+    fun getChromiumExtraArgs(): List<String> = listOf(
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-gpu-sandbox",
+        "--disable-dev-shm-usage",
+        "--single-process",
+        "--test-type",
+        "--no-first-run",
+        "--disable-background-networking",
+        "--disable-features=RendererCodeIntegrity,CalculateNativeWinOcclusion",
+        "--js-flags=--max-old-space-size=384"
+    )
+
+    fun buildDotNetEnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "BOX64_DYNAREC_STRONGMEM" to "1",
+        "DOTNET_EnableWriteXorExecute" to "0",
+        "DOTNET_GCHeapHardLimit" to "0x18000000"
+    )
+
+    fun buildJavaEnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "BOX64_DYNAREC_STRONGMEM" to "1",
+        "_JAVA_OPTIONS" to "-Xmx384m -XX:ReservedCodeCacheSize=96m -Dsun.java2d.d3d=false"
+    )
+
+    fun discoverDllBearingSubdirectories(appDir: File?): List<File> {
+        if (appDir == null || !appDir.isDirectory) return emptyList()
+        val dirs = mutableSetOf<File>()
+        dirs.add(appDir)
+        appDir.listFiles()?.filter { it.isDirectory }?.forEach { sub ->
+            val name = sub.name.lowercase(Locale.ROOT)
+            val isVersionFolder = name.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) || name.matches(Regex("""\d+\.\d+\.\d+"""))
+            val isCommonSubdir = name in setOf("bin", "lib", "dll", "dlls", "resources", "support", "components", "plugins")
+            val hasDlls = sub.listFiles()?.any { it.isFile && it.extension.equals("dll", ignoreCase = true) } == true
+            if (isVersionFolder || isCommonSubdir || hasDlls) {
+                dirs.add(sub)
+            }
+        }
+        return dirs.toList()
+    }
+
+    fun hostFileToWindowsPath(file: File, prefixDir: File): String? {
+        val driveC = File(prefixDir, "drive_c")
+        val canonFile = runCatching { file.canonicalFile }.getOrDefault(file)
+        val canonDriveC = runCatching { driveC.canonicalFile }.getOrDefault(driveC)
+        val pathStr = canonFile.absolutePath
+        val driveCStr = canonDriveC.absolutePath
+        if (pathStr.startsWith(driveCStr)) {
+            val rel = pathStr.substring(driveCStr.length).trimStart(File.separatorChar).replace('/', '\\')
+            return "C:\\$rel"
+        }
+        return null
+    }
+
+    fun buildWinePath(appDir: File?, prefixDir: File): String {
+        val subDirs = discoverDllBearingSubdirectories(appDir)
+        val driveC = File(prefixDir, "drive_c")
+        val sys32 = File(driveC, "windows/system32")
+        val syswow64 = File(driveC, "windows/syswow64")
+        val windows = File(driveC, "windows")
+
+        val windowsPaths = mutableListOf<String>()
+        subDirs.forEach { dir ->
+            val winPath = hostFileToWindowsPath(dir, prefixDir)
+            if (winPath != null) windowsPaths.add(winPath)
+        }
+        windowsPaths.add(hostFileToWindowsPath(sys32, prefixDir) ?: "C:\\windows\\system32")
+        windowsPaths.add(hostFileToWindowsPath(syswow64, prefixDir) ?: "C:\\windows\\syswow64")
+        windowsPaths.add(hostFileToWindowsPath(windows, prefixDir) ?: "C:\\windows")
+
+        return windowsPaths.distinct().joinToString(";")
+    }
+
+    fun registerAppPathInRegistry(prefixDir: File, hostExeFile: File) {
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return
+        val userReg = File(prefixDir, "user.reg")
+        if (!userReg.isFile) return
+        runCatching {
+            val exeName = hostExeFile.name
+            val appDir = hostExeFile.parentFile ?: return@runCatching
+            val winPath = hostFileToWindowsPath(appDir, prefixDir) ?: return@runCatching
+            val winExePath = hostFileToWindowsPath(hostExeFile, prefixDir) ?: "$winPath\\$exeName"
+
+            val sectionHeader = "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\App Paths\\\\$exeName"
+            val lines = userReg.readLines(StandardCharsets.UTF_8).toMutableList()
+            var secStartIdx = -1
+            var secEndIdx = lines.size
+            for (i in lines.indices) {
+                val trimmed = lines[i].trim()
+                if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                    val name = trimmed.substringAfter("[").substringBefore("]").trim()
+                    if (secStartIdx < 0 && name.equals(sectionHeader, ignoreCase = true)) {
+                        secStartIdx = i
+                    } else if (secStartIdx >= 0) {
+                        secEndIdx = i
+                        break
+                    }
+                }
+            }
+            val defaultKey = "@=\"$winExePath\""
+            val pathKey = "\"Path\"=\"$winPath\""
+
+            if (secStartIdx < 0) {
+                val epochSec = System.currentTimeMillis() / 1000L
+                val appendBlock = "\n[$sectionHeader] $epochSec\n$defaultKey\n$pathKey\n"
+                userReg.appendText(appendBlock, StandardCharsets.UTF_8)
+            } else {
+                var hasDefault = false
+                var hasPath = false
+                for (i in (secStartIdx + 1) until secEndIdx) {
+                    val trimmed = lines[i].trim()
+                    if (trimmed.startsWith("@=")) {
+                        lines[i] = defaultKey
+                        hasDefault = true
+                    } else if (trimmed.startsWith("\"Path\"=", ignoreCase = true)) {
+                        lines[i] = pathKey
+                        hasPath = true
+                    }
+                }
+                if (!hasDefault) lines.add(secStartIdx + 1, defaultKey)
+                if (!hasPath) lines.add(secStartIdx + 1, pathKey)
+                userReg.writeText(lines.joinToString("\n") + "\n", StandardCharsets.UTF_8)
+            }
+        }
+    }
+
     fun hasUserProvidedNativeMf(
         prefixDir: File,
         config: WineContainerConfig? = null
@@ -111,9 +288,6 @@ object ExePreflightAutoDetector {
         return imported.any { it.dllBaseName.equals("mfplat", ignoreCase = true) }
     }
 
-    /**
-     * Builds the mandatory Mozilla Gecko / Firefox / Pale Moon environment overrides.
-     */
     fun buildGeckoEnvOverrides(): Map<String, String> = linkedMapOf(
         "BOX64_MMAP32" to "1",
         "BOX64_DYNAREC_STRONGMEM" to "1",
@@ -128,10 +302,6 @@ object ExePreflightAutoDetector {
         "MOZ_CRASHREPORTER_DISABLE" to "1"
     )
 
-    /**
-     * Injects all Firefox / Pale Moon / Gecko stability environment variables into [env] and
-     * appends `mfplat,mfreadwrite,winegstreamer=d` to `WINEDLLOVERRIDES` unless [userProvidedNativeMf] is true.
-     */
     fun applyGeckoEnvironment(
         env: MutableMap<String, String>,
         userProvidedNativeMf: Boolean = false
@@ -147,19 +317,12 @@ object ExePreflightAutoDetector {
         return overrides
     }
 
-    /**
-     * Generates the `<firefoxDir>/defaults/pref/snapvm-autoconfig.js` bootstrapper content.
-     */
     fun buildAutoConfigLoaderJs(): String = buildString {
         appendLine("// SnapVM Studio Global Firefox/Gecko AutoConfig Loader")
         appendLine("pref(\"general.config.filename\", \"$AUTOCONFIG_CFG_FILENAME\");")
         appendLine("pref(\"general.config.obscure_value\", 0);")
     }
 
-    /**
-     * Generates the `<firefoxDir>/snapvm.cfg` AutoConfig payload.
-     * Note: Line 1 MUST be a comment because Firefox's AutoConfig parser always skips the first line.
-     */
     fun buildAutoConfigCfg(): String = buildString {
         appendLine("// SnapVM Studio Firefox/Gecko AutoConfig — Box64 & Wine stability (line 1 skipped by Mozilla)")
         FIREFOX_AUTOCONFIG_PREFS.forEach { (key, value) ->
@@ -168,9 +331,6 @@ object ExePreflightAutoDetector {
         appendLine("pref(\"toolkit.telemetry.enabled\", false);")
     }
 
-    /**
-     * Generates the mirrored `user_pref(...)` lines for profile `user.js` files.
-     */
     fun buildUserJsPrefLines(): List<String> = buildList {
         FIREFOX_AUTOCONFIG_PREFS.forEach { (key, value) ->
             add("user_pref(\"$key\", $value);")
@@ -178,10 +338,6 @@ object ExePreflightAutoDetector {
         add("user_pref(\"toolkit.telemetry.enabled\", false);")
     }
 
-    /**
-     * Discovers all Firefox / Pale Moon / Gecko installation directories inside [prefixDir]
-     * (plus [hostExeFile]'s parent folder when provided).
-     */
     fun discoverGeckoInstallDirs(
         prefixDir: File,
         hostExeFile: File? = null
@@ -194,7 +350,6 @@ object ExePreflightAutoDetector {
             }
         }
 
-        // Direct launch directory (covers portable ZIPs and custom paths)
         hostExeFile?.parentFile?.takeIf { it.isDirectory }?.let { dir ->
             val lowName = hostExeFile.name.lowercase(Locale.ROOT)
             if (lowName in GECKO_EXE_NAMES || File(dir, "xul.dll").isFile || File(dir, "omni.ja").isFile) {
@@ -245,12 +400,6 @@ object ExePreflightAutoDetector {
             File(dir, "defaults/pref").isDirectory
     }
 
-    /**
-     * Writes global AutoConfig (`<firefoxDir>/defaults/pref/snapvm-autoconfig.js` + `<firefoxDir>/snapvm.cfg`)
-     * to every discovered Gecko install folder AND mirrors the exact same prefs to every existing
-     * `AppData/Roaming/Mozilla/Firefox/Profiles/<profile>/user.js` (plus Pale Moon profiles and first-run
-     * `snapvm.default-esr/user.js` when no profile exists yet).
-     */
     fun writeFirefoxAutoConfigAndUserJs(
         prefixDir: File,
         hostExeFile: File? = null
@@ -274,10 +423,6 @@ object ExePreflightAutoDetector {
         return autoConfigWritten to userJsUpdated
     }
 
-    /**
-     * Mirrors all Firefox stability prefs into all existing `Mozilla/Firefox/Profiles/<profile>/user.js`
-     * (and Pale Moon profiles), pre-seeding `snapvm.default-esr/user.js` when no Firefox profile exists yet.
-     */
     fun mirrorPrefsToProfileUserJs(prefixDir: File): List<File> {
         val usersDir = File(prefixDir, "drive_c/users")
         if (!usersDir.isDirectory) return emptyList()
@@ -310,7 +455,6 @@ object ExePreflightAutoDetector {
                 listOf(defaultProfile)
             }
 
-            // Also mirror to any existing Pale Moon / Waterfox / LibreWolf profile directories
             val extraGeckoProfileDirs = listOf(
                 File(userDir, "AppData/Roaming/Moonchild Productions/Pale Moon/Profiles"),
                 File(userDir, "AppData/Roaming/Waterfox/Profiles"),
@@ -347,12 +491,6 @@ object ExePreflightAutoDetector {
         return updatedFiles
     }
 
-    /**
-     * Full preflight hook called before launching any Windows executable in Wine.
-     * For Gecko browsers (Firefox / Pale Moon / Waterfox / LibreWolf / etc.), applies all env vars,
-     * writes global AutoConfig (`defaults/pref/snapvm-autoconfig.js` + `snapvm.cfg`), and mirrors
-     * all profile `user.js` files.
-     */
     fun prepareForLaunch(
         guestCommand: String,
         prefixDir: File,
@@ -363,11 +501,45 @@ object ExePreflightAutoDetector {
         userProvidedNativeMf: Boolean = hasUserProvidedNativeMf(prefixDir, config)
     ): GeckoPreflightReport {
         val resolvedHostExe = hostExeFile ?: WineEngineFutureGuard.resolveGuestPathToHostFile(guestCommand, prefixDir)
+
+        val appDir = resolvedHostExe?.parentFile
+        if (appDir != null && appDir.isDirectory) {
+            val computedWinePath = buildWinePath(appDir, prefixDir)
+            val existingWinePath = env["WINEPATH"]
+            env["WINEPATH"] = if (!existingWinePath.isNullOrBlank()) "$computedWinePath;$existingWinePath" else computedWinePath
+
+            if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+                registerAppPathInRegistry(prefixDir, resolvedHostExe)
+            }
+        }
+
+        // Global 39-bit Android VA Shield: Ensure BOX64_MMAP32=1 and strongmem are injected globally
+        env["BOX64_MMAP32"] = "1"
+        env["BOX64_DYNAREC_STRONGMEM"] = "1"
+        env["WINE_LARGE_ADDRESS_AWARE"] = "1"
+
+        val isChromium = isChromiumBrowserLaunch(guestCommand, resolvedHostExe, preScan)
+        if (isChromium) {
+            env.putAll(buildChromiumEnvOverrides())
+        }
+        val isDotNet = isDotNetApp(resolvedHostExe, preScan)
+        if (isDotNet) {
+            env.putAll(buildDotNetEnvOverrides())
+        }
+        val isJava = isJavaApp(guestCommand, resolvedHostExe, preScan)
+        if (isJava) {
+            env.putAll(buildJavaEnvOverrides())
+        }
+
         val isGecko = isGeckoBrowserLaunch(guestCommand, resolvedHostExe, preScan)
         if (!isGecko) {
+            val applied = mutableMapOf<String, String>()
+            if (isChromium) applied.putAll(buildChromiumEnvOverrides())
+            if (isDotNet) applied.putAll(buildDotNetEnvOverrides())
+            if (isJava) applied.putAll(buildJavaEnvOverrides())
             return GeckoPreflightReport(
                 isGeckoLaunch = false,
-                envApplied = emptyMap(),
+                envApplied = applied,
                 autoConfigDirsWritten = emptyList(),
                 userJsFilesUpdated = emptyList(),
                 mediaFoundationDisabled = false

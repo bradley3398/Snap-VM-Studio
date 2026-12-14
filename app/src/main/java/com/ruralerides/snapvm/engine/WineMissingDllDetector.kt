@@ -422,7 +422,8 @@ object WinePePreFlightScanner {
         val syswow64 = File(prefixDir, "drive_c/windows/syswow64")
         val wineWin64 = wineRootfs?.let { File(it, "lib/wine/x86_64-windows") }
         val wineWin32 = wineRootfs?.let { File(it, "lib/wine/i386-windows") }
-        val searchDirs = listOfNotNull(appDir, sys32, syswow64, wineWin64, wineWin32).filter { it.isDirectory }
+        val subDirs = ExePreflightAutoDetector.discoverDllBearingSubdirectories(appDir)
+        val searchDirs = (subDirs + listOfNotNull(sys32, syswow64, wineWin64, wineWin32)).filter { it.isDirectory }
         val availableLower = HashSet<String>()
         searchDirs.forEach { dir ->
             dir.listFiles()?.forEach { f ->
@@ -555,6 +556,14 @@ object WineMissingDllDetector {
 
         val lowDll = dllName.lowercase(Locale.ROOT)
         return when {
+            ExePreflightAutoDetector.isAppPrivateOrWildcardDll(lowDll) -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.CUSTOM_DLL_IMPORT,
+                softwarePackageId = null,
+                actionLabel = "Re-run Setup / Extract Archive",
+                description = "Incomplete App Install — Re-run setup or extract the full zip archive ($dllName missing from app folder)."
+            )
             lowDll in VCREDIST_DLLS -> DetectedMissingDll(
                 dllName = dllName,
                 neededBy = neededBy,
