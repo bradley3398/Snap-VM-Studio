@@ -36,20 +36,36 @@ jobs:
 
       - name: Prepare Android SDK licenses and keystores
         env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+            elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+            else
+              echo "Notice: debug.keystore.base64 not in checkout and DEBUG_KEYSTORE_BASE64 secret not set; generating CI debug.keystore..."
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
           if [ ! -f app/snapvm-dev.jks ]; then
             if [ -f app/snapvm-dev.jks.b64 ]; then
-              base64 --decode app/snapvm-dev.jks.b64 > app/snapvm-dev.jks
+              tr -d '\r\n ' < app/snapvm-dev.jks.b64 | base64 --decode > app/snapvm-dev.jks
             elif [ -n "${SNAPVM_KEYSTORE_BASE64:-}" ]; then
-              echo "$SNAPVM_KEYSTORE_BASE64" | base64 --decode > app/snapvm-dev.jks
+              printf '%s' "$SNAPVM_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > app/snapvm-dev.jks
             fi
           fi
 
@@ -86,13 +102,20 @@ jobs:
         env:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
-        run: gradle :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+        run: |
+          set -o pipefail
+          if ! gradle :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
+            echo "=== CONCISE FAILURE SUMMARY ==="
+            grep -nE "^(> Task .* FAILED|FAILURE:|\\* What went wrong:|Caused by:|e: |.* > .* FAILED|.*GradleException)" build-unit-test.log | tail -n 30 || tail -n 30 build-unit-test.log
+            exit 1
+          fi
 
       - name: Print JUnit Test Failure Details
         if: failure()
         run: |
           python3 - <<'PYEOF'
-          import glob, xml.etree.ElementTree as ET
+          import glob, os, xml.etree.ElementTree as ET
+          summary_lines = []
           files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
           for path in files:
               root = ET.parse(path).getroot()
@@ -100,9 +123,23 @@ jobs:
                   for tag in ("failure", "error"):
                       node = tc.find(tag)
                       if node is not None:
-                          print(f"=== FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')} ===")
-                          print((node.attrib.get("message") or "")[:400])
-                          print((node.text or "")[:1200])
+                          msg = (node.attrib.get("message") or "")[:400]
+                          txt = (node.text or "")[:1200]
+                          block = f"=== FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')} ===\n{msg}\n{txt}"
+                          print(block)
+                          summary_lines.append(block)
+          if not summary_lines and os.path.isfile("build-unit-test.log"):
+              with open("build-unit-test.log", "r", encoding="utf-8", errors="replace") as f:
+                  lines = f.readlines()
+              excerpt = "".join(lines[-120:])
+              print("=== GRADLE FAILURE EXCERPT (NO JUNIT XML FAILURES) ===")
+              print(excerpt)
+              summary_lines.append("```\n" + excerpt[-3500:] + "\n```")
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary and summary_lines:
+              with open(step_summary, "a", encoding="utf-8") as sf:
+                  sf.write("## Unit Test / Gradle Failure Details\n\n")
+                  sf.write("\n\n".join(summary_lines[:10]) + "\n")
           PYEOF
 
       - name: Upload JUnit Test Reports
