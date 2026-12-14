@@ -1817,6 +1817,7 @@ class AvfAndEnginesUnitTest {
                 com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.CONTAINERS,
                 com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.VIEWER,
                 com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.BINARIES,
+                com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.ASSISTANT,
                 com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.SETTINGS
             ),
             com.ruralerides.snapvm.viewmodel.WineWorkspaceTab.entries

@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 2,
+  "updated": "2026-12-14",
+  "officialRuntimes": [
+    {
+      "id": "vcpp_2015_2022_x64",
+      "displayName": "Microsoft Visual C++ 2015-2022 (x64)",
+      "arch": "x64",
+      "url": "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+      "silentArgs": ["/install", "/quiet", "/norestart"],
+      "dllPatterns": [
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "concrt140.dll",
+        "vcomp140.dll",
+        "mfc140.dll",
+        "mfc140u.dll",
+        "ucrtbase.dll"
+      ]
+    },
+    {
+      "id": "vcpp_2015_2022_x86",
+      "displayName": "Microsoft Visual C++ 2015-2022 (x86)",
+      "arch": "x86",
+      "url": "https://aka.ms/vs/17/release/vc_redist.x86.exe",
+      "silentArgs": ["/install", "/quiet", "/norestart"],
+      "dllPatterns": [
+        "vcruntime140.dll",
+        "msvcp140.dll",
+        "concrt140.dll",
+        "vcomp140.dll",
+        "mfc140.dll",
+        "mfc140u.dll"
+      ]
+    },
+    {
+      "id": "directx_june_2010",
+      "displayName": "DirectX End-User Runtimes (June 2010 Offline)",
+      "arch": "dual",
+      "url": "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
+      "extractMode": "cab_extract",
+      "dllPatterns": [
+        "d3dx9_*.dll",
+        "d3dx10_*.dll",
+        "d3dx11_*.dll",
+        "d3dcompiler_*.dll",
+        "d3dcsx_*.dll",
+        "xinput1_*.dll",
+        "xaudio2_*.dll",
+        "x3daudio1_*.dll",
+        "xactengine*.dll"
+      ]
+    },
+    {
+      "id": "dxvk_open_source",
+      "displayName": "DXVK / DXVK-Sarek (Open-Source Vulkan D3D8-11)",
+      "arch": "dual",
+      "url": "https://github.com/doitsujin/dxvk/releases/latest",
+      "dllPatterns": ["d3d8.dll", "d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"]
+    },
+    {
+      "id": "vkd3d_proton",
+      "displayName": "VKD3D-Proton (Open-Source D3D12 -> Vulkan 1.3)",
+      "arch": "dual",
+      "url": "https://github.com/HansKristian-Work/vkd3d-proton/releases/latest",
+      "dllPatterns": ["d3d12.dll", "d3d12core.dll"]
+    },
+    {
+      "id": "d7vk_cnc_ddraw",
+      "displayName": "D7VK & CNC-DDraw (Classic DirectDraw / D3D1-7)",
+      "arch": "x86",
+      "url": "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest",
+      "dllPatterns": ["ddraw.dll", "d3dimm.dll"]
+    },
+    {
+      "id": "openal_soft",
+      "displayName": "OpenAL Soft (Open-Source 3D Audio)",
+      "arch": "dual",
+      "url": "https://github.com/kcat/openal-soft/releases/latest",
+      "dllPatterns": ["openal32.dll", "soft_oal.dll"]
+    },
+    {
+      "id": "wine_mono",
+      "displayName": "Wine Mono (.NET / C# Runtime)",
+      "arch": "dual",
+      "url": "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi",
+      "dllPatterns": ["mscoree.dll", "clr.dll"]
+    }
+  ],
+  "osOnlyGuidedDlls": [
+    {
+      "dll": "mfplat.dll",
+      "reason": "Windows Media Foundation OS component. On Android without native GStreamer codecs, disable mfplat/mfreadwrite/winegstreamer=d or import your own licensed copy.",
+      "safeAction": "BYPASS_MEDIA_FOUNDATION"
+    },
+    {
+      "dll": "mfreadwrite.dll",
+      "reason": "Windows Media Foundation reader/writer. Safe to bypass when GStreamer is unavailable.",
+      "safeAction": "BYPASS_MEDIA_FOUNDATION"
+    },
+    {
+      "dll": "evr.dll",
+      "reason": "Windows Enhanced Video Renderer OS component.",
+      "safeAction": "BYPASS_MEDIA_FOUNDATION"
+    },
+    {
+      "dll": "wmvcore.dll",
+      "reason": "Windows Media Video OS component.",
+      "safeAction": "BYPASS_MEDIA_FOUNDATION"
+    }
+  ]
+}

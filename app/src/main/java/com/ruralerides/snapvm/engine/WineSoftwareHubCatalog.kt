@@ -23,11 +23,11 @@ object WineSoftwareHubCatalog {
         // ── Browsers ───────────────────────────────────────────────────────────────────────────
         CuratedSoftwareItem(
             id = "firefox_115_esr",
-            name = "Mozilla Firefox 115 ESR (64-bit)",
+            name = "Mozilla Firefox 115 ESR (32-bit)",
             category = "Browsers",
-            description = "Best browser for YouTube playback inside Wine & Box64 with automatic sandbox, VP9/H.264 & WebRender shims.",
-            downloadUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win64&lang=en-US",
-            fileName = "Firefox_115_ESR_Win64.exe",
+            description = "Official 32-bit Win32 Firefox 115 ESR — avoids Android's 39-bit VA limit with automatic sandbox, WASM cap, VP9/H.264 & WebRender shims.",
+            downloadUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win&lang=en-US",
+            fileName = "Firefox_115_ESR_Win32.exe",
             isMsi = false,
             compatibilityBadge = "Recommended for YouTube"
         ),

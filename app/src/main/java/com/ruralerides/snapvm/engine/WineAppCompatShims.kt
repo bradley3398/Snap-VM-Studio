@@ -16,7 +16,8 @@ object WineAppCompatShims {
         prefixDir: File,
         existingArgs: List<String>,
         caBundlePath: String? = null,
-        enabled: Boolean = true
+        enabled: Boolean = true,
+        userProvidedNativeMf: Boolean = false
     ): ShimResult {
         if (!enabled) {
             return ShimResult(emptyList(), emptyMap(), null, null)
@@ -59,24 +60,20 @@ object WineAppCompatShims {
                 }
             }
 
-            lowName == "firefox.exe" || lowName == "waterfox.exe" ||
-                lowName == "librewolf.exe" || lowName == "palemoon.exe" ||
-                lowName == "basilisk.exe" || lowName == "k-meleon.exe" -> {
+            ExePreflightAutoDetector.isGeckoBrowserLaunch(exeName) -> {
                 profileName = "Mozilla Gecko Browser"
-                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
-                extraEnv["MOZ_DISABLE_CONTENT_SANDBOX"] = "1"
-                extraEnv["MOZ_DISABLE_GMP_SANDBOX"] = "1"
-                extraEnv["MOZ_DISABLE_RDD_SANDBOX"] = "1"
-                extraEnv["MOZ_DISABLE_NPAPI_SANDBOX"] = "1"
-                extraEnv["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"] = "1"
-                extraEnv["MOZ_WEBRENDER"] = "0"
-                extraEnv["WINEDLLOVERRIDES"] = "d3d9,d3d10,d3d11,d3d12,dxgi=b;mfplat,mfreadwrite,winegstreamer=d"
+                ExePreflightAutoDetector.applyGeckoEnvironment(extraEnv, userProvidedNativeMf = userProvidedNativeMf)
+                extraEnv["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                    extraEnv["WINEDLLOVERRIDES"],
+                    "d3d9,d3d10,d3d11,d3d12,dxgi=b"
+                )
                 if (!caBundlePath.isNullOrBlank()) {
                     extraEnv["SSL_CERT_FILE"] = caBundlePath
                     extraEnv["CURL_CA_BUNDLE"] = caBundlePath
                 }
 
-                injectFirefoxUserJs(prefixDir)
+                val resolvedHostExe = WineEngineFutureGuard.resolveGuestPathToHostFile(exeName, prefixDir)
+                ExePreflightAutoDetector.writeFirefoxAutoConfigAndUserJs(prefixDir, resolvedHostExe)
             }
 
             lowName == "steam.exe" -> {
@@ -206,56 +203,11 @@ object WineAppCompatShims {
             File(resolvedDir, "resources.pak").isFile
     }
 
-    fun injectFirefoxUserJs(prefixDir: File): Int {
-        val usersDir = File(prefixDir, "drive_c/users")
-        if (!usersDir.isDirectory) return 0
-        var injectedCount = 0
-        val prefs = listOf(
-            "user_pref(\"gfx.webrender.software\", true);",
-            "user_pref(\"layers.acceleration.disabled\", true);",
-            "user_pref(\"media.hardware-video-decoding.enabled\", false);",
-            "user_pref(\"media.av1.enabled\", false);",
-            "user_pref(\"security.sandbox.content.level\", 0);",
-            "user_pref(\"browser.tabs.remote.autostart\", false);",
-            "user_pref(\"toolkit.telemetry.enabled\", false);"
+    fun injectFirefoxUserJs(prefixDir: File, hostExeFile: File? = null): Int {
+        val (autoConfigDirs, userJsFiles) = ExePreflightAutoDetector.writeFirefoxAutoConfigAndUserJs(
+            prefixDir = prefixDir,
+            hostExeFile = hostExeFile
         )
-        val userDirs = usersDir.listFiles()?.filter { it.isDirectory && !it.name.equals("Public", ignoreCase = true) }.orEmpty()
-        userDirs.forEach { userDir ->
-            val firefoxRoaming = File(userDir, "AppData/Roaming/Mozilla/Firefox")
-            val profilesDir = File(firefoxRoaming, "Profiles")
-            val existingProfiles = profilesDir.listFiles()?.filter { it.isDirectory }.orEmpty()
-            val targetProfiles = if (existingProfiles.isNotEmpty()) {
-                existingProfiles
-            } else {
-                // Pre-seed default YouTube-ready profile so first launch uses safe Box64 video prefs
-                val defaultProfile = File(profilesDir, "snapvm.default-esr").apply { mkdirs() }
-                val profilesIni = File(firefoxRoaming, "profiles.ini")
-                if (!profilesIni.exists()) {
-                    runCatching {
-                        profilesIni.writeText(
-                            "[Profile0]\nName=default-esr\nIsRelative=1\nPath=Profiles/snapvm.default-esr\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n"
-                        )
-                    }
-                }
-                listOf(defaultProfile)
-            }
-            targetProfiles.forEach { profileDir ->
-                val userJs = File(profileDir, "user.js")
-                runCatching {
-                    if (!userJs.exists()) {
-                        userJs.writeText(prefs.joinToString("\n") + "\n")
-                        injectedCount++
-                    } else {
-                        val content = userJs.readText()
-                        val missing = prefs.filter { !content.contains(it) }
-                        if (missing.isNotEmpty()) {
-                            userJs.appendText("\n" + missing.joinToString("\n") + "\n")
-                            injectedCount++
-                        }
-                    }
-                }
-            }
-        }
-        return injectedCount
+        return autoConfigDirs.size + userJsFiles.size
     }
 }

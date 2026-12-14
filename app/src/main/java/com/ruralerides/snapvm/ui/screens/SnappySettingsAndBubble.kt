@@ -1,0 +1,340 @@
+package com.ruralerides.snapvm.ui.screens
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.SnappyContextPacker
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineEngineFutureGuard
+import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
+import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.roundToInt
+
+/**
+ * Settings -> Snappy AI configuration card with live Online/Offline status badge,
+ * all hybrid co-pilot toggles, Explanation Style selector, Privacy Viewer, Memory clear,
+ * and optional user API key override stored strictly in private app preferences.
+ */
+@Composable
+fun SnappySettingsCard(
+    activeContainer: VirtualMachineEntity?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
+    val scope = rememberCoroutineScope()
+    val settings by SnappyContextPacker.settings.collectAsState()
+    remember { SnappyContextPacker.loadSettings(context) }
+
+    var apiKeyDraft by remember(settings.userApiKeyOverride) { mutableStateOf(settings.userApiKeyOverride) }
+    var privacyJson by remember { mutableStateOf<String?>(null) }
+    var feedbackMsg by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .snapVmCardChrome(tokens)
+            .padding(14.dp)
+            .testTag("snappy_ai_settings_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Snappy Hybrid AI Co-Pilot",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary
+                )
+                Text(
+                    text = "Offline deterministic repair + optional Gemini REST reasoning",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (settings.isOnlineReady()) Color(0xFF0D9488).copy(alpha = 0.2f) else Color(0xFFF59E0B).copy(alpha = 0.2f)
+            ) {
+                Text(
+                    text = settings.statusBadgeLabel(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (settings.isOnlineReady()) Color(0xFF2DD4BF) else Color(0xFFFBBF24),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        SnappyToggleRow("Online Mode (Gemini REST + Auto-Failover)", settings.onlineModeEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(onlineModeEnabled = enabled) }
+        }
+        SnappyToggleRow("Snappy Vision (Screen Capture Diagnosis)", settings.visionEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(visionEnabled = enabled) }
+        }
+        SnappyToggleRow("Two-Way Voice (Mic + Spoken Replies)", settings.twoWayVoiceEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(twoWayVoiceEnabled = enabled) }
+        }
+        SnappyToggleRow("Floating Co-Pilot Bubble in Viewer", settings.floatingBubbleEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(floatingBubbleEnabled = enabled) }
+        }
+        SnappyToggleRow("Auto-Download Missing Runtimes Silently", settings.autoDownloadRuntimesSilently) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(autoDownloadRuntimesSilently = enabled) }
+        }
+        SnappyToggleRow("Crash-Loop Breaker (Intercept 3rd Crash in 60s)", settings.crashLoopBreakerEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(crashLoopBreakerEnabled = enabled) }
+        }
+
+        Text("Explanation Style", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SnappyContextPacker.ExplanationStyle.entries.forEach { style ->
+                FilterChip(
+                    selected = settings.explanationStyle == style,
+                    onClick = { SnappyContextPacker.updateSettings(context) { it.copy(explanationStyle = style) } },
+                    label = { Text(style.label) }
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = apiKeyDraft,
+            onValueChange = { apiKeyDraft = it },
+            label = { Text("Optional Personal API Key Override") },
+            placeholder = { Text("Leave blank to use CI secret or Offline Mode") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("snappy_user_api_key_input")
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = {
+                    SnappyContextPacker.updateSettings(context) { it.copy(userApiKeyOverride = apiKeyDraft.trim()) }
+                    feedbackMsg = if (apiKeyDraft.isBlank()) "Cleared personal API key override." else "Saved personal API key override in private app preferences."
+                },
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Text("Save Key")
+            }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val cid = activeContainer?.id ?: 1
+                        val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
+                        val cfg = activeContainer?.let { WineContainerConfigStore.loadOrCreate(context, it) }
+                        val telemetry = SnappyContextPacker.collectLiveTelemetry(
+                            context, cid, activeContainer?.name ?: "Container #$cid", prefixDir, cfg, WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL, emptyList()
+                        )
+                        privacyJson = SnappyContextPacker.buildSanitizedContextJson(telemetry).toString(2)
+                    }
+                },
+                modifier = Modifier.weight(1f).height(48.dp)
+            ) {
+                Text("Privacy Viewer")
+            }
+        }
+        OutlinedButton(
+            onClick = {
+                SnappyContextPacker.clearMemory(context.filesDir)
+                feedbackMsg = "Cleared Snappy local memory (.snappy_memory.json)."
+            },
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("snappy_clear_memory_btn")
+        ) {
+            Text("Clear Snappy Memory")
+        }
+
+        feedbackMsg?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+
+    privacyJson?.let { json ->
+        AlertDialog(
+            onDismissRequest = { privacyJson = null },
+            title = { Text("Inspect What Snappy Sees") },
+            text = {
+                Column(modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text(json, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                }
+            },
+            confirmButton = { TextButton(onClick = { privacyJson = null }) { Text("Close") } }
+        )
+    }
+}
+
+@Composable
+private fun SnappyToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = tokens.textPrimary, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * Optional tiny, draggable translucent Snappy orb inside the Viewer that pulses amber/red
+ * ONLY on crash, thermal spike, RAM pressure, or audio underrun, PLUS a subtle non-blocking
+ * Smart Installer Tip Pill when an NSIS/Inno/MSI installer window is active.
+ */
+@Composable
+fun SnappyFloatingCoPilotOverlay(
+    enabled: Boolean,
+    hasCrashAlert: Boolean,
+    batteryTempC: Float,
+    ramRssMb: Int,
+    audioUnderruns: Int,
+    activeInstallerWindowTitle: String?,
+    onOpenSnappy: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (!enabled) return
+
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
+    val isRedAlert = hasCrashAlert || batteryTempC >= 43f
+    val isAmberAlert = !isRedAlert && (batteryTempC >= 40f || ramRssMb >= 2200 || audioUnderruns >= 3)
+    val shouldPulse = isRedAlert || isAmberAlert
+
+    val pulseAlpha = if (shouldPulse) {
+        val transition = rememberInfiniteTransition(label = "snappy_orb_pulse")
+        val a by transition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+            label = "snappy_pulse_alpha"
+        )
+        a
+    } else {
+        0.72f
+    }
+
+    val orbColor = when {
+        isRedAlert -> Color(0xFFEF4444)
+        isAmberAlert -> Color(0xFFF59E0B)
+        else -> Color(0xFF0D9488)
+    }
+
+    Column(
+        modifier = modifier.padding(12.dp),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (!activeInstallerWindowTitle.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xCC0A1922),
+                border = BorderStroke(1.dp, Color(0xFF2DD4BF).copy(alpha = 0.5f)),
+                modifier = Modifier.clickable(onClick = onOpenSnappy).testTag("snappy_installer_tip_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null, tint = Color(0xFF2DD4BF), modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "Installer tip: keep default C:\\Program Files path & skip reboot",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFE2E8F0)
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+                .size(48.dp)
+                .alpha(pulseAlpha)
+                .clip(CircleShape)
+                .background(orbColor.copy(alpha = 0.85f))
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        offsetX += dragAmount.x
+                        offsetY += dragAmount.y
+                    }
+                }
+                .clickable(onClick = onOpenSnappy)
+                .testTag("snappy_floating_copilot_orb"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = "Open Snappy Co-Pilot",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}

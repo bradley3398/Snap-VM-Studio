@@ -20,7 +20,7 @@ class SnapVmApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        CrashRecoveryStore.installGlobalCrashHandler(this)
+        com.ruralerides.snapvm.engine.SnapVmCrashShield.install(this)
     }
 }
 

@@ -1,0 +1,517 @@
+package com.ruralerides.snapvm.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ruralerides.snapvm.BuildConfig
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.AppInstallDiffTracker
+import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
+import com.ruralerides.snapvm.engine.ContainerMaxProvisioner
+import com.ruralerides.snapvm.engine.ContainerSnapshotManager
+import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
+import com.ruralerides.snapvm.engine.SmartWindowContextEngine
+import com.ruralerides.snapvm.engine.SnapVmAdaptiveGovernor
+import com.ruralerides.snapvm.engine.SnapVmCrashShield
+import com.ruralerides.snapvm.engine.SnapVmDeltaJournal
+import com.ruralerides.snapvm.engine.SnapVmWindowDecorator
+import com.ruralerides.snapvm.engine.VulkanCapabilityProber
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineEngineFutureGuard
+import com.ruralerides.snapvm.engine.WineProcessHibernator
+import com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine
+import com.ruralerides.snapvm.engine.WineThemeRegistrySync
+import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
+import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
+import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
+import com.ruralerides.snapvm.ui.theme.snapVmFilterChipColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Phase 6 & Phase 7 Settings Suite:
+ * - Simple Mode default (`isAdvancedMode = false`) with clean toggle to Advanced Mode
+ * - True Windows XP -> Windows 11 Era Titlebar & Chrome picker with live interactive preview
+ * - Strictly Advanced Mode controls: Adaptive Governor, Zero-CPU Hibernation, Delta Prefix Shield,
+ *   Vulkan/BCn/D3D 1-12 matrix, Kernel Sync & CPU Topology, Full-Max 7-Step Provisioner,
+ *   Named Restore Points, Clean Uninstall Manifests, and About Permanent Signing Token verification.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SnapVmAdvancedSettingsSuite(
+    activeContainer: VirtualMachineEntity?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val tokens = LocalSnapVmThemeTokens.current
+    val scope = rememberCoroutineScope()
+
+    var isAdvancedMode by remember { mutableStateOf(SmartWindowContextEngine.isAdvancedMode(context)) }
+    var selectedEra by remember { mutableStateOf(SnapVmWindowDecorator.loadSelectedEra(context)) }
+    var taskbarEraSync by remember { mutableStateOf(SnapVmWindowDecorator.isTaskbarEraSyncEnabled(context)) }
+    var modalAutoZoom by remember { mutableStateOf(SmartWindowContextEngine.isModalAutoZoomEnabled(context)) }
+    var autoInputSwitch by remember { mutableStateOf(SmartWindowContextEngine.isAutoInputSwitchEnabled(context)) }
+    var selectedGovMode by remember { mutableStateOf(SnapVmAdaptiveGovernor.GovernorMode.AUTO_SMART) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val provisionProgress by ContainerMaxProvisioner.progress.collectAsState()
+    val hibernatedList by WineProcessHibernator.hibernatedProcesses.collectAsState()
+
+    val prefixDir = remember(context, activeContainer?.id) {
+        activeContainer?.let { File(context.filesDir, "wine_prefix_vm_${it.id}") }
+    }
+    val wineRoot = remember(context) { Box64WineRootfsHelper.findWineRootfs(context) }
+    val vkCaps = remember(context) { VulkanCapabilityProber.probeHostCapabilities(context) }
+    val bcnPolicy = remember(vkCaps) { VulkanCapabilityProber.computeBcnWrapperPolicy(vkCaps.gpuFamily) }
+    val syncProbe = remember { WineSyncAndTopologyEngine.probeKernelSync() }
+    val cpuTopo = remember { WineSyncAndTopologyEngine.probeCpuTopology() }
+    val crashReportsCount = remember(context) { SnapVmCrashShield.listCrashReports(context.filesDir).size }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Simple Mode vs Advanced Mode Switch + Appearance & Windows Era Theme
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .snapVmCardChrome(tokens)
+                .padding(14.dp)
+                .testTag("snapvm_appearance_and_mode_card"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Advanced Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = if (isAdvancedMode) {
+                            "Showing full 2026 Wine/Proton, Vulkan/BCn, Governor & Registry controls"
+                        } else {
+                            "Simple Mode active — clean, jargon-free controls for everyday use"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+                Switch(
+                    checked = isAdvancedMode,
+                    onCheckedChange = { enabled ->
+                        isAdvancedMode = enabled
+                        SmartWindowContextEngine.setAdvancedMode(context, enabled)
+                    },
+                    modifier = Modifier.testTag("snapvm_advanced_mode_switch")
+                )
+            }
+
+            HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
+
+            Text(
+                text = "Windows Era Titlebar & Chrome (XP – Win11)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = tokens.textPrimary
+            )
+
+            // Live GPU-accelerated preview of selected Windows Era titlebar
+            SnapVmWindowDecorator.EraTitlebarChrome(
+                title = "${selectedEra.displayName} — Preview",
+                era = selectedEra,
+                isActive = true,
+                onMinimize = {},
+                onMaximize = {},
+                onClose = {},
+                onSnapLayout = { choice -> statusNotice = "Snap Layout ready: ${choice.label}" }
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SnapVmWindowDecorator.WindowsEraTheme.entries.forEach { era ->
+                    FilterChip(
+                        selected = selectedEra == era,
+                        onClick = {
+                            selectedEra = era
+                            SnapVmWindowDecorator.saveSelectedEra(context, era)
+                            if (prefixDir != null) {
+                                scope.launch(Dispatchers.IO) {
+                                    val synced = WineThemeRegistrySync.syncThemeToRegistry(prefixDir, era.id)
+                                    withContext(Dispatchers.Main) {
+                                        statusNotice = if (synced) {
+                                            "Applied ${era.displayName} chrome & synced interior Win32 palette."
+                                        } else {
+                                            "Selected ${era.displayName} chrome (registry sync waits for win64 boot)."
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        label = { Text(era.displayName, maxLines = 1) },
+                        colors = snapVmFilterChipColors(tokens),
+                        border = snapVmFilterChipBorder(tokens, selectedEra == era),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("era_theme_chip_${era.id.lowercase()}")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Taskbar Era Sync", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                Switch(
+                    checked = taskbarEraSync,
+                    onCheckedChange = {
+                        taskbarEraSync = it
+                        SnapVmWindowDecorator.setTaskbarEraSyncEnabled(context, it)
+                    }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Smart Modal Auto-Zoom", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                Switch(
+                    checked = modalAutoZoom,
+                    onCheckedChange = {
+                        modalAutoZoom = it
+                        SmartWindowContextEngine.setModalAutoZoomEnabled(context, it)
+                    }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Auto-Switch Trackpad / Gamepad", style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary)
+                Switch(
+                    checked = autoInputSwitch,
+                    onCheckedChange = {
+                        autoInputSwitch = it
+                        SmartWindowContextEngine.setAutoInputSwitchEnabled(context, it)
+                    }
+                )
+            }
+        }
+
+        // 2. Strictly Advanced Mode Suite (Phase 7)
+        AnimatedVisibility(visible = isAdvancedMode) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Smart Wine, Proton, Governor, Sync, Topology, BCn & D3D Matrix
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .snapVmCardChrome(tokens)
+                        .padding(14.dp)
+                        .testTag("snapvm_advanced_engine_card"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, tint = tokens.primaryAccent, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = "Smart Wine, Proton & Graphics Engine",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                    }
+
+                    val runtimeLabel = remember(wineRoot) { ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(wineRoot) }
+                    val hodllProbe = remember(wineRoot, prefixDir) {
+                        WineEngineFutureGuard.detectTranslatorModules(wineRoot, prefixDir)
+                    }
+                    Text(
+                        text = "Runtime: $runtimeLabel\n" +
+                            "Translator / HODLL: ${hodllProbe.activeTranslatorLabel}\n" +
+                            "Kernel Sync: ${syncProbe.activeMode.label} (${syncProbe.reason})\n" +
+                            "CPU Topology: ${cpuTopo.summary}\n" +
+                            "GPU & BCn Gate: ${vkCaps.gpuFamily.label} (Vulkan ${vkCaps.vulkanApiMajor}.${vkCaps.vulkanApiMinor}) • ${bcnPolicy.summary}\n" +
+                            "Hibernated App PIDs: ${hibernatedList.size}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+
+                    Text("Adaptive Wine Governor Mode", style = MaterialTheme.typography.labelMedium, color = tokens.textPrimary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SnapVmAdaptiveGovernor.GovernorMode.entries.forEach { gm ->
+                            FilterChip(
+                                selected = selectedGovMode == gm,
+                                onClick = {
+                                    selectedGovMode = gm
+                                    SnapVmAdaptiveGovernor.evaluateLive(
+                                        context = context,
+                                        mode = gm,
+                                        cpuLoadPercent = 30,
+                                        availableRamMb = 3072L
+                                    )
+                                    statusNotice = "Governor set to ${gm.label}."
+                                },
+                                label = { Text(gm.label) },
+                                colors = snapVmFilterChipColors(tokens),
+                                border = snapVmFilterChipBorder(tokens, selectedGovMode == gm),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+
+                    if (hibernatedList.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val count = WineProcessHibernator.resumeAll()
+                                statusNotice = "Resumed $count hibernated Windows app(s)."
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Text("Resume All ${hibernatedList.size} Hibernated App(s)")
+                        }
+                    }
+                }
+
+                // Full-Max 7-Step Upgrade + Named Restore Points + Transactional Delta Shield
+                if (activeContainer != null && prefixDir != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .snapVmCardChrome(tokens)
+                            .padding(14.dp)
+                            .testTag("snapvm_advanced_provision_card"),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = tokens.secondaryAccent, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "Container Provisioning, Restore Points & Delta Shield",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                        }
+
+                        provisionProgress?.let { prog ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Step ${prog.stepNumber}/${prog.totalSteps}: ${prog.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.primaryAccent
+                                )
+                                LinearProgressIndicator(
+                                    progress = { prog.progressFraction },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(prog.detail, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val res = ContainerMaxProvisioner.provisionContainerToMax(
+                                        context = context,
+                                        containerId = activeContainer.id,
+                                        prefixDir = prefixDir,
+                                        windowsEraTheme = selectedEra.id
+                                    )
+                                    statusNotice = res.summary
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("upgrade_container_full_max_btn")
+                        ) {
+                            Text("Upgrade '${activeContainer.name}' to Full Max (7 Steps)")
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val res = ContainerSnapshotManager.createRestorePoint(
+                                            activeContainer.id,
+                                            prefixDir,
+                                            "Manual Backup"
+                                        )
+                                        statusNotice = res.message
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Save Restore Point")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val latestTxn = withContext(Dispatchers.IO) {
+                                            SnapVmDeltaJournal.listCheckpoints(prefixDir).firstOrNull()
+                                        }
+                                        statusNotice = if (latestTxn != null) {
+                                            SnapVmDeltaJournal.rollback(activeContainer.id, prefixDir, latestTxn.id).message
+                                        } else {
+                                            "No pre-installer delta checkpoints recorded yet."
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Text("Delta Rollback")
+                            }
+                        }
+
+                        val manifests = remember(prefixDir, statusNotice) {
+                            com.ruralerides.snapvm.engine.AppInstallDiffTracker.listInstalledManifests(prefixDir)
+                        }
+                        val restorePoints = remember(prefixDir, statusNotice) {
+                            com.ruralerides.snapvm.engine.ContainerSnapshotManager.listRestorePoints(prefixDir)
+                        }
+                        val builtinSuiteGroups = remember(prefixDir, isAdvancedMode) {
+                            val wineRoot = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.findReadyWineRootfs(context)
+                            val apps = com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.discoverAvailableApps(
+                                prefixDir = prefixDir,
+                                wineRoot = wineRoot,
+                                includeAdvancedMode = isAdvancedMode
+                            )
+                            com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry.groupByCategory(apps)
+                        }
+                        val totalBuiltins = builtinSuiteGroups.values.sumOf { it.size }
+                        Text(
+                            text = "Saved Restore Points: ${restorePoints.size} • Tracked Clean-Uninstall Apps: ${manifests.size} • Verified Wine Built-in Apps: $totalBuiltins",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        statusNotice?.let { notice ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textPrimary,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        // 2.5 Settings -> Snappy Hybrid AI Co-Pilot
+        SnappySettingsCard(activeContainer = activeContainer)
+
+        // 3. About & Permanent Signing Token Verification (Always Visible)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .snapVmCardChrome(tokens)
+                .padding(14.dp)
+                .testTag("snapvm_about_signing_card"),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = tokens.secondaryAccent, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "About & Permanent Signing Verification",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary
+                )
+            }
+            Text(
+                text = "App Version: ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})\n" +
+                    "Permanent Signing Token: ${BuildConfig.SIGNING_TOKEN_SHORT}\n" +
+                    "Crash Shield Reports Saved: $crashReportsCount",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary
+            )
+            if (crashReportsCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "SnapVmCrashShield recovered cleanly from a prior session. Export a sanitized bug report in Smart Assistant.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}

@@ -103,6 +103,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -113,6 +114,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -269,7 +271,9 @@ fun WineContainerViewerScreen(
     onInstallWebCodecs: (() -> Unit)? = null,
     onInstallRuntimePackage: (VmSoftwarePackageId) -> Unit = {},
     verifiedGpuTier: com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier? = null,
-    onSwitchToWineD3dOpenGl: (SafeModeCrashPrompt?) -> Unit = {}
+    onSwitchToWineD3dOpenGl: (SafeModeCrashPrompt?) -> Unit = {},
+    onApplyAndroid39BitMemoryFix: (SafeModeCrashPrompt?) -> Unit = {},
+    onOpenSmartAssistantForCrash: (SafeModeCrashPrompt?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -919,6 +923,7 @@ fun WineContainerViewerScreen(
                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.ARM64_PE -> Color(0xFFF59E0B)
                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MISSING_DLL -> Color(0xFF818CF8)
                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.WOW64_INSTALLER -> Color(0xFF38BDF8)
+                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MEMORY_39BIT_LIMIT -> Color(0xFFFB923C)
                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.VULKAN_INIT -> Color(0xFF2DD4BF)
                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.GENERIC_CRASH -> Color(0xFFF87171)
                                     }
@@ -1026,6 +1031,30 @@ fun WineContainerViewerScreen(
                                                                 Text("Wine Mono", style = MaterialTheme.typography.labelSmall, color = accentColor)
                                                             }
                                                         }
+                                                        com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MEMORY_39BIT_LIMIT -> {
+                                                            Button(
+                                                                onClick = { onApplyAndroid39BitMemoryFix(prompt) },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_fix_39bit_memory_btn")
+                                                            ) {
+                                                                Text("Fix 39-Bit Memory", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0A141A))
+                                                            }
+                                                            OutlinedButton(
+                                                                onClick = {
+                                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                                    cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Crash Log", "${diag.title}\n${diag.message}"))
+                                                                    copiedNotice = true
+                                                                },
+                                                                shape = RoundedCornerShape(8.dp),
+                                                                border = BorderStroke(1.dp, Color(0xFF64748B)),
+                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                modifier = Modifier.height(30.dp).testTag("crash_copy_log_39bit_btn")
+                                                            ) {
+                                                                Text("Copy Log", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+                                                            }
+                                                        }
                                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.VULKAN_INIT -> {
                                                             Button(
                                                                 onClick = { onSwitchToWineD3dOpenGl(prompt) },
@@ -1079,6 +1108,15 @@ fun WineContainerViewerScreen(
                                                             }
                                                         }
                                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.ARM64_PE -> Unit
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { onOpenSmartAssistantForCrash(prompt) },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.height(30.dp).testTag("crash_open_assistant_btn")
+                                                    ) {
+                                                        Text("Assist", style = MaterialTheme.typography.labelSmall, color = Color(0xFF38BDF8))
                                                     }
                                                 }
                                             }
@@ -1831,6 +1869,40 @@ fun WineContainerViewerScreen(
                         }
                     }
                 }
+            )
+        }
+
+        // Snappy Floating Co-Pilot Orb + Smart Installer Tip Pill + Live Vision Modal
+        var showSnappyViewerModal by remember { mutableStateOf(false) }
+        val snappySettings by com.ruralerides.snapvm.engine.SnappyContextPacker.settings.collectAsState()
+        remember { com.ruralerides.snapvm.engine.SnappyContextPacker.loadSettings(context) }
+        val installerWindowTitle = remember(wineMappedWindows) {
+            wineMappedWindows.firstOrNull { win ->
+                val t = win.title.lowercase(Locale.ROOT)
+                t.contains("setup") || t.contains("install") || t.contains("wizard") || t.contains("msiexec")
+            }?.title
+        }
+        SnappyFloatingCoPilotOverlay(
+            enabled = snappySettings.floatingBubbleEnabled,
+            hasCrashAlert = (lastExitCode != null && lastExitCode != 0) || !lastError.isNullOrBlank(),
+            batteryTempC = batteryTempC,
+            ramRssMb = telemetryRamRssMb,
+            audioUnderruns = 0,
+            activeInstallerWindowTitle = installerWindowTitle,
+            onOpenSnappy = { showSnappyViewerModal = true },
+            modifier = Modifier.align(Alignment.End)
+        )
+        if (showSnappyViewerModal) {
+            SnappyAssistantModalDialog(
+                selectedVm = activeVm,
+                activeGpuTier = null,
+                recentLogLines = consoleLogs.takeLast(40).map { it.text },
+                lastExitCode = lastExitCode,
+                liveFps = wineLivePerfMetrics.fps,
+                captureViewerBitmap = {
+                    runCatching { wineX11Frame?.asAndroidBitmap() }.getOrNull()
+                },
+                onDismiss = { showSnappyViewerModal = false }
             )
         }
     }

@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.view.WindowManager
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
@@ -121,6 +122,7 @@ import com.ruralerides.snapvm.ui.screens.VmSoftwareBottomSheet
 import com.ruralerides.snapvm.ui.screens.DisplayAndConsoleScreen
 import com.ruralerides.snapvm.ui.screens.MachinesScreen
 import com.ruralerides.snapvm.ui.screens.SafPickerTarget
+import com.ruralerides.snapvm.ui.screens.SmartAssistantScreen
 import com.ruralerides.snapvm.ui.screens.TelemetryDashboardScreen
 import com.ruralerides.snapvm.ui.screens.ToolsAndSettingsScreen
 import com.ruralerides.snapvm.ui.screens.WelcomeScreen
@@ -198,6 +200,33 @@ class MainActivity : FragmentActivity() {
         com.ruralerides.snapvm.engine.QemuProcessManager.trimUiCachesOnMemoryPressure(this, level)
     }
 
+    private fun handleIncomingWindowsFileIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val action = incoming.action ?: return
+        if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) return
+        val uri = incoming.data ?: @Suppress("DEPRECATION") incoming.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM) ?: return
+        val appCtx = applicationContext
+        Thread {
+            runCatching {
+                val staged = kotlinx.coroutines.runBlocking {
+                    com.ruralerides.snapvm.engine.CrossOsSmartBridge.stageContentUri(appCtx, uri)
+                }
+                val file = staged.stagedFile ?: return@runCatching
+                val container = vmViewModel.virtualMachines.value.firstOrNull {
+                    it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
+                } ?: return@runCatching
+                val prefixDir = java.io.File(appCtx.filesDir, "wine_prefix_vm_${container.id}").apply { mkdirs() }
+                val plan = com.ruralerides.snapvm.engine.CrossOsSmartBridge.prepareFileDispatch(file, prefixDir)
+                com.ruralerides.snapvm.engine.CrossOsSmartBridge.notifyWindowsEvent(
+                    context = appCtx,
+                    title = "SnapVM File Bridge: ${staged.originalName}",
+                    message = plan.message,
+                    notificationId = 7100
+                )
+            }
+        }.start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -205,6 +234,7 @@ class MainActivity : FragmentActivity() {
         if (pinnedVmId > 0) {
             vmViewModel.launchVmById(pinnedVmId)
         }
+        handleIncomingWindowsFileIntent(intent)
         setContent {
             val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
             MyApplicationTheme(osTheme = osTheme) {
@@ -225,6 +255,7 @@ class MainActivity : FragmentActivity() {
         if (pinnedVmId > 0) {
             vmViewModel.launchVmById(pinnedVmId)
         }
+        handleIncomingWindowsFileIntent(intent)
     }
 
     @Suppress("DEPRECATION")
@@ -1530,6 +1561,10 @@ fun SnapVmStudioApp(
                             )
                         }
 
+                        AppTab.ASSISTANT -> {
+                            SmartAssistantTabHost(vmViewModel = vmViewModel)
+                        }
+
                         AppTab.SETUP_ASSETS_LICENSES -> {
                             SnapVmToolsTabHost(
                                 vmViewModel = vmViewModel,
@@ -2601,6 +2636,23 @@ private fun SnapVmBottomNavigation(
             )
 
             NavigationBarItem(
+                selected = selectedTab == AppTab.ASSISTANT,
+                onClick = { onSelectTab(AppTab.ASSISTANT) },
+                icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = "Smart Assistant") },
+                label = {
+                    Text(
+                        "Assist",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = itemColors,
+                modifier = Modifier.testTag("nav_tab_assistant")
+            )
+
+            NavigationBarItem(
                 selected = selectedTab == AppTab.SETUP_ASSETS_LICENSES,
                 onClick = { onSelectTab(AppTab.SETUP_ASSETS_LICENSES) },
                 icon = { Icon(Icons.Default.Build, contentDescription = "Tools, Settings & QEMU Files") },
@@ -2668,6 +2720,14 @@ private fun SnapVmNavigationRail(
             label = { Text("Display", maxLines = 1, softWrap = false) },
             colors = railColors,
             modifier = Modifier.testTag("rail_tab_display_console")
+        )
+        NavigationRailItem(
+            selected = selectedTab == AppTab.ASSISTANT,
+            onClick = { onSelectTab(AppTab.ASSISTANT) },
+            icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = "Smart Assistant") },
+            label = { Text("Assist", maxLines = 1, softWrap = false) },
+            colors = railColors,
+            modifier = Modifier.testTag("rail_tab_assistant")
         )
         NavigationRailItem(
             selected = selectedTab == AppTab.SETUP_ASSETS_LICENSES,
@@ -2758,6 +2818,23 @@ private fun SnapVmWineBottomNavigation(
             )
 
             NavigationBarItem(
+                selected = selectedTab == WineWorkspaceTab.ASSISTANT,
+                onClick = { onSelectTab(WineWorkspaceTab.ASSISTANT) },
+                icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = "Smart Assistant") },
+                label = {
+                    Text(
+                        "Assist",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = itemColors,
+                modifier = Modifier.testTag("wine_nav_tab_assistant")
+            )
+
+            NavigationBarItem(
                 selected = selectedTab == WineWorkspaceTab.SETTINGS,
                 onClick = { onSelectTab(WineWorkspaceTab.SETTINGS) },
                 icon = { Icon(Icons.Default.Settings, contentDescription = "Wine Settings & GPU Drivers") },
@@ -2817,6 +2894,14 @@ private fun SnapVmWineNavigationRail(
             label = { Text("Binaries", maxLines = 1, softWrap = false) },
             colors = railColors,
             modifier = Modifier.testTag("wine_rail_tab_binaries")
+        )
+        NavigationRailItem(
+            selected = selectedTab == WineWorkspaceTab.ASSISTANT,
+            onClick = { onSelectTab(WineWorkspaceTab.ASSISTANT) },
+            icon = { Icon(Icons.Default.AutoFixHigh, contentDescription = "Smart Assistant") },
+            label = { Text("Assist", maxLines = 1, softWrap = false) },
+            colors = railColors,
+            modifier = Modifier.testTag("wine_rail_tab_assistant")
         )
         NavigationRailItem(
             selected = selectedTab == WineWorkspaceTab.SETTINGS,
@@ -3035,9 +3120,43 @@ private fun WineWorkspaceHost(
         onSwitchToWineD3dOpenGl = { targetVm, prompt ->
             vmViewModel.switchContainerToWineD3dOpenGl(targetVm, prompt)
         },
+        onApplyAndroid39BitMemoryFix = { targetVm, prompt ->
+            vmViewModel.applyAndroid39BitMemoryFix(targetVm, prompt)
+        },
+        onOpenSmartAssistantForCrash = { targetVm, prompt ->
+            vmViewModel.openSmartAssistantForCrash(targetVm, prompt)
+        },
         onInstallRuntimePackage = { targetVm, pkg ->
             vmViewModel.installRuntimePackageInWine(targetVm, pkg)
+        },
+        smartAssistantContent = {
+            SmartAssistantTabHost(vmViewModel = vmViewModel)
         }
+    )
+}
+
+@Composable
+private fun SmartAssistantTabHost(
+    vmViewModel: VmManagerViewModel
+) {
+    val assistantState by vmViewModel.smartAssistantState.collectAsStateWithLifecycle()
+    val allVms by vmViewModel.virtualMachines.collectAsStateWithLifecycle()
+    val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+
+    SmartAssistantScreen(
+        state = assistantState,
+        containers = allVms,
+        liveLogCount = consoleLogs.size,
+        onSelectSection = { section -> vmViewModel.selectSmartAssistantSection(section) },
+        onRefresh = { targetVm -> vmViewModel.refreshSmartAssistant(targetVm) },
+        onApplyFix = { targetVm, action -> vmViewModel.applySmartAssistantFix(targetVm, action) },
+        onRepairAll = { targetVm -> vmViewModel.repairAllSmartAssistantIssues(targetVm) },
+        onApplyPreset = { targetVm, presetId -> vmViewModel.applySmartAssistantPreset(targetVm, presetId) },
+        onInspectFile = { targetVm, file -> vmViewModel.inspectSmartAssistantExecutable(targetVm, file) },
+        onInspectUri = { targetVm, uri -> vmViewModel.inspectSmartAssistantUri(targetVm, uri) },
+        onLaunchInspected = { targetVm, report -> vmViewModel.launchInspectedExecutable(targetVm, report) },
+        onSendQuery = { targetVm, query -> vmViewModel.sendSmartAssistantQuery(targetVm, query) },
+        onClearChat = { vmViewModel.clearSmartAssistantChat() }
     )
 }
 

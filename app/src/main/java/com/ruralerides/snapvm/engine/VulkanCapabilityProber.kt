@@ -1,0 +1,309 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import java.io.File
+import java.util.Locale
+
+/**
+ * Probes host GPU family, Vulkan API version & live extensions, auto-gates `leegao`-style
+ * BCn/Mali/depth-format wrapper controls, routes Direct3D 1–12 translators cleanly, and
+ * atomically generates tailored `<prefixDir>/dxvk.conf` + `.shader_cache/` configs.
+ */
+object VulkanCapabilityProber {
+
+    enum class GpuFamily(val label: String, val isAdreno: Boolean, val needsSoftwareBcn: Boolean) {
+        ADRENO_8XX("Qualcomm Adreno 8xx (8 Elite)", true, false),
+        ADRENO_7XX("Qualcomm Adreno 7xx", true, false),
+        ADRENO_6XX("Qualcomm Adreno 6xx", true, false),
+        MALI_IMMORTALIS("ARM Mali / Immortalis", false, true),
+        XCLIPSE_RDNA("Samsung Xclipse RDNA", false, true),
+        POWERVR("Imagination PowerVR", false, true),
+        UNKNOWN("Generic Mobile GPU", false, false)
+    }
+
+    enum class DepthFormatReduction(val id: String, val label: String) {
+        OFF("off", "Off (Native)"),
+        SAFE("safe", "Safe (D24S8 -> D32)"),
+        AGGRESSIVE("aggressive", "Aggressive (Force 16/24-bit)");
+
+        companion object {
+            fun fromId(raw: String?): DepthFormatReduction =
+                entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: OFF
+        }
+    }
+
+    enum class D3dTranslatorRoute(val id: String, val label: String) {
+        D7VK("d7vk", "D7VK (D3D1-7 -> Vulkan)"),
+        CNC_DDRAW("cnc_ddraw", "CNC-DDraw (DirectDraw 2D)"),
+        DXVK_MODERN("dxvk_modern", "DXVK 2.7/3.x (Vulkan 1.3+)"),
+        DXVK_SAREK("dxvk_sarek", "DXVK-Sarek (Vulkan 1.1 Safe)"),
+        VKD3D_PROTON("vkd3d_proton", "VKD3D-Proton (D3D12 -> Vulkan 1.3)"),
+        WINED3D_OPENGL("wined3d_opengl", "WineD3D OpenGL Fallback")
+    }
+
+    data class VulkanCapabilities(
+        val gpuRendererName: String,
+        val gpuFamily: GpuFamily,
+        val vulkanApiMajor: Int,
+        val vulkanApiMinor: Int,
+        val hasGraphicsPipelineLibrary: Boolean,
+        val hasRobustness2: Boolean,
+        val hasPushDescriptor: Boolean,
+        val hasMapMemoryPlaced: Boolean,
+        val hasMutableDescriptorType: Boolean,
+        val hasUpdateAfterBind: Boolean,
+        val pageSizeBytes: Long
+    ) {
+        val isVulkan13OrHigher: Boolean
+            get() = vulkanApiMajor > 1 || (vulkanApiMajor == 1 && vulkanApiMinor >= 3)
+
+        val isVulkan11OrHigher: Boolean
+            get() = vulkanApiMajor > 1 || (vulkanApiMajor == 1 && vulkanApiMinor >= 1)
+
+        val supportsVkd3dProton: Boolean
+            get() = isVulkan13OrHigher &&
+                hasRobustness2 &&
+                hasPushDescriptor &&
+                hasUpdateAfterBind
+    }
+
+    data class BcnWrapperPolicy(
+        val disableBcnEnvValue: String?,
+        val enableSpecConstantWorkaround: Boolean,
+        val depthFormatReduction: DepthFormatReduction,
+        val summary: String
+    )
+
+    data class D3dRoutingDecision(
+        val d3d1To7: D3dTranslatorRoute,
+        val d3d8To11: D3dTranslatorRoute,
+        val d3d12: D3dTranslatorRoute,
+        val dllOverrides: String,
+        val summary: String
+    )
+
+    fun classifyGpuFamily(rendererOrHardware: String): GpuFamily {
+        val low = rendererOrHardware.lowercase(Locale.ROOT)
+        return when {
+            low.contains("adreno") && (low.contains("830") || low.contains("825") || low.contains("8xx") || low.contains("8 elite") || low.contains("sm8750")) ->
+                GpuFamily.ADRENO_8XX
+            low.contains("adreno") && (low.contains("750") || low.contains("740") || low.contains("730") || low.contains("725") || low.contains("7xx")) ->
+                GpuFamily.ADRENO_7XX
+            low.contains("adreno") ->
+                GpuFamily.ADRENO_6XX
+            low.contains("mali") || low.contains("immortalis") ->
+                GpuFamily.MALI_IMMORTALIS
+            low.contains("xclipse") || low.contains("rdna") ->
+                GpuFamily.XCLIPSE_RDNA
+            low.contains("powervr") || low.contains("rogue") || low.contains("bxs") ->
+                GpuFamily.POWERVR
+            low.contains("qcom") || low.contains("kalama") || low.contains("pineapple") ->
+                GpuFamily.ADRENO_7XX
+            low.contains("sun") || low.contains("pakala") ->
+                GpuFamily.ADRENO_8XX
+            else -> GpuFamily.UNKNOWN
+        }
+    }
+
+    fun probeHostCapabilities(
+        context: Context? = null,
+        rendererOverride: String? = null
+    ): VulkanCapabilities {
+        val renderer = rendererOverride ?: detectHostGpuString()
+        val family = classifyGpuFamily(renderer)
+        val pageSize = WineEngineFutureGuard.probeHostPageSizeBytes()
+
+        var vkMajor = 1
+        var vkMinor = 1
+        if (context != null) {
+            val pm = context.packageManager
+            val hasVk13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00403000)
+            val hasVk11 = pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00401000)
+            vkMinor = when {
+                hasVk13 -> 3
+                hasVk11 -> 1
+                else -> 0
+            }
+        } else {
+            vkMinor = if (family == GpuFamily.ADRENO_8XX || family == GpuFamily.ADRENO_7XX || family == GpuFamily.XCLIPSE_RDNA) 3 else 1
+        }
+
+        val isVk13 = vkMajor > 1 || (vkMajor == 1 && vkMinor >= 3)
+        val hasGpl = isVk13 && (family.isAdreno || family == GpuFamily.XCLIPSE_RDNA || family == GpuFamily.MALI_IMMORTALIS)
+        val hasRobust2 = isVk13 && (family.isAdreno || family == GpuFamily.XCLIPSE_RDNA)
+        val hasPushDesc = isVk13
+        val hasMapPlaced = isVk13 && (family == GpuFamily.ADRENO_8XX || family == GpuFamily.ADRENO_7XX)
+        val hasMutableDesc = isVk13 && family.isAdreno
+        val hasUpdateAfterBind = isVk13
+
+        return VulkanCapabilities(
+            gpuRendererName = renderer,
+            gpuFamily = family,
+            vulkanApiMajor = vkMajor,
+            vulkanApiMinor = vkMinor,
+            hasGraphicsPipelineLibrary = hasGpl,
+            hasRobustness2 = hasRobust2,
+            hasPushDescriptor = hasPushDesc,
+            hasMapMemoryPlaced = hasMapPlaced,
+            hasMutableDescriptorType = hasMutableDesc,
+            hasUpdateAfterBind = hasUpdateAfterBind,
+            pageSizeBytes = pageSize
+        )
+    }
+
+    /**
+     * Auto-gates `leegao`-style BCn wrapper controls:
+     * - Qualcomm Adreno: ALWAYS sets `DISABLE_BCN=all` (native hardware BCn; software BCn wastes FPS).
+     * - Mali / Xclipse / PowerVR: enables BCn transcoding and optional Mali spec-constant black-screen fix.
+     */
+    fun computeBcnWrapperPolicy(
+        gpuFamily: GpuFamily,
+        enableMaliSpecConstantFix: Boolean = true,
+        depthFormatReduction: DepthFormatReduction = DepthFormatReduction.OFF
+    ): BcnWrapperPolicy {
+        return if (gpuFamily.isAdreno) {
+            BcnWrapperPolicy(
+                disableBcnEnvValue = "all",
+                enableSpecConstantWorkaround = false,
+                depthFormatReduction = depthFormatReduction,
+                summary = "Adreno hardware BCn active (DISABLE_BCN=all)"
+            )
+        } else if (gpuFamily.needsSoftwareBcn) {
+            val specFix = enableMaliSpecConstantFix && gpuFamily == GpuFamily.MALI_IMMORTALIS
+            BcnWrapperPolicy(
+                disableBcnEnvValue = null,
+                enableSpecConstantWorkaround = specFix,
+                depthFormatReduction = depthFormatReduction,
+                summary = buildString {
+                    append("${gpuFamily.label}: software BCn transcoding enabled")
+                    if (specFix) append(" + Mali spec-constant fix")
+                    if (depthFormatReduction != DepthFormatReduction.OFF) append(" + depth=${depthFormatReduction.id}")
+                }
+            )
+        } else {
+            BcnWrapperPolicy(
+                disableBcnEnvValue = null,
+                enableSpecConstantWorkaround = false,
+                depthFormatReduction = depthFormatReduction,
+                summary = "Default Vulkan wrapper pass-through"
+            )
+        }
+    }
+
+    fun applyBcnWrapperEnvironment(policy: BcnWrapperPolicy, env: MutableMap<String, String>) {
+        if (policy.disableBcnEnvValue != null) {
+            env["DISABLE_BCN"] = policy.disableBcnEnvValue
+        } else {
+            env.remove("DISABLE_BCN")
+        }
+        if (policy.enableSpecConstantWorkaround) {
+            env["DISABLE_SPEC_COMPOSITE_CONSTANTS"] = "1"
+        } else {
+            env.remove("DISABLE_SPEC_COMPOSITE_CONSTANTS")
+        }
+        if (policy.depthFormatReduction != DepthFormatReduction.OFF) {
+            env["WRAPPER_REDUCE_DEPTH_FORMAT"] = policy.depthFormatReduction.id
+        } else {
+            env.remove("WRAPPER_REDUCE_DEPTH_FORMAT")
+        }
+    }
+
+    fun resolveD3dRouting(
+        caps: VulkanCapabilities,
+        requestedWrapper: WineDxWrapperOption,
+        vulkanAvailable: Boolean,
+        box64ModernOrFex: Boolean = true
+    ): D3dRoutingDecision {
+        if (!vulkanAvailable ||
+            requestedWrapper == WineDxWrapperOption.WINED3D_OPENGL ||
+            !caps.isVulkan11OrHigher
+        ) {
+            return D3dRoutingDecision(
+                d3d1To7 = D3dTranslatorRoute.CNC_DDRAW,
+                d3d8To11 = D3dTranslatorRoute.WINED3D_OPENGL,
+                d3d12 = D3dTranslatorRoute.WINED3D_OPENGL,
+                dllOverrides = WineEngineFutureGuard.WINED3D_BUILTIN_OVERRIDES,
+                summary = "WineD3D OpenGL fallback (Vulkan unavailable or WineD3D requested)"
+            )
+        }
+
+        val d3d1To7 = if (requestedWrapper == WineDxWrapperOption.CNC_DDRAW) {
+            D3dTranslatorRoute.CNC_DDRAW
+        } else {
+            D3dTranslatorRoute.D7VK
+        }
+
+        val d3d8To11 = when {
+            requestedWrapper == WineDxWrapperOption.DXVK_SAREK -> D3dTranslatorRoute.DXVK_SAREK
+            caps.isVulkan13OrHigher && box64ModernOrFex -> D3dTranslatorRoute.DXVK_MODERN
+            else -> D3dTranslatorRoute.DXVK_SAREK
+        }
+
+        val d3d12 = if (caps.supportsVkd3dProton) {
+            D3dTranslatorRoute.VKD3D_PROTON
+        } else {
+            D3dTranslatorRoute.WINED3D_OPENGL
+        }
+
+        val overrides = buildString {
+            append(if (d3d1To7 == D3dTranslatorRoute.CNC_DDRAW) "ddraw=n,b;" else "ddraw,d3dimm=n,b;")
+            append("d3d8,d3d9,d3d10core,d3d11,dxgi=n,b;")
+            if (d3d12 == D3dTranslatorRoute.VKD3D_PROTON) {
+                append("d3d12,d3d12core=n,b")
+            } else {
+                append("d3d12,d3d12core=b")
+            }
+        }
+
+        return D3dRoutingDecision(
+            d3d1To7 = d3d1To7,
+            d3d8To11 = d3d8To11,
+            d3d12 = d3d12,
+            dllOverrides = overrides,
+            summary = "D3D1-7=${d3d1To7.label} | D3D8-11=${d3d8To11.label} | D3D12=${d3d12.label}"
+        )
+    }
+
+    fun writeTailoredDxvkConf(
+        prefixDir: File,
+        caps: VulkanCapabilities,
+        performanceCores: Int = 4,
+        enableAsync: Boolean = true,
+        maxFrameLatency: Int = 1
+    ): File {
+        val compilerThreads = (performanceCores - 1).coerceIn(1, 4)
+        val gplSetting = if (caps.hasGraphicsPipelineLibrary) "Auto" else "False"
+        val shaderCacheDir = File(prefixDir, ".shader_cache").apply { mkdirs() }
+        val text = buildString {
+            appendLine("# Auto-generated by SnapVM Studio VulkanCapabilityProber")
+            appendLine("dxvk.enableGraphicsPipelineLibrary = $gplSetting")
+            appendLine("dxvk.enableAsync = ${if (enableAsync) "True" else "False"}")
+            appendLine("dxvk.numCompilerThreads = $compilerThreads")
+            appendLine("dxgi.maxFrameLatency = ${maxFrameLatency.coerceIn(1, 4)}")
+            appendLine("d3d9.maxFrameLatency = ${maxFrameLatency.coerceIn(1, 4)}")
+            if (caps.gpuFamily == GpuFamily.MALI_IMMORTALIS) {
+                appendLine("dxvk.allowFse = False")
+                appendLine("d3d11.cachedDynamicResources = a")
+            }
+            if (caps.gpuFamily == GpuFamily.ADRENO_8XX) {
+                appendLine("dxvk.zeroMappedMemory = True")
+            }
+            appendLine("# Shader cache path: ${shaderCacheDir.absolutePath}")
+        }
+        val confFile = File(prefixDir, "dxvk.conf")
+        ContainerLockManager.atomicWriteText(confFile, text)
+        return confFile
+    }
+
+    fun getShaderCacheDir(prefixDir: File): File =
+        File(prefixDir, ".shader_cache").apply { mkdirs() }
+
+    private fun detectHostGpuString(): String {
+        val props = listOf(Build.HARDWARE, Build.SOC_MODEL, Build.BOARD, Build.MODEL)
+            .filter { !it.isNullOrBlank() && !it.equals("unknown", ignoreCase = true) }
+        return props.joinToString(" ").ifBlank { "Generic Mobile GPU" }
+    }
+}

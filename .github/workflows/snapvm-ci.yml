@@ -23,26 +23,29 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore SnapVM Dev Keystore if configured
+      - name: Restore Permanent Signing Keystore
         env:
           SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f app/snapvm-dev.jks ] && [ -n "$SNAPVM_KEYSTORE_BASE64" ]; then
+          if [ ! -f app/snapvm-dev.jks ] && [ -f app/snapvm-dev.jks.b64 ]; then
+            base64 --decode app/snapvm-dev.jks.b64 > app/snapvm-dev.jks
+          elif [ ! -f app/snapvm-dev.jks ] && [ -n "$SNAPVM_KEYSTORE_BASE64" ]; then
             echo "$SNAPVM_KEYSTORE_BASE64" | base64 --decode > app/snapvm-dev.jks
           fi
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Run unit and regression contract tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
-      - name: Assemble Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Verify Signing Key, Run Unit Tests & Assemble Debug APK
+        env:
+          SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
+          SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
+        run: ./gradlew :app:verifyPermanentSigningKey :app:testDebugUnitTest :app:assembleDebug --stacktrace
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: snapvm-studio-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
           if-no-files-found: error

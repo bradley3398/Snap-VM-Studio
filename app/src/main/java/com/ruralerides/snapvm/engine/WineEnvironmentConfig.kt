@@ -319,14 +319,15 @@ enum class WineSyncPrimitiveOption(
     val label: String,
     val subtitle: String
 ) {
+    AUTO("AUTO", "Auto Probe (NTSync / FSync / ESync)", "Probes kernel for /dev/ntsync, futex_waitv, and RLIMIT_NOFILE automatically"),
     ESYNC("ESYNC", "ESync (eventfd)", "Fast low-overhead Win32 sync for Android kernels"),
     FSYNC("FSYNC", "FSync (futex2)", "Faster futex-based sync when host kernel supports futex_waitv"),
     NTSYNC("NTSYNC", "NTSync (Kernel 6.1+)", "Native NT synchronization primitive for Wine 9+/10+"),
-    SERVER("SERVER", "Wineserver (Fallback)", "Classic wineserver RPC sync if ESync hits fd limits");
+    SERVER("SERVER", "Wineserver (Off / Fallback)", "Classic wineserver RPC sync if ESync hits fd limits");
 
     companion object {
         fun fromId(raw: String?): WineSyncPrimitiveOption =
-            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: ESYNC
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: AUTO
     }
 }
 

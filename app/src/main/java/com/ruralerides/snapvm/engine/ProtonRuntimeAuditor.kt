@@ -1,0 +1,258 @@
+package com.ruralerides.snapvm.engine
+
+import java.io.File
+import java.util.Locale
+
+/**
+ * Audits installed Vanilla Wine (9.x/10/11+) and Proton (9.0/10/11 Bionic `.wcp`) runtimes,
+ * enforces strict `WINEDLLPATH`/`LD_LIBRARY_PATH` isolation so runtimes never cross-contaminate,
+ * performs symlink-safe DLL writes into Proton prefixes, and computes the true active runtime badge.
+ */
+object ProtonRuntimeAuditor {
+
+    enum class RuntimeKind(val label: String) {
+        PROTON_9("Proton 9.0 Bionic"),
+        PROTON_10("Proton 10 Bionic"),
+        PROTON_11("Proton 11 Bionic"),
+        VANILLA_WINE("Vanilla Wine WoW64"),
+        UNKNOWN("Unknown Wine Runtime")
+    }
+
+    data class RuntimeAuditReport(
+        val wineRoot: File,
+        val runtimeKind: RuntimeKind,
+        val displayLabel: String,
+        val wineBinary: File?,
+        val wineserverBinary: File?,
+        val missingUnixLibs: List<String>,
+        val missingWin64Dlls: List<String>,
+        val missingWin32Dlls: List<String>,
+        val missingShareAssets: List<String>,
+        val hasGstreamerSo: Boolean,
+        val hasMfplatAndWinedmo: Boolean,
+        val isHealthy: Boolean,
+        val summary: String
+    ) {
+        val totalMissingCount: Int
+            get() = (if (wineBinary == null) 1 else 0) +
+                (if (wineserverBinary == null) 1 else 0) +
+                missingUnixLibs.size +
+                missingWin64Dlls.size +
+                missingWin32Dlls.size +
+                missingShareAssets.size
+    }
+
+    private val REQUIRED_UNIX_LIBS = listOf(
+        "ntdll.so",
+        "winex11.drv.so",
+        "winevulkan.so",
+        "opengl32.so"
+    )
+    private val AUDIO_UNIX_LIBS = listOf("winepulse.drv.so", "winealsa.drv.so")
+
+    private val REQUIRED_WINDOWS_DLLS = listOf(
+        "kernel32.dll",
+        "ntdll.dll",
+        "user32.dll",
+        "gdi32.dll",
+        "mfplat.dll",
+        "mfreadwrite.dll",
+        "mf.dll",
+        "winedmo.dll",
+        "d3d9.dll",
+        "d3d11.dll",
+        "dxgi.dll",
+        "wineboot.exe",
+        "explorer.exe",
+        "winecfg.exe",
+        "wineconsole.exe",
+        "control.exe",
+        "taskmgr.exe",
+        "regedit.exe"
+    )
+
+    fun detectRuntimeKind(wineRoot: File?): RuntimeKind {
+        if (wineRoot == null) return RuntimeKind.UNKNOWN
+        val name = wineRoot.name.lowercase(Locale.ROOT)
+        val hasProtonMarker = name.contains("proton") ||
+            File(wineRoot, "lib/wine/x86_64-windows/lsteamclient.dll").exists() ||
+            File(wineRoot, "lib/wine/x86_64-windows/winedmo.dll").exists() && name.contains("bionic")
+        return when {
+            name.contains("proton") && name.contains("11") -> RuntimeKind.PROTON_11
+            name.contains("proton") && name.contains("10") -> RuntimeKind.PROTON_10
+            name.contains("proton") || hasProtonMarker -> RuntimeKind.PROTON_9
+            name.contains("wine") -> RuntimeKind.VANILLA_WINE
+            else -> RuntimeKind.VANILLA_WINE
+        }
+    }
+
+    fun resolveTrueRuntimeDisplayLabel(wineRoot: File?): String {
+        if (wineRoot == null || !wineRoot.isDirectory) return "Wine Runtime (Not Installed)"
+        val kind = detectRuntimeKind(wineRoot)
+        val ver = Regex("""(\d+\.\d+(?:\.\d+)?)""").find(wineRoot.name)?.groupValues?.getOrNull(1)
+        return when (kind) {
+            RuntimeKind.PROTON_11 -> if (ver != null) "Proton $ver Bionic" else "Proton 11 Bionic"
+            RuntimeKind.PROTON_10 -> if (ver != null) "Proton $ver Bionic" else "Proton 10 Bionic"
+            RuntimeKind.PROTON_9 -> if (ver != null) "Proton $ver Bionic" else "Proton 9.0 Bionic"
+            RuntimeKind.VANILLA_WINE -> if (ver != null) "Vanilla Wine $ver" else "Vanilla Wine WoW64"
+            RuntimeKind.UNKNOWN -> wineRoot.name
+        }
+    }
+
+    fun auditRuntime(wineRoot: File): RuntimeAuditReport {
+        val kind = detectRuntimeKind(wineRoot)
+        val label = resolveTrueRuntimeDisplayLabel(wineRoot)
+        val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRoot)
+        val serverBin = WineEngineFutureGuard.resolveWineserverBinary(wineRoot)
+
+        val libBase = listOf(File(wineRoot, "lib/wine"), File(wineRoot, "lib64/wine"))
+            .firstOrNull { it.isDirectory }
+            ?: File(wineRoot, "lib/wine")
+
+        val unixDirs = listOf(
+            File(libBase, "aarch64-unix"),
+            File(libBase, "x86_64-unix")
+        ).filter { it.isDirectory }
+
+        fun findUnix(name: String): Boolean = unixDirs.any { d ->
+            val f = File(d, name)
+            f.isFile && f.length() > 0L
+        }
+
+        val missingUnix = mutableListOf<String>()
+        REQUIRED_UNIX_LIBS.forEach { lib ->
+            if (!findUnix(lib)) missingUnix += lib
+        }
+        if (AUDIO_UNIX_LIBS.none { findUnix(it) }) {
+            missingUnix += "winepulse.drv.so / winealsa.drv.so"
+        }
+        val hasGstreamer = findUnix("winegstreamer.so")
+
+        val win64Dir = listOf(File(libBase, "x86_64-windows"), File(libBase, "aarch64-windows"))
+            .firstOrNull { it.isDirectory }
+        val win32Dir = File(libBase, "i386-windows").takeIf { it.isDirectory }
+
+        val missing64 = mutableListOf<String>()
+        val missing32 = mutableListOf<String>()
+        REQUIRED_WINDOWS_DLLS.forEach { dll ->
+            if (win64Dir == null || !File(win64Dir, dll).exists()) {
+                missing64 += dll
+            }
+            if (win32Dir == null || !File(win32Dir, dll).exists()) {
+                missing32 += dll
+            }
+        }
+
+        val missingShare = mutableListOf<String>()
+        if (!File(wineRoot, "share/wine/wine.inf").isFile) {
+            missingShare += "share/wine/wine.inf"
+        }
+        if (!File(wineRoot, "share/wine/nls").isDirectory) {
+            missingShare += "share/wine/nls/"
+        }
+
+        val hasMfAndDmo = "mfplat.dll" !in missing64 && "winedmo.dll" !in missing64
+        val healthy = wineBin != null &&
+            serverBin != null &&
+            missingUnix.isEmpty() &&
+            missing64.none { it in setOf("kernel32.dll", "ntdll.dll", "user32.dll", "gdi32.dll", "wineboot.exe") } &&
+            missingShare.isEmpty()
+
+        val summary = if (healthy) {
+            "$label verified (${if (hasGstreamer) "GStreamer present" else "GStreamer absent -> safe disable"})"
+        } else {
+            "$label incomplete: ${missingUnix.size} unix libs, ${missing64.size} x64 DLLs, ${missing32.size} x86 DLLs, ${missingShare.size} share assets missing"
+        }
+
+        return RuntimeAuditReport(
+            wineRoot = wineRoot,
+            runtimeKind = kind,
+            displayLabel = label,
+            wineBinary = wineBin,
+            wineserverBinary = serverBin,
+            missingUnixLibs = missingUnix,
+            missingWin64Dlls = missing64,
+            missingWin32Dlls = missing32,
+            missingShareAssets = missingShare,
+            hasGstreamerSo = hasGstreamer,
+            hasMfplatAndWinedmo = hasMfAndDmo,
+            isHealthy = healthy,
+            summary = summary
+        )
+    }
+
+    /**
+     * Enforces strict runtime isolation so Proton and Vanilla Wine NEVER mix DLL search paths.
+     */
+    fun applyStrictRuntimeIsolation(
+        wineRoot: File,
+        env: MutableMap<String, String>,
+        useWineD3dFallback: Boolean = false,
+        filesDir: File? = null,
+        nativeLibraryDir: String = "",
+        userProvidedNativeMf: Boolean = false
+    ) {
+        val libWine = File(wineRoot, "lib/wine")
+        val lib64Wine = File(wineRoot, "lib64/wine")
+        val dllPaths = listOf(
+            File(libWine, "x86_64-windows"),
+            File(libWine, "i386-windows"),
+            File(libWine, "aarch64-windows"),
+            File(libWine, "x86_64-unix"),
+            File(libWine, "aarch64-unix"),
+            libWine,
+            lib64Wine
+        ).filter { it.isDirectory }.map { it.absolutePath }.distinct()
+
+        env["WINEDLLPATH"] = dllPaths.joinToString(":")
+
+        // Strip foreign wine/proton directories from LD_LIBRARY_PATH before prepending active runtime lib dirs
+        val activeRootPath = wineRoot.absolutePath
+        val activeLibDirs = listOf(
+            File(wineRoot, "lib"),
+            File(wineRoot, "lib64"),
+            File(libWine, "aarch64-unix"),
+            File(libWine, "x86_64-unix")
+        ).filter { it.isDirectory }.map { it.absolutePath }
+
+        val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
+            .split(':')
+            .filter { it.isNotBlank() }
+            .filterNot { path ->
+                val low = path.lowercase(Locale.ROOT)
+                val isForeignWine = (low.contains("wine_rootfs") || low.contains("proton") || low.contains("/wine-")) &&
+                    !path.startsWith(activeRootPath)
+                isForeignWine
+            }
+
+        env["LD_LIBRARY_PATH"] = (activeLibDirs + existingLd).distinct().joinToString(":")
+
+        val isProton = detectRuntimeKind(wineRoot) in setOf(
+            RuntimeKind.PROTON_9,
+            RuntimeKind.PROTON_10,
+            RuntimeKind.PROTON_11
+        )
+        if (isProton && useWineD3dFallback) {
+            env["PROTON_USE_WINED3D"] = "1"
+        } else {
+            env.remove("PROTON_USE_WINED3D")
+        }
+
+        val hasNativeGst = filesDir != null && WineEngineFutureGuard.hasNativeGstreamerLibs(filesDir, nativeLibraryDir)
+        if (!hasNativeGst && !userProvidedNativeMf) {
+            env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                env["WINEDLLOVERRIDES"],
+                WineEngineFutureGuard.GSTREAMER_DISABLED_OVERRIDES
+            )
+        }
+    }
+
+    /**
+     * Proton prefixes frequently populate `system32`/`syswow64` with read-only symlinks into the
+     * runtime pack. Unlinking before copying guarantees native/custom DLL replacements succeed.
+     */
+    fun installDllSymlinkSafe(sourceDll: File, destDll: File): Boolean {
+        ContainerLockManager.unlinkBeforeWrite(destDll)
+        return ContainerLockManager.atomicCopy(sourceDll, destDll)
+    }
+}

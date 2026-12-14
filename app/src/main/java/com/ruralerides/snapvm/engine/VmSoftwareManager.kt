@@ -76,15 +76,15 @@ enum class VmSoftwarePackageId(
         supportedArchs = setOf("i386")
     ),
     FIREFOX_ESR_WIN7_X64(
-        title = "Mozilla Firefox 115 ESR (Recommended for YouTube • x64)",
-        subtitle = "Recommended for YouTube on Wine & Box64 — pre-configured with VP9/H.264 YouTube video/audio playback, disabled AV1/sandbox shims, and TLS 1.3.",
-        fileName = "Firefox_115_ESR_Win64.exe",
+        title = "Mozilla Firefox 115 ESR (Recommended for YouTube • 32-bit)",
+        subtitle = "Official 32-bit Win32 Firefox 115 ESR — immune to Android's 39-bit virtual address ceiling, pre-configured with VP9/H.264 playback, AutoConfig, and TLS 1.3.",
+        fileName = "Firefox_115_ESR_Win32.exe",
         category = VmSoftwareCategory.BROWSERS,
-        primaryUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win64&lang=en-US",
-        approxSizeLabel = "~58 MB",
-        targetOsHint = "Windows 7–11 & Wine (Recommended for YouTube)",
+        primaryUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win&lang=en-US",
+        approxSizeLabel = "~55 MB",
+        targetOsHint = "Windows 7–11 & Wine WoW64 (32-bit, Recommended for YouTube)",
         supportedOsFamilies = setOf("Windows"),
-        supportedArchs = setOf("x86_64")
+        supportedArchs = setOf("x86_64", "i386")
     ),
     FIREFOX_LATEST_WIN_X64(
         title = "Mozilla Firefox Latest (Win10/11 x64)",

@@ -1,6 +1,8 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -23,6 +25,32 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk { abiFilters += "arm64-v8a" }
+
+    val pinnedFingerprintFile = project.layout.projectDirectory.file("signing-fingerprint.txt").asFile
+    val pinnedTokenShort = if (pinnedFingerprintFile.isFile) {
+      pinnedFingerprintFile.readText().trim().replace(":", "").uppercase().take(12)
+    } else {
+      "UNPINNED"
+    }
+    buildConfigField("String", "SIGNING_TOKEN_SHORT", "\"$pinnedTokenShort\"")
+
+    val optionalLocalProps = Properties().apply {
+      val localFile = rootProject.file("local.properties")
+      if (localFile.isFile) {
+        localFile.inputStream().use { load(it) }
+      }
+      val dotEnvFile = rootProject.file(".env")
+      if (dotEnvFile.isFile) {
+        dotEnvFile.inputStream().use { load(it) }
+      }
+    }
+    fun resolveSnappySecret(key: String): String {
+      val raw = System.getenv(key)?.trim().orEmpty()
+        .ifEmpty { optionalLocalProps.getProperty(key, "").trim() }
+      return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
+    buildConfigField("String", "SNAPPY_API_KEY", "\"${resolveSnappySecret("SNAPPY_API_KEY")}\"")
+    buildConfigField("String", "SNAPPY_API_KEY_BACKUP", "\"${resolveSnappySecret("SNAPPY_API_KEY_BACKUP")}\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -200,6 +228,46 @@ tasks.register("printSnapVmKeystoreFingerprint") {
       }
     }
   }
+}
+
+tasks.register("verifyPermanentSigningKey") {
+  group = "verification"
+  description = "Verifies that the persistent signing keystore matches app/signing-fingerprint.txt."
+  val snapVmKs = layout.projectDirectory.file("snapvm-dev.jks").asFile
+  val snapVmKsB64 = layout.projectDirectory.file("snapvm-dev.jks.b64").asFile
+  val debugKs = rootProject.layout.projectDirectory.file("debug.keystore").asFile
+  val fingerprintFile = layout.projectDirectory.file("signing-fingerprint.txt").asFile
+  doLast {
+    if (snapVmKsB64.isFile && (!snapVmKs.isFile || snapVmKs.length() < 500L)) {
+      val decoded = Base64.getMimeDecoder().decode(snapVmKsB64.readText().trim())
+      snapVmKs.writeBytes(decoded)
+    }
+    val target = when {
+      snapVmKs.isFile && snapVmKs.length() > 500L -> Triple(snapVmKs, "snapvm123", "snapvm")
+      debugKs.isFile && debugKs.length() > 500L -> Triple(debugKs, "android", "androiddebugkey")
+      else -> throw GradleException("Persistent signing keystore not found (expected app/snapvm-dev.jks or debug.keystore).")
+    }
+    val (ksFile, password, alias) = target
+    val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+    ksFile.inputStream().use { input -> ks.load(input, password.toCharArray()) }
+    val cert = ks.getCertificate(alias)
+      ?: throw GradleException("Keystore ${ksFile.name} does not contain expected alias '$alias'.")
+    val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+    val sha256 = digest.joinToString(":") { b -> "%02X".format(b) }
+    if (fingerprintFile.isFile) {
+      val expected = fingerprintFile.readText().trim().uppercase()
+      if (expected.isNotEmpty() && expected != sha256.uppercase()) {
+        throw GradleException(
+          "Signing certificate mismatch! Expected pinned fingerprint $expected (app/signing-fingerprint.txt) but ${ksFile.name} has $sha256."
+        )
+      }
+    }
+    logger.lifecycle("[SNAPVM-SIGNING] Verified permanent signing key ${ksFile.name} (alias=$alias) SHA-256: $sha256")
+  }
+}
+
+tasks.matching { it.name in setOf("preBuild", "assembleDebug", "assembleRelease") }.configureEach {
+  dependsOn("verifyPermanentSigningKey")
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {

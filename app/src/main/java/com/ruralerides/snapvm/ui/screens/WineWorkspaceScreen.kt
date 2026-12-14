@@ -255,7 +255,10 @@ fun WineWorkspaceScreen(
     onInstallWebCodecs: () -> Unit = {},
     verifiedGpuTier: com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier? = null,
     onSwitchToWineD3dOpenGl: (VirtualMachineEntity, SafeModeCrashPrompt?) -> Unit = { _, _ -> },
-    onInstallRuntimePackage: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit = { vm, pkg -> onDownloadWineSoftware(vm, pkg) }
+    onApplyAndroid39BitMemoryFix: (VirtualMachineEntity, SafeModeCrashPrompt?) -> Unit = { _, _ -> },
+    onOpenSmartAssistantForCrash: (VirtualMachineEntity, SafeModeCrashPrompt?) -> Unit = { _, _ -> },
+    onInstallRuntimePackage: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit = { vm, pkg -> onDownloadWineSoftware(vm, pkg) },
+    smartAssistantContent: @Composable () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -403,7 +406,9 @@ fun WineWorkspaceScreen(
                         onInstallWebCodecs = onInstallWebCodecs,
                         onInstallRuntimePackage = { pkg -> onInstallRuntimePackage(activeViewerVm, pkg) },
                         verifiedGpuTier = if (activeVmId == activeViewerVm.id) verifiedGpuTier else null,
-                        onSwitchToWineD3dOpenGl = { prompt -> onSwitchToWineD3dOpenGl(activeViewerVm, prompt) }
+                        onSwitchToWineD3dOpenGl = { prompt -> onSwitchToWineD3dOpenGl(activeViewerVm, prompt) },
+                        onApplyAndroid39BitMemoryFix = { prompt -> onApplyAndroid39BitMemoryFix(activeViewerVm, prompt) },
+                        onOpenSmartAssistantForCrash = { prompt -> onOpenSmartAssistantForCrash(activeViewerVm, prompt) }
                     )
                 } else {
                     WineViewerEmptyState(
@@ -426,6 +431,10 @@ fun WineWorkspaceScreen(
                     onImportLocalWineWcp = onImportLocalWineWcp,
                     onOpenSoLinker = { showSoLinkerSheet = true }
                 )
+            }
+
+            WineWorkspaceTab.ASSISTANT -> {
+                smartAssistantContent()
             }
 
             WineWorkspaceTab.SETTINGS -> {
@@ -933,8 +942,14 @@ private fun WineContainerCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val cardCtx = LocalContext.current
+                    val activeRuntimeLabel = remember(cardCtx) {
+                        com.ruralerides.snapvm.engine.ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(
+                            Box64WineRootfsHelper.findWineRootfs(cardCtx)
+                        )
+                    }
                     Text(
-                        text = "Wine 9.21 WoW64 • ${vm.displayResolution.ifBlank { "1280x720" }} • ${vm.adrenoDriverMode.ifBlank { "Turnip" }}",
+                        text = "$activeRuntimeLabel • ${vm.displayResolution.ifBlank { "1280x720" }} • ${vm.adrenoDriverMode.ifBlank { "Auto GPU" }}",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary,
                         maxLines = 1,
@@ -1490,16 +1505,21 @@ private fun WineBinariesTab(
                         fontWeight = FontWeight.Bold,
                         color = tokens.textPrimary
                     )
+                    val isBox64BundledInNativeDir = box64Ok && nativeLibraryDir.isNotBlank() &&
+                        box64File.absolutePath.startsWith(nativeLibraryDir)
+                    val box64Mb = box64File.length().toDouble() / (1024.0 * 1024.0)
                     Text(
                         text = when {
+                            isBox64BundledInNativeDir ->
+                                "Verified bundled Box64 (%.1f MB) in nativeLibraryDir".format(java.util.Locale.US, box64Mb)
                             bundledUserspaceFile != null ->
                                 "Verified 16 KB-aligned Android Bionic ELF (${bundledUserspaceFile.name}, ${bundledUserspaceFile.length() / 1024} KB)"
                             box64Ok ->
-                                "Running downloaded Android Bionic Box64 from app files (${box64File.absolutePath}, ${box64File.length() / 1024} KB). Not bundled in nativeLibraryDir."
+                                "Running downloaded Android Bionic Box64 from app files (${box64File.name}, %.1f MB)".format(java.util.Locale.US, box64Mb)
                             fexOk ->
-                                "Running downloaded Android Bionic FEX-Emu from app files (${fexFile.absolutePath}, ${fexFile.length() / 1024} KB)."
+                                "Running downloaded Android Bionic FEX-Emu from app files (${fexFile.name}, ${fexFile.length() / 1024} KB)"
                             else ->
-                                "Not bundled in nativeLibraryDir — download or import Android Bionic Box64/FEX below"
+                                "No translator detected yet — download or import Android Bionic Box64/FEX below"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary
@@ -2521,6 +2541,9 @@ private fun WineSettingsTab(
                 onOpenBinaries = onOpenBinaries
             )
         }
+
+        // 2c. Simple/Advanced Mode, Windows XP-11 Era Chrome, Phase 7 Engine Suite & Permanent Signing About Card
+        SnapVmAdvancedSettingsSuite(activeContainer = activeContainer)
 
         // 3. Wine & Userspace Stack Open-Source Licenses
         Column(

@@ -219,6 +219,7 @@ enum class WineWorkspaceTab(val label: String) {
     CONTAINERS("Containers"),
     VIEWER("Viewer"),
     BINARIES("Binaries"),
+    ASSISTANT("Assist"),
     SETTINGS("Settings")
 }
 
@@ -227,8 +228,34 @@ enum class AppTab {
     DISKS_SNAPSHOTS,
     TELEMETRY,
     DISPLAY_CONSOLE,
+    ASSISTANT,
     SETUP_ASSETS_LICENSES
 }
+
+enum class SmartAssistantSection(val label: String) {
+    HEALTH_CRASH("Health"),
+    AUTO_TUNE("Auto-Tune"),
+    BOTTLENECKS("Bottlenecks"),
+    INSPECTOR("Inspector"),
+    LOG_CHAT("Log Chat")
+}
+
+data class SmartAssistantUiState(
+    val selectedSection: SmartAssistantSection = SmartAssistantSection.HEALTH_CRASH,
+    val selectedContainerId: Int? = null,
+    val isScanning: Boolean = false,
+    val isApplyingFix: Boolean = false,
+    val activeConfig: com.ruralerides.snapvm.engine.WineContainerConfig? = null,
+    val activeGpuTier: com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier? = null,
+    val healthReport: com.ruralerides.snapvm.engine.SnapVmLocalDoctor.ContainerHealthReport? = null,
+    val recentCrashDiagnosis: com.ruralerides.snapvm.engine.SnapVmLocalDoctor.LocalDoctorDiagnosis? = null,
+    val presetPreviews: List<com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.SmartTunePresetPreview> = emptyList(),
+    val bottleneckReport: com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.BottleneckReport? = null,
+    val discoveredExecutables: List<File> = emptyList(),
+    val inspectedExeReport: com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.ExeCompatibilityReport? = null,
+    val chatMessages: List<com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.AssistantChatMessage> = emptyList(),
+    val lastFixFeedback: String? = null
+)
 
 enum class ResolutionScalingMode(val label: String) {
     FIT_ASPECT("Fit Aspect"),
@@ -769,6 +796,392 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             if (prompt != null && prompt.commandLine.isNotBlank()) {
                 processManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = true)
             }
+        }
+    }
+
+    fun applyAndroid39BitMemoryFix(vm: VirtualMachineEntity, prompt: SafeModeCrashPrompt? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+            val existing = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+            val hostExe = prompt?.commandLine?.let {
+                com.ruralerides.snapvm.engine.WineEngineFutureGuard.resolveGuestPathToHostFile(it, prefixDir)
+            }
+            val fix = com.ruralerides.snapvm.engine.SnapVmLocalDoctor.applyAndroid39BitMemoryFix(
+                filesDir = appCtx.filesDir,
+                prefixDir = prefixDir,
+                config = existing,
+                hostExeFile = hostExe
+            )
+            processManager.dismissSafeModeCrashPrompt()
+            processManager.appendLog("SYSTEM", "[WINE-DOCTOR] ${fix.summary}")
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Applied 39-Bit Memory Fix (BOX64_MMAP32=1 + low-memory snapvm.cfg) for '${vm.name}'."
+            }
+            if (prompt != null && prompt.commandLine.isNotBlank()) {
+                processManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = false)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Smart Assistant (100% Offline Local Diagnostics, Health, Auto-Tune & Log Chat)
+    // -------------------------------------------------------------------------
+
+    private val _smartAssistantState = MutableStateFlow(SmartAssistantUiState())
+    val smartAssistantState: StateFlow<SmartAssistantUiState> = _smartAssistantState.asStateFlow()
+
+    fun selectSmartAssistantSection(section: SmartAssistantSection) {
+        _smartAssistantState.value = _smartAssistantState.value.copy(selectedSection = section)
+    }
+
+    fun refreshSmartAssistant(vm: VirtualMachineEntity?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val current = _smartAssistantState.value
+            val targetVm = vm ?: resolveDefaultAssistantVm(current.selectedContainerId)
+            _smartAssistantState.value = current.copy(
+                selectedContainerId = targetVm?.id ?: current.selectedContainerId,
+                isScanning = true
+            )
+
+            val freshHostSpecs = runCatching { procReader.readHostSpecs() }.getOrDefault(_hostSpecs.value)
+            _hostSpecs.value = freshHostSpecs
+            val liveGpu = runCatching {
+                com.ruralerides.snapvm.engine.TurnipDriverManager.readLiveGpuTelemetry(appCtx)
+            }.getOrDefault(com.ruralerides.snapvm.engine.LiveGpuTelemetrySnapshot())
+            val rawLogLines = consoleLogs.value.map { it.text }
+            val activePrompt = safeModeCrashPrompt.value
+
+            if (targetVm == null) {
+                val bottleneck = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.analyzeBottlenecks(
+                    hostSpecs = freshHostSpecs,
+                    telemetry = _processTelemetry.value,
+                    liveGpu = liveGpu,
+                    config = null,
+                    gpuTier = null,
+                    recentLogs = rawLogLines
+                )
+                _smartAssistantState.value = _smartAssistantState.value.copy(
+                    isScanning = false,
+                    activeConfig = null,
+                    activeGpuTier = null,
+                    healthReport = null,
+                    presetPreviews = emptyList(),
+                    bottleneckReport = bottleneck,
+                    discoveredExecutables = emptyList()
+                )
+                return@launch
+            }
+
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${targetVm.id}").apply { mkdirs() }
+            val config = WineContainerConfigStore.loadOrCreate(appCtx, targetVm)
+            val gpuResolution = runCatching {
+                com.ruralerides.snapvm.engine.WineEngineFutureGuard.resolveVerifiedGpuStack(
+                    filesDir = appCtx.filesDir,
+                    nativeLibraryDir = appCtx.applicationInfo.nativeLibraryDir.orEmpty(),
+                    config = config,
+                    env = mutableMapOf()
+                )
+            }.getOrNull()
+            val gpuTier = gpuResolution?.tier
+            val runtimeId = _selectedBionicWineRuntime.value.id
+
+            val healthReport = com.ruralerides.snapvm.engine.SnapVmLocalDoctor.scanContainerHealth(
+                filesDir = appCtx.filesDir,
+                prefixDir = prefixDir,
+                config = config,
+                activeRuntimeId = runtimeId,
+                gpuTier = gpuTier,
+                checkTcp = true
+            )
+            val crashDiag = if (activePrompt != null) {
+                com.ruralerides.snapvm.engine.SnapVmLocalDoctor.diagnoseAppCrash(
+                    exeName = activePrompt.exeName,
+                    exitCode = activePrompt.exitCode,
+                    logLines = rawLogLines + listOfNotNull(activePrompt.diagnosis?.lastErrLine),
+                    missingDllName = activePrompt.diagnosis?.missingDllName,
+                    activeGpuTier = gpuTier
+                )
+            } else {
+                val inferredCode = when {
+                    rawLogLines.any { it.contains("map_fixed_area", true) || it.contains("try_map_free_area", true) } -> 137
+                    rawLogLines.any { it.contains("code 84", true) } -> 84
+                    rawLogLines.any { it.contains("import_dll", true) } -> 53
+                    else -> lastExitCode.value ?: 0
+                }
+                if (inferredCode != 0 || rawLogLines.any { it.contains("winegstreamer_create_video_decoder", true) || it.contains("icd=none", true) }) {
+                    com.ruralerides.snapvm.engine.SnapVmLocalDoctor.diagnoseAppCrash(
+                        exeName = targetVm.name,
+                        exitCode = if (inferredCode != 0) inferredCode else 1,
+                        logLines = rawLogLines,
+                        activeGpuTier = gpuTier
+                    )
+                } else {
+                    null
+                }
+            }
+            val presets = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.evaluatePresets(config, gpuTier)
+            val bottleneck = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.analyzeBottlenecks(
+                hostSpecs = freshHostSpecs,
+                telemetry = _processTelemetry.value,
+                liveGpu = liveGpu,
+                config = config,
+                gpuTier = gpuTier,
+                recentLogs = rawLogLines
+            )
+            val discoveredExes = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.discoverContainerExecutables(prefixDir)
+
+            _smartAssistantState.value = _smartAssistantState.value.copy(
+                selectedContainerId = targetVm.id,
+                isScanning = false,
+                activeConfig = config,
+                activeGpuTier = gpuTier,
+                healthReport = healthReport,
+                recentCrashDiagnosis = crashDiag,
+                presetPreviews = presets,
+                bottleneckReport = bottleneck,
+                discoveredExecutables = discoveredExes
+            )
+        }
+    }
+
+    private fun resolveDefaultAssistantVm(preferredId: Int?): VirtualMachineEntity? {
+        val all = virtualMachines.value
+        val wineOnly = all.filter { it.engineType == VirtualizationEngineType.FEX_WINE_DXVK }
+        return all.firstOrNull { it.id == preferredId }
+            ?: all.firstOrNull { it.id == _selectedWineVmId.value }
+            ?: all.firstOrNull { it.id == activeVmId.value }
+            ?: wineOnly.firstOrNull()
+            ?: all.firstOrNull()
+    }
+
+    fun applySmartAssistantFix(
+        vm: VirtualMachineEntity,
+        action: com.ruralerides.snapvm.engine.SnapVmLocalDoctor.DoctorFixAction
+    ) {
+        when (action) {
+            com.ruralerides.snapvm.engine.SnapVmLocalDoctor.DoctorFixAction.INSTALL_VCPP_X64 -> {
+                installRuntimePackageInWine(vm, VmSoftwarePackageId.VCREDIST_2015_2022_X64)
+                _smartAssistantState.value = _smartAssistantState.value.copy(
+                    lastFixFeedback = "Started silent Visual C++ 2015–2022 x64 installation for '${vm.name}'."
+                )
+                return
+            }
+            com.ruralerides.snapvm.engine.SnapVmLocalDoctor.DoctorFixAction.INSTALL_WINE_MONO -> {
+                installRuntimePackageInWine(vm, VmSoftwarePackageId.WINE_MONO_RUNTIME)
+                _smartAssistantState.value = _smartAssistantState.value.copy(
+                    lastFixFeedback = "Started Wine Mono (.NET) installation for '${vm.name}'."
+                )
+                return
+            }
+            else -> Unit
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _smartAssistantState.value = _smartAssistantState.value.copy(isApplyingFix = true)
+            val appCtx = getApplication<Application>()
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+            val existing = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+            val result = com.ruralerides.snapvm.engine.SnapVmLocalDoctor.executeLocalFix(
+                filesDir = appCtx.filesDir,
+                prefixDir = prefixDir,
+                config = existing,
+                action = action
+            )
+            processManager.appendLog("SYSTEM", "[SMART-ASSISTANT] ${result.summary}")
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = result.summary
+            }
+            _smartAssistantState.value = _smartAssistantState.value.copy(
+                isApplyingFix = false,
+                lastFixFeedback = result.summary
+            )
+            refreshSmartAssistant(vm)
+        }
+    }
+
+    fun repairAllSmartAssistantIssues(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val actions = _smartAssistantState.value.healthReport?.repairableActions.orEmpty()
+                .filter {
+                    it != com.ruralerides.snapvm.engine.SnapVmLocalDoctor.DoctorFixAction.INSTALL_VCPP_X64 &&
+                        it != com.ruralerides.snapvm.engine.SnapVmLocalDoctor.DoctorFixAction.INSTALL_WINE_MONO
+                }
+            if (actions.isEmpty()) {
+                _smartAssistantState.value = _smartAssistantState.value.copy(
+                    lastFixFeedback = "All safe container checks already pass."
+                )
+                return@launch
+            }
+            _smartAssistantState.value = _smartAssistantState.value.copy(isApplyingFix = true)
+            val appCtx = getApplication<Application>()
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+            var currentCfg = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+            var appliedCount = 0
+            actions.forEach { action ->
+                val res = com.ruralerides.snapvm.engine.SnapVmLocalDoctor.executeLocalFix(
+                    filesDir = appCtx.filesDir,
+                    prefixDir = prefixDir,
+                    config = currentCfg,
+                    action = action
+                )
+                currentCfg = res.updatedConfig
+                if (res.success) appliedCount++
+                processManager.appendLog("SYSTEM", "[SMART-ASSISTANT] ${res.summary}")
+            }
+            val msg = "Repaired $appliedCount container health item(s) for '${vm.name}'."
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = msg
+            }
+            _smartAssistantState.value = _smartAssistantState.value.copy(
+                isApplyingFix = false,
+                lastFixFeedback = msg
+            )
+            refreshSmartAssistant(vm)
+        }
+    }
+
+    fun applySmartAssistantPreset(
+        vm: VirtualMachineEntity,
+        presetId: com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.SmartTunePresetId
+    ) {
+        applySmartAssistantFix(vm, presetId.fixAction)
+    }
+
+    fun inspectSmartAssistantExecutable(vm: VirtualMachineEntity, file: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+            val config = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+            val wineRootfs = Box64WineRootfsHelper.findWineRootfs(appCtx)
+            val report = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.inspectExecutable(
+                file = file,
+                prefixDir = prefixDir,
+                config = config,
+                wineRootfs = wineRootfs
+            )
+            _smartAssistantState.value = _smartAssistantState.value.copy(
+                selectedSection = SmartAssistantSection.INSPECTOR,
+                inspectedExeReport = report
+            )
+        }
+    }
+
+    fun inspectSmartAssistantUri(vm: VirtualMachineEntity, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val displayName = resolveSafDisplayName(appCtx, uri) ?: "selected_binary.exe"
+            val tempDir = File(appCtx.cacheDir, "smart_inspector").apply { mkdirs() }
+            val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val tempFile = File(tempDir, safeName)
+            try {
+                appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                    tempFile.outputStream().use { out ->
+                        // Copy up to 64 MB for PE header + import/ZIP inspection
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        val maxBytes = 64L * 1024L * 1024L
+                        while (total < maxBytes) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            total += read
+                        }
+                    }
+                }
+                val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+                val config = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+                val wineRootfs = Box64WineRootfsHelper.findWineRootfs(appCtx)
+                val report = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.inspectExecutable(
+                    file = tempFile,
+                    prefixDir = prefixDir,
+                    config = config,
+                    wineRootfs = wineRootfs
+                ).copy(fileName = displayName)
+                _smartAssistantState.value = _smartAssistantState.value.copy(
+                    selectedSection = SmartAssistantSection.INSPECTOR,
+                    inspectedExeReport = report
+                )
+            } catch (e: Exception) {
+                _smartAssistantState.value = _smartAssistantState.value.copy(
+                    lastFixFeedback = "Could not inspect '$displayName': ${e.message ?: "unreadable file"}"
+                )
+            } finally {
+                runCatching { tempFile.delete() }
+            }
+        }
+    }
+
+    private fun resolveSafDisplayName(context: Context, uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+
+    fun launchInspectedExecutable(
+        vm: VirtualMachineEntity,
+        report: com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.ExeCompatibilityReport
+    ) {
+        if (report.isBlockedArm64) {
+            _statusBanner.value = "Blocked: ARM64 Windows PE (0xAA64) cannot run under x64 Wine/Box64."
+            return
+        }
+        val hostFile = File(report.hostPath)
+        if (!hostFile.isFile) {
+            _statusBanner.value = "External inspected files must be imported into the container before launching."
+            return
+        }
+        selectWineContainer(vm.id)
+        selectWineTab(WineWorkspaceTab.VIEWER)
+        processManager.launchWineExecutableInActiveSession(vm, hostFile.absolutePath, forceSafeMode = false)
+    }
+
+    fun sendSmartAssistantQuery(vm: VirtualMachineEntity?, query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val userMsg = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.AssistantChatMessage(
+            id = "user_${System.currentTimeMillis()}",
+            isUser = true,
+            headline = "You",
+            body = trimmed
+        )
+        val state = _smartAssistantState.value
+        val logLines = consoleLogs.value.map { it.text }
+        val reply = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.answerLiveQuery(
+            query = trimmed,
+            logLines = logLines,
+            config = state.activeConfig,
+            healthReport = state.healthReport,
+            bottleneckReport = state.bottleneckReport,
+            lastCrash = safeModeCrashPrompt.value,
+            containerName = vm?.name ?: "Active Container"
+        )
+        _smartAssistantState.value = state.copy(
+            selectedSection = SmartAssistantSection.LOG_CHAT,
+            chatMessages = (state.chatMessages + userMsg + reply).takeLast(30)
+        )
+    }
+
+    fun clearSmartAssistantChat() {
+        _smartAssistantState.value = _smartAssistantState.value.copy(chatMessages = emptyList())
+    }
+
+    fun openSmartAssistantForCrash(vm: VirtualMachineEntity?, prompt: SafeModeCrashPrompt?) {
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+            _wineTab.value = WineWorkspaceTab.ASSISTANT
+        } else {
+            _selectedTab.value = AppTab.ASSISTANT
+        }
+        _smartAssistantState.value = _smartAssistantState.value.copy(
+            selectedContainerId = vm?.id ?: _smartAssistantState.value.selectedContainerId,
+            selectedSection = SmartAssistantSection.HEALTH_CRASH
+        )
+        refreshSmartAssistant(vm)
+        if (prompt != null) {
+            sendSmartAssistantQuery(vm, "Why did ${prompt.exeName} crash with exit code ${prompt.exitCode}?")
         }
     }
 

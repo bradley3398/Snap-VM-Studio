@@ -633,9 +633,12 @@ object MicrodroidEl2RootfsBridge {
                     textSize = (targetH * 0.026f).coerceIn(12f, 22f)
                 }
 
+                val dynamicRuntime = ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(
+                    Box64WineRootfsHelper.findWineRootfs(context)
+                )
                 canvas.drawText("SnapVM Studio", targetW / 2f, targetH * 0.56f, titlePaint)
                 canvas.drawText(safeOwner, targetW / 2f, targetH * 0.63f, namePaint)
-                canvas.drawText("Wine 9.21 WoW64 Desktop • $safeOwner Edition", targetW / 2f, targetH * 0.69f, subPaint)
+                canvas.drawText("$dynamicRuntime • $safeOwner Edition", targetW / 2f, targetH * 0.69f, subPaint)
 
                 val bytes = encodeBitmapTo24BitBmp(composite)
                 composite.recycle()
