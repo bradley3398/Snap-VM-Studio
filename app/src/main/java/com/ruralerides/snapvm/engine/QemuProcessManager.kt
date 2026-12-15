@@ -242,6 +242,10 @@ class QemuProcessManager(
         activeWinlatorXServer?.injectPointerButtonState(buttonBit, pressed)
     }
 
+    fun sendWineMultiTouchEvent(pointers: List<WinlatorXServer.TouchPointerSample>) {
+        activeWinlatorXServer?.injectMultiTouchEvent(pointers)
+    }
+
     fun sendWineKeyEvent(keysym: Int, down: Boolean) {
         activeWinlatorXServer?.injectKeyEvent(keysym, down)
     }
@@ -852,7 +856,7 @@ class QemuProcessManager(
             ) {
                 val wineRootfs = Box64WineRootfsHelper.findWineRootfs(context)
                 if (wineRootfs == null || !Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)) {
-                    val errMsg = "Wine Runtime Pack Required: Android Bionic Proton 9.0 (x86_64) ELF binaries are not installed yet. Open Wine -> Binaries to download Proton 9.0, Box64, & Bionic ARM64 Sysroot."
+                    val errMsg = "Wine Runtime Pack Required: Android Bionic Proton 11 / 10 (x86_64) ELF binaries are not installed yet. Open Wine -> Binaries to download Proton 11 / 10, Box64, & Bionic ARM64 Sysroot."
                     appendLog("ERROR", errMsg)
                     _lastError.value = errMsg
                     _processState.value = QemuProcessState.ERROR
@@ -1783,12 +1787,19 @@ class QemuProcessManager(
 
                     // Provision and wire Khronos / System libvulkan.so.1 in strict priority order
                     val wineContainerConfig = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
+                    val detectedRtKind = ProtonRuntimeAuditor.detectRuntimeKind(readyWineRootfsForEnv)
+                    val isProtonRuntime = detectedRtKind in setOf(
+                        ProtonRuntimeAuditor.RuntimeKind.PROTON_9,
+                        ProtonRuntimeAuditor.RuntimeKind.PROTON_10,
+                        ProtonRuntimeAuditor.RuntimeKind.PROTON_11
+                    )
                     WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
                     val audioBridgeCfg = WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
                         filesDir = context.filesDir,
                         prefixDir = winePrefixDir,
                         config = wineContainerConfig,
-                        env = env
+                        env = env,
+                        isProton = isProtonRuntime
                     )
                     appendLog("SYSTEM", audioBridgeCfg.logLine)
                     if (wineContainerConfig.effectiveGpuDriverSource() != WineGpuDriverSource.SYSTEM_VULKAN) {
@@ -1819,7 +1830,7 @@ class QemuProcessManager(
                     } ?: false
 
                     // Phase 2: Strict Proton/Vanilla runtime isolation, Kernel Sync & big.LITTLE CPU topology,
-                    // HODLL/FEXCore probe, tailored dxvk.conf + box64rc, and clean shell folders/dosdevices.
+                    // ARM64EC/FEXCore probe & WoW64 registry sync, Vulkan 1.4 + X11 child windows, FFmpeg backend, and Bionic network/HID checks.
                     if (readyWineRootfsForEnv != null) {
                         val rtAudit = ProtonRuntimeAuditor.auditRuntime(readyWineRootfsForEnv)
                         ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
@@ -1831,8 +1842,18 @@ class QemuProcessManager(
                             nativeLibraryDir = preFlight.nativeLibraryDir,
                             userProvidedNativeMf = userProvidedNativeMf
                         )
-                        appendLog("SYSTEM", "[WINE-RUNTIME] ${rtAudit.summary}")
+                        val bionicNetOk = WineNetworkBridgeManager.verifyBionicNetworkStack(readyWineRootfsForEnv)
+                        val hidOk = WineLaunchSpecBuilder.let {
+                            listOf("lib/wine/aarch64-unix", "lib/wine/x86_64-unix", "lib64/wine/aarch64-unix", "lib64/wine/x86_64-unix")
+                                .any { rel -> File(readyWineRootfsForEnv, "$rel/winebus.so").isFile || File(readyWineRootfsForEnv, "$rel/winehid.so").isFile }
+                        }
+                        appendLog("SYSTEM", "[WINE-RUNTIME] ${rtAudit.summary} | bionicNet=$bionicNetOk | hid=$hidOk")
                     }
+                    VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(
+                        env = env,
+                        runtimeDir = readyWineRootfsForEnv,
+                        isProton = isProtonRuntime
+                    )
                     val syncProbe = WineSyncAndTopologyEngine.probeKernelSync(wineContainerConfig.syncPrimitive)
                     WineSyncAndTopologyEngine.applySyncEnvironment(
                         probe = syncProbe,
@@ -1852,7 +1873,14 @@ class QemuProcessManager(
                         vulkanAvailable = gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL &&
                             gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL
                     )
-                    appendLog("SYSTEM", "[WINE-D3D] ${d3dRoute.summary}")
+                    VulkanCapabilityProber.applyVulkan14AndX11ChildWindowEnv(
+                        caps = vkCaps,
+                        check7Passed = gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL &&
+                            gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL,
+                        env = env,
+                        forceSafeMode = effectiveVm.customCliFlags.contains("--snapvm-wine-direct-safe")
+                    )
+                    appendLog("SYSTEM", "[WINE-D3D] ${d3dRoute.summary} | vk1.4=${vkCaps.isVulkan14Capable}")
 
                     if (winePrefixDir != null) {
                         val dxvkConf = VulkanCapabilityProber.writeTailoredDxvkConf(
@@ -1866,8 +1894,22 @@ class QemuProcessManager(
                         env["DXVK_STATE_CACHE_PATH"] = shaderDir.absolutePath
                         env["MESA_SHADER_CACHE_DIR"] = shaderDir.absolutePath
 
-                        val hodllProbe = WineEngineFutureGuard.detectTranslatorModules(readyWineRootfsForEnv, winePrefixDir)
-                        hodllProbe.resolvedHodllEnv?.let { env["HODLL"] = it }
+                        val hodllProbe = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                            wineRoot = readyWineRootfsForEnv,
+                            prefixDir = winePrefixDir,
+                            env = env,
+                            preferArm64Ec = true,
+                            enableAvx = true
+                        )
+                        val fexSync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                            containerId = effectiveVm.id,
+                            wineRoot = readyWineRootfsForEnv,
+                            prefixDir = winePrefixDir
+                        )
+                        appendLog(
+                            "SYSTEM",
+                            "[WINE-FEX] translator=${hodllProbe.activeTranslatorLabel} hodll=${env["HODLL"] ?: "none"} regUpdated=${fexSync.registryUpdated} amd64=${fexSync.amd64Registered} x86=${fexSync.x86Registered}"
+                        )
                         val rcFile = WineEngineFutureGuard.writeBox64Rc(
                             prefixDir = winePrefixDir,
                             appName = "*",
@@ -1894,6 +1936,12 @@ class QemuProcessManager(
                         )
                     }
 
+                    WineLaunchSpecBuilder.applyOptInFfmpegMediaBackend(
+                        env = env,
+                        mediaBackend = wineContainerConfig.mediaBackend,
+                        filesDir = context.filesDir,
+                        userProvidedNativeMf = userProvidedNativeMf
+                    )
                     if (!userProvidedNativeMf && !WineEngineFutureGuard.hasNativeGstreamerLibs(context.filesDir, preFlight.nativeLibraryDir)) {
                         env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
                             env["WINEDLLOVERRIDES"],
@@ -2170,6 +2218,11 @@ class QemuProcessManager(
                         }
 
                         if (prefixHealthy) {
+                            WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                                containerId = effectiveVm.id,
+                                wineRoot = readyWineRootfsForEnv,
+                                prefixDir = winePrefixDir
+                            )
                             WineEngineFutureGuard.writePrefixMeta(
                                 winePrefixDir,
                                 WineEngineFutureGuard.PrefixMeta(
@@ -3713,18 +3766,28 @@ class QemuProcessManager(
                 }
                 appendLog("SYSTEM", "[AUTO-RECIPE] ${recipe.detectedEngine} (score=${recipe.compatibilityScore}/100, route=${recipe.recommendedD3dRoute})")
             }
+            val execRtKind = ProtonRuntimeAuditor.detectRuntimeKind(readyWineRootfs)
+            val isProtonExec = execRtKind in setOf(
+                ProtonRuntimeAuditor.RuntimeKind.PROTON_9,
+                ProtonRuntimeAuditor.RuntimeKind.PROTON_10,
+                ProtonRuntimeAuditor.RuntimeKind.PROTON_11
+            )
             WineNetworkBridgeManager.applyNetworkEnvironment(
                 filesDir = context.filesDir,
                 envMap = builtEnv,
                 context = context,
-                nativeLibraryDir = preFlight.nativeLibraryDir
+                nativeLibraryDir = preFlight.nativeLibraryDir,
+                prefixDir = prefixDir,
+                wineRoot = readyWineRootfs
             )
+            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
             WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
             val execAudioCfg = WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
                 filesDir = context.filesDir,
                 prefixDir = prefixDir,
                 config = wineCfg,
-                env = builtEnv
+                env = builtEnv,
+                isProton = isProtonExec
             )
             appendLog("SYSTEM", execAudioCfg.logLine)
 
@@ -3739,7 +3802,7 @@ class QemuProcessManager(
             )
             _verifiedGpuTier.value = execGpu.tier
 
-            // Phase 2: Strict runtime isolation, kernel sync, CPU topology, dxvk.conf, box64rc & transactional delta shield
+            // Phase 2: Strict runtime isolation, kernel sync, CPU topology, FEXCore WoW64 sync, Vulkan 1.4, dxvk.conf, box64rc & delta shield
             ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                 wineRoot = readyWineRootfs,
                 env = builtEnv,
@@ -3749,6 +3812,11 @@ class QemuProcessManager(
                 filesDir = context.filesDir,
                 nativeLibraryDir = preFlight.nativeLibraryDir,
                 userProvidedNativeMf = userProvidedNativeMf
+            )
+            VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(
+                env = builtEnv,
+                runtimeDir = readyWineRootfs,
+                isProton = isProtonExec
             )
             val execSync = WineSyncAndTopologyEngine.probeKernelSync(wineCfg.syncPrimitive)
             WineSyncAndTopologyEngine.applySyncEnvironment(
@@ -3767,10 +3835,36 @@ class QemuProcessManager(
                 performanceCores = execTopo.recommendedCores.size.coerceAtLeast(2),
                 enableAsync = wineCfg.dxvkAsyncEnabled
             )
+            VulkanCapabilityProber.applyVulkan14AndX11ChildWindowEnv(
+                caps = execVkCaps,
+                check7Passed = !forceSafeMode &&
+                    execGpu.tier != WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL &&
+                    execGpu.tier != WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL,
+                env = builtEnv,
+                forceSafeMode = forceSafeMode
+            )
             builtEnv["DXVK_CONFIG_FILE"] = execDxvkConf.absolutePath
             builtEnv["DXVK_STATE_CACHE_PATH"] = VulkanCapabilityProber.getShaderCacheDir(prefixDir).absolutePath
-            val execHodll = WineEngineFutureGuard.detectTranslatorModules(readyWineRootfs, prefixDir)
-            execHodll.resolvedHodllEnv?.let { builtEnv["HODLL"] = it }
+            val execHodll = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                wineRoot = readyWineRootfs,
+                prefixDir = prefixDir,
+                env = builtEnv,
+                preferArm64Ec = true,
+                enableAvx = true
+            )
+            val execFexSync = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(vm.id, readyWineRootfs, prefixDir)
+            }
+            appendLog(
+                "SYSTEM",
+                "[WINE-FEX] translator=${execHodll.activeTranslatorLabel} hodll=${builtEnv["HODLL"] ?: "none"} regUpdated=${execFexSync.registryUpdated} amd64=${execFexSync.amd64Registered} x86=${execFexSync.x86Registered}"
+            )
+            WineLaunchSpecBuilder.applyOptInFfmpegMediaBackend(
+                env = builtEnv,
+                mediaBackend = wineCfg.mediaBackend,
+                filesDir = context.filesDir,
+                userProvidedNativeMf = userProvidedNativeMf
+            )
             val execRc = WineEngineFutureGuard.writeBox64Rc(
                 prefixDir = prefixDir,
                 appName = guestExecutable,

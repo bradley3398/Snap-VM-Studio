@@ -3206,6 +3206,7 @@ private fun WineWorkspaceHost(
         onDeleteVulkanDriver = { id -> vmViewModel.deleteVulkanDriver(id) },
         onSetTuDebugSysmem = { enabled -> vmViewModel.setTuDebugSysmem(enabled) },
         onSendPointer = { mask, x, y -> vmViewModel.sendVncPointer(mask, x, y) },
+        onSendMultiTouch = { pointers -> vmViewModel.sendWineMultiTouch(pointers) },
         onSendKey = { keysym, down -> vmViewModel.sendVncKey(keysym, down) },
         onSendKeyWithModifiers = { keysym, ctrl, alt, shift, superWin ->
             vmViewModel.sendVncKeyWithModifiers(keysym, ctrl, alt, shift, superWin)

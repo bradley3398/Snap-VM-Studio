@@ -105,6 +105,59 @@ object ExePreflightAutoDetector {
         val logLine: String? = null
     )
 
+    enum class RecommendedRuntimeFlavor(val id: String, val label: String) {
+        VANILLA_WINE_10_11("VANILLA_WINE_10_11", "Vanilla Wine 10/11 (ARM64EC / WoW64)"),
+        PROTON_10_11("PROTON_10_11", "Proton 10/11 Bionic (3D Gaming)")
+    }
+
+    /**
+     * Recommends **Vanilla Wine 10/11** for lightweight desktop utilities, browsers, Office,
+     * and classic Win32 apps, and **Proton 10/11** for 3D games and heavy 64-bit applications.
+     */
+    fun recommendRuntimeFlavor(
+        guestCommand: String,
+        hostExeFile: File? = null,
+        preScan: WinePePreFlightResult? = null
+    ): RecommendedRuntimeFlavor {
+        val cleanName = (hostExeFile?.name ?: extractExecutableName(guestCommand)).lowercase(Locale.ROOT)
+        val lowCmd = guestCommand.lowercase(Locale.ROOT)
+
+        val isBrowserOrDesktopUtility = isGeckoBrowserLaunch(guestCommand, hostExeFile, preScan) ||
+            isChromiumBrowserLaunch(guestCommand, hostExeFile, preScan) ||
+            isLegacyWin32App(hostExeFile, preScan) ||
+            cleanName in setOf(
+                "notepad.exe", "notepad++.exe", "wordpad.exe", "calc.exe", "explorer.exe",
+                "winecfg.exe", "winefile.exe", "taskmgr.exe", "regedit.exe", "cmd.exe",
+                "powershell.exe", "winword.exe", "excel.exe", "powerpnt.exe", "7zfm.exe",
+                "vlc.exe", "python.exe", "code.exe", "freetube.exe"
+            )
+
+        if (isBrowserOrDesktopUtility && !isUnityApp(hostExeFile, preScan) && !isUnrealApp(guestCommand, hostExeFile, preScan)) {
+            return RecommendedRuntimeFlavor.VANILLA_WINE_10_11
+        }
+
+        val imports3dDll = preScan?.importedDlls?.any { dll ->
+            val d = dll.lowercase(Locale.ROOT)
+            d.startsWith("d3d9") || d.startsWith("d3d10") || d.startsWith("d3d11") ||
+                d.startsWith("d3d12") || d.startsWith("dxgi") || d.startsWith("vulkan-1") ||
+                d.startsWith("xaudio2") || d.startsWith("xinput") || d.contains("steam_api")
+        } == true
+        val isHeavyGame = imports3dDll ||
+            isUnityApp(hostExeFile, preScan) ||
+            isUnrealApp(guestCommand, hostExeFile, preScan) ||
+            isGodotApp(guestCommand, hostExeFile) ||
+            lowCmd.contains("steam") ||
+            lowCmd.contains("epicgames") ||
+            lowCmd.contains("dx11") ||
+            lowCmd.contains("dx12")
+
+        return if (isHeavyGame) {
+            RecommendedRuntimeFlavor.PROTON_10_11
+        } else {
+            RecommendedRuntimeFlavor.VANILLA_WINE_10_11
+        }
+    }
+
     fun isGeckoBrowserLaunch(
         commandOrExe: String,
         hostExeFile: File? = null,

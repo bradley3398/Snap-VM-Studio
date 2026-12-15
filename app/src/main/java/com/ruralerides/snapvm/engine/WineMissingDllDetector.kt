@@ -81,7 +81,10 @@ object WinePePreFlightScanner {
         "shdocvw.dll", "browseui.dll", "activeds.dll", "adsldpc.dll", "atl.dll",
         "avifil32.dll", "msvfw32.dll", "quartz.dll", "evr.dll", "wmvcore.dll",
         "riched20.dll", "riched32.dll", "msxml3.dll", "msxml4.dll", "msxml6.dll",
-        "mshtml.dll", "odbc32.dll", "taskschd.dll"
+        "mshtml.dll", "odbc32.dll", "taskschd.dll", "webio.dll", "winbrand.dll",
+        "d3d9on12.dll", "d3d11on12.dll", "d3d10level9.dll", "dxil.dll", "dxcompiler.dll",
+        "winedmo.dll", "wineffmpeg.dll", "libarm64ecfex.dll", "libwow64fex.dll", "box64cpu.dll",
+        "lsteamclient.dll", "steamclient.dll", "steamclient64.dll", "d3d12core.dll"
     )
 
     private data class PeSection(

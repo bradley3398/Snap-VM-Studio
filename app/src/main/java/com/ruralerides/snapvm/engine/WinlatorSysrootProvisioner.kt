@@ -443,11 +443,11 @@ object WinlatorSysrootProvisioner {
             RequiredLibraryStatus(
                 id = "wine_bionic_proton",
                 stack = "WINE",
-                title = "Android Bionic Proton 9.0 (x86_64)",
+                title = "Android Bionic Proton 11 / 10 (x86_64)",
                 detail = if (hasWineElf) {
                     "Installed (${wineRootfs?.name ?: "bionic_proton_x86_64"}/bin/wine + x86_64-unix/winex11.so)"
                 } else {
-                    "Missing Android Bionic Proton 9.0 — install in Wine → Binaries"
+                    "Missing Android Bionic Proton 11 / 10 — install in Wine → Binaries"
                 },
                 installed = hasWineElf,
                 assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
@@ -1588,6 +1588,12 @@ object WinlatorSysrootProvisioner {
             File(wineRootfs, "lib/wine/x86_64-pe"),
             File(wineRootfs, "lib64/wine/x86_64-pe")
         ).firstOrNull { it.isDirectory }
+        val arm64EcWinSrc = listOf(
+            File(wineRootfs, "lib/wine/aarch64-windows"),
+            File(wineRootfs, "lib64/wine/aarch64-windows"),
+            File(wineRootfs, "lib/wine/arm64ec-windows"),
+            File(wineRootfs, "aarch64-windows")
+        ).firstOrNull { it.isDirectory }
         val i386WinSrc = listOf(
             File(wineRootfs, "lib/wine/i386-windows"),
             File(wineRootfs, "lib64/wine/i386-windows"),
@@ -1671,41 +1677,48 @@ object WinlatorSysrootProvisioner {
             }
         }
 
+        if (arm64EcWinSrc != null) {
+            listOf("libarm64ecfex.dll", "libwow64fex.dll", "box64cpu.dll").forEach { fexDll ->
+                val src = File(arm64EcWinSrc, fexDll)
+                val dst = File(sys32Dir, fexDll)
+                if (src.isFile && src.length() > 0L && (!dst.isFile || dst.length() != src.length() || Files.isSymbolicLink(dst.toPath()))) {
+                    ContainerLockManager.unlinkBeforeWrite(dst)
+                    if (ContainerLockManager.atomicCopy(src, dst)) {
+                        linkedOrCopied++
+                    }
+                }
+            }
+        }
         if (x64WinSrc != null) {
             populateDir(x64WinSrc, sys32Dir, is64Bit = true)
             // Also place core tools in C:\windows root directory
             for (topExe in listOf(
-                "explorer.exe", "regedit.exe", "notepad.exe", "write.exe", "hh.exe",
+                "explorer.exe", "regedit.exe", "notepad.exe", "write.exe", "wordpad.exe", "hh.exe",
                 "winhlp32.exe", "wineboot.exe", "cmd.exe", "taskmgr.exe", "taskkill.exe",
                 "control.exe", "winecfg.exe", "winefile.exe", "reg.exe", "dxdiag.exe",
-                "winver.exe", "msiexec.exe", "wscript.exe", "cscript.exe", "mshta.exe"
+                "winver.exe", "msiexec.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+                "powershell.exe", "conhost.exe", "expand.exe", "regsvr32.exe", "rundll32.exe", "iexplore.exe"
             )) {
                 val src = File(x64WinSrc, topExe)
                 val dst = File(winDir, topExe)
                 if (src.isFile && (!dst.exists() || dst.length() == 0L || Files.isSymbolicLink(dst.toPath()))) {
-                    runCatching {
-                        if (Files.isSymbolicLink(dst.toPath())) Files.deleteIfExists(dst.toPath())
-                        src.copyTo(dst, overwrite = true)
-                    }
+                    ContainerLockManager.unlinkBeforeWrite(dst)
+                    ContainerLockManager.atomicCopy(src, dst)
                 }
             }
             // Also ensure vulkan-1.dll and winevulkan.dll exist in C:\windows
             val sys32Vulkan = File(sys32Dir, "vulkan-1.dll")
             val winVulkan = File(winDir, "vulkan-1.dll")
             if (sys32Vulkan.exists() && (!winVulkan.exists() || winVulkan.length() == 0L || Files.isSymbolicLink(winVulkan.toPath()))) {
-                runCatching {
-                    if (Files.isSymbolicLink(winVulkan.toPath())) Files.deleteIfExists(winVulkan.toPath())
-                    sys32Vulkan.copyTo(winVulkan, overwrite = true)
-                }
+                ContainerLockManager.unlinkBeforeWrite(winVulkan)
+                ContainerLockManager.atomicCopy(sys32Vulkan, winVulkan)
             }
             // Also ensure winex11.drv exists in C:\windows as well as system32
             val sys32X11 = File(sys32Dir, "winex11.drv")
             val winX11 = File(winDir, "winex11.drv")
             if (sys32X11.exists() && (!winX11.exists() || winX11.length() == 0L || Files.isSymbolicLink(winX11.toPath()))) {
-                runCatching {
-                    if (Files.isSymbolicLink(winX11.toPath())) Files.deleteIfExists(winX11.toPath())
-                    sys32X11.copyTo(winX11, overwrite = true)
-                }
+                ContainerLockManager.unlinkBeforeWrite(winX11)
+                ContainerLockManager.atomicCopy(sys32X11, winX11)
             }
         }
         if (i386WinSrc != null) {
@@ -2302,13 +2315,16 @@ object WinlatorSysrootProvisioner {
         "libx11", "libxext", "libxrender", "libxrandr", "libxcursor",
         "libxi", "libxfixes", "libxcomposite", "libxinerama", "libxdamage",
         "libxxf86vm", "libxshmfence", "libxmu", "libxss", "libxkbcommon",
-        "libxcb", "libxau", "libxdmcp",
+        "libxft", "libxtst", "libxv", "libxcb", "libxau", "libxdmcp",
         "libsm", "libice", "libxt", "libandroid-shmem", "libandroid-sysv-semaphore",
-        "freetype", "fontconfig", "libpng", "libexpat", "zlib",
-        "libbz2", "brotli", "libuuid", "libandroid-support", "libiconv",
-        "harfbuzz", "glib", "pcre2", "libffi",
-        "libgcrypt", "libgpg-error", "libgnutls", "libxml2", "libxslt",
+        "freetype", "fontconfig", "libpng", "libjpeg-turbo", "libwebp", "libtiff",
+        "libexpat", "zlib", "libbz2", "brotli", "zstd", "liblz4", "xz-utils",
+        "libuuid", "libandroid-support", "libiconv", "harfbuzz", "glib", "pcre2", "libffi",
+        "libgcrypt", "libgpg-error", "libgnutls", "openssl", "libxml2", "libxslt",
+        "libcurl", "libsqlite", "libarchive", "libunwind",
+        "vulkan-loader-generic", "libdrm", "libepoxy", "libwayland", "shaderc", "ocl-icd",
         "pulseaudio", "alsa-lib", "openal-soft", "sdl2", "libusb",
+        "ffmpeg", "libplacebo", "libass", "libvpx", "libdav1d",
         "gstreamer", "gst-plugins-base"
     )
 
@@ -2545,6 +2561,23 @@ object WinlatorSysrootProvisioner {
             "libxcb-shm.so.0" to "libxcb-shm.so",
             "libxcb-render.so.0" to "libxcb-render.so",
             "libsqlite3.so.0" to "libsqlite3.so",
+            "libavcodec.so.61" to "libavcodec.so",
+            "libavformat.so.61" to "libavformat.so",
+            "libavutil.so.59" to "libavutil.so",
+            "libswscale.so.8" to "libswscale.so",
+            "libswresample.so.5" to "libswresample.so",
+            "libavfilter.so.10" to "libavfilter.so",
+            "libplacebo.so.349" to "libplacebo.so",
+            "libvulkan.so.1" to "libvulkan.so",
+            "libdrm.so.2" to "libdrm.so",
+            "libepoxy.so.0" to "libepoxy.so",
+            "libwayland-client.so.0" to "libwayland-client.so",
+            "libjpeg.so.8" to "libjpeg.so",
+            "libwebp.so.7" to "libwebp.so",
+            "libtiff.so.6" to "libtiff.so",
+            "libcurl.so.4" to "libcurl.so",
+            "libdav1d.so.7" to "libdav1d.so",
+            "libunwind.so.1" to "libunwind.so",
             "libc++.so" to "libc++_shared.so"
         )
         val hasLibGl = File(sysrootDir, "libGL.so.1").let { it.exists() && it.length() > 0L }
@@ -2895,11 +2928,19 @@ object WinlatorSysrootProvisioner {
     ): WineRuntimeFileAudit {
         val sysLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib")
         val bionicSoCount = sysLibDir.listFiles()?.count { it.name.contains(".so") } ?: 0
-        val unixDir = wineRootfs?.let { root ->
-            listOf(File(root, "lib/wine/x86_64-unix"), File(root, "lib64/wine/x86_64-unix"))
-                .firstOrNull { it.isDirectory }
-        }
-        val wineUnixSoCount = unixDir?.listFiles()?.count { it.isFile && it.name.endsWith(".so") } ?: 0
+        val unixDirs = wineRootfs?.let { root ->
+            listOf(
+                File(root, "lib/wine/aarch64-unix"),
+                File(root, "lib64/wine/aarch64-unix"),
+                File(root, "lib/wine/x86_64-unix"),
+                File(root, "lib64/wine/x86_64-unix")
+            ).filter { it.isDirectory }
+        }.orEmpty()
+        val wineUnixSoCount = unixDirs
+            .flatMap { it.listFiles()?.toList().orEmpty() }
+            .filter { it.isFile && it.name.endsWith(".so") }
+            .distinctBy { it.name }
+            .size
         val sys32Dir = File(prefixDir, "drive_c/windows/system32")
         val syswow64Dir = File(prefixDir, "drive_c/windows/syswow64")
         val sys32Files = sys32Dir.listFiles()?.toList().orEmpty()
@@ -2946,10 +2987,17 @@ object WinlatorSysrootProvisioner {
                 if (termuxPkg != null) missingTermuxPkgs += termuxPkg
             }
         }
-        for (wineSo in listOf("ntdll.so", "win32u.so", "winex11.so", "bcrypt.so", "secur32.so", "ws2_32.so", "crypt32.so", "winevulkan.so", "opengl32.so")) {
-            val f = unixDir?.let { File(it, wineSo) }
-            if (f == null || !f.isFile || f.length() == 0L) {
-                missingSo += "x86_64-unix/$wineSo"
+        for (wineSo in listOf(
+            "ntdll.so", "win32u.so", "winex11.so", "bcrypt.so", "secur32.so",
+            "ws2_32.so", "crypt32.so", "dnsapi.so", "nsiproxy.so",
+            "winevulkan.so", "opengl32.so", "winebus.so", "winehid.so"
+        )) {
+            val found = unixDirs.any { d ->
+                val f = File(d, wineSo)
+                f.isFile && f.length() > 0L
+            }
+            if (!found) {
+                missingSo += "unix/$wineSo"
             }
         }
 

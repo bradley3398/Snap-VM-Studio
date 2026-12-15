@@ -74,13 +74,18 @@ enum class BionicWineRuntimeOption(
     ),
     PROTON_9_0(
         id = "PROTON_9_0",
-        label = "Android Bionic Proton 9.0 (x86_64)",
+        label = "Android Bionic Proton 11 / 10 (x86_64)",
         dirName = "bionic_proton_x86_64"
     );
 
     companion object {
-        fun fromId(raw: String?): BionicWineRuntimeOption? =
-            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) }
+        fun fromId(raw: String?): BionicWineRuntimeOption? {
+            val clean = raw?.trim() ?: return null
+            if (clean.equals("PROTON_11", ignoreCase = true) || clean.equals("PROTON_10", ignoreCase = true)) {
+                return PROTON_9_0
+            }
+            return entries.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+        }
     }
 }
 
@@ -215,8 +220,13 @@ object Box64WineRootfsHelper {
             val vanillaPriorityBonus = if (isVanillaMatch) 5_000L else 0L
             val bionicBonus = if (pathLow.contains("bionic") || n.contains("proton") || n.contains("bionic")) 2000L else 0L
             val wow64Bonus = if (n.contains("wow64")) 1000L else 0L
-            val v921Bonus = if (n.contains("9.21") || n.contains("9.22") || n.contains("9.0") || n.contains("10.")) 500L else 0L
-            preferredBonus + vanillaPriorityBonus + bionicBonus + wow64Bonus + v921Bonus + (candidate.lastModified() / 1000L)
+            val versionBonus = when {
+                n.contains("11.") || n.contains("proton-11") || n.contains("proton11") -> 1500L
+                n.contains("10.") || n.contains("proton-10") || n.contains("proton10") -> 1000L
+                n.contains("9.21") || n.contains("9.22") || n.contains("9.0") -> 500L
+                else -> 0L
+            }
+            preferredBonus + vanillaPriorityBonus + bionicBonus + wow64Bonus + versionBonus + (candidate.lastModified() / 1000L)
         }
     }
 

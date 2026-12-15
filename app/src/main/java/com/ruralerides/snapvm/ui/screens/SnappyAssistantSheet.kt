@@ -513,7 +513,7 @@ fun SnappyAssistantPanel(
             ) {
                 @OptIn(ExperimentalLayoutApi::class)
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Gemini 4 / 3.x • Spark Free Tier", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tealAccent)
+                    Text("Gemini 3.1 Flash-Lite • Spark Free Tier", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tealAccent)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)

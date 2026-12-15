@@ -659,23 +659,23 @@ enum class VmAssetId(
     // ── Wine Mode Runtime & Binary Packs ─────────────────────────────────────────────────────────
     WINE_VANILLA_BIONIC_ROOTFS(
         fileName = "Wine-Bionic-x86_64.wcp",
-        title = "Full Android Bionic Vanilla Wine (x86_64 .wcp)",
-        subtitle = "Android Bionic x86_64 Vanilla Wine (.wcp) without Steam/Gamescope winex11 patches",
+        title = "Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
+        subtitle = "Latest live Android Bionic x86_64 Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope winex11 patches",
         defaultUrl = "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
         fallbackUrl = "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
-        approximateSizeLabel = "~60 MB"
+        approximateSizeLabel = "~65 MB"
     ),
     WINE_BOX64_MINIMAL_ROOTFS(
-        fileName = "Proton.9.0-x86_64.wcp",
-        title = "Android Bionic Proton 9.0 (x86_64)",
-        subtitle = "Android Bionic x86_64 Proton/Wine runtime (.wcp) compatible with native Bionic Box64",
+        fileName = "Proton-Bionic-x86_64.wcp.xz",
+        title = "Android Bionic Proton 11 / 10 (x86_64)",
+        subtitle = "Latest live Android Bionic Proton 11 / 10 / 9.0 (GameNative / Winlator .wcp) compatible with native Bionic Box64",
         defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp",
         fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-9.0-x86_64.wcp.xz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
-        approximateSizeLabel = "~55 MB"
+        approximateSizeLabel = "~85 MB"
     ),
     WINLATOR_GLIBC_SYSROOT_AMD64(
         fileName = "bionic-arm64-sysroot.pkg",
@@ -1255,7 +1255,7 @@ class VmAssetDownloadManager(
                             current.copy(
                                 phase = AssetDownloadPhase.DOWNLOADING,
                                 errorMessage = null,
-                                statusMessage = "Querying live Android Bionic Vanilla Wine .wcp catalogs..."
+                                statusMessage = "Querying live Android Bionic Vanilla Wine 11 / 10 .wcp catalogs..."
                             )
                         )
                         val resolved = resolveVanillaWineBionicLiveUrls()
@@ -1263,6 +1263,25 @@ class VmAssetDownloadManager(
                             throw IOException("No live Android Bionic Vanilla Wine x86_64 .wcp release found in Winlator catalogs")
                         }
                         resolved
+                    }
+                    VmAssetId.WINE_BOX64_MINIMAL_ROOTFS -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live Android Bionic Proton 11 / 10 / 9.0 catalogs..."
+                            )
+                        )
+                        val resolved = resolveProtonBionicLiveUrls()
+                        val candidates = (resolved + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
+                            .map { it.trim() }
+                            .filter { it.startsWith("http://") || it.startsWith("https://") }
+                            .distinct()
+                        if (candidates.isEmpty()) {
+                            throw IOException("No live Android Bionic Proton x86_64 .wcp release found")
+                        }
+                        candidates
                     }
                     VmAssetId.TURNIP_MESA_VK_PACK -> {
                         updateState(
@@ -2461,9 +2480,141 @@ class VmAssetDownloadManager(
         }
     }
 
+    private fun scoreWineOrProtonArchiveVersion(url: String, label: String): Int {
+        val text = "$url $label".lowercase()
+        val match = Regex("""(?:proton|wine|ge)[^0-9]{0,8}(\d{1,2})(?:\.(\d{1,2}))?""").find(text)
+            ?: Regex("""\b(\d{1,2})\.(\d{1,2})\b""").find(text)
+        val major = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val minor = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+        val versionScore = (major * 100) + minor
+        val bionicScore = if (text.contains("bionic") || text.contains("cmod")) 25 else 0
+        val wow64Score = if (text.contains("wow64") || text.contains("x86_64")) 10 else 0
+        return versionScore + bionicScore + wow64Score
+    }
+
+    private fun resolveProtonBionicLiveUrls(): List<String> {
+        val protonPreferred = LinkedHashMap<String, Int>()
+        val protonFallback = LinkedHashMap<String, Int>()
+
+        fun classifyAndAdd(url: String, label: String, explicitType: String = "") {
+            val cleanUrl = url.trim()
+            if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return
+            val lowerUrl = cleanUrl.lowercase()
+            val lowerLabel = label.lowercase()
+            val combined = "$lowerUrl $lowerLabel ${explicitType.lowercase()}"
+            if (lowerUrl.endsWith(".json") || lowerUrl.endsWith(".txt") || lowerUrl.endsWith(".md") || lowerUrl.endsWith(".sha256")) return
+            val isArchive = lowerUrl.endsWith(".wcp") ||
+                lowerUrl.endsWith(".wcp.xz") ||
+                lowerUrl.endsWith(".wcp.zst") ||
+                lowerUrl.endsWith(".tzst") ||
+                lowerUrl.endsWith(".tar.xz") ||
+                lowerUrl.endsWith(".tar.zst") ||
+                lowerUrl.endsWith(".tar.gz")
+            if (!isArchive) return
+            if (combined.contains("box64") || combined.contains("dxvk") || combined.contains("vkd3d") ||
+                combined.contains("turnip") || combined.contains("fex") || combined.contains("wowbox")
+            ) {
+                return
+            }
+            val looksProton = explicitType.contains("Proton", ignoreCase = true) ||
+                combined.contains("proton") ||
+                combined.contains("wine-ge") ||
+                combined.contains("ge-proton")
+            if (!looksProton) return
+            // Exclude arm64ec-only and pure desktop Linux glibc packs
+            if (combined.contains("arm64ec")) return
+            if (combined.contains("glibc") && !combined.contains("bionic")) return
+            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || !combined.contains("aarch64")
+            if (!isX8664) return
+
+            val score = scoreWineOrProtonArchiveVersion(cleanUrl, label)
+            val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") ||
+                lowerUrl.endsWith(".wcp") || lowerUrl.endsWith(".wcp.xz") || lowerUrl.endsWith(".wcp.zst")
+            val targetMap = if (isBionic) protonPreferred else protonFallback
+            val prev = targetMap[cleanUrl]
+            if (prev == null || score > prev) {
+                targetMap[cleanUrl] = score
+            }
+        }
+
+        val catalogUrls = listOf(
+            "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
+            "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
+        )
+        for (catalogUrl in catalogUrls) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(catalogUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val arr = JSONArray(text)
+                    val matched = mutableListOf<Triple<String, String, String>>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val type = obj.optString("type", "")
+                        val verName = obj.optString("verName", "")
+                        val channel = obj.optString("channel", "")
+                        val remoteUrl = obj.optString("remoteUrl", "").ifBlank { obj.optString("url", "") }
+                        val combinedInfo = "$type $verName $channel $remoteUrl"
+                        if ((type.contains("Wine", ignoreCase = true) || type.contains("Proton", ignoreCase = true) ||
+                                combinedInfo.contains("proton", ignoreCase = true)) && remoteUrl.isNotBlank()
+                        ) {
+                            matched.add(Triple(remoteUrl, "$type $verName $channel", type))
+                        }
+                    }
+                    matched.asReversed().forEach { (u, lbl, tp) -> classifyAndAdd(u, lbl, tp) }
+                }
+            }
+        }
+
+        val releaseApis = listOf(
+            "https://api.github.com/repos/GameNative/proton-wine/releases?per_page=15",
+            "https://api.github.com/repos/StevenMXZ/Winlator-Contents/releases?per_page=15",
+            "https://api.github.com/repos/Xnick417x/winlator-nightly-wcp/releases?per_page=15",
+            "https://api.github.com/repos/K11MCH1/Winlator101/releases?per_page=12"
+        )
+        for (apiUrl in releaseApis) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(apiUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .header("Accept", "application/vnd.github+json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val releases = JSONArray(text)
+                    for (r in 0 until releases.length()) {
+                        val rel = releases.optJSONObject(r) ?: continue
+                        val relName = rel.optString("name", "") + " " + rel.optString("tag_name", "")
+                        val assets = rel.optJSONArray("assets") ?: continue
+                        for (a in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(a) ?: continue
+                            val name = asset.optString("name", "")
+                            val dl = asset.optString("browser_download_url", "")
+                            if (dl.isNotBlank()) {
+                                classifyAndAdd(dl, "$relName $name")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val orderedPreferred = protonPreferred.entries.sortedByDescending { it.value }.map { it.key }
+        val orderedFallback = protonFallback.entries.sortedByDescending { it.value }.map { it.key }
+        return (orderedPreferred + orderedFallback).distinct().take(12)
+    }
+
     private fun resolveVanillaWineBionicLiveUrls(): List<String> {
-        val vanillaBionicPreferred = LinkedHashSet<String>()
-        val bionicWineFallback = LinkedHashSet<String>()
+        val vanillaBionicPreferred = LinkedHashMap<String, Int>()
+        val bionicWineFallback = LinkedHashMap<String, Int>()
 
         fun classifyAndAdd(url: String, label: String, explicitType: String = "") {
             val cleanUrl = url.trim()
@@ -2496,10 +2647,13 @@ class VmAssetDownloadManager(
             if (!isX8664) return
             val isProton = combined.contains("proton")
             val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") || cleanUrl.endsWith(".wcp") || cleanUrl.endsWith(".wcp.xz") || cleanUrl.endsWith(".wcp.zst")
+            val score = scoreWineOrProtonArchiveVersion(cleanUrl, label)
             if (!isProton && isBionic) {
-                vanillaBionicPreferred.add(cleanUrl)
+                val prev = vanillaBionicPreferred[cleanUrl]
+                if (prev == null || score > prev) vanillaBionicPreferred[cleanUrl] = score
             } else if (!isProton) {
-                bionicWineFallback.add(cleanUrl)
+                val prev = bionicWineFallback[cleanUrl]
+                if (prev == null || score > prev) bionicWineFallback[cleanUrl] = score
             }
         }
 
@@ -2541,7 +2695,7 @@ class VmAssetDownloadManager(
             "https://api.github.com/repos/K11MCH1/Winlator101/releases?per_page=10"
         )
         for (apiUrl in releaseApis) {
-            if (vanillaBionicPreferred.size >= 6) break
+            if (vanillaBionicPreferred.size >= 8) break
             runCatching {
                 val req = Request.Builder()
                     .url(apiUrl)
@@ -2570,7 +2724,9 @@ class VmAssetDownloadManager(
             }
         }
 
-        return (vanillaBionicPreferred.toList() + bionicWineFallback.toList()).distinct().take(12)
+        val orderedPreferred = vanillaBionicPreferred.entries.sortedByDescending { it.value }.map { it.key }
+        val orderedFallback = bionicWineFallback.entries.sortedByDescending { it.value }.map { it.key }
+        return (orderedPreferred + orderedFallback).distinct().take(12)
     }
 
     companion object {

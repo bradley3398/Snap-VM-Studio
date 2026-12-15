@@ -915,8 +915,24 @@ data class WineContainerConfig(
     val includeLegacyVcppPack: Boolean = false,
     val chromium39BitSafeMode: Boolean = true,
     val suppressCrashDialog: Boolean = true,
-    val bypassAllShims: Boolean = false
+    val bypassAllShims: Boolean = false,
+    val mediaBackend: String = "AUTO",
+    val autoHighDpiScaling: Boolean = true
 ) {
+    fun resolveEffectiveDpiScale(context: Context? = null): Int {
+        if (!autoHighDpiScaling || context == null) {
+            return dpiScale.coerceIn(96, 240)
+        }
+        val densityDpi = runCatching { context.resources.displayMetrics.densityDpi }.getOrDefault(0)
+        return when {
+            densityDpi >= 520 -> maxOf(dpiScale, 192)
+            densityDpi >= 400 -> maxOf(dpiScale, 144)
+            densityDpi >= 300 -> maxOf(dpiScale, 120)
+            densityDpi > 0 -> dpiScale.coerceIn(96, 240)
+            else -> dpiScale.coerceIn(96, 240)
+        }.coerceIn(96, 240)
+    }
+
     fun effectiveGpuDriverSource(): WineGpuDriverSource =
         if (gpuDriverSource == WineGpuDriverSource.CUSTOM_TURNIP && customTurnipDriverId.isNullOrBlank()) {
             WineGpuDriverSource.BUNDLED_TURNIP_A8XX
@@ -1051,6 +1067,11 @@ data class WineContainerConfig(
         val SHADER_MODEL_OPTIONS = listOf(3, 4, 5)
         val AUDIO_SAMPLE_RATE_OPTIONS = listOf(44100, 48000, 96000)
         val AUDIO_CHANNEL_OPTIONS = listOf("mono" to "Mono (1.0)", "stereo" to "Stereo (2.0)", "5.1" to "Surround (5.1)")
+        val MEDIA_BACKEND_OPTIONS = listOf(
+            "AUTO" to "Auto (FFmpeg Preferred)",
+            "FFMPEG" to "FFmpeg (Wine 10/11 Built-in)",
+            "GSTREAMER" to "GStreamer (Legacy Plugins)"
+        )
         val MOUSE_WARP_OPTIONS = listOf(
             "enable" to "Enable (Standard)",
             "force" to "Force (3D FPS Lock)",
@@ -1722,6 +1743,7 @@ data class WineContainerConfig(
         env["SNAPVM_WINE_WOW64_AFFINITY_MASK"] = "0x${wow64CpuAffinityMask.toString(16)}"
         env["SNAPVM_WINE_WINVER"] = windowsVersion
         env["SNAPVM_WINE_DPI"] = dpiScale.toString()
+        env["SNAPVM_AUTO_HIGH_DPI"] = if (autoHighDpiScaling) "1" else "0"
         env["SNAPVM_WINE_THEME"] = wineDesktopTheme
         env["SNAPVM_WINE_OWNER"] = wallpaperOwnerName.trim().ifBlank { "Lord Bradley Callison" }
         env["SNAPVM_WINE_BG_STYLE"] = customBackgroundStyle
@@ -1746,6 +1768,12 @@ data class WineContainerConfig(
             isSwLlvmPipe = (graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU),
             wineDebug = resolveWineDebugChannels(),
             locale = wineLocale
+        )
+        WineLaunchSpecBuilder.applyOptInFfmpegMediaBackend(
+            env = env,
+            mediaBackend = mediaBackend,
+            filesDir = resolvedFilesDir,
+            userProvidedNativeMf = false
         )
         return env
     }
@@ -1843,6 +1871,8 @@ data class WineContainerConfig(
         put("chromium39BitSafeMode", chromium39BitSafeMode)
         put("suppressCrashDialog", suppressCrashDialog)
         put("bypassAllShims", bypassAllShims)
+        put("mediaBackend", mediaBackend)
+        put("autoHighDpiScaling", autoHighDpiScaling)
     }
 }
 
@@ -2182,7 +2212,8 @@ object WineContainerConfigStore {
             }
         }
 
-        runCatching { sysReg.writeText(output, Charsets.UTF_8) }
+        ContainerLockManager.unlinkBeforeWrite(sysReg)
+        ContainerLockManager.atomicWriteText(sysReg, output, Charsets.UTF_8)
         return sysReg
     }
 
@@ -2697,7 +2728,7 @@ object WineContainerConfigStore {
         // 3b. Automatically write/merge Branded Wallpaper, Theme, Dark Mode, Controller & Workstation keys
         //     directly into Wine's live native `user.reg` when allowed (skipped prior to first-boot wineboot --init).
         if (writeUserReg) {
-            upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled)
+            upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled, context = context)
             WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
             WineAudioBridgeServer.syncWineAudioDriverRegistry(prefixDir, config)
         }
@@ -2715,7 +2746,8 @@ object WineContainerConfigStore {
     fun upsertWineUserReg(
         prefixDir: File,
         config: WineContainerConfig,
-        virtualDesktopEnabled: Boolean = true
+        virtualDesktopEnabled: Boolean = true,
+        context: Context? = null
     ): File {
         prefixDir.mkdirs()
         val userRegFile = File(prefixDir, "user.reg")
@@ -2728,8 +2760,13 @@ object WineContainerConfigStore {
             palette.spoofVersion
         }
 
-        val hasInitializedSystemReg = isSystemRegHealthy(prefixDir)
+        val hasInitializedSystemReg = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir) || isSystemRegHealthy(prefixDir)
         val writeVirtualDesktopKeys = virtualDesktopEnabled && hasInitializedSystemReg
+        val effectiveDpi = if (hasInitializedSystemReg) {
+            config.resolveEffectiveDpiScale(context)
+        } else {
+            config.dpiScale.coerceIn(96, 240)
+        }
 
         val card = config.gpuSpoofCard()
         val ctrl = config.gameControllerProfile
@@ -2765,7 +2802,7 @@ object WineContainerConfigStore {
                 "Wallpaper" to "\"${MicrodroidEl2RootfsBridge.WALLPAPER_WIN_PATH}\"",
                 "WallpaperStyle" to "\"2\"",
                 "TileWallpaper" to "\"0\"",
-                "LogPixels" to "dword:${config.dpiScale.toString(16).padStart(8, '0')}",
+                "LogPixels" to "dword:${effectiveDpi.toString(16).padStart(8, '0')}",
                 "FontSmoothing" to "\"${if (config.clearTypeSubpixelEnabled) "2" else "0"}\"",
                 "FontSmoothingType" to "dword:${if (config.clearTypeSubpixelEnabled) "00000002" else "00000001"}",
                 "FontSmoothingOrientation" to "dword:00000001",
@@ -2841,6 +2878,8 @@ object WineContainerConfigStore {
                 "ClientSideWithRender" to "\"N\"",
                 "UseXRandR" to "\"N\"",
                 "UseXVidMode" to "\"N\"",
+                "DpiAware" to "\"Y\"",
+                "AutoScaleNonDpiAware" to "\"${if (config.autoHighDpiScaling) "Y" else "N"}\"",
                 "WindowManagerMode" to "\"${config.windowManagerMode.id}\""
             ),
             "Software\\\\Wine\\\\Fonts\\\\Replacements" to linkedMapOf(
@@ -2947,7 +2986,8 @@ object WineContainerConfigStore {
                 appendLine()
             }
         }
-        runCatching { userRegFile.writeText(output) }
+        ContainerLockManager.unlinkBeforeWrite(userRegFile)
+        ContainerLockManager.atomicWriteText(userRegFile, output, Charsets.UTF_8)
         return userRegFile
     }
 
@@ -3160,7 +3200,9 @@ object WineContainerConfigStore {
             customEnvVars = customEnv,
             chromium39BitSafeMode = obj.optBoolean("chromium39BitSafeMode", true),
             suppressCrashDialog = obj.optBoolean("suppressCrashDialog", true),
-            bypassAllShims = obj.optBoolean("bypassAllShims", false)
+            bypassAllShims = obj.optBoolean("bypassAllShims", false),
+            mediaBackend = obj.optString("mediaBackend", "AUTO"),
+            autoHighDpiScaling = obj.optBoolean("autoHighDpiScaling", true)
         )
     }
 
@@ -3198,7 +3240,7 @@ object WineContainerConfigStore {
                 WineGraphicsDriverOption.MALI_PANVK_ZINK
             ),
             primaryImageUri = config.launchExecutablePath.trim().ifBlank { vm.primaryImageUri },
-            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Android Bionic Proton 9.0 (x86_64)" },
+            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Android Bionic Proton 11 / 10 (x86_64)" },
             primaryImageFormat = "ROOTFS",
             vmFolderTag = "Wine Containers"
         )

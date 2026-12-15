@@ -759,9 +759,9 @@ object UniversalAutoConfigEngine {
 
         val isInstalled = wineRootfs != null && Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)
         val summary = if (isInstalled) {
-            "${wineCfg.presetTitle} auto-configured! Proton 9.0 ready (${wineRootfs?.name}), GPU: ${wineCfg.gpuDriverRoute.displayName}, Translator: $activeTrans."
+            "${wineCfg.presetTitle} auto-configured! Proton 11 / 10 ready (${wineRootfs?.name}), GPU: ${wineCfg.gpuDriverRoute.displayName}, Translator: $activeTrans."
         } else {
-            "${wineCfg.presetTitle} thin prefix staged. Download Android Bionic Proton 9.0 Runtime Pack to execute Windows binaries."
+            "${wineCfg.presetTitle} thin prefix staged. Download Android Bionic Proton 11 / 10 Runtime Pack to execute Windows binaries."
         }
 
         return AutoConfiguredWineReport(
@@ -861,9 +861,9 @@ fun WineEnvironmentPresetPickerCards(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (isWineRuntimeInstalled) {
-                                    "Android Bionic Proton 9.0 Runtime Installed & Ready"
+                                    "Android Bionic Proton 11 / 10 Runtime Installed & Ready"
                                 } else {
-                                    "Android Bionic Proton 9.0 Runtime Pack Required (~85 MB)"
+                                    "Android Bionic Proton 11 / 10 Runtime Pack Required (~85 MB)"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
@@ -871,7 +871,7 @@ fun WineEnvironmentPresetPickerCards(
                             )
                             Text(
                                 text = if (isWineRuntimeInstalled) {
-                                    "Android Bionic Proton 9.0 ELF rootfs verified. Tap to re-tune prefix, C:\\SnapVM_Software, Cyber theme & ${profile.gpuFamily.displayName} rules."
+                                    "Android Bionic Proton 11 / 10 ELF rootfs verified. Tap to re-tune prefix, C:\\SnapVM_Software, Cyber theme & ${profile.gpuFamily.displayName} rules."
                                 } else {
                                     "Downloads official Android Bionic Proton x86_64 (.wcp), extracts into bionic_proton_x86_64, provisions C:\\SnapVM_Software & configures DXVK/Turnip automatically."
                                 },
@@ -886,9 +886,9 @@ fun WineEnvironmentPresetPickerCards(
                         val mbDone = wineDownloadState.downloadedBytes / (1024f * 1024f)
                         Text(
                             text = if (wineDownloadState.phase == AssetDownloadPhase.VERIFYING_SHA256) {
-                                "Verifying & unpacking Proton 9.0 rootfs..."
+                                "Verifying & unpacking Proton 11 / 10 rootfs..."
                             } else {
-                                "Downloading Proton 9.0... $pct% (${String.format("%.1f", mbDone)} MB)"
+                                "Downloading Proton 11 / 10... $pct% (${String.format("%.1f", mbDone)} MB)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF38BDF8)
@@ -917,7 +917,7 @@ fun WineEnvironmentPresetPickerCards(
                                 text = if (isWineRuntimeInstalled) {
                                     "Auto-Configure ${selectedEnvironment.cardHeadline} Container"
                                 } else {
-                                    "Download Proton 9.0 & Auto-Configure Env"
+                                    "Download Proton 11 / 10 & Auto-Configure Env"
                                 },
                                 fontWeight = FontWeight.Bold
                             )

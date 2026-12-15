@@ -57,6 +57,9 @@ object VulkanCapabilityProber {
         val hasUpdateAfterBind: Boolean,
         val pageSizeBytes: Long
     ) {
+        val isVulkan14Capable: Boolean
+            get() = vulkanApiMajor > 1 || (vulkanApiMajor == 1 && vulkanApiMinor >= 4)
+
         val isVulkan13OrHigher: Boolean
             get() = vulkanApiMajor > 1 || (vulkanApiMajor == 1 && vulkanApiMinor >= 3)
 
@@ -155,16 +158,23 @@ object VulkanCapabilityProber {
         var vkMinor = 1
         if (context != null) {
             val pm = context.packageManager
+            val hasVk14 = Build.VERSION.SDK_INT >= 35 &&
+                pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00404000)
             val hasVk13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00403000)
             val hasVk11 = pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00401000)
             vkMinor = when {
+                hasVk14 -> 4
                 hasVk13 -> 3
                 hasVk11 -> 1
                 else -> 0
             }
         } else {
-            vkMinor = if (family == GpuFamily.ADRENO_8XX || family == GpuFamily.ADRENO_7XX || family == GpuFamily.XCLIPSE_RDNA) 3 else 1
+            vkMinor = when (family) {
+                GpuFamily.ADRENO_8XX -> 4
+                GpuFamily.ADRENO_7XX, GpuFamily.XCLIPSE_RDNA -> 3
+                else -> 1
+            }
         }
 
         val isVk13 = vkMajor > 1 || (vkMajor == 1 && vkMinor >= 3)
@@ -378,6 +388,34 @@ object VulkanCapabilityProber {
             envOverrides = env,
             summary = "Check #7->#8 Handoff: ${activeRoute.label} (${bcnPolicy.summary})"
         )
+    }
+
+    /**
+     * Enables Wine 10/11 & Proton 10/11 Vulkan 1.4 dynamic state extensions (reducing shader stutter)
+     * and X11 child-window Vulkan presentation when Check #7 confirms hardware Vulkan support.
+     */
+    fun applyVulkan14AndX11ChildWindowEnv(
+        caps: VulkanCapabilities,
+        check7Passed: Boolean,
+        env: MutableMap<String, String>,
+        forceSafeMode: Boolean = false
+    ) {
+        if (!check7Passed || forceSafeMode || !caps.isVulkan11OrHigher) {
+            env.remove("SNAPVM_VK_DYNAMIC_STATE")
+            env.remove("WINE_VK_DYNAMIC_STATE")
+            env.remove("SNAPVM_X11_CHILD_VULKAN")
+            env.remove("WINE_VK_CHILD_WINDOW")
+            env.remove("SNAPVM_VK_API_TARGET")
+            return
+        }
+        env["SNAPVM_VK_DYNAMIC_STATE"] = "1"
+        env["WINE_VK_DYNAMIC_STATE"] = if (caps.isVulkan13OrHigher) "1" else "0"
+        env["SNAPVM_X11_CHILD_VULKAN"] = "1"
+        env["WINE_VK_CHILD_WINDOW"] = "1"
+        if (caps.isVulkan14Capable) {
+            env["SNAPVM_VK_API_TARGET"] = "1.4"
+        }
+        env.putIfAbsent("MESA_VK_WSI_PRESENT_MODE", "mailbox")
     }
 
     fun writeTailoredDxvkConf(

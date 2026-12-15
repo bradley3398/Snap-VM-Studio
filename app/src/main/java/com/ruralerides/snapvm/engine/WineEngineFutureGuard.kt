@@ -2,6 +2,8 @@ package com.ruralerides.snapvm.engine
 
 import android.system.Os
 import android.system.OsConstants
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
@@ -53,6 +55,13 @@ object WineEngineFutureGuard {
         val hasBox64Cpu: Boolean,
         val resolvedHodllEnv: String?,
         val activeTranslatorLabel: String
+    )
+
+    data class FexWow64SyncResult(
+        val copiedDlls: List<String>,
+        val amd64Registered: Boolean,
+        val x86Registered: Boolean,
+        val registryUpdated: Boolean
     )
 
     data class Box64RcConfig(
@@ -192,21 +201,28 @@ object WineEngineFutureGuard {
         }.getOrDefault(false)
     }
 
+    private fun fexCandidateSearchDirs(wineRoot: File?, prefixDir: File?): List<File> = buildList {
+        if (prefixDir != null) {
+            add(File(prefixDir, "drive_c/windows/system32"))
+        }
+        if (wineRoot != null) {
+            add(File(wineRoot, "aarch64-windows"))
+            add(File(wineRoot, "lib/wine/aarch64-windows"))
+            add(File(wineRoot, "lib64/wine/aarch64-windows"))
+            add(File(wineRoot, "lib/wine/arm64ec-windows"))
+            add(File(wineRoot, "lib/wine/x86_64-windows"))
+            add(File(wineRoot, "lib64/wine/x86_64-windows"))
+            add(File(wineRoot, "lib/wine/i386-windows"))
+        }
+    }
+
     fun detectTranslatorModules(
         wineRoot: File?,
         prefixDir: File?,
-        selection: HodllSelection = HodllSelection.AUTO
+        selection: HodllSelection = HodllSelection.AUTO,
+        preferArm64Ec: Boolean = false
     ): HodllProbeResult {
-        val searchDirs = buildList {
-            if (prefixDir != null) {
-                add(File(prefixDir, "drive_c/windows/system32"))
-            }
-            if (wineRoot != null) {
-                add(File(wineRoot, "lib/wine/aarch64-windows"))
-                add(File(wineRoot, "lib/wine/x86_64-windows"))
-                add(File(wineRoot, "lib/wine/i386-windows"))
-            }
-        }
+        val searchDirs = fexCandidateSearchDirs(wineRoot, prefixDir)
         fun present(dll: String): Boolean = searchDirs.any { d ->
             val f = File(d, dll)
             f.isFile && f.length() > 0L
@@ -218,11 +234,13 @@ object WineEngineFutureGuard {
         val resolved = when (selection) {
             HodllSelection.BOX64 -> if (hasBox64Cpu) "box64cpu.dll" else null
             HodllSelection.FEXCORE -> when {
+                preferArm64Ec && hasArm64Ec -> "libarm64ecfex.dll"
                 hasWow64Fex -> "libwow64fex.dll"
                 hasArm64Ec -> "libarm64ecfex.dll"
                 else -> null
             }
             HodllSelection.AUTO -> when {
+                preferArm64Ec && hasArm64Ec -> "libarm64ecfex.dll"
                 hasWow64Fex -> "libwow64fex.dll"
                 hasArm64Ec -> "libarm64ecfex.dll"
                 hasBox64Cpu -> "box64cpu.dll"
@@ -241,6 +259,180 @@ object WineEngineFutureGuard {
             resolvedHodllEnv = resolved,
             activeTranslatorLabel = label
         )
+    }
+
+    fun applyArm64EcAndAvxEnvironment(
+        wineRoot: File?,
+        prefixDir: File?,
+        env: MutableMap<String, String>,
+        preferArm64Ec: Boolean = true,
+        enableAvx: Boolean = true
+    ): HodllProbeResult {
+        val probe = detectTranslatorModules(
+            wineRoot = wineRoot,
+            prefixDir = prefixDir,
+            selection = HodllSelection.AUTO,
+            preferArm64Ec = preferArm64Ec
+        )
+        probe.resolvedHodllEnv?.let { env["HODLL"] = it }
+        if (probe.hasArm64EcFex || probe.hasWow64Fex || enableAvx) {
+            env["WINE_ENABLE_ARM64_AVX_EMULATION"] = "1"
+            if (probe.hasArm64EcFex) {
+                env["SNAPVM_ARM64EC_ACTIVE"] = "1"
+            }
+            env.putIfAbsent("BOX64_AVX", "1")
+        }
+        return probe
+    }
+
+    suspend fun syncFexCoreWow64RegistryAndDllsLocked(
+        containerId: Int,
+        wineRoot: File?,
+        prefixDir: File
+    ): FexWow64SyncResult = withContext(Dispatchers.IO) {
+        ContainerLockManager.withContainerLock(containerId) {
+            syncFexCoreWow64RegistryAndDlls(wineRoot, prefixDir)
+        }
+    }
+
+    fun syncFexCoreWow64RegistryAndDlls(
+        wineRoot: File?,
+        prefixDir: File
+    ): FexWow64SyncResult {
+        val runtimeSourceDirs = if (wineRoot != null) {
+            listOf(
+                File(wineRoot, "aarch64-windows"),
+                File(wineRoot, "lib/wine/aarch64-windows"),
+                File(wineRoot, "lib64/wine/aarch64-windows"),
+                File(wineRoot, "lib/wine/arm64ec-windows"),
+                File(wineRoot, "lib/wine/x86_64-windows"),
+                File(wineRoot, "lib64/wine/x86_64-windows")
+            )
+        } else {
+            emptyList()
+        }
+        val sys32Dir = File(prefixDir, "drive_c/windows/system32")
+
+        fun findDllSource(dllName: String): File? {
+            val fromRuntime = runtimeSourceDirs.asSequence()
+                .map { File(it, dllName) }
+                .firstOrNull { it.isFile && it.length() > 0L }
+            if (fromRuntime != null) return fromRuntime
+            val inSys32 = File(sys32Dir, dllName)
+            return if (inSys32.isFile && inSys32.length() > 0L) inSys32 else null
+        }
+
+        val arm64EcSource = findDllSource("libarm64ecfex.dll")
+        val wow64FexSource = findDllSource("libwow64fex.dll")
+        if (arm64EcSource == null && wow64FexSource == null) {
+            // Pure Box64 mode or runtime without FEX DLLs: never write Wow64 FEX keys
+            return FexWow64SyncResult(
+                copiedDlls = emptyList(),
+                amd64Registered = false,
+                x86Registered = false,
+                registryUpdated = false
+            )
+        }
+
+        val copied = mutableListOf<String>()
+        listOfNotNull(arm64EcSource, wow64FexSource).forEach { src ->
+            val dest = File(sys32Dir, src.name)
+            val alreadySame = dest.canonicalPath == src.canonicalPath ||
+                (dest.isFile && !java.nio.file.Files.isSymbolicLink(dest.toPath()) && dest.length() == src.length())
+            if (!alreadySame) {
+                sys32Dir.mkdirs()
+                ContainerLockManager.unlinkBeforeWrite(dest)
+                if (ContainerLockManager.atomicCopy(src, dest)) {
+                    copied += src.name
+                }
+            }
+        }
+
+        if (!hasHealthyWin64SystemReg(prefixDir)) {
+            return FexWow64SyncResult(
+                copiedDlls = copied,
+                amd64Registered = false,
+                x86Registered = false,
+                registryUpdated = false
+            )
+        }
+
+        val sysReg = File(prefixDir, "system.reg")
+        val rawContent = runCatching { sysReg.readText(StandardCharsets.UTF_8) }.getOrNull()
+            ?: return FexWow64SyncResult(copied, false, false, false)
+
+        var updatedContent = rawContent
+        var amd64Done = false
+        var x86Done = false
+        val epochSec = System.currentTimeMillis() / 1000L
+
+        if (arm64EcSource != null) {
+            updatedContent = upsertRegDefaultValue(
+                regText = updatedContent,
+                sectionPath = "Software\\\\Microsoft\\\\Wow64\\\\amd64",
+                defaultValue = "\"libarm64ecfex.dll\"",
+                epochSec = epochSec
+            )
+            amd64Done = true
+        }
+        if (wow64FexSource != null) {
+            updatedContent = upsertRegDefaultValue(
+                regText = updatedContent,
+                sectionPath = "Software\\\\Microsoft\\\\Wow64\\\\x86",
+                defaultValue = "\"libwow64fex.dll\"",
+                epochSec = epochSec
+            )
+            x86Done = true
+        }
+
+        val wroteReg = if (updatedContent != rawContent) {
+            ContainerLockManager.unlinkBeforeWrite(sysReg)
+            ContainerLockManager.atomicWriteText(sysReg, updatedContent, StandardCharsets.UTF_8)
+        } else {
+            amd64Done || x86Done
+        }
+
+        return FexWow64SyncResult(
+            copiedDlls = copied,
+            amd64Registered = amd64Done && wroteReg,
+            x86Registered = x86Done && wroteReg,
+            registryUpdated = wroteReg
+        )
+    }
+
+    private fun upsertRegDefaultValue(
+        regText: String,
+        sectionPath: String,
+        defaultValue: String,
+        epochSec: Long
+    ): String {
+        val lines = regText.lines().toMutableList()
+        val headerPrefix = "[$sectionPath]"
+        val secIdx = lines.indexOfFirst { line ->
+            val trimmed = line.trim()
+            trimmed.equals(headerPrefix, ignoreCase = true) ||
+                trimmed.startsWith("$headerPrefix ", ignoreCase = true)
+        }
+        val formattedDefault = "@=$defaultValue"
+        if (secIdx < 0) {
+            return buildString {
+                append(regText.trimEnd())
+                appendLine()
+                appendLine()
+                appendLine("[$sectionPath] $epochSec")
+                appendLine(formattedDefault)
+            }
+        }
+        var idx = secIdx + 1
+        while (idx < lines.size && !lines[idx].trim().startsWith("[")) {
+            if (lines[idx].trim().startsWith("@=")) {
+                lines[idx] = formattedDefault
+                return lines.joinToString("\n") + "\n"
+            }
+            idx++
+        }
+        lines.add(secIdx + 1, formattedDefault)
+        return lines.joinToString("\n") + "\n"
     }
 
     fun writeBox64Rc(

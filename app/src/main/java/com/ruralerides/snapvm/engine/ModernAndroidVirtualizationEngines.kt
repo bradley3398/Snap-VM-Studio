@@ -2373,9 +2373,12 @@ object SnapVmUserspaceContainerTuner {
             else -> "mman"
         }
 
-        // Proton 11 Bionic fixes
-        env["WINE_FAST_YIELD"] = "1"
-        env["WINEVMEMMAXSIZE"] = "384G"
+        // Proton 11 Bionic fixes: frame pacing + dynamic 39-bit VA bounds
+        VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(
+            env = env,
+            runtimeDir = null,
+            isProton = true
+        )
         env["HODLL"] = resolveDynamicFexUnixLib(
             listOf(
                 File(filesDir, "proton11_bionic/lib/wine/aarch64-unix"),

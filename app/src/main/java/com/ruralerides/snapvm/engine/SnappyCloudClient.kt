@@ -24,15 +24,15 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Gemini 4 / 3.x REST API client over HTTPS for Snappy Online (Firebase Spark Plan Free Tier ONLY).
+ * Gemini 3.1 Flash-Lite & 3 Flash REST API client over HTTPS for Snappy Online (Firebase Spark Plan Free Tier ONLY).
  *
  * Key Redundancy & Failover Chain:
  * 1. User API Key Override (if set in Settings -> Snappy AI)
  * 2. BuildConfig.SNAPPY_API_KEY -> SNAPPY_API_KEY_BACKUP -> SNAPPY_API_KEY_TERTIARY (3-key Spark Plan failover)
  * 3. Strictly Spark-Plan Free-Tier Endpoint (`generativelanguage.googleapis.com` — zero Blaze/paid Vertex AI calls)
- * 4. Spark-Allowed Next-Gen Model Fleet (zero deprecated 1.5/2.0/2.5 or paid Blaze models):
- *    `gemini-4-hydrogen` -> `gemini-3.8-flash` -> `gemini-3.5-flash-lite`
- * 5. Adaptive `thinkingConfig.thinkingLevel` (`LOW`/`MEDIUM`/`HIGH`, respecting model minimums) + `responseSchema`
+ * 4. Spark-Allowed Lite & Flash Model Fleet (zero deprecated 1.5/2.0/2.5 or paid Pro/Blaze models):
+ *    `gemini-3.1-flash-lite` -> `gemini-3-flash-preview`
+ * 5. Adaptive `thinkingConfig.thinkingLevel` (`MINIMAL`/`LOW`/`MEDIUM`, respecting model constraints) + `responseSchema`
  * 6. Per-(keyTier, model) transient cooldown on 429/503 + 5-minute TTL diagnostic cache
  * 7. Native Android package name & signing certificate SHA-1/SHA-256 header injection for GCP key restrictions
  * 8. Clean typed failure so SnappyAiOrchestrator drops seamlessly to Snappy Offline.
@@ -44,20 +44,17 @@ object SnappyCloudClient {
     const val SPARK_PLAN_ONLY = true
     private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-    const val MODEL_GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
-    const val MODEL_GEMINI_3_8_FLASH = "gemini-3.8-flash"
-    const val MODEL_GEMINI_3_5_FLASH_LITE = "gemini-3.5-flash-lite"
+    const val MODEL_GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"
+    const val MODEL_GEMINI_3_FLASH_PREVIEW = "gemini-3-flash-preview"
 
     val MODEL_TIERS = listOf(
-        MODEL_GEMINI_4_HYDROGEN,
-        MODEL_GEMINI_3_8_FLASH,
-        MODEL_GEMINI_3_5_FLASH_LITE
+        MODEL_GEMINI_3_1_FLASH_LITE,
+        MODEL_GEMINI_3_FLASH_PREVIEW
     )
 
     val SUPPORTED_MODELS = listOf(
-        MODEL_GEMINI_4_HYDROGEN,
-        MODEL_GEMINI_3_8_FLASH,
-        MODEL_GEMINI_3_5_FLASH_LITE
+        MODEL_GEMINI_3_1_FLASH_LITE,
+        MODEL_GEMINI_3_FLASH_PREVIEW
     )
 
     enum class ReasoningDepth(
@@ -83,10 +80,9 @@ object SnappyCloudClient {
     )
 
     val SELECTABLE_MODEL_PROFILES = listOf(
-        ModelProfile("auto", "Auto Smart", "Spark Free auto-failover: 4 Hydrogen -> 3.8 Flash -> 3.5 Flash-Lite"),
-        ModelProfile(MODEL_GEMINI_4_HYDROGEN, "4 Hydrogen", "Spark Free flagship balanced reasoning, vision & playbooks"),
-        ModelProfile(MODEL_GEMINI_3_8_FLASH, "3.8 Flash", "Spark Free high-speed Gemini 3.x multimodal diagnostics"),
-        ModelProfile(MODEL_GEMINI_3_5_FLASH_LITE, "3.5 Flash-Lite", "Spark Free ultra-fast low-latency telemetry co-pilot")
+        ModelProfile("auto", "Auto Smart (Lite 3.1)", "Spark Free auto-failover: 3.1 Flash-Lite -> 3 Flash"),
+        ModelProfile(MODEL_GEMINI_3_1_FLASH_LITE, "3.1 Flash-Lite", "Spark Free Gemini 3.1 Flash-Lite ultra-fast co-pilot, vision & playbooks"),
+        ModelProfile(MODEL_GEMINI_3_FLASH_PREVIEW, "3 Flash (Preview)", "Spark Free Gemini 3 Flash multimodal fallback")
     )
 
     const val QUERY_CACHE_TTL_MS: Long = 5 * 60 * 1000L
@@ -293,9 +289,9 @@ object SnappyCloudClient {
     }
 
     /**
-     * Automatically migrates any retired, unsupported, or paid Blaze-only Gemini model ID
-     * (such as `gemini-2.5-flash-lite`, `gemini-2.0-flash`, `gemini-1.5-*`, or `gemini-4-argon`)
-     * to its Spark-plan-allowed Gemini 4 / 3.x free-tier equivalent.
+     * Automatically migrates any retired, unsupported, or paid Blaze/Pro-only Gemini model ID
+     * (such as `gemini-2.5-flash-lite`, `gemini-2.0-flash`, `gemini-1.5-*`, or paid `-pro`/`-ultra`)
+     * to its Spark-plan-allowed Gemini 3.1 Flash-Lite / 3 Flash free-tier equivalent.
      */
     fun normalizePreferredModel(preferredModel: String?): String {
         val pref = preferredModel.orEmpty().trim().lowercase(Locale.ROOT)
@@ -303,19 +299,22 @@ object SnappyCloudClient {
         return when {
             pref == "gemini-2.5-flash-lite" ||
                 pref == "gemini-2.0-flash-lite" ||
-                pref == "gemini-3.1-flash-lite" -> MODEL_GEMINI_3_5_FLASH_LITE
+                pref == "gemini-3.5-flash-lite" ||
+                pref == "gemini-3.1-flash-lite-preview" ||
+                pref == "gemini-1.5-flash-8b" ||
+                pref == "gemini-4-hydrogen" -> MODEL_GEMINI_3_1_FLASH_LITE
 
             pref == "gemini-2.5-flash" ||
                 pref == "gemini-2.0-flash" ||
-                pref == "gemini-1.5-flash" -> MODEL_GEMINI_3_8_FLASH
-
-            pref == "gemini-4-argon" ||
+                pref == "gemini-1.5-flash" ||
+                pref == "gemini-3.8-flash" ||
+                pref == "gemini-4-argon" ||
                 pref == "gemini-2.5-pro" ||
                 pref == "gemini-2.0-pro" ||
                 pref == "gemini-1.5-pro" ||
                 pref == "gemini-pro" ||
                 pref.endsWith("-pro") ||
-                pref.endsWith("-ultra") -> MODEL_GEMINI_4_HYDROGEN
+                pref.endsWith("-ultra") -> MODEL_GEMINI_3_FLASH_PREVIEW
 
             pref in SUPPORTED_MODELS -> pref
             else -> "auto"
@@ -332,20 +331,20 @@ object SnappyCloudClient {
     }
 
     /**
-     * Enforces per-model `thinkingConfig.thinkingLevel` constraints so Gemini 4 and 3.8 Flash
-     * never receive an unsupported `MINIMAL` level (which triggers HTTP 400).
+     * Enforces per-model `thinkingConfig.thinkingLevel` constraints so Gemini 3 Flash Preview
+     * never receives an unsupported `MINIMAL` level (which can trigger HTTP 400).
      */
     fun resolveThinkingLevel(
         model: String,
         depth: ReasoningDepth = ReasoningDepth.BALANCED
     ): String {
         return when (model) {
-            MODEL_GEMINI_3_5_FLASH_LITE -> when (depth) {
+            MODEL_GEMINI_3_1_FLASH_LITE -> when (depth) {
                 ReasoningDepth.FAST -> "MINIMAL"
                 ReasoningDepth.BALANCED -> "LOW"
                 ReasoningDepth.DEEP -> "MEDIUM"
             }
-            else -> when (depth) { // gemini-4-hydrogen & gemini-3.8-flash
+            else -> when (depth) { // gemini-3-flash-preview
                 ReasoningDepth.FAST -> "LOW"
                 ReasoningDepth.BALANCED -> "LOW"
                 ReasoningDepth.DEEP -> "MEDIUM"
@@ -353,12 +352,8 @@ object SnappyCloudClient {
         }
     }
 
-    fun resolveEndpointLabel(apiKey: String): String =
-        if (apiKey.trim().startsWith("AQ.")) {
-            "Gemini Developer API (Spark Plan • Standard Key Required)"
-        } else {
-            "Gemini Developer API (Spark Free Tier)"
-        }
+    fun resolveEndpointLabel(@Suppress("UNUSED_PARAMETER") apiKey: String): String =
+        "Gemini Developer API (Spark Free Tier)"
 
     /**
      * Performs a real lightweight live health probe against the Spark-plan Gemini Developer REST API
@@ -677,12 +672,12 @@ object SnappyCloudClient {
     }
 
     internal fun resolveEndpointUrl(model: String, apiKey: String, @Suppress("UNUSED_PARAMETER") useVertex: Boolean? = null): String {
-        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_4_HYDROGEN else it }
+        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_3_1_FLASH_LITE else it }
         return "$GEMINI_BASE_URL/$safeModel:generateContent"
     }
 
     private fun executeHttpAttempt(model: String, apiKey: String, payloadJson: String): HttpAttemptResult {
-        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_4_HYDROGEN else it }
+        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_3_1_FLASH_LITE else it }
         val cleanKey = apiKey.trim().replace("\r", "").replace("\n", "")
         if (cleanKey.startsWith("AQ.")) {
             return HttpAttemptResult(

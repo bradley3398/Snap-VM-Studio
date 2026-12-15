@@ -545,7 +545,19 @@ object BionicSoRepositoryManager {
         CuratedBionicSoPack("libsoup3", "libsoup 3 (libsoup-3.0.so.0)", "HTTP/HTTPS client/server runtime for GLib & WebKit"),
         CuratedBionicSoPack("icu", "ICU Unicode (libicuuc / libicui18n)", "Internationalization & locale tables for browsers & Proton"),
         CuratedBionicSoPack("python", "Python 3 Bionic Shared (libpython3)", "Embeddable CPython 3 shared runtime for automation tools"),
-        CuratedBionicSoPack("libunwind", "libunwind (libunwind.so.1)", "Low-overhead ARM64 stack unwinding for LLVM, Wine & tracers")
+        CuratedBionicSoPack("libunwind", "libunwind (libunwind.so.1)", "Low-overhead ARM64 stack unwinding for LLVM, Wine & tracers"),
+        CuratedBionicSoPack("xcb-util", "xcb-util (libxcb-util.so.1)", "XCB window & property helper utilities for winex11.drv"),
+        CuratedBionicSoPack("xcb-util-wm", "xcb-util-wm (libxcb-ewmh/icccm)", "X11 ICCCM & EWMH window manager hint protocols for Wine"),
+        CuratedBionicSoPack("xcb-util-keysyms", "xcb-util-keysyms (libxcb-keysyms.so.1)", "XCB keyboard symbol mapping for raw keycodes"),
+        CuratedBionicSoPack("xcb-util-image", "xcb-util-image (libxcb-image.so.0)", "XCB SHM pixmap & cursor blitting helpers"),
+        CuratedBionicSoPack("libaom", "AV1 libaom (libaom.so.3)", "Reference AV1 video encoder/decoder for FFmpeg & browsers"),
+        CuratedBionicSoPack("libva", "VA-API (libva.so.2)", "Video Acceleration API bridge for Proton winedmo/FFmpeg"),
+        CuratedBionicSoPack("libvdpau", "VDPAU (libvdpau.so.1)", "Video Decode & Presentation API Unix compatibility library"),
+        CuratedBionicSoPack("krb5", "MIT Kerberos 5 (libkrb5 / libgssapi)", "Enterprise SSPI / NTLM / Kerberos network auth for Wine"),
+        CuratedBionicSoPack("openjpeg", "OpenJPEG (libopenjp2.so.7)", "JPEG 2000 image decoding for PDF readers, browsers & CAD"),
+        CuratedBionicSoPack("lcms2", "Little CMS 2 (liblcms2.so.2)", "ICC color management engine for Wine WIC & creative suites"),
+        CuratedBionicSoPack("giflib", "giflib (libgif.so.7)", "Animated GIF decoding for browsers & Electron apps"),
+        CuratedBionicSoPack("libheif", "libheif (libheif.so.1)", "HEIC / AVIF container image decoder library")
     )
 
     val SONAME_TO_TERMUX_PACKAGE: Map<String, String> = mapOf(
@@ -723,7 +735,32 @@ object BionicSoRepositoryManager {
         "libspeex.so.1" to "libspeex",
         "libsoup-3.0.so.0" to "libsoup3",
         "libunwind.so.1" to "libunwind",
-        "libopenblas.so" to "openblas"
+        "libopenblas.so" to "openblas",
+        "libavcodec.so.61" to "ffmpeg",
+        "libavcodec.so.60" to "ffmpeg",
+        "libavformat.so.61" to "ffmpeg",
+        "libavformat.so.60" to "ffmpeg",
+        "libavutil.so.59" to "ffmpeg",
+        "libavutil.so.58" to "ffmpeg",
+        "libswscale.so.8" to "ffmpeg",
+        "libswscale.so.7" to "ffmpeg",
+        "libswresample.so.5" to "ffmpeg",
+        "libswresample.so.4" to "ffmpeg",
+        "libavfilter.so.10" to "ffmpeg",
+        "libplacebo.so.349" to "libplacebo",
+        "libxcb-util.so.1" to "xcb-util",
+        "libxcb-ewmh.so.2" to "xcb-util-wm",
+        "libxcb-icccm.so.4" to "xcb-util-wm",
+        "libxcb-keysyms.so.1" to "xcb-util-keysyms",
+        "libxcb-image.so.0" to "xcb-util-image",
+        "libva.so.2" to "libva",
+        "libvdpau.so.1" to "libvdpau",
+        "libkrb5.so.3" to "krb5",
+        "libgssapi_krb5.so.2" to "krb5",
+        "libopenjp2.so.7" to "openjpeg",
+        "liblcms2.so.2" to "lcms2",
+        "libgif.so.7" to "giflib",
+        "libheif.so.1" to "libheif"
     )
 
     private val ANDROID_SYSTEM_PROVIDED_SONAMES = setOf(
@@ -757,6 +794,16 @@ object BionicSoRepositoryManager {
             low.startsWith("libsdl2_ttf") -> "sdl2-ttf"
             low.startsWith("libsdl2") -> "sdl2"
             low.startsWith("libsdl3") -> "sdl3"
+            low.startsWith("libavcodec") || low.startsWith("libavformat") ||
+                low.startsWith("libavutil") || low.startsWith("libswscale") ||
+                low.startsWith("libswresample") || low.startsWith("libavfilter") -> "ffmpeg"
+            low.startsWith("libplacebo") -> "libplacebo"
+            low.startsWith("libxcb-ewmh") || low.startsWith("libxcb-icccm") -> "xcb-util-wm"
+            low.startsWith("libxcb-keysyms") -> "xcb-util-keysyms"
+            low.startsWith("libxcb-image") -> "xcb-util-image"
+            low.startsWith("libxcb-util") -> "xcb-util"
+            low.startsWith("libkrb5") || low.startsWith("libk5crypto") || low.startsWith("libgssapi_krb5") -> "krb5"
+            low.startsWith("libva.so") || low.startsWith("libva-") -> "libva"
             low.startsWith("libvulkan.so") -> "vulkan-loader-generic"
             low.startsWith("libdrm.so") -> "libdrm"
             low.startsWith("libwayland-") -> "libwayland"

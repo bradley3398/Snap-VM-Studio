@@ -154,6 +154,86 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         return resolvFile to finalDns
     }
 
+    /**
+     * Seeds `<bionicSysroot>/etc/hosts`, `nsswitch.conf`, `services`, and `protocols` so Bionic
+     * libc getaddrinfo/gethostbyname and Wine `dnsapi` / `ws2_32` resolve localhost and remote hosts cleanly.
+     */
+    fun syncSysrootHostsAndResolverSupport(filesDir: File): File {
+        val etcDir = File(filesDir, "bionic_arm64_sysroot/etc").apply { mkdirs() }
+        val hostsFile = File(etcDir, "hosts")
+        val nsswitchFile = File(etcDir, "nsswitch.conf")
+        val servicesFile = File(etcDir, "services")
+        val protocolsFile = File(etcDir, "protocols")
+        runCatching {
+            if (!hostsFile.isFile || hostsFile.length() == 0L || !hostsFile.readText(Charsets.UTF_8).contains("localhost")) {
+                hostsFile.writeText(
+                    buildString {
+                        appendLine("127.0.0.1\tlocalhost")
+                        appendLine("::1\t\tlocalhost ip6-localhost ip6-loopback")
+                        appendLine("127.0.0.1\tsteamloopback.host")
+                    },
+                    Charsets.UTF_8
+                )
+            }
+            if (!nsswitchFile.isFile || nsswitchFile.length() == 0L) {
+                nsswitchFile.writeText("hosts:\t\tfiles dns\nservices:\tfiles\nprotocols:\tfiles\n", Charsets.UTF_8)
+            }
+            if (!servicesFile.isFile || servicesFile.length() == 0L) {
+                servicesFile.writeText(
+                    "http\t\t80/tcp\t\twww\nhttps\t\t443/tcp\ndomain\t\t53/tcp\ndomain\t\t53/udp\nsteam-cm\t27017/tcp\nsteam-p2p\t27015/udp\n",
+                    Charsets.UTF_8
+                )
+            }
+            if (!protocolsFile.isFile || protocolsFile.length() == 0L) {
+                protocolsFile.writeText("ip\t0\tIP\nicmp\t1\tICMP\ntcp\t6\tTCP\nudp\t17\tUDP\n", Charsets.UTF_8)
+            }
+        }
+        return hostsFile
+    }
+
+    /**
+     * Populates `drive_c/windows/system32/drivers/etc/{hosts,services,protocol,networks,resolv.conf}`
+     * inside a Wine prefix so Windows Winsock (`ws2_32`), WinHTTP, WinINet, and Steam find valid OS tables.
+     */
+    fun seedWindowsNetworkEtcFiles(
+        prefixDir: File,
+        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8")
+    ) {
+        val driversEtc = File(prefixDir, "drive_c/windows/system32/drivers/etc").apply { mkdirs() }
+        runCatching {
+            val hosts = File(driversEtc, "hosts")
+            if (!hosts.isFile || hosts.length() == 0L || !hosts.readText(Charsets.UTF_8).contains("localhost")) {
+                hosts.writeText(
+                    "127.0.0.1       localhost\r\n::1             localhost\r\n127.0.0.1       steamloopback.host\r\n",
+                    Charsets.UTF_8
+                )
+            }
+            val services = File(driversEtc, "services")
+            if (!services.isFile || services.length() < 64L) {
+                services.writeText(
+                    "ftp                21/tcp\r\ntelnet             23/tcp\r\nsmtp               25/tcp\r\ndomain             53/tcp\r\ndomain             53/udp\r\nhttp               80/tcp    www\r\nhttps              443/tcp\r\nsteam-client       27015/udp\r\nsteam-cm           27017/tcp\r\n",
+                    Charsets.UTF_8
+                )
+            }
+            val protocol = File(driversEtc, "protocol")
+            if (!protocol.isFile || protocol.length() < 16L) {
+                protocol.writeText(
+                    "ip       0     IP\r\nicmp     1     ICMP\r\nigmp     2     IGMP\r\ntcp      6     TCP\r\nudp      17    UDP\r\n",
+                    Charsets.UTF_8
+                )
+            }
+            val networks = File(driversEtc, "networks")
+            if (!networks.isFile || networks.length() == 0L) {
+                networks.writeText("loopback             127\r\n", Charsets.UTF_8)
+            }
+            val prefixResolv = File(driversEtc, "resolv.conf")
+            prefixResolv.writeText(
+                dnsServers.joinToString("\n") { "nameserver $it" } + "\n",
+                Charsets.UTF_8
+            )
+        }
+    }
+
     fun hasGnutlsLibrary(filesDir: File, nativeLibraryDir: String = ""): Boolean {
         val candidates = listOf(
             File(filesDir, "bionic_arm64_sysroot/usr/lib/libgnutls.so.30"),
@@ -168,28 +248,71 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         return candidates.any { it.exists() && it.length() > 0L }
     }
 
+    fun inspectBionicNetworkModules(wineRoot: File?): Map<String, Boolean> {
+        val targetModules = listOf("dnsapi.so", "nsiproxy.so", "ws2_32.so")
+        if (wineRoot == null || !wineRoot.isDirectory) {
+            return targetModules.associateWith { false }
+        }
+        val unixDirs = listOf(
+            File(wineRoot, "lib/wine/aarch64-unix"),
+            File(wineRoot, "lib/wine/x86_64-unix"),
+            File(wineRoot, "lib64/wine/aarch64-unix"),
+            File(wineRoot, "lib64/wine/x86_64-unix")
+        ).filter { it.isDirectory }
+        return targetModules.associateWith { mod ->
+            unixDirs.any { d ->
+                val f = File(d, mod)
+                f.isFile && f.length() > 0L
+            }
+        }
+    }
+
+    fun verifyBionicNetworkStack(wineRoot: File?): Boolean {
+        val modules = inspectBionicNetworkModules(wineRoot)
+        return modules["dnsapi.so"] == true &&
+            modules["nsiproxy.so"] == true &&
+            modules["ws2_32.so"] == true
+    }
+
     fun applyNetworkEnvironment(
         filesDir: File,
         envMap: MutableMap<String, String>,
         context: Context? = null,
         nativeLibraryDir: String = "",
         caDirsOverride: List<File>? = null,
-        dnsOverride: List<String>? = null
+        dnsOverride: List<String>? = null,
+        prefixDir: File? = null,
+        wineRoot: File? = null
     ): WineNetworkDiagnosticResult {
+        if (nativeLibraryDir.isNotBlank() && !hasGnutlsLibrary(filesDir, nativeLibraryDir)) {
+            runCatching {
+                WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(filesDir, nativeLibraryDir)
+            }
+        }
         val (caFile, caCount) = ensureCaBundle(filesDir, caDirsOverride)
         val certsDir = caFile.parentFile ?: File(filesDir, "bionic_arm64_sysroot/etc/ssl/certs")
         val (resolvFile, dnsServers) = syncSysrootResolvConf(filesDir, context, dnsOverride)
+        val hostsFile = syncSysrootHostsAndResolverSupport(filesDir)
+        if (prefixDir != null && prefixDir.isDirectory) {
+            seedWindowsNetworkEtcFiles(prefixDir, dnsServers)
+        }
+        val bionicNetVerified = verifyBionicNetworkStack(wineRoot)
 
         envMap["SSL_CERT_FILE"] = caFile.absolutePath
         envMap["SSL_CERT_DIR"] = certsDir.absolutePath
         envMap["CURL_CA_BUNDLE"] = caFile.absolutePath
         envMap["WINE_SSL_CERT_FILE"] = caFile.absolutePath
+        envMap["P11_KIT_NO_USER_CONFIG"] = "1"
+        envMap["HOSTALIASES"] = hostsFile.absolutePath
         envMap["WININET_ONLINE"] = "1"
+        envMap["WINHTTP_ONLINE"] = "1"
         envMap["RES_OPTIONS"] = "attempts:2 timeout:3"
+        envMap["WINE_DNS_BIONIC_BRIDGE"] = if (bionicNetVerified) "1" else "0"
+        envMap["WINE_NSIPROXY_BIONIC"] = if (bionicNetVerified) "1" else "0"
 
         val tlsCaOk = caFile.isFile && caFile.length() > 128L && caCount > 0
         val gnutlsOk = hasGnutlsLibrary(filesDir, nativeLibraryDir)
-        val logLine = "[WINE-NET] tls_ca=${if (tlsCaOk) "OK" else "MISSING"} (certs=$caCount) gnutls=${if (gnutlsOk) "OK" else "MISSING"} dns=${dnsServers.joinToString(",")}"
+        val logLine = "[WINE-NET] tls_ca=${if (tlsCaOk) "OK" else "MISSING"} (certs=$caCount) gnutls=${if (gnutlsOk) "OK" else "MISSING"} bionic_dns=${if (bionicNetVerified) "OK" else "UNVERIFIED"} dns=${dnsServers.joinToString(",")}"
         return WineNetworkDiagnosticResult(
             caBundleFile = caFile,
             tlsCaOk = tlsCaOk,
@@ -201,18 +324,55 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         )
     }
 
-    fun configureInternetSettingsRegistry(prefixDir: File) {
+    fun configureInternetSettingsRegistry(
+        prefixDir: File,
+        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8")
+    ) {
         if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return
+        seedWindowsNetworkEtcFiles(prefixDir, dnsServers)
+
         val userReg = File(prefixDir, "user.reg")
-        if (!userReg.isFile || userReg.length() == 0L) return
-        runCatching {
-            val content = userReg.readText(Charsets.UTF_8)
-            if (!content.contains("GlobalUserOffline")) {
-                val patch = "\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings]\n" +
-                    "\"GlobalUserOffline\"=dword:00000000\n" +
-                    "\"EnableHttp1_1\"=dword:00000001\n" +
-                    "\"SecureProtocols\"=dword:00000a80\n"
-                userReg.appendText(patch)
+        if (userReg.isFile && userReg.length() > 0L) {
+            runCatching {
+                var content = userReg.readText(Charsets.UTF_8)
+                var changed = false
+                if (content.contains("\"GlobalUserOffline\"=dword:00000001")) {
+                    content = content.replace("\"GlobalUserOffline\"=dword:00000001", "\"GlobalUserOffline\"=dword:00000000")
+                    changed = true
+                }
+                if (content.contains("\"ProxyEnable\"=dword:00000001")) {
+                    content = content.replace("\"ProxyEnable\"=dword:00000001", "\"ProxyEnable\"=dword:00000000")
+                    changed = true
+                }
+                if (!content.contains("GlobalUserOffline") || !content.contains("ProxyEnable")) {
+                    val patch = "\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings]\n" +
+                        "\"GlobalUserOffline\"=dword:00000000\n" +
+                        "\"ProxyEnable\"=dword:00000000\n" +
+                        "\"EnableHttp1_1\"=dword:00000001\n" +
+                        "\"SecureProtocols\"=dword:00000a80\n"
+                    content += patch
+                    changed = true
+                }
+                if (changed) {
+                    ContainerLockManager.unlinkBeforeWrite(userReg)
+                    ContainerLockManager.atomicWriteText(userReg, content, Charsets.UTF_8)
+                }
+            }
+        }
+
+        val systemReg = File(prefixDir, "system.reg")
+        if (systemReg.isFile && systemReg.length() > 0L) {
+            runCatching {
+                val sysContent = systemReg.readText(Charsets.UTF_8)
+                if (!sysContent.contains("Services\\\\Tcpip\\\\Parameters", ignoreCase = true)) {
+                    val dnsValue = dnsServers.joinToString(" ")
+                    val tcpipPatch = "\n[System\\\\CurrentControlSet\\\\Services\\\\Tcpip\\\\Parameters]\n" +
+                        "\"EnableDNS\"=dword:00000001\n" +
+                        "\"NameServer\"=\"$dnsValue\"\n" +
+                        "\"DhcpNameServer\"=\"$dnsValue\"\n"
+                    ContainerLockManager.unlinkBeforeWrite(systemReg)
+                    ContainerLockManager.atomicWriteText(systemReg, sysContent + tcpipPatch, Charsets.UTF_8)
+                }
             }
         }
     }

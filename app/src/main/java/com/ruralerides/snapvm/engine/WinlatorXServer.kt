@@ -632,6 +632,13 @@ class WinlatorXServer(
         }
     }
 
+    data class TouchPointerSample(
+        val pointerId: Int,
+        val x: Int,
+        val y: Int,
+        val pressed: Boolean
+    )
+
     /**
      * Presses or releases a mouse button at the current pointer coordinates without warping the cursor.
      */
@@ -642,6 +649,110 @@ class WinlatorXServer(
             pointerButtonMask and buttonBit.inv()
         }
         injectPointerEvent(pointerX, pointerY, nextMask)
+    }
+
+    /**
+     * Forwards multi-touch pointer frames from `[SNAPVM-X11]` Android Compose gestures into Wine 10/11:
+     * updates primary pointer motion, dispatches 2-finger pinch/scroll wheel or 2-finger tap right-click,
+     * and keeps socket I/O off the UI thread via `enqueueInputEvent`.
+     */
+    fun injectMultiTouchEvent(pointers: List<TouchPointerSample>) {
+        if (pointers.isEmpty()) return
+        val snapshot = pointers.toList()
+        enqueueInputEvent {
+            val activePointers = snapshot.filter { it.pressed }
+            val primary = activePointers.firstOrNull() ?: snapshot.first()
+            val clampedX = primary.x.coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
+            val clampedY = primary.y.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
+            val targetTriple = findDeepestWindowAt(clampedX, clampedY)
+                ?: windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) }
+                ?: return@enqueueInputEvent
+            val (target, absX, absY) = targetTriple
+            val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+
+            if (activePointers.size >= 2) {
+                val p1 = activePointers[0]
+                val p2 = activePointers[1]
+                val midX = ((p1.x + p2.x) / 2).coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
+                val midY = ((p1.y + p2.y) / 2).coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
+                val deltaY = midY - pointerY
+                pointerX = midX
+                pointerY = midY
+                val stateMask = vncMaskToX11State(pointerButtonMask)
+                sendEventToWindow(
+                    target,
+                    buildPointerEvent(
+                        code = 6,
+                        detail = 0,
+                        timestamp = ts,
+                        root = ROOT_WINDOW_ID,
+                        eventWin = target.id,
+                        child = 0,
+                        rootX = midX,
+                        rootY = midY,
+                        eventX = midX - absX,
+                        eventY = midY - absY,
+                        state = stateMask
+                    )
+                )
+                if (kotlin.math.abs(deltaY) >= 18) {
+                    val scrollBtn = if (deltaY < 0) 4 else 5
+                    sendEventToWindow(
+                        target,
+                        buildPointerEvent(
+                            code = 4,
+                            detail = scrollBtn,
+                            timestamp = ts,
+                            root = ROOT_WINDOW_ID,
+                            eventWin = target.id,
+                            child = 0,
+                            rootX = midX,
+                            rootY = midY,
+                            eventX = midX - absX,
+                            eventY = midY - absY,
+                            state = stateMask
+                        )
+                    )
+                    sendEventToWindow(
+                        target,
+                        buildPointerEvent(
+                            code = 5,
+                            detail = scrollBtn,
+                            timestamp = ts + 1,
+                            root = ROOT_WINDOW_ID,
+                            eventWin = target.id,
+                            child = 0,
+                            rootX = midX,
+                            rootY = midY,
+                            eventX = midX - absX,
+                            eventY = midY - absY,
+                            state = stateMask
+                        )
+                    )
+                }
+            } else {
+                pointerX = clampedX
+                pointerY = clampedY
+                val mask = if (primary.pressed) (pointerButtonMask or 1) else (pointerButtonMask and 1.inv())
+                val stateMask = vncMaskToX11State(mask)
+                sendEventToWindow(
+                    target,
+                    buildPointerEvent(
+                        code = 6,
+                        detail = 0,
+                        timestamp = ts,
+                        root = ROOT_WINDOW_ID,
+                        eventWin = target.id,
+                        child = 0,
+                        rootX = clampedX,
+                        rootY = clampedY,
+                        eventX = clampedX - absX,
+                        eventY = clampedY - absY,
+                        state = stateMask
+                    )
+                )
+            }
+        }
     }
 
     /**

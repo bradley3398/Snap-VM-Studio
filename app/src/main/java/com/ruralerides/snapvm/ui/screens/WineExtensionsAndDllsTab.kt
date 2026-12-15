@@ -924,7 +924,7 @@ internal fun WineExtensionsAndDllsTab(
             }
             if (installedDlls.isEmpty() && installedExes.isEmpty()) {
                 Text(
-                    text = "No prefix or Wine rootfs binaries found yet — download Proton 9.0 or boot the container once to populate system32.",
+                    text = "No prefix or Wine rootfs binaries found yet — download Proton 11 / 10 or boot the container once to populate system32.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

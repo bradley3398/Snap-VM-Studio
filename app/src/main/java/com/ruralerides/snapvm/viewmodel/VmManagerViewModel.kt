@@ -135,6 +135,7 @@ import com.ruralerides.snapvm.engine.VulkanDriverManager
 import com.ruralerides.snapvm.engine.WebcamBridgeState
 import com.ruralerides.snapvm.engine.WindowsUnattendedConfig
 import com.ruralerides.snapvm.engine.WindowsUnattendedIsoGenerator
+import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.ui.theme.OsVisualTheme
 import com.ruralerides.snapvm.widget.SnapVmPinnedWidget
 import org.json.JSONArray
@@ -5903,7 +5904,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         } ?: WineEnvironmentType.SOFTWARE
 
         if (!isWineReady) {
-            _statusBanner.value = "Auto-downloading Android Bionic Proton 9.0 (~54 MB) before launching '${vm.name}'..."
+            _statusBanner.value = "Auto-downloading Android Bionic Proton 11 / 10 (~85 MB) before launching '${vm.name}'..."
             assetDownloadManager.downloadAsset(
                 assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
                 resumeIfPossible = true,
@@ -5922,7 +5923,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                 )
                             }
                         } else {
-                            _statusBanner.value = "Proton 9.0 runtime download failed: ${wineState.errorMessage ?: wineState.phase.name}"
+                            _statusBanner.value = "Proton 11 / 10 runtime download failed: ${wineState.errorMessage ?: wineState.phase.name}"
                         }
                     }
                 }
@@ -5969,7 +5970,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                             ramLimitMb = 4096,
                             primaryImageUri = "",
-                            primaryImageName = "Android Bionic Proton 9.0 (x86_64)",
+                            primaryImageName = "Android Bionic Proton 11 / 10 (x86_64)",
                             primaryImageFormat = "ROOTFS",
                             primaryImageSizeBytes = 0L,
                             vmFolderTag = "Wine Containers"
@@ -5982,7 +5983,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     if (launchWhenReady) launchVm(insertedVm)
                 }
             } else {
-                _statusBanner.value = "Downloading Android Bionic Proton 9.0 (x86_64) and auto-configuring environment..."
+                _statusBanner.value = "Downloading Android Bionic Proton 11 / 10 (x86_64) and auto-configuring environment..."
                 assetDownloadManager.downloadAsset(
                     assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
                     resumeIfPossible = true,
@@ -6010,7 +6011,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                                             ramLimitMb = 4096,
                                             primaryImageUri = "",
-                                            primaryImageName = "Android Bionic Proton 9.0 (x86_64)",
+                                            primaryImageName = "Android Bionic Proton 11 / 10 (x86_64)",
                                             primaryImageFormat = "ROOTFS",
                                             primaryImageSizeBytes = 0L,
                                             vmFolderTag = "Wine Containers"
@@ -6023,7 +6024,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                 }
                                 if (launchWhenReady) launchVm(finalVm)
                             } else {
-                                _statusBanner.value = "Android Bionic Proton 9.0 (x86_64) download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
+                                _statusBanner.value = "Android Bionic Proton 11 / 10 (x86_64) download failed: ${verifiedState.errorMessage ?: verifiedState.phase.name}"
                             }
                         }
                     }
@@ -6252,11 +6253,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     "DISPLAY=${com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.WINE_DISPLAY} WINEARCH=win64 $translatorPath $wineBin explorer.exe /desktop=SnapVM,$res winefile.exe"
                 }
                 translatorPath == null && wineRootfs == null ->
-                    "# Android Bionic Proton 9.0 (Zero QEMU) • Install Box64/FEX & Proton 9.0 Runtime Pack in Wine → Binaries"
+                    "# Android Bionic Proton 11 / 10 (Zero QEMU) • Install Box64/FEX & Proton 11 / 10 Runtime Pack in Wine → Binaries"
                 translatorPath == null ->
-                    "# Android Bionic Proton 9.0 (Zero QEMU) • Proton 9.0 installed; import libbox64.so or libFEXInterpreter.so to launch"
+                    "# Android Bionic Proton 11 / 10 (Zero QEMU) • Proton installed; import libbox64.so or libFEXInterpreter.so to launch"
                 else ->
-                    "# Android Bionic Proton 9.0 (Zero QEMU) • Translator ready; download Proton 9.0 Runtime Pack in Wine → Binaries"
+                    "# Android Bionic Proton 11 / 10 (Zero QEMU) • Translator ready; download Proton 11 / 10 Runtime Pack in Wine → Binaries"
             }
         }
 
@@ -6344,6 +6345,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         vncClient.sendPointerEvent(buttonMask, x, y)
+    }
+
+    fun sendWineMultiTouch(pointers: List<WinlatorXServer.TouchPointerSample>) {
+        if (processManager.isWineSessionActive()) {
+            processManager.sendWineMultiTouchEvent(pointers)
+        }
     }
 
     fun setVncPointerButtonState(buttonBit: Int, pressed: Boolean) {

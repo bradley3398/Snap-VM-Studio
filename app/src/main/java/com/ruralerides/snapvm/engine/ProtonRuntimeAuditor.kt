@@ -65,6 +65,7 @@ object ProtonRuntimeAuditor {
         "secur32.so",
         "win32u.so",
         "winebus.so",
+        "winehid.so",
         "winspool.so",
         "wpcap.so"
     )
@@ -111,7 +112,8 @@ object ProtonRuntimeAuditor {
         val name = wineRoot.name.lowercase(Locale.ROOT)
         val hasProtonMarker = name.contains("proton") ||
             File(wineRoot, "lib/wine/x86_64-windows/lsteamclient.dll").exists() ||
-            File(wineRoot, "lib/wine/x86_64-windows/winedmo.dll").exists() && name.contains("bionic")
+            File(wineRoot, "lib64/wine/x86_64-windows/lsteamclient.dll").exists() ||
+            File(wineRoot, "lib/wine/aarch64-windows/lsteamclient.dll").exists()
         return when {
             name.contains("proton") && name.contains("11") -> RuntimeKind.PROTON_11
             name.contains("proton") && name.contains("10") -> RuntimeKind.PROTON_10
@@ -125,11 +127,19 @@ object ProtonRuntimeAuditor {
         if (wineRoot == null || !wineRoot.isDirectory) return "Wine Runtime (Not Installed)"
         val kind = detectRuntimeKind(wineRoot)
         val ver = Regex("""(\d+\.\d+(?:\.\d+)?)""").find(wineRoot.name)?.groupValues?.getOrNull(1)
+        val hasArm64Ec = File(wineRoot, "lib/wine/arm64ec-windows").isDirectory ||
+            File(wineRoot, "aarch64-windows/libarm64ecfex.dll").isFile ||
+            File(wineRoot, "lib/wine/aarch64-windows/libarm64ecfex.dll").isFile
         return when (kind) {
             RuntimeKind.PROTON_11 -> if (ver != null) "Proton $ver Bionic" else "Proton 11 Bionic"
             RuntimeKind.PROTON_10 -> if (ver != null) "Proton $ver Bionic" else "Proton 10 Bionic"
             RuntimeKind.PROTON_9 -> if (ver != null) "Proton $ver Bionic" else "Proton 9.0 Bionic"
-            RuntimeKind.VANILLA_WINE -> if (ver != null) "Vanilla Wine $ver" else "Vanilla Wine WoW64"
+            RuntimeKind.VANILLA_WINE -> when {
+                ver != null && hasArm64Ec -> "Vanilla Wine $ver (ARM64EC)"
+                ver != null -> "Vanilla Wine $ver"
+                hasArm64Ec -> "Vanilla Wine ARM64EC/WoW64"
+                else -> "Vanilla Wine WoW64"
+            }
             RuntimeKind.UNKNOWN -> wineRoot.name
         }
     }
@@ -164,15 +174,21 @@ object ProtonRuntimeAuditor {
         val hasGstreamer = findUnix("winegstreamer.so")
         val presentUnixCount = FULL_UNIX_SO_MANIFEST.count { findUnix(it) }
 
-        val win64Dir = listOf(File(libBase, "x86_64-windows"), File(libBase, "aarch64-windows"))
-            .firstOrNull { it.isDirectory }
+        val win64Dirs = listOf(
+            File(libBase, "x86_64-windows"),
+            File(libBase, "aarch64-windows"),
+            File(libBase, "arm64ec-windows")
+        ).filter { it.isDirectory }
+        val win64Dir = win64Dirs.firstOrNull()
         val win32Dir = File(libBase, "i386-windows").takeIf { it.isDirectory }
+
+        fun findWin64Dll(dll: String): Boolean = win64Dirs.any { d -> File(d, dll).exists() }
 
         val isProtonKind = kind in setOf(RuntimeKind.PROTON_9, RuntimeKind.PROTON_10, RuntimeKind.PROTON_11)
         val missing64 = mutableListOf<String>()
         val missing32 = mutableListOf<String>()
         VANILLA_REQUIRED_WINDOWS_DLLS.forEach { dll ->
-            if (win64Dir == null || !File(win64Dir, dll).exists()) {
+            if (win64Dirs.isEmpty() || !findWin64Dll(dll)) {
                 missing64 += dll
             }
             if (win32Dir == null || !File(win32Dir, dll).exists()) {
@@ -258,6 +274,7 @@ object ProtonRuntimeAuditor {
             File(libWine, "x86_64-windows"),
             File(libWine, "i386-windows"),
             File(libWine, "aarch64-windows"),
+            File(libWine, "arm64ec-windows"),
             File(libWine, "x86_64-unix"),
             File(libWine, "aarch64-unix"),
             libWine,

@@ -328,7 +328,42 @@ object WineLaunchSpecBuilder {
     }
 
     /**
-     * Applies all mandatory Android Bionic Proton 9.0 + Box64 invariants onto [env].
+     * Enables Wine 10/11's built-in FFmpeg multimedia backend (`AUTO` / `FFMPEG`) or switches
+     * back to `GSTREAMER` without relaxing `winegstreamer=d` safety when GStreamer `.so` plugins are absent.
+     */
+    fun applyOptInFfmpegMediaBackend(
+        env: MutableMap<String, String>,
+        mediaBackend: String = "AUTO",
+        filesDir: File? = null,
+        userProvidedNativeMf: Boolean = false
+    ) {
+        val mode = mediaBackend.trim().uppercase()
+        val useFfmpeg = mode != "GSTREAMER"
+        if (useFfmpeg) {
+            env["WINE_FFMPEG_ENABLE"] = "1"
+            env["MF_MEDIA_BACKEND"] = "ffmpeg"
+            env["SNAPVM_MEDIA_BACKEND"] = "ffmpeg"
+            env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                env["WINEDLLOVERRIDES"],
+                "wineffmpeg=b"
+            )
+        } else {
+            env["WINE_FFMPEG_ENABLE"] = "0"
+            env["MF_MEDIA_BACKEND"] = "gstreamer"
+            env["SNAPVM_MEDIA_BACKEND"] = "gstreamer"
+        }
+
+        val hasNativeGst = filesDir != null && WineEngineFutureGuard.hasNativeGstreamerLibs(filesDir)
+        if (!hasNativeGst && !userProvidedNativeMf) {
+            env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                env["WINEDLLOVERRIDES"],
+                WineEngineFutureGuard.GSTREAMER_DISABLED_OVERRIDES
+            )
+        }
+    }
+
+    /**
+     * Applies all mandatory Android Bionic Proton 11 / 10 / Vanilla Wine + Box64/FEX invariants onto [env].
      */
     fun applySharedWineBionicEnv(
         env: MutableMap<String, String>,
@@ -360,6 +395,8 @@ object WineLaunchSpecBuilder {
         env["PROTON_NO_ESYNC"] = "1"
         env["PROTON_NO_FSYNC"] = "1"
         env["WINEDEBUG"] = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
+        env["WINE_ENABLE_HID"] = "1"
+        env.putIfAbsent("SDL_JOYSTICK_HIDAPI", "1")
 
         WineMonoGeckoProvisioner.resolveMonoCacheDir(filesDir, wineRootfs)?.let {
             env["WINE_MONO_CACHE_DIR"] = it.absolutePath
@@ -455,7 +492,13 @@ object WineLaunchSpecBuilder {
             env["XDG_RUNTIME_DIR"] = resolvedTmp
 
             // Apply network bridge & OLE shims for prefix apps and installers
-            WineNetworkBridgeManager.applyNetworkEnvironment(filesDir, env)
+            WineNetworkBridgeManager.applyNetworkEnvironment(
+                filesDir = filesDir,
+                envMap = env,
+                nativeLibraryDir = nativeLibraryDir,
+                prefixDir = prefixDir,
+                wineRoot = wineRootfs
+            )
             WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
             WineOleShortcutShim.applyDllOverrides(env)
             WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)

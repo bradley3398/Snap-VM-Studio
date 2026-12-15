@@ -413,9 +413,9 @@ class EngineAndAssistantLogicTest {
         assertFalse("Must redact Google API keys", raw.contains("AIzaSy"))
         assertFalse("Must redact Vertex AQ. API keys", raw.contains("AQ.SampleFake"))
         assertTrue(SnappyCloudClient.SPARK_PLAN_ONLY)
-        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-4-hydrogen", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
-        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.8-flash", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
-        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.5-flash-lite", "AQ.TestKey123").startsWith("https://generativelanguage.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, "AQ.TestKey123").startsWith("https://generativelanguage.googleapis.com/"))
         assertFalse("Must redact emails", raw.contains("user@example.com"))
         assertFalse("Must redact /storage/emulated/0", raw.contains("/storage/emulated/0"))
         assertFalse("Must redact Windows username Alice", raw.contains("Alice"))
@@ -1057,7 +1057,7 @@ class EngineAndAssistantLogicTest {
     fun `ProtonRuntimeAuditor separates Vanilla vs Proton manifests and lists missing filenames inline`() {
         val tmp = Files.createTempDirectory("snapvm_auditor_split").toFile()
         try {
-            assertEquals(21, ProtonRuntimeAuditor.FULL_UNIX_SO_MANIFEST.size)
+            assertEquals(22, ProtonRuntimeAuditor.FULL_UNIX_SO_MANIFEST.size)
 
             val vanillaRoot = File(tmp, "wine-10.0-wow64").apply { mkdirs() }
             val vanillaReport = ProtonRuntimeAuditor.auditRuntime(vanillaRoot)
@@ -1347,12 +1347,11 @@ class EngineAndAssistantLogicTest {
             assertTrue(File(filesDir, "wine_prefix_vm_302/drive_c/SandboxApp/payload.exe").isFile)
             assertFalse(session.sandboxPrefixDir.exists())
 
-            // SnappyCloudClient must report the real applicationId and modern Gemini 4/3.x fleet (never 2.5 flash-lite)
+            // SnappyCloudClient must report the real applicationId and Spark Free Tier Gemini 3.1 Flash-Lite / 3 Flash fleet (never 2.5 flash-lite)
             assertEquals("com.aistudio.snapvmstudio.kxmpzq", SnappyCloudClient.getClientDiagnostics()["packageName"])
             assertFalse(SnappyCloudClient.MODEL_TIERS.contains("gemini-2.5-flash-lite"))
-            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN))
-            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH))
-            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE))
+            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE))
+            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW))
         } finally {
             SandboxContainerManager.activeSandboxSession.value?.let { SandboxContainerManager.terminateAndWipeSandbox(it) }
             SandboxContainerManager.wipePendingSandbox()
@@ -1504,8 +1503,10 @@ class EngineAndAssistantLogicTest {
     }
 
     @Test
-    fun `Gemini 4 and 3x AI upgrade removes 2_5 flash-lite, enforces thinking rules, migrates prefs, handles cooldowns & parses verification followups`() = runBlocking {
-        // 1. Deprecated models must never be in active tiers or selectable profiles
+    fun `Spark Free Tier Gemini 3_1 Flash-Lite and 3 Flash AI upgrade removes 2_5 flash-lite, enforces thinking rules, migrates prefs & handles cooldowns`() = runBlocking {
+        SnappyCloudClient.clearDiagnosticCache()
+        SnappyCloudClient.clearModelCooldowns()
+        // 1. Deprecated or paid/retired models must never be in active tiers or selectable profiles
         val deprecatedIds = listOf(
             "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
@@ -1513,7 +1514,7 @@ class EngineAndAssistantLogicTest {
             "gemini-2.0-flash-lite",
             "gemini-1.5-flash",
             "gemini-1.5-pro",
-            "gemini-3.1-flash-lite",
+            "gemini-4-hydrogen",
             "gemini-4-argon"
         )
         deprecatedIds.forEach { oldId ->
@@ -1521,12 +1522,12 @@ class EngineAndAssistantLogicTest {
             assertFalse("Supported list must not contain $oldId", SnappyCloudClient.SUPPORTED_MODELS.contains(oldId))
             assertFalse("Selectable UI profiles must not list $oldId", SnappyCloudClient.SELECTABLE_MODEL_PROFILES.any { it.id == oldId })
         }
-        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, SnappyCloudClient.normalizePreferredModel("gemini-2.5-flash-lite"))
-        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, SnappyCloudClient.normalizePreferredModel("gemini-2.5-flash"))
-        assertEquals(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, SnappyCloudClient.normalizePreferredModel("gemini-1.5-pro"))
-        assertEquals(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, SnappyCloudClient.normalizePreferredModel("gemini-4-argon"))
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, SnappyCloudClient.normalizePreferredModel("gemini-2.5-flash-lite"))
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, SnappyCloudClient.normalizePreferredModel("gemini-2.5-flash"))
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, SnappyCloudClient.normalizePreferredModel("gemini-1.5-pro"))
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, SnappyCloudClient.normalizePreferredModel("gemini-4-argon"))
         assertEquals(
-            listOf(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, SnappyCloudClient.MODEL_GEMINI_3_8_FLASH),
+            listOf(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW),
             SnappyCloudClient.resolveOrderedModels("gemini-2.5-flash-lite")
         )
 
@@ -1538,15 +1539,14 @@ class EngineAndAssistantLogicTest {
             .putString("reasoning_depth", "deep")
             .commit()
         val migratedSettings = SnappyContextPacker.loadSettings(ctx)
-        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, migratedSettings.preferredModel)
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, migratedSettings.preferredModel)
         assertEquals(SnappyCloudClient.ReasoningDepth.DEEP, migratedSettings.reasoningDepth)
 
-        // 3. Thinking level guardrails: Gemini 4 Hydrogen & 3.8 Flash MUST NEVER emit MINIMAL (HTTP 400 risk)
+        // 3. Thinking level guardrails: Gemini 3 Flash Preview MUST NEVER emit MINIMAL (HTTP 400 risk)
         for (depth in SnappyCloudClient.ReasoningDepth.entries) {
-            assertFalse("gemini-4-hydrogen rejects MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, depth) == "MINIMAL")
-            assertFalse("gemini-3.8-flash rejects MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, depth) == "MINIMAL")
+            assertFalse("gemini-3-flash-preview rejects MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, depth) == "MINIMAL")
         }
-        assertEquals("MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, SnappyCloudClient.ReasoningDepth.FAST))
+        assertEquals("MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, SnappyCloudClient.ReasoningDepth.FAST))
 
         // 4. Structured payload includes responseSchema, maxOutputTokens=4096, and thinkingConfig
         val payloadObj = JSONObject(
@@ -1573,15 +1573,15 @@ class EngineAndAssistantLogicTest {
             val hasThinking = rawPayload.contains("thinkingConfig")
             attempts += model to if (hasThinking) "thinking" else "plain"
             when {
-                model == SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN && hasThinking ->
+                model == SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE && hasThinking ->
                     SnappyCloudClient.HttpAttemptResult(400, """{"error":{"message":"thinkingConfig unsupported on proxy"}}""", "thinkingConfig unsupported")
-                model == SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN && !hasThinking ->
-                    SnappyCloudClient.HttpAttemptResult(429, "", "Rate limit on 4-hydrogen")
+                model == SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE && !hasThinking ->
+                    SnappyCloudClient.HttpAttemptResult(429, "", "Rate limit on 3.1 flash-lite")
                 else -> {
                     val replyJson = """
                         {
-                          "reply": "Switched to 3.8 Flash successfully.",
-                          "spokenSummary": "Switched to Gemini 3.8 Flash.",
+                          "reply": "Switched to 3 Flash Preview successfully.",
+                          "spokenSummary": "Switched to Gemini 3 Flash Preview.",
                           "rootCause": "DXVK Shader Stall",
                           "readinessGrade": "B",
                           "confidence": 0.95,
@@ -1597,31 +1597,321 @@ class EngineAndAssistantLogicTest {
             }
         }
 
-        val firstRes = SnappyAiOrchestrator.askSnappy(
-            userMessage = "Fix DirectX stutter",
-            telemetry = SnappyContextPacker.TelemetryInput(),
-            settings = SnappyContextPacker.SnappySettings(
-                onlineModeEnabled = true,
-                preferredModel = "auto",
-                reasoningDepth = SnappyCloudClient.ReasoningDepth.DEEP
-            ),
-            explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
-        )
-        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, firstRes.modelUsed)
-        assertEquals(2, firstRes.verificationSteps.size)
-        assertEquals(listOf("Profile My App (30s)", "Look at My Screen"), firstRes.followUpQuestions)
-        assertTrue("4-hydrogen must retry plain after 400 before cooling down on 429",
-            attempts.contains(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN to "plain"))
+        try {
+            val firstRes = SnappyAiOrchestrator.askSnappy(
+                userMessage = "Fix DirectX stutter",
+                telemetry = SnappyContextPacker.TelemetryInput(),
+                settings = SnappyContextPacker.SnappySettings(
+                    onlineModeEnabled = true,
+                    preferredModel = "auto",
+                    reasoningDepth = SnappyCloudClient.ReasoningDepth.DEEP
+                ),
+                explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
+            )
+            assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, firstRes.modelUsed)
+            assertEquals(2, firstRes.verificationSteps.size)
+            assertEquals(listOf("Profile My App (30s)", "Look at My Screen"), firstRes.followUpQuestions)
+            assertTrue(
+                "3.1 Flash-Lite must retry plain after 400 before cooling down on 429",
+                attempts.contains(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE to "plain")
+            )
 
-        // Second call within cooldown window must skip rate-limited gemini-4-hydrogen directly and hit gemini-3.8-flash immediately
-        attempts.clear()
-        val secondRes = SnappyAiOrchestrator.askSnappy(
-            userMessage = "Check RAM pressure",
-            telemetry = SnappyContextPacker.TelemetryInput(),
-            settings = SnappyContextPacker.SnappySettings(onlineModeEnabled = true, preferredModel = "auto"),
-            explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
-        )
-        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, secondRes.modelUsed)
-        assertFalse("Cooled-down model must be skipped immediately", attempts.any { it.first == SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN })
+            // Second call within cooldown window must skip rate-limited gemini-3.1-flash-lite directly and hit gemini-3-flash-preview immediately
+            attempts.clear()
+            val secondRes = SnappyAiOrchestrator.askSnappy(
+                userMessage = "Check RAM pressure",
+                telemetry = SnappyContextPacker.TelemetryInput(),
+                settings = SnappyContextPacker.SnappySettings(onlineModeEnabled = true, preferredModel = "auto"),
+                explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
+            )
+            assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, secondRes.modelUsed)
+            assertFalse("Cooled-down model must be skipped immediately", attempts.any { it.first == SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE })
+        } finally {
+            SnappyCloudClient.transportOverride = null
+            SnappyCloudClient.clearModelCooldowns()
+        }
+    }
+
+    @Test
+    fun `Wine 10_11 env and registry builder enables ARM64EC HODLL, High-DPI sync, Vulkan 1_4 and opt-in FFmpeg backend safely`() {
+        val tmp = Files.createTempDirectory("snapvm_wine10_11_caps").toFile()
+        try {
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val wineRoot = File(tmp, "bionic_wine_x86_64").apply { mkdirs() }
+            File(wineRoot, "aarch64-windows").mkdirs()
+            File(wineRoot, "aarch64-windows/libarm64ecfex.dll").writeText("MZ_ARM64EC")
+            val prefixDir = File(tmp, "prefix").apply { mkdirs() }
+            File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "A".repeat(52_000))
+
+            // 1. ARM64EC HODLL + AVX/XState
+            val env = linkedMapOf<String, String>()
+            val probe = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                wineRoot = wineRoot,
+                prefixDir = prefixDir,
+                env = env,
+                preferArm64Ec = true,
+                enableAvx = true
+            )
+            assertEquals("libarm64ecfex.dll", probe.resolvedHodllEnv)
+            assertEquals("libarm64ecfex.dll", env["HODLL"])
+            assertEquals("1", env["SNAPVM_ARM64EC_ACTIVE"])
+            assertEquals("1", env["WINE_ENABLE_ARM64_AVX_EMULATION"])
+
+            // 2. High-DPI sync guarded in user.reg
+            val cfg = WineContainerConfig(
+                containerId = 88,
+                dpiScale = 144,
+                autoHighDpiScaling = true,
+                mediaBackend = "FFMPEG"
+            )
+            val userReg = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg)
+            val regText = userReg.readText()
+            assertTrue(regText.contains("\"LogPixels\"=dword:00000090"))
+            assertTrue(regText.contains("\"DpiAware\"=\"Y\""))
+            assertTrue(regText.contains("\"AutoScaleNonDpiAware\"=\"Y\""))
+
+            // 3. Opt-in FFmpeg multimedia backend keeps winegstreamer=d when native GStreamer is absent
+            com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.applyOptInFfmpegMediaBackend(
+                env = env,
+                mediaBackend = cfg.mediaBackend,
+                filesDir = filesDir,
+                userProvidedNativeMf = false
+            )
+            assertEquals("1", env["WINE_FFMPEG_ENABLE"])
+            assertEquals("ffmpeg", env["MF_MEDIA_BACKEND"])
+            assertTrue(env["WINEDLLOVERRIDES"].orEmpty().contains("wineffmpeg=b"))
+            assertTrue(env["WINEDLLOVERRIDES"].orEmpty().contains("winegstreamer=d"))
+
+            // Switching to GStreamer flips MF_MEDIA_BACKEND
+            com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.applyOptInFfmpegMediaBackend(
+                env = env,
+                mediaBackend = "GSTREAMER",
+                filesDir = filesDir,
+                userProvidedNativeMf = false
+            )
+            assertEquals("0", env["WINE_FFMPEG_ENABLE"])
+            assertEquals("gstreamer", env["MF_MEDIA_BACKEND"])
+
+            // 4. Vulkan 1.4 & X11 child-window presentation armed when Check #7 passes and stripped in Safe Mode
+            val caps14 = VulkanCapabilityProber.VulkanCapabilities(
+                gpuRendererName = "Adreno (TM) 830",
+                gpuFamily = VulkanCapabilityProber.GpuFamily.ADRENO_8XX,
+                vulkanApiMajor = 1,
+                vulkanApiMinor = 4,
+                hasGraphicsPipelineLibrary = true,
+                hasRobustness2 = true,
+                hasPushDescriptor = true,
+                hasMapMemoryPlaced = true,
+                hasMutableDescriptorType = true,
+                hasUpdateAfterBind = true,
+                pageSizeBytes = 4096L
+            )
+            VulkanCapabilityProber.applyVulkan14AndX11ChildWindowEnv(caps14, check7Passed = true, env = env, forceSafeMode = false)
+            assertEquals("1", env["SNAPVM_VK_DYNAMIC_STATE"])
+            assertEquals("1", env["SNAPVM_X11_CHILD_VULKAN"])
+            assertEquals("1", env["WINE_VK_CHILD_WINDOW"])
+            assertEquals("1.4", env["SNAPVM_VK_API_TARGET"])
+
+            VulkanCapabilityProber.applyVulkan14AndX11ChildWindowEnv(caps14, check7Passed = true, env = env, forceSafeMode = true)
+            assertFalse(env.containsKey("SNAPVM_VK_DYNAMIC_STATE"))
+            assertFalse(env.containsKey("WINE_VK_CHILD_WINDOW"))
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `Proton 10_11 env builder injects WINE_FAST_YIELD, caps WINEVMEMMAXSIZE on 39-bit kernels and unlocks on 48-bit`() {
+        val tmp = Files.createTempDirectory("snapvm_proton_10_11").toFile()
+        try {
+            val protonRoot = File(tmp, "bionic_proton_10_x86_64").apply { mkdirs() }
+            val unixDir = File(protonRoot, "lib/wine/aarch64-unix").apply { mkdirs() }
+            listOf("dnsapi.so", "nsiproxy.so", "ws2_32.so").forEach { File(unixDir, it).writeText("ELF") }
+
+            // 1. 39-bit Android kernel caps WINEVMEMMAXSIZE cleanly
+            com.ruralerides.snapvm.engine.VirtualAddressSpaceProber.override39BitForTesting = true
+            val env39 = linkedMapOf<String, String>()
+            com.ruralerides.snapvm.engine.VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(
+                env = env39,
+                runtimeDir = protonRoot,
+                isProton = true
+            )
+            assertEquals("1", env39["WINE_FAST_YIELD"])
+            assertEquals(com.ruralerides.snapvm.engine.VirtualAddressSpaceProber.SAFE_39BIT_WINEVMEMMAXSIZE, env39["WINEVMEMMAXSIZE"])
+
+            // 2. Native 48-bit kernel removes WINEVMEMMAXSIZE cap while keeping WINE_FAST_YIELD=1
+            com.ruralerides.snapvm.engine.VirtualAddressSpaceProber.override39BitForTesting = false
+            val env48 = linkedMapOf("WINEVMEMMAXSIZE" to "0x7f00000000")
+            com.ruralerides.snapvm.engine.VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(
+                env = env48,
+                runtimeDir = protonRoot,
+                isProton = true
+            )
+            assertEquals("1", env48["WINE_FAST_YIELD"])
+            assertFalse("Native 48-bit kernel must leave WINEVMEMMAXSIZE unlocked", env48.containsKey("WINEVMEMMAXSIZE"))
+
+            // 3. Bionic networking modules & 48000 Hz audio lock + ALSA underrun failover
+            assertTrue(com.ruralerides.snapvm.engine.WineNetworkBridgeManager.verifyBionicNetworkStack(protonRoot))
+            com.ruralerides.snapvm.engine.WineAudioBridgeServer.resetAudioUnderrunCounter()
+            assertTrue(com.ruralerides.snapvm.engine.WineAudioBridgeServer.start(preferredPort = 0))
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val audioCfg = com.ruralerides.snapvm.engine.WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
+                filesDir = filesDir,
+                prefixDir = null,
+                config = WineContainerConfig(containerId = 89, audioSampleRateHz = 44100),
+                env = env39,
+                isProton = true
+            )
+            assertEquals("48000", env39["SNAPVM_WINE_AUDIO_RATE_HZ"])
+            assertEquals("1", env39["WINE_PULSE_PERIOD_FIX"])
+            assertEquals("pulse", audioCfg.driver)
+
+            repeat(com.ruralerides.snapvm.engine.WineAudioBridgeServer.ALSA_FAILOVER_UNDERRUN_THRESHOLD) {
+                com.ruralerides.snapvm.engine.WineAudioBridgeServer.recordAudioUnderrun()
+            }
+            val failoverCfg = com.ruralerides.snapvm.engine.WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
+                filesDir = filesDir,
+                prefixDir = null,
+                config = WineContainerConfig(containerId = 89),
+                env = env39,
+                isProton = true
+            )
+            assertEquals("alsa", failoverCfg.driver)
+        } finally {
+            com.ruralerides.snapvm.engine.VirtualAddressSpaceProber.override39BitForTesting = null
+            com.ruralerides.snapvm.engine.WineAudioBridgeServer.stop()
+            com.ruralerides.snapvm.engine.WineAudioBridgeServer.resetAudioUnderrunCounter()
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `ProtonRuntimeAuditor Check 3 passes Vanilla Wine 10_11 and Proton 10_11 without false-flagging, and smart routing separates utilities from 3D games`() {
+        val tmp = Files.createTempDirectory("snapvm_audit_routing").toFile()
+        try {
+            fun populateCoreWineTree(root: File, includeProtonDlls: Boolean, includeArm64Ec: Boolean) {
+                val elfStub = byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 0x02, 0x01, 0x01, 0x00)
+                File(root, "bin").mkdirs()
+                File(root, "bin/wine").writeBytes(elfStub)
+                File(root, "bin/wineserver").writeBytes(elfStub)
+                val unixDir = File(root, "lib/wine/aarch64-unix").apply { mkdirs() }
+                listOf(
+                    "ntdll.so", "winex11.drv.so", "winevulkan.so", "opengl32.so",
+                    "winepulse.drv.so", "winealsa.drv.so", "winebus.so", "winehid.so",
+                    "dnsapi.so", "nsiproxy.so", "ws2_32.so"
+                ).forEach { File(unixDir, it).writeText("SO") }
+
+                val win64Dir = File(root, if (includeArm64Ec) "lib/wine/arm64ec-windows" else "lib/wine/x86_64-windows").apply { mkdirs() }
+                val win32Dir = File(root, "lib/wine/i386-windows").apply { mkdirs() }
+                ProtonRuntimeAuditor.VANILLA_REQUIRED_WINDOWS_DLLS.forEach { dll ->
+                    File(win64Dir, dll).writeText("MZ")
+                    File(win32Dir, dll).writeText("MZ")
+                }
+                if (includeArm64Ec) {
+                    File(win64Dir, "libarm64ecfex.dll").writeText("MZ")
+                }
+                if (includeProtonDlls) {
+                    ProtonRuntimeAuditor.PROTON_EXCLUSIVE_WINDOWS_DLLS.forEach { dll ->
+                        File(win64Dir, dll).writeText("MZ")
+                    }
+                }
+                File(root, "share/wine/nls").mkdirs()
+                File(root, "share/wine/wine.inf").writeText("[Version]\nSignature=\"\$CHICAGO\$\"\n")
+            }
+
+            val vanillaRoot = File(tmp, "bionic_wine_10_11_arm64ec")
+            populateCoreWineTree(vanillaRoot, includeProtonDlls = false, includeArm64Ec = true)
+            val vanillaAudit = ProtonRuntimeAuditor.auditRuntime(vanillaRoot)
+            assertEquals(ProtonRuntimeAuditor.RuntimeKind.VANILLA_WINE, vanillaAudit.runtimeKind)
+            assertTrue("Vanilla Wine 10/11 must pass Check #3 without Proton DLLs: ${vanillaAudit.summary}", vanillaAudit.isHealthy)
+            assertTrue(vanillaAudit.missingProtonExclusiveDlls.isEmpty())
+            assertTrue(vanillaAudit.displayLabel.contains("ARM64EC"))
+
+            val protonRoot = File(tmp, "bionic_proton_11_x86_64")
+            populateCoreWineTree(protonRoot, includeProtonDlls = true, includeArm64Ec = false)
+            val protonAudit = ProtonRuntimeAuditor.auditRuntime(protonRoot)
+            assertEquals(ProtonRuntimeAuditor.RuntimeKind.PROTON_11, protonAudit.runtimeKind)
+            assertTrue("Proton 11 must pass Check #3: ${protonAudit.summary}", protonAudit.isHealthy)
+
+            // Smart runtime routing
+            assertEquals(
+                ExePreflightAutoDetector.RecommendedRuntimeFlavor.VANILLA_WINE_10_11,
+                ExePreflightAutoDetector.recommendRuntimeFlavor("C:\\Program Files\\Mozilla Firefox\\firefox.exe")
+            )
+            assertEquals(
+                ExePreflightAutoDetector.RecommendedRuntimeFlavor.VANILLA_WINE_10_11,
+                ExePreflightAutoDetector.recommendRuntimeFlavor("notepad.exe")
+            )
+            val gamePreScan = WinePePreFlightResult(
+                exeName = "CyberGame.exe",
+                hostExeFile = null,
+                arch = WinePeArch.X64,
+                framework = WinePeFramework.UNITY,
+                importedDlls = listOf("d3d11.dll", "dxgi.dll", "xinput1_4.dll"),
+                missingDlls = emptyList(),
+                isValidPe = true,
+                isDotNetMissingMono = false
+            )
+            assertEquals(
+                ExePreflightAutoDetector.RecommendedRuntimeFlavor.PROTON_10_11,
+                ExePreflightAutoDetector.recommendRuntimeFlavor("E:\\Games\\CyberGame.exe", preScan = gamePreScan)
+            )
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `WineEngineFutureGuard syncFexCoreWow64RegistryAndDlls registers Wow64 amd64 and x86 keys strictly when FEX DLLs exist and system_reg is healthy`() {
+        val tmp = Files.createTempDirectory("snapvm_fex_wow64_reg").toFile()
+        try {
+            val wineWithFex = File(tmp, "wine_10_arm64ec").apply { mkdirs() }
+            val aarch64Win = File(wineWithFex, "aarch64-windows").apply { mkdirs() }
+            File(aarch64Win, "libarm64ecfex.dll").writeText("MZ_ARM64EC_FEX")
+            File(aarch64Win, "libwow64fex.dll").writeText("MZ_WOW64_FEX")
+
+            // 1. Unhealthy tiny system.reg (< 50 KB) -> copies DLLs safely but MUST NOT touch system.reg
+            val unhealthyPrefix = File(tmp, "prefix_unhealthy").apply { mkdirs() }
+            val tinySysReg = File(unhealthyPrefix, "system.reg").apply {
+                writeText("WINE REGISTRY Version 2\n#arch=win64\n")
+            }
+            val unhealthyRes = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(wineWithFex, unhealthyPrefix)
+            assertFalse(unhealthyRes.registryUpdated)
+            assertFalse(unhealthyRes.amd64Registered)
+            assertFalse(unhealthyRes.x86Registered)
+            assertFalse(tinySysReg.readText().contains("Wow64"))
+
+            // 2. Healthy win64 system.reg (>= 50 KB + #arch=win64) -> links/copies both DLLs and registers Wow64 amd64 + x86
+            val healthyPrefix = File(tmp, "prefix_healthy").apply { mkdirs() }
+            val healthySysReg = File(healthyPrefix, "system.reg").apply {
+                writeText("WINE REGISTRY Version 2\n\n#arch=win64\n\n[System\\\\CurrentControlSet] 1700000000\n\"Boot\"=\"1\"\n" + " ".repeat(52_000))
+            }
+            val healthyRes = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(wineWithFex, healthyPrefix)
+            assertTrue(healthyRes.registryUpdated)
+            assertTrue(healthyRes.amd64Registered)
+            assertTrue(healthyRes.x86Registered)
+            assertTrue(File(healthyPrefix, "drive_c/windows/system32/libarm64ecfex.dll").isFile)
+            assertTrue(File(healthyPrefix, "drive_c/windows/system32/libwow64fex.dll").isFile)
+            val regText = healthySysReg.readText()
+            assertTrue(regText.contains("[Software\\\\Microsoft\\\\Wow64\\\\amd64]"))
+            assertTrue(regText.contains("@=\"libarm64ecfex.dll\""))
+            assertTrue(regText.contains("[Software\\\\Microsoft\\\\Wow64\\\\x86]"))
+            assertTrue(regText.contains("@=\"libwow64fex.dll\""))
+
+            // 3. Pure Box64 runtime (neither FEX DLL present) -> MUST NOT write Wow64 keys
+            val box64Wine = File(tmp, "wine_box64_only").apply { mkdirs() }
+            val box64Prefix = File(tmp, "prefix_box64").apply { mkdirs() }
+            val box64SysReg = File(box64Prefix, "system.reg").apply {
+                writeText("WINE REGISTRY Version 2\n\n#arch=win64\n\n[System\\\\CurrentControlSet] 1700000000\n\"Boot\"=\"1\"\n" + " ".repeat(52_000))
+            }
+            val box64Res = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(box64Wine, box64Prefix)
+            assertFalse(box64Res.registryUpdated)
+            assertFalse(box64Res.amd64Registered)
+            assertFalse(box64Res.x86Registered)
+            assertFalse(box64SysReg.readText().contains("Wow64\\\\amd64"))
+            assertFalse(box64SysReg.readText().contains("Wow64\\\\x86"))
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
     }
 }

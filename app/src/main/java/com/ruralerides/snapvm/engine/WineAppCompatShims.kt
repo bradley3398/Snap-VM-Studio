@@ -80,15 +80,44 @@ object WineAppCompatShims {
                 ExePreflightAutoDetector.writeFirefoxAutoConfigAndUserJs(prefixDir, resolvedHostExe)
             }
 
-            lowName == "steam.exe" -> {
+            lowName == "steam.exe" || lowName == "steamwebhelper.exe" ||
+                lowName == "steamservice.exe" || lowName == "steamerrorreporter.exe" -> {
                 profileName = "Steam CEF Client"
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
-                val steamFlags = listOf(
-                    "-no-cef-sandbox",
-                    "-cef-disable-gpu",
-                    "-nofriendsui",
-                    "-nochatui"
+                extraEnv["BOX64_DYNAREC_SAFEFLAGS"] = "2"
+                extraEnv["P11_KIT_NO_USER_CONFIG"] = "1"
+                extraEnv["WININET_ONLINE"] = "1"
+                extraEnv["WINHTTP_ONLINE"] = "1"
+                if (!caBundlePath.isNullOrBlank()) {
+                    extraEnv["SSL_CERT_FILE"] = caBundlePath
+                    extraEnv["CURL_CA_BUNDLE"] = caBundlePath
+                    extraEnv["WINE_SSL_CERT_FILE"] = caBundlePath
+                }
+                extraEnv["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                    extraEnv["WINEDLLOVERRIDES"],
+                    "winhttp,wininet,dnsapi,secur32,crypt32,schannel,ws2_32,iphlpapi=b;lsteamclient=b,n"
                 )
+                val steamFlags = if (lowName == "steam.exe") {
+                    listOf(
+                        "-tcp",
+                        "-no-cef-sandbox",
+                        "-cef-disable-gpu",
+                        "-cef-disable-gpu-compositing",
+                        "-cef-disable-sandbox",
+                        "-in-process-gpu",
+                        "-nofriendsui",
+                        "-nochatui"
+                    )
+                } else if (lowName == "steamwebhelper.exe") {
+                    listOf(
+                        "--no-sandbox",
+                        "--disable-gpu",
+                        "--disable-gpu-sandbox",
+                        "--disable-dev-shm-usage"
+                    )
+                } else {
+                    emptyList()
+                }
                 steamFlags.forEach { f ->
                     if (!existingArgs.contains(f)) extraArgs.add(f)
                 }

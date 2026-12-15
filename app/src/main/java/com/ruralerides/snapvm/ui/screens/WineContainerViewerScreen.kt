@@ -151,6 +151,7 @@ import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
 import com.ruralerides.snapvm.engine.ConsoleLogLine
 import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.PerfHudDisplayMode
+import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.WineAudioDriverOption
@@ -292,7 +293,8 @@ fun WineContainerViewerScreen(
     onCaptureScreenshotPng: (Bitmap?) -> Unit = {},
     onOpenAppTilesSheet: (() -> Unit)? = null,
     onOpenVoiceAiSheet: (() -> Unit)? = null,
-    onOpenLanDropSheet: (() -> Unit)? = null
+    onOpenLanDropSheet: (() -> Unit)? = null,
+    onSendMultiTouch: (List<com.ruralerides.snapvm.engine.WinlatorXServer.TouchPointerSample>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -500,13 +502,13 @@ fun WineContainerViewerScreen(
             audioDetail = if (detectedAudio.isNotEmpty()) {
                 "Verified on disk (${detectedAudio.joinToString(", ")})"
             } else {
-                "Waiting for Proton 9.0 runtime installation"
+                "Waiting for Proton 11 / 10 runtime installation"
             },
             graphicsReady = detectedGraphics.contains("winex11.drv"),
             graphicsDetail = if (detectedGraphics.isNotEmpty()) {
                 "Verified on disk (${detectedGraphics.joinToString(", ")})"
             } else {
-                "Waiting for Proton 9.0 winex11.drv installation"
+                "Waiting for Proton 11 / 10 winex11.drv installation"
             },
             desktopReady = wallpaperFile != null || systemRegExists,
             desktopDetail = when {
@@ -902,6 +904,27 @@ fun WineContainerViewerScreen(
                                             }
                                         }
                                     )
+                                }
+                                .pointerInput(frameWidth, frameHeight, scalingMode, canvasSize) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            if (event.changes.size >= 2) {
+                                                val samples = event.changes.map { change ->
+                                                    val (gx, gy) = mapTouchToWineCoords(
+                                                        change.position, canvasSize, frameWidth, frameHeight, scalingMode
+                                                    )
+                                                    com.ruralerides.snapvm.engine.WinlatorXServer.TouchPointerSample(
+                                                        pointerId = change.id.value.toInt(),
+                                                        x = gx,
+                                                        y = gy,
+                                                        pressed = change.pressed
+                                                    )
+                                                }
+                                                onSendMultiTouch(samples)
+                                            }
+                                        }
+                                    }
                                 }
                         ) {
                             Image(
@@ -2606,7 +2629,10 @@ private fun WineRuntimeStatusPanel(
             )
             val runtimeDisplayLabel = when {
                 readiness.wineRuntimeName.contains("vanilla", ignoreCase = true) -> "Android Bionic Vanilla Wine (x86_64)"
-                readiness.wineRuntimeName.contains("proton", ignoreCase = true) -> "Android Bionic Proton 9.0 (x86_64)"
+                readiness.wineRuntimeName.contains("proton", ignoreCase = true) ->
+                    ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(File(readiness.wineRuntimeName))
+                        .takeIf { it != readiness.wineRuntimeName && !it.contains("Not Installed") }
+                        ?: "Android Bionic Proton 11 / 10 (x86_64)"
                 else -> "Android Bionic Wine (${readiness.wineRuntimeName})"
             }
             WineReadinessRow(

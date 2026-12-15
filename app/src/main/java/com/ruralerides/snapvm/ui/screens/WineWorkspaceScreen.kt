@@ -265,6 +265,7 @@ fun WineWorkspaceScreen(
     onInstallRuntimePackage: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit = { vm, pkg -> onDownloadWineSoftware(vm, pkg) },
     onOpenAiAdvisor: () -> Unit = {},
     onCaptureWineScreenshot: (Bitmap?, String) -> Unit = { _, _ -> },
+    onSendMultiTouch: (List<com.ruralerides.snapvm.engine.WinlatorXServer.TouchPointerSample>) -> Unit = {},
     smartAssistantContent: @Composable () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -423,7 +424,8 @@ fun WineWorkspaceScreen(
                         onOpenSmartAssistantForCrash = { prompt -> onOpenSmartAssistantForCrash(activeViewerVm, prompt) },
                         onOpenPowerInspector = { powerInspectorTarget = activeViewerVm },
                         onCaptureScreenshotPng = { bmp -> onCaptureWineScreenshot(bmp, activeViewerVm.name) },
-                        onOpenAppTilesSheet = { appTilesSheetTarget = activeViewerVm }
+                        onOpenAppTilesSheet = { appTilesSheetTarget = activeViewerVm },
+                        onSendMultiTouch = onSendMultiTouch
                     )
                 } else {
                     WineViewerEmptyState(

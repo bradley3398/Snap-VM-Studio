@@ -726,9 +726,9 @@ internal fun WineGeneralTab(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = when {
-                            hasDownloadError -> "Proton 9.0 Download Interrupted — Tap Retry"
-                            isWineRuntimeInstalled -> "Android Bionic Proton 9.0 Runtime Ready"
-                            else -> "Android Bionic Proton 9.0 Runtime Pack Required (~85 MB)"
+                            hasDownloadError -> "Proton 11 / 10 Download Interrupted — Tap Retry"
+                            isWineRuntimeInstalled -> "Android Bionic Proton 11 / 10 Runtime Ready"
+                            else -> "Android Bionic Proton 11 / 10 Runtime Pack Required (~85 MB)"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
@@ -736,9 +736,9 @@ internal fun WineGeneralTab(
                     )
                     Text(
                         text = if (isWineRuntimeInstalled) {
-                            "Android Bionic Proton 9.0 ELF runtime verified. Tuned for $hostGpuLabel with Box64/FEX & dxvk.conf."
+                            "Android Bionic Wine/Proton ELF runtime verified. Tuned for $hostGpuLabel with ARM64EC/Box64 & dxvk.conf."
                         } else {
-                            "Downloads official Android Bionic Proton x86_64 (.wcp) with Box64/FEX support & auto-extracts bionic_proton_x86_64."
+                            "Downloads official Android Bionic Proton x86_64 (.wcp) with ARM64EC/Box64/FEX support & auto-extracts runtime."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -769,9 +769,9 @@ internal fun WineGeneralTab(
                 ) {
                     Text(
                         text = if (wineDownloadState.phase == AssetDownloadPhase.VERIFYING_SHA256) {
-                            "Extracting & configuring Proton 9.0 rootfs..."
+                            "Extracting & configuring Proton 11 / 10 rootfs..."
                         } else {
-                            "Downloading Proton 9.0... $pct% ($sizeInfo)"
+                            "Downloading Proton 11 / 10... $pct% ($sizeInfo)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
@@ -818,9 +818,9 @@ internal fun WineGeneralTab(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
-                            hasDownloadError -> "Retry Proton 9.0 Download & Auto-Configure"
-                            isWineRuntimeInstalled -> "Re-Run Auto-Configure for Proton 9.0"
-                            else -> "Download Proton 9.0 & Auto-Configure Env"
+                            hasDownloadError -> "Retry Proton 11 / 10 Download & Auto-Configure"
+                            isWineRuntimeInstalled -> "Re-Run Auto-Configure for Proton 11 / 10"
+                            else -> "Download Proton 11 / 10 & Auto-Configure Env"
                         },
                         fontWeight = FontWeight.Bold
                     )
@@ -980,6 +980,14 @@ internal fun WineGeneralTab(
                 )
             }
         }
+
+        WineSwitchRow(
+            title = "Auto High-DPI Scaling (Wine 10/11)",
+            subtitle = "Syncs LogPixels and Wine X11 non-DPI-aware scaling to Android display density",
+            checked = config.autoHighDpiScaling,
+            testTag = "wine_toggle_auto_high_dpi",
+            onCheckedChange = { onChange(config.copy(autoHighDpiScaling = it)) }
+        )
 
         Text(
             text = "DPI Scaling (LogPixels)",
@@ -2162,6 +2170,31 @@ internal fun WineAudioDllDrivesTab(
                 valueRange = 20f..200f,
                 modifier = Modifier.testTag("wine_audio_latency_slider")
             )
+        }
+
+        Text(
+            text = "Multimedia Backend (Wine 10/11 FFmpeg / GStreamer)",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            WineContainerConfig.MEDIA_BACKEND_OPTIONS.forEach { (modeId, label) ->
+                val selected = config.mediaBackend.equals(modeId, ignoreCase = true)
+                FilterChip(
+                    selected = selected,
+                    onClick = { onChange(config.copy(mediaBackend = modeId)) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selected),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_media_backend_${modeId.lowercase()}")
+                )
+            }
         }
 
         Text(

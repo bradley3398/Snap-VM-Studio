@@ -15,6 +15,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.PI
@@ -36,6 +37,7 @@ object WineAudioBridgeServer {
     const val DEFAULT_PULSE_PORT = 4713
     const val DEFAULT_SAMPLE_RATE_HZ = 48000
     const val DEFAULT_CHANNELS = 2
+    const val ALSA_FAILOVER_UNDERRUN_THRESHOLD = 4
 
     data class AudioBridgeLaunchConfig(
         val driver: String,
@@ -62,7 +64,16 @@ object WineAudioBridgeServer {
     @Volatile
     var volumeGain: Float = 1.0f
 
+    private val persistentUnderrunCount = AtomicInteger(0)
     private val lastBridgeLogRef = AtomicReference<String>("")
+
+    fun recordAudioUnderrun(): Int = persistentUnderrunCount.incrementAndGet()
+
+    fun resetAudioUnderrunCounter() {
+        persistentUnderrunCount.set(0)
+    }
+
+    fun shouldFailoverToAlsa(): Boolean = persistentUnderrunCount.get() >= ALSA_FAILOVER_UNDERRUN_THRESHOLD
 
     fun isRunning(): Boolean = running.get() && serverSocket?.isClosed == false
 
@@ -130,7 +141,8 @@ object WineAudioBridgeServer {
         filesDir: File,
         prefixDir: File?,
         config: WineContainerConfig?,
-        env: MutableMap<String, String>
+        env: MutableMap<String, String>,
+        isProton: Boolean = false
     ): AudioBridgeLaunchConfig {
         val preferredDriver = when (config?.audioDriver) {
             WineAudioDriverOption.ALSA -> "alsa"
@@ -140,20 +152,30 @@ object WineAudioBridgeServer {
 
         val audioDir = File(filesDir, "wine_audio").apply { mkdirs() }
         val asoundFile = File(audioDir, "asound.conf")
-        runCatching {
-            asoundFile.writeText(buildAsoundConfigContent(preferredDriver))
-            asoundFile.setReadable(true, false)
-        }
-
+        val underrunFailover = preferredDriver == "pulse" && shouldFailoverToAlsa()
         val serverAlive = isRunning()
         val endpoint = if (serverAlive) {
             activeEndpoint
         } else {
             "$DEFAULT_PULSE_HOST:$DEFAULT_PULSE_PORT"
         }
-        val status = if (serverAlive) "READY" else "FALLBACK"
-        val effectiveDriver = if (preferredDriver == "pulse" && !serverAlive) "alsa" else preferredDriver
+        val effectiveDriver = if (preferredDriver == "pulse" && (!serverAlive || underrunFailover)) {
+            "alsa"
+        } else {
+            preferredDriver
+        }
+        val status = when {
+            underrunFailover -> "ALSA_FAILOVER"
+            serverAlive -> "READY"
+            else -> "FALLBACK"
+        }
 
+        runCatching {
+            ContainerLockManager.atomicWriteText(asoundFile, buildAsoundConfigContent(effectiveDriver))
+            asoundFile.setReadable(true, false)
+        }
+
+        val lockedSampleRate = if (isProton) DEFAULT_SAMPLE_RATE_HZ else (config?.audioSampleRateHz ?: DEFAULT_SAMPLE_RATE_HZ)
         // Always export PULSE_SERVER in TCP format so Wine's libpulse never looks for Unix sockets
         env["PULSE_SERVER"] = "tcp:$endpoint"
         env["ALSA_CONFIG_PATH"] = asoundFile.absolutePath
@@ -161,17 +183,23 @@ object WineAudioBridgeServer {
         env["SDL_AUDIODRIVER"] = if (effectiveDriver == "pulse") "pulseaudio" else "alsa"
         val latencyMs = config?.audioBufferMs?.coerceIn(20, 200) ?: 60
         env["PULSE_LATENCY_MSEC"] = latencyMs.toString()
+        env["PULSE_FRAGSIZE"] = "960"
+        env["SNAPVM_WINE_AUDIO_RATE_HZ"] = lockedSampleRate.toString()
+        if (isProton) {
+            env["WINE_PULSE_PERIOD_FIX"] = "1"
+            env["SNAPVM_AUDIO_RATE_LOCKED_HZ"] = DEFAULT_SAMPLE_RATE_HZ.toString()
+        }
 
         if (prefixDir != null) {
             syncWineAudioDriverRegistry(
                 prefixDir = prefixDir,
                 driver = effectiveDriver,
-                sampleRateHz = config?.audioSampleRateHz ?: DEFAULT_SAMPLE_RATE_HZ,
+                sampleRateHz = lockedSampleRate,
                 speakerConfig = config?.audioChannels ?: "2ch"
             )
         }
 
-        val logLine = "[WINE-AUDIO] driver=$effectiveDriver server=$endpoint status=$status"
+        val logLine = "[WINE-AUDIO] driver=$effectiveDriver server=$endpoint rate=$lockedSampleRate status=$status"
         lastBridgeLogRef.set(logLine)
         return AudioBridgeLaunchConfig(
             driver = effectiveDriver,
@@ -239,8 +267,8 @@ object WineAudioBridgeServer {
             var updated = upsertSectionValue(content, driversHeader, "Audio", cleanDriver)
             updated = upsertSectionValue(updated, dsoundHeader, "DefaultSampleRate", sampleRateHz.toString())
             updated = upsertSectionValue(updated, dsoundHeader, "SpeakerConfig", speakerConfig)
-            userReg.writeText(updated, Charsets.UTF_8)
-            true
+            ContainerLockManager.unlinkBeforeWrite(userReg)
+            ContainerLockManager.atomicWriteText(userReg, updated, Charsets.UTF_8)
         }.getOrDefault(false)
     }
 
@@ -427,20 +455,23 @@ object WineAudioBridgeServer {
 
     private fun writeScaledPcm(track: AudioTrack, data: ByteArray, length: Int) {
         val gain = volumeGain.coerceIn(0f, 1f)
-        if (gain >= 0.99f) {
+        val written = if (gain >= 0.99f) {
             track.write(data, 0, length)
-            return
+        } else {
+            val scaled = ByteArray(length)
+            var i = 0
+            while (i + 1 < length) {
+                val sample = ((data[i + 1].toInt() shl 8) or (data[i].toInt() and 0xFF)).toShort()
+                val outSample = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                scaled[i] = (outSample and 0xFF).toByte()
+                scaled[i + 1] = ((outSample shr 8) and 0xFF).toByte()
+                i += 2
+            }
+            track.write(scaled, 0, length)
         }
-        val scaled = ByteArray(length)
-        var i = 0
-        while (i + 1 < length) {
-            val sample = ((data[i + 1].toInt() shl 8) or (data[i].toInt() and 0xFF)).toShort()
-            val outSample = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-            scaled[i] = (outSample and 0xFF).toByte()
-            scaled[i + 1] = ((outSample shr 8) and 0xFF).toByte()
-            i += 2
+        if (written < 0) {
+            recordAudioUnderrun()
         }
-        track.write(scaled, 0, length)
     }
 
     private fun createPcmAudioTrack(sampleRateHz: Int, channels: Int): AudioTrack? {

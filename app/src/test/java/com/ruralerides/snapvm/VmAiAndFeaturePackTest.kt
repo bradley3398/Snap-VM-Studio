@@ -407,7 +407,7 @@ class VmAiAndFeaturePackTest {
             preFlight = preFlight,
             wineInstalled = true,
             turnipReady = true,
-            apiStatus = SnappyCloudClient.ApiOnlineStatus.Online(42L, SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, "primary", "Gemini Developer API (Spark Free Tier)")
+            apiStatus = SnappyCloudClient.ApiOnlineStatus.Online(42L, SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, "primary", "Gemini Developer API (Spark Free Tier)")
         )
         assertEquals(5, readiness.size)
         assertTrue(readiness.last().ok)

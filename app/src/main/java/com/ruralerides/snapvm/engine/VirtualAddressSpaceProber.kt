@@ -76,6 +76,8 @@ object VirtualAddressSpaceProber {
         )
     }
 
+    const val SAFE_39BIT_WINEVMEMMAXSIZE = "0x7f00000000"
+
     fun is39BitKernel(): Boolean = probe().is39BitKernel
 
     fun applyWine39BitEnvironment(env: MutableMap<String, String>, runtimeDir: File? = null) {
@@ -88,11 +90,14 @@ object VirtualAddressSpaceProber {
         if (runtimeDir != null) {
             val arm64EcCandidates = listOf(
                 File(runtimeDir, "libarm64ecfex.dll"),
+                File(runtimeDir, "aarch64-windows/libarm64ecfex.dll"),
                 File(runtimeDir, "lib/wine/aarch64-windows/libarm64ecfex.dll"),
-                File(runtimeDir, "lib64/wine/aarch64-windows/libarm64ecfex.dll")
+                File(runtimeDir, "lib64/wine/aarch64-windows/libarm64ecfex.dll"),
+                File(runtimeDir, "lib/wine/arm64ec-windows/libarm64ecfex.dll")
             )
             val wow64FexCandidates = listOf(
                 File(runtimeDir, "libwow64fex.dll"),
+                File(runtimeDir, "aarch64-windows/libwow64fex.dll"),
                 File(runtimeDir, "lib/wine/aarch64-windows/libwow64fex.dll"),
                 File(runtimeDir, "lib64/wine/aarch64-windows/libwow64fex.dll")
             )
@@ -100,6 +105,27 @@ object VirtualAddressSpaceProber {
                 arm64EcCandidates.any { it.isFile } -> env["HODLL"] = "libarm64ecfex.dll"
                 wow64FexCandidates.any { it.isFile } -> env["HODLL"] = "libwow64fex.dll"
             }
+        }
+    }
+
+    /**
+     * Injects Proton 10/11 frame pacing (`WINE_FAST_YIELD=1`) and dynamically caps
+     * `WINEVMEMMAXSIZE` strictly inside safe 39-bit bounds on 39-bit Android kernels while leaving
+     * it unlocked on native 48-bit kernels.
+     */
+    fun applyProtonMemoryAndPacingEnvironment(
+        env: MutableMap<String, String>,
+        runtimeDir: File? = null,
+        isProton: Boolean = true
+    ) {
+        if (isProton) {
+            env["WINE_FAST_YIELD"] = "1"
+        }
+        applyWine39BitEnvironment(env, runtimeDir)
+        if (is39BitKernel()) {
+            env["WINEVMEMMAXSIZE"] = SAFE_39BIT_WINEVMEMMAXSIZE
+        } else {
+            env.remove("WINEVMEMMAXSIZE")
         }
     }
 }

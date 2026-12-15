@@ -256,6 +256,35 @@ object WineOnlineDllResolver {
                 actionLabel = "Install Wine Mono (.NET)",
                 explanation = "Wine Mono provides open-source .NET support ($dll)."
             )
+            dll == "libarm64ecfex.dll" || dll == "libwow64fex.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "fexcore_arm64ec",
+                actionLabel = "Install FEXCore ARM64EC",
+                explanation = "FEXCore ARM64EC / WoW64 emulator module bundled with Wine 10/11 & Proton 10/11 ($dll)."
+            )
+            dll == "winedmo.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "winedmo_proton_media",
+                actionLabel = "Install Proton Media (winedmo)",
+                explanation = "Proton 10/11 DMO media backend provides $dll without GStreamer."
+            )
+            dll == "wineffmpeg.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "ffmpeg_shared_win64",
+                actionLabel = "Enable FFmpeg Backend",
+                explanation = "Wine 10/11 FFmpeg Media Foundation backend provides $dll."
+            )
+            dll == "dxil.dll" || dll == "dxcompiler.dll" || dll == "d3d9on12.dll" || dll == "d3d11on12.dll" ->
+                DllResolutionItem(
+                    dllName = dll,
+                    kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                    runtimeId = "vkd3d_proton",
+                    actionLabel = "Deploy VKD3D-Proton / DXC",
+                    explanation = "DirectX 12 / Shader Model 6 pipeline runtime ($dll)."
+                )
             dll.startsWith("mfplat") || dll.startsWith("mfreadwrite") || dll == "evr.dll" || dll == "wmvcore.dll" ->
                 DllResolutionItem(
                     dllName = dll,

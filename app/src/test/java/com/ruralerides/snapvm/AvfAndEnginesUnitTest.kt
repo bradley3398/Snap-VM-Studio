@@ -1748,7 +1748,7 @@ class AvfAndEnginesUnitTest {
         assertEquals("WINE_USER_SPACE", normalized.bootloaderMode)
         assertEquals("TURNIP_ZINK_DXVK", normalized.gpuAccelMode)
         assertEquals("ROOTFS", normalized.primaryImageFormat)
-        assertTrue(normalized.primaryImageName.contains("Proton 9.0"))
+        assertTrue(normalized.primaryImageName.contains("Proton"))
         assertEquals(
             com.ruralerides.snapvm.engine.WineSyncPrimitiveOption.SERVER,
             com.ruralerides.snapvm.engine.WineContainerConfig(containerId = 99).syncPrimitive

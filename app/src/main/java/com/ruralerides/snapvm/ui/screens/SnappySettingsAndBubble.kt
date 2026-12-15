@@ -149,7 +149,7 @@ fun SnappySettingsCard(
                     color = tokens.textPrimary
                 )
                 Text(
-                    text = "Gemini 4 Hydrogen • 3.8 Flash • 3.5 Flash-Lite + Offline Engine",
+                    text = "Gemini 3.1 Flash-Lite • 3 Flash (Spark Free) + Offline Engine",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary
                 )
