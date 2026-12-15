@@ -85,7 +85,6 @@ object VirtualAddressSpaceProber {
         env["BOX64_MMAP32"] = "1"
         env["BOX64_RESERVE_HIGH"] = "0"
         env["WINE_LARGE_ADDRESS_AWARE"] = "1"
-        env["WINEPRELOADRESERVE"] = "0x00010000-0x7f00000000"
 
         if (runtimeDir != null) {
             val arm64EcCandidates = listOf(

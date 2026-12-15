@@ -851,7 +851,6 @@ class EngineAndAssistantLogicTest {
             assertEquals("1", wineEnv["BOX64_MMAP32"])
             assertEquals("0", wineEnv["BOX64_RESERVE_HIGH"])
             assertEquals("1", wineEnv["WINE_LARGE_ADDRESS_AWARE"])
-            assertEquals("0x00010000-0x7f00000000", wineEnv["WINEPRELOADRESERVE"])
 
             // 2. Simulate 48-bit kernel
             VirtualAddressSpaceProber.override39BitForTesting = false
