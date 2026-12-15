@@ -45,19 +45,45 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
         run: |
+          set +o pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            (yes || true) | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
+
+          decode_b64_file() {
+            local src="$1"
+            local dst="$2"
+            local tmp="${dst}.tmp"
+            if tr -d '[:space:]' < "$src" | base64 -d > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+              mv "$tmp" "$dst"
+              return 0
+            fi
+            rm -f "$tmp"
+            return 1
+          }
+
+          decode_b64_var() {
+            local val="$1"
+            local dst="$2"
+            local tmp="${dst}.tmp"
+            if printf '%s' "$val" | tr -d '[:space:]' | base64 -d > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+              mv "$tmp" "$dst"
+              return 0
+            fi
+            rm -f "$tmp"
+            return 1
+          }
+
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            elif [ -f app/debug.keystore.base64 ]; then
-              tr -d '\r\n ' < app/debug.keystore.base64 | base64 --decode > debug.keystore
-            elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
-              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+            if [ -f debug.keystore.base64 ] && decode_b64_file debug.keystore.base64 debug.keystore; then
+              echo "Restored debug.keystore from debug.keystore.base64"
+            elif [ -f app/debug.keystore.base64 ] && decode_b64_file app/debug.keystore.base64 debug.keystore; then
+              echo "Restored debug.keystore from app/debug.keystore.base64"
+            elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ] && decode_b64_var "$DEBUG_KEYSTORE_BASE64" debug.keystore; then
+              echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
             else
-              echo "Notice: debug.keystore.base64 not in checkout and DEBUG_KEYSTORE_BASE64 secret not set; generating CI debug.keystore..."
+              echo "Notice: Generating fallback CI debug.keystore..."
               keytool -genkeypair -v \
                 -keystore debug.keystore \
                 -storepass android \
@@ -69,14 +95,23 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+
           if [ ! -f app/snapvm-dev.jks ]; then
             if [ -f app/snapvm-dev.jks.b64 ]; then
-              tr -d '\r\n ' < app/snapvm-dev.jks.b64 | base64 --decode > app/snapvm-dev.jks
+              decode_b64_file app/snapvm-dev.jks.b64 app/snapvm-dev.jks || echo "Warning: could not decode app/snapvm-dev.jks.b64"
             elif [ -n "${SNAPVM_KEYSTORE_BASE64:-}" ]; then
-              printf '%s' "$SNAPVM_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > app/snapvm-dev.jks
+              decode_b64_var "$SNAPVM_KEYSTORE_BASE64" app/snapvm-dev.jks || echo "Warning: skipping invalid optional SNAPVM_KEYSTORE_BASE64 secret"
             fi
           fi
-          chmod +x gradlew
+
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Using Gradle wrapper: ./gradlew"
+          else
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+            echo "Gradle wrapper files not present in checkout; using setup-gradle binary: gradle"
+          fi
 
       - name: Ensure Android Bionic ARM64 libbox64.so is bundled in jniLibs
         run: |
@@ -114,7 +149,7 @@ jobs:
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
         run: |
           set -o pipefail
-          if ! ./gradlew :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
+          if ! "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
             echo "=== CONCISE FAILURE SUMMARY ==="
             grep -nE "^(> Task .* FAILED|FAILURE:|\* What went wrong:|Caused by:|e: |.* > .* FAILED|.*GradleException)" build-unit-test.log | tail -n 40 || tail -n 40 build-unit-test.log
             exit 1
@@ -196,7 +231,7 @@ jobs:
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
         run: |
-          ./gradlew :app:assembleRelease :app:bundleRelease --no-configuration-cache --console=plain --stacktrace
+          "$GRADLE_CMD" :app:assembleRelease :app:bundleRelease --no-configuration-cache --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/bundle/release/app-release.aab
 
       - name: Build installable Debug APK (when release signing secrets are not configured)
@@ -206,7 +241,7 @@ jobs:
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
         run: |
-          ./gradlew :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
+          "$GRADLE_CMD" :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Clean up decoded keystore
