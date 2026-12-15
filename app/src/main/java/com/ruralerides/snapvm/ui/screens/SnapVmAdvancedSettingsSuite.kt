@@ -158,7 +158,7 @@ fun SnapVmAdvancedSettingsSuite(
             HorizontalDivider(color = tokens.borderColor.copy(alpha = 0.35f))
 
             Text(
-                text = "Windows Era Titlebar & Chrome (XP – Win11)",
+                text = "Windows Era Titlebar & Chrome (Win95 – Win11)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = tokens.textPrimary
@@ -280,6 +280,25 @@ fun SnapVmAdvancedSettingsSuite(
                     val runtimeLabel = remember(wineRoot) { ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(wineRoot) }
                     val hodllProbe = remember(wineRoot, prefixDir) {
                         WineEngineFutureGuard.detectTranslatorModules(wineRoot, prefixDir)
+                    }
+                    val vaProbe = remember {
+                        com.ruralerides.snapvm.engine.VirtualAddressSpaceProber.probe()
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = tokens.elevatedSurfaceColor.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("snapvm_va_space_status_badge")
+                    ) {
+                        Text(
+                            text = "VA Space: ${vaProbe.statusBadge}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                     Text(
                         text = "Runtime: $runtimeLabel\n" +

@@ -52,12 +52,15 @@ object SnappyContextPacker {
         val userApiKeyOverride: String = "",
         val preferredModel: String = "auto",
         val autoCheckApiOnOpen: Boolean = true,
-        val startupAutoCheckupEnabled: Boolean = false
+        val startupAutoCheckupEnabled: Boolean = false,
+        val quickPillDockEnabled: Boolean = true,
+        val autoHideQuickPillEnabled: Boolean = true
     ) {
         fun hasAnyOnlineKey(): Boolean =
             userApiKeyOverride.isNotBlank() ||
                 BuildConfig.SNAPPY_API_KEY.isNotBlank() ||
-                BuildConfig.SNAPPY_API_KEY_BACKUP.isNotBlank()
+                BuildConfig.SNAPPY_API_KEY_BACKUP.isNotBlank() ||
+                BuildConfig.SNAPPY_API_KEY_TERTIARY.isNotBlank()
 
         fun isOnlineReady(): Boolean = onlineModeEnabled && hasAnyOnlineKey()
 
@@ -188,7 +191,9 @@ object SnappyContextPacker {
             userApiKeyOverride = prefs.getString("user_api_key_override", "").orEmpty().trim(),
             preferredModel = prefs.getString("preferred_model", "auto").orEmpty().ifBlank { "auto" },
             autoCheckApiOnOpen = prefs.getBoolean("auto_check_api_on_open", true),
-            startupAutoCheckupEnabled = prefs.getBoolean("startup_auto_checkup", false)
+            startupAutoCheckupEnabled = prefs.getBoolean("startup_auto_checkup", false),
+            quickPillDockEnabled = prefs.getBoolean("quick_pill_dock_enabled", true),
+            autoHideQuickPillEnabled = prefs.getBoolean("auto_hide_quick_pill_enabled", true)
         )
         _settings.value = loaded
         return loaded
@@ -209,6 +214,8 @@ object SnappyContextPacker {
             .putString("preferred_model", updated.preferredModel)
             .putBoolean("auto_check_api_on_open", updated.autoCheckApiOnOpen)
             .putBoolean("startup_auto_checkup", updated.startupAutoCheckupEnabled)
+            .putBoolean("quick_pill_dock_enabled", updated.quickPillDockEnabled)
+            .putBoolean("auto_hide_quick_pill_enabled", updated.autoHideQuickPillEnabled)
             .apply()
         _settings.value = updated
         return updated

@@ -31,7 +31,9 @@ object ProtonRuntimeAuditor {
         val hasGstreamerSo: Boolean,
         val hasMfplatAndWinedmo: Boolean,
         val isHealthy: Boolean,
-        val summary: String
+        val summary: String,
+        val missingProtonExclusiveDlls: List<String> = emptyList(),
+        val presentUnixSoCount: Int = 0
     ) {
         val totalMissingCount: Int
             get() = (if (wineBinary == null) 1 else 0) +
@@ -39,8 +41,33 @@ object ProtonRuntimeAuditor {
                 missingUnixLibs.size +
                 missingWin64Dlls.size +
                 missingWin32Dlls.size +
-                missingShareAssets.size
+                missingShareAssets.size +
+                missingProtonExclusiveDlls.size
     }
+
+    val FULL_UNIX_SO_MANIFEST: List<String> = listOf(
+        "ntdll.so",
+        "winex11.drv.so",
+        "winevulkan.so",
+        "opengl32.so",
+        "winepulse.drv.so",
+        "winealsa.drv.so",
+        "winegstreamer.so",
+        "ws2_32.so",
+        "bcrypt.so",
+        "crypt32.so",
+        "dnsapi.so",
+        "kerberos.so",
+        "netapi32.so",
+        "nsiproxy.so",
+        "opencl.so",
+        "qcap.so",
+        "secur32.so",
+        "win32u.so",
+        "winebus.so",
+        "winspool.so",
+        "wpcap.so"
+    )
 
     private val REQUIRED_UNIX_LIBS = listOf(
         "ntdll.so",
@@ -50,7 +77,7 @@ object ProtonRuntimeAuditor {
     )
     private val AUDIO_UNIX_LIBS = listOf("winepulse.drv.so", "winealsa.drv.so")
 
-    private val REQUIRED_WINDOWS_DLLS = listOf(
+    val VANILLA_REQUIRED_WINDOWS_DLLS: List<String> = listOf(
         "kernel32.dll",
         "ntdll.dll",
         "user32.dll",
@@ -58,7 +85,6 @@ object ProtonRuntimeAuditor {
         "mfplat.dll",
         "mfreadwrite.dll",
         "mf.dll",
-        "winedmo.dll",
         "d3d9.dll",
         "d3d11.dll",
         "dxgi.dll",
@@ -69,6 +95,15 @@ object ProtonRuntimeAuditor {
         "control.exe",
         "taskmgr.exe",
         "regedit.exe"
+    )
+
+    val PROTON_EXCLUSIVE_WINDOWS_DLLS: List<String> = listOf(
+        "lsteamclient.dll",
+        "steamclient.dll",
+        "steamclient64.dll",
+        "winedmo.dll",
+        "vrclient_x64.dll",
+        "openvr_api_dxvk.dll"
     )
 
     fun detectRuntimeKind(wineRoot: File?): RuntimeKind {
@@ -127,19 +162,30 @@ object ProtonRuntimeAuditor {
             missingUnix += "winepulse.drv.so / winealsa.drv.so"
         }
         val hasGstreamer = findUnix("winegstreamer.so")
+        val presentUnixCount = FULL_UNIX_SO_MANIFEST.count { findUnix(it) }
 
         val win64Dir = listOf(File(libBase, "x86_64-windows"), File(libBase, "aarch64-windows"))
             .firstOrNull { it.isDirectory }
         val win32Dir = File(libBase, "i386-windows").takeIf { it.isDirectory }
 
+        val isProtonKind = kind in setOf(RuntimeKind.PROTON_9, RuntimeKind.PROTON_10, RuntimeKind.PROTON_11)
         val missing64 = mutableListOf<String>()
         val missing32 = mutableListOf<String>()
-        REQUIRED_WINDOWS_DLLS.forEach { dll ->
+        VANILLA_REQUIRED_WINDOWS_DLLS.forEach { dll ->
             if (win64Dir == null || !File(win64Dir, dll).exists()) {
                 missing64 += dll
             }
             if (win32Dir == null || !File(win32Dir, dll).exists()) {
                 missing32 += dll
+            }
+        }
+
+        val missingProtonOnly = mutableListOf<String>()
+        if (isProtonKind) {
+            PROTON_EXCLUSIVE_WINDOWS_DLLS.forEach { dll ->
+                if (win64Dir == null || !File(win64Dir, dll).exists()) {
+                    missingProtonOnly += dll
+                }
             }
         }
 
@@ -151,17 +197,29 @@ object ProtonRuntimeAuditor {
             missingShare += "share/wine/nls/"
         }
 
-        val hasMfAndDmo = "mfplat.dll" !in missing64 && "winedmo.dll" !in missing64
+        val hasWinedmo = win64Dir != null && File(win64Dir, "winedmo.dll").exists()
+        val hasMfAndDmo = "mfplat.dll" !in missing64 && (!isProtonKind || hasWinedmo)
         val healthy = wineBin != null &&
             serverBin != null &&
             missingUnix.isEmpty() &&
             missing64.none { it in setOf("kernel32.dll", "ntdll.dll", "user32.dll", "gdi32.dll", "wineboot.exe") } &&
             missingShare.isEmpty()
 
+        val allMissingNames = buildList {
+            if (wineBin == null) add("wine")
+            if (serverBin == null) add("wineserver")
+            addAll(missingUnix)
+            addAll(missing64)
+            addAll(missingProtonOnly)
+            addAll(missingShare)
+        }.distinct()
+
         val summary = if (healthy) {
-            "$label verified (${if (hasGstreamer) "GStreamer present" else "GStreamer absent -> safe disable"})"
+            "$label verified ($presentUnixCount/${FULL_UNIX_SO_MANIFEST.size} unix .so, ${if (hasGstreamer) "GStreamer present" else "GStreamer absent -> safe disable"})"
         } else {
-            "$label incomplete: ${missingUnix.size} unix libs, ${missing64.size} x64 DLLs, ${missing32.size} x86 DLLs, ${missingShare.size} share assets missing"
+            val preview = allMissingNames.take(6).joinToString(", ")
+            val extra = if (allMissingNames.size > 6) " +${allMissingNames.size - 6} more" else ""
+            "$label incomplete: missing [$preview$extra]"
         }
 
         return RuntimeAuditReport(
@@ -177,7 +235,9 @@ object ProtonRuntimeAuditor {
             hasGstreamerSo = hasGstreamer,
             hasMfplatAndWinedmo = hasMfAndDmo,
             isHealthy = healthy,
-            summary = summary
+            summary = summary,
+            missingProtonExclusiveDlls = missingProtonOnly,
+            presentUnixSoCount = presentUnixCount
         )
     }
 

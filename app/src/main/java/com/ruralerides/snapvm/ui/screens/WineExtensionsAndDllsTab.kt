@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,8 @@ import com.ruralerides.snapvm.engine.WineFileExtensionCategory
 import com.ruralerides.snapvm.engine.WineFileExtensionRegistry
 import com.ruralerides.snapvm.engine.WineMissingDllDetector
 import com.ruralerides.snapvm.engine.WinePeArch
+import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
+import com.ruralerides.snapvm.engine.SnappyAutoDownloader
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
@@ -67,6 +70,7 @@ import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
 import com.ruralerides.snapvm.ui.theme.snapVmFilterChipColors
 import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -116,6 +120,239 @@ internal fun WineExtensionsAndDllsTab(
         }
         installedDlls = dlls
         installedExes = exes
+    }
+
+    val extScope = rememberCoroutineScope()
+    var selectedExtPackCategory by remember { mutableStateOf<SnappyAutoDownloader.ExtensionCategory?>(null) }
+    var extInstallBusy by remember { mutableStateOf(false) }
+    var extInstallStatus by remember { mutableStateOf<String?>(null) }
+    var showAllFilteredExtensions by remember { mutableStateOf(false) }
+
+    // 0. Runtime Extensions & Files (61 Verified Proton & Vanilla Wine Modules)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .snapVmCardChrome(tokens = tokens)
+            .padding(14.dp)
+            .testTag("wine_runtime_extensions_hub_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Runtime Extensions & Files (${SnappyAutoDownloader.VERIFIED_PACKAGE_IDS.size} Verified)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Official Microsoft, Valve/Proton, DXVK, VKD3D & Mesa packs with multi-mirror failover.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(
+                enabled = !extInstallBusy,
+                onClick = {
+                    extScope.launch {
+                        extInstallBusy = true
+                        extInstallStatus = "Auditing active runtime & filling missing essentials..."
+                        val cid = vmId.coerceAtLeast(1)
+                        val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
+                        val wineRoot = Box64WineRootfsHelper.findReadyWineRootfs(context)
+                        val audit = wineRoot?.let { withContext(Dispatchers.IO) { ProtonRuntimeAuditor.auditRuntime(it) } }
+                        val targetIds = buildList {
+                            add("vcredist_aio")
+                            add("vcredist_x86")
+                            add("tls_ca_bundle")
+                            if (audit != null && !audit.hasMfplatAndWinedmo) add("winedmo_proton_media")
+                            add("core_fonts")
+                        }
+                        val report = SnappyAutoDownloader.downloadAndInstallBundle(
+                            context = context,
+                            filesDir = context.filesDir,
+                            containerId = cid,
+                            prefixDir = prefixDir,
+                            packageIds = targetIds,
+                            onProgress = { p -> extInstallStatus = "${p.displayName}: ${p.statusText}" }
+                        )
+                        extInstallStatus = report.summary
+                        importedDllRefreshTick++
+                        extInstallBusy = false
+                    }
+                },
+                colors = snapVmTonalButtonColors(tokens),
+                shape = tokens.buttonShape(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_ext_autofill_missing_btn")
+            ) {
+                Text("Auto-Fill Missing", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // 5 One-Tap Preset Bundles
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SnappyAutoDownloader.PRESET_BUNDLES.forEach { preset ->
+                OutlinedButton(
+                    enabled = !extInstallBusy,
+                    onClick = {
+                        extScope.launch {
+                            extInstallBusy = true
+                            extInstallStatus = "Installing ${preset.displayName} (${preset.packageIds.size} modules)..."
+                            val cid = vmId.coerceAtLeast(1)
+                            val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
+                            val report = SnappyAutoDownloader.downloadAndInstallBundle(
+                                context = context,
+                                filesDir = context.filesDir,
+                                containerId = cid,
+                                prefixDir = prefixDir,
+                                packageIds = preset.packageIds,
+                                onProgress = { p -> extInstallStatus = "${p.displayName}: ${p.statusText}" }
+                            )
+                            extInstallStatus = "${preset.displayName}: ${report.summary}"
+                            importedDllRefreshTick++
+                            extInstallBusy = false
+                        }
+                    },
+                    shape = tokens.buttonShape(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_ext_preset_${preset.id}")
+                ) {
+                    Text(preset.displayName, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // Category Filter Chips
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = selectedExtPackCategory == null,
+                onClick = {
+                    selectedExtPackCategory = null
+                    showAllFilteredExtensions = false
+                },
+                label = { Text("All (${SnappyAutoDownloader.VERIFIED_PACKAGE_IDS.size})") },
+                colors = snapVmFilterChipColors(tokens),
+                border = snapVmFilterChipBorder(tokens, selectedExtPackCategory == null),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("wine_ext_cat_all")
+            )
+            SnappyAutoDownloader.ExtensionCategory.entries.forEach { cat ->
+                val count = SnappyAutoDownloader.listExtensionsByCategory(cat).size
+                FilterChip(
+                    selected = selectedExtPackCategory == cat,
+                    onClick = {
+                        selectedExtPackCategory = cat
+                        showAllFilteredExtensions = false
+                    },
+                    label = { Text("${cat.label} ($count)") },
+                    colors = snapVmFilterChipColors(tokens),
+                    border = snapVmFilterChipBorder(tokens, selectedExtPackCategory == cat),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("wine_ext_cat_${cat.id}")
+                )
+            }
+        }
+
+        // Actionable Filtered Modules List (1-tap Install per module)
+        val filteredModules = remember(selectedExtPackCategory) {
+            SnappyAutoDownloader.listExtensionsByCategory(selectedExtPackCategory)
+        }
+        val visibleModules = if (showAllFilteredExtensions) filteredModules else filteredModules.take(10)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            visibleModules.forEach { spec ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = spec.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${spec.description} (~${spec.approxSizeMb} MB)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        enabled = !extInstallBusy,
+                        onClick = {
+                            extScope.launch {
+                                extInstallBusy = true
+                                extInstallStatus = "Downloading ${spec.displayName}..."
+                                val cid = vmId.coerceAtLeast(1)
+                                val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
+                                val report = SnappyAutoDownloader.downloadAndInstallBundle(
+                                    context = context,
+                                    filesDir = context.filesDir,
+                                    containerId = cid,
+                                    prefixDir = prefixDir,
+                                    packageIds = listOf(spec.id),
+                                    onProgress = { p -> extInstallStatus = "${p.displayName}: ${p.statusText}" }
+                                )
+                                extInstallStatus = report.results.firstOrNull()?.message ?: report.summary
+                                importedDllRefreshTick++
+                                extInstallBusy = false
+                            }
+                        },
+                        colors = snapVmTonalButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_ext_install_${spec.id}")
+                    ) {
+                        Text("Install", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            if (filteredModules.size > 10) {
+                OutlinedButton(
+                    onClick = { showAllFilteredExtensions = !showAllFilteredExtensions },
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_ext_toggle_show_all")
+                ) {
+                    Text(
+                        if (showAllFilteredExtensions) "Show Fewer Modules" else "Show All ${filteredModules.size} Modules"
+                    )
+                }
+            }
+        }
+
+        extInstallStatus?.let { status ->
+            Text(
+                text = status,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("wine_ext_install_status")
+            )
+        }
     }
 
     // 1. DLL Override Bundles & Custom .DLL Override Manager

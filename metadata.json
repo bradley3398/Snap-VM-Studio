@@ -1,6 +1,0 @@
-{
-  "name": "SnapVM Studio",
-  "description": "Native Android QEMU virtual machine frontend supporting aarch64 and x86_64 guests, SAF disk mounting, /proc telemetry, and local VNC display.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

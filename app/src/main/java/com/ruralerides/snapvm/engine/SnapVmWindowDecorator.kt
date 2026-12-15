@@ -69,6 +69,20 @@ object SnapVmWindowDecorator {
         val supportsSnapLayouts: Boolean = false,
         val spoofWinVersion: String = "win10"
     ) {
+        WIN95_CLASSIC(
+            id = "WIN95_CLASSIC",
+            eraGroup = "95",
+            displayName = "Windows 95 Classic",
+            topCornerRadiusDp = 0,
+            borderWidthDp = 2,
+            titleGradientColors = listOf(0xFF000080, 0xFF000080),
+            inactiveTitleColor = 0xFF808080,
+            borderColorArgb = 0xFFC0C0C0,
+            titleTextColorArgb = 0xFFFFFFFF,
+            closeButtonColorArgb = 0xFFC0C0C0,
+            captionButtonBgArgb = 0xFFC0C0C0,
+            spoofWinVersion = "win95"
+        ),
         XP_LUNA_BLUE(
             id = "XP_LUNA_BLUE",
             eraGroup = "XP",
@@ -411,7 +425,7 @@ object SnapVmWindowDecorator {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close window",
-                        tint = if (era == WindowsEraTheme.XP_CLASSIC) Color.Black else Color.White,
+                        tint = if (era == WindowsEraTheme.XP_CLASSIC || era == WindowsEraTheme.WIN95_CLASSIC) Color.Black else Color.White,
                         modifier = Modifier.size(14.dp)
                     )
                 }

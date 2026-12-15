@@ -129,9 +129,9 @@ private val OFFLINE_CHEAT_SHEET = listOf(
         body = "Turnip + DXVK 2.x delivers the highest 3D performance on Adreno 7xx/8xx GPUs with Vulkan 1.3. Older Vulkan 1.1 GPUs step down to DXVK-Sarek, and desktop apps/browsers stay most reliable on WineD3D OpenGL."
     ),
     OfflineGuideArticle(
-        title = "Windows Era Visual Themes (XP to Win11)",
-        tags = "xp luna vista aero win7 win8 metro win10 win11 mica theme",
-        body = "Switch between authentic XP Luna, Vista/7 Aero Glass, Windows 8.1 Metro, Windows 10, and Windows 11 Mica chrome in Settings. Wine registry colors sync automatically once system.reg is healthy."
+        title = "Windows Era Visual Themes (Win95 to Win11)",
+        tags = "win95 xp luna vista aero win7 win8 metro win10 win11 mica theme",
+        body = "Switch between authentic Win95 Classic, XP Luna, Vista/7 Aero Glass, Windows 8.1 Metro, Windows 10, and Windows 11 Mica chrome in Settings. Wine registry colors sync automatically once system.reg is healthy."
     ),
     OfflineGuideArticle(
         title = "Shared E: Drive & File Transfers",
@@ -250,9 +250,6 @@ fun SnappyAssistantPanel(
     val containerId = selectedVm?.id ?: 1
     val activeLogLines = remember(recentLogLines, containerId) {
         SnappyContextPacker.filterActiveLogLines(context, containerId, recentLogLines)
-    }
-    val logAnomalies = remember(activeLogLines) {
-        SnappyVmFeaturePack.extractLogAnomalies(activeLogLines)
     }
 
     var activeTab by remember { mutableStateOf("chat") } // "chat" or "guide"

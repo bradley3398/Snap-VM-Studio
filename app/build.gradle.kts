@@ -121,6 +121,10 @@ android {
       all { testTask ->
         testTask.maxHeapSize = "1536m"
         testTask.jvmArgs("-XX:+UseG1GC")
+        testTask.systemProperty(
+          "robolectric.dependency.repo.url",
+          "https://maven-central.storage-download.googleapis.com/maven2"
+        )
       }
     }
   }

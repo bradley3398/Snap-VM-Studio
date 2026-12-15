@@ -6,10 +6,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,22 +30,35 @@ import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /**
  * Compact collapsible Quick-Pill floating dock designed to keep the live Wine / QEMU viewport
- * edge-to-edge while giving 1-tap access to Apps/Hotplug, AI Vision+Voice, LAN/QR, and HUD.
+ * edge-to-edge without blocking Windows toolbars or browser address bars.
+ * Auto-fades into a slim top-edge handle after 3s of inactivity and supports 1-tap hiding of
+ * both the Quick-Pill bar and the floating Snappy AI orb.
  */
 @Composable
 fun QuickPillDockOverlay(
@@ -55,9 +72,55 @@ fun QuickPillDockOverlay(
     onOpenLanDropSheet: () -> Unit,
     onToggleHud: () -> Unit,
     onCycleScaling: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    autoFadeEnabled: Boolean = true,
+    aiOrbVisible: Boolean = true,
+    onToggleAiOrbVisible: (() -> Unit)? = null,
+    onHideDock: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
+    var tuckedToEdge by remember(enabled) { mutableStateOf(!enabled) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            tuckedToEdge = true
+        }
+    }
+
+    LaunchedEffect(expanded, tuckedToEdge, autoFadeEnabled, interactionNonce, enabled) {
+        if (enabled && autoFadeEnabled && !expanded && !tuckedToEdge) {
+            delay(3_000L)
+            tuckedToEdge = true
+        }
+    }
+
+    if (!enabled || tuckedToEdge) {
+        Box(
+            modifier = modifier
+                .statusBarsPadding()
+                .heightIn(min = 24.dp)
+                .clickable {
+                    tuckedToEdge = false
+                    interactionNonce++
+                }
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .testTag(if (!enabled) "quick_pill_restore_handle" else "quick_pill_edge_handle"),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(46.dp)
+                    .height(5.dp)
+                    .alpha(0.55f)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(scheme.onSurface.copy(alpha = 0.7f))
+            )
+        }
+        return
+    }
+
     Surface(
         modifier = modifier
             .statusBarsPadding()
@@ -77,9 +140,12 @@ fun QuickPillDockOverlay(
         ) {
             PillActionItem(
                 icon = if (expanded) Icons.Filled.Close else Icons.Filled.AutoAwesome,
-                label = if (expanded) "Hide" else "Tools",
+                label = if (expanded) "Collapse" else "Tools",
                 highlighted = !expanded,
-                onClick = onToggleExpanded,
+                onClick = {
+                    interactionNonce++
+                    onToggleExpanded()
+                },
                 testTag = "quick_pill_toggle_button"
             )
 
@@ -96,28 +162,40 @@ fun QuickPillDockOverlay(
                         icon = if (primaryDeckIsVmHotplug) Icons.Filled.Usb else Icons.Filled.Apps,
                         label = primaryDeckLabel,
                         highlighted = false,
-                        onClick = onOpenPrimaryDeck,
+                        onClick = {
+                            interactionNonce++
+                            onOpenPrimaryDeck()
+                        },
                         testTag = "quick_pill_primary_deck_button"
                     )
                     PillActionItem(
                         icon = Icons.Filled.AutoAwesome,
                         label = "Snap AI",
                         highlighted = true,
-                        onClick = onOpenAiVoiceSheet,
+                        onClick = {
+                            interactionNonce++
+                            onOpenAiVoiceSheet()
+                        },
                         testTag = "quick_pill_ai_button"
                     )
                     PillActionItem(
                         icon = Icons.Filled.Lan,
                         label = "LAN & QR",
                         highlighted = false,
-                        onClick = onOpenLanDropSheet,
+                        onClick = {
+                            interactionNonce++
+                            onOpenLanDropSheet()
+                        },
                         testTag = "quick_pill_lan_button"
                     )
                     PillActionItem(
                         icon = Icons.Filled.Speed,
                         label = "HUD",
                         highlighted = hudVisible,
-                        onClick = onToggleHud,
+                        onClick = {
+                            interactionNonce++
+                            onToggleHud()
+                        },
                         testTag = "quick_pill_hud_button"
                     )
                     if (onCycleScaling != null) {
@@ -125,10 +203,36 @@ fun QuickPillDockOverlay(
                             icon = Icons.Filled.Tune,
                             label = "Fit",
                             highlighted = false,
-                            onClick = onCycleScaling,
+                            onClick = {
+                                interactionNonce++
+                                onCycleScaling()
+                            },
                             testTag = "quick_pill_scale_button"
                         )
                     }
+                    if (onToggleAiOrbVisible != null) {
+                        PillActionItem(
+                            icon = if (aiOrbVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            label = if (aiOrbVisible) "Hide AI" else "Show AI",
+                            highlighted = !aiOrbVisible,
+                            onClick = {
+                                interactionNonce++
+                                onToggleAiOrbVisible()
+                            },
+                            testTag = "quick_pill_toggle_ai_button"
+                        )
+                    }
+                    PillActionItem(
+                        icon = Icons.Filled.VisibilityOff,
+                        label = "Hide Pill",
+                        highlighted = false,
+                        onClick = {
+                            if (expanded) onToggleExpanded()
+                            tuckedToEdge = true
+                            onHideDock?.invoke()
+                        },
+                        testTag = "quick_pill_hide_bar_button"
+                    )
                 }
             }
         }

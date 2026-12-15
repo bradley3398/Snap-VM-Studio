@@ -1652,6 +1652,8 @@ data class WineContainerConfig(
         if (box64Mmap32) {
             env["BOX64_MMAP32"] = "1"
         }
+        // Silent 48->39-bit VA bypass on 39-bit Android kernels (no red banners)
+        VirtualAddressSpaceProber.applyWine39BitEnvironment(env = env)
         if (box64MaxCpuCores > 0) {
             env["BOX64_MAXCPU"] = box64MaxCpuCores.coerceIn(1, 16).toString()
         }

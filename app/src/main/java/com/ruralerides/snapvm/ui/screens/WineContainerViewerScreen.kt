@@ -80,6 +80,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
@@ -103,6 +104,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -153,6 +155,8 @@ import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.WineAudioDriverOption
 import com.ruralerides.snapvm.engine.SafeModeCrashPrompt
+import com.ruralerides.snapvm.engine.SandboxContainerManager
+import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.engine.DetectedMissingDll
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineAppProfileStore
@@ -338,6 +342,16 @@ fun WineContainerViewerScreen(
     var showFullscreenMoreMenu by remember { mutableStateOf(false) }
     var showFullscreenTaskbar by remember(activeVm.id) { mutableStateOf(true) }
     var fullscreenPillCollapsed by remember(activeVm.id) { mutableStateOf(false) }
+    val activeSandboxSession by SandboxContainerManager.activeSandboxSession.collectAsState()
+    val pendingExitSandbox by SandboxContainerManager.pendingExitSandbox.collectAsState()
+    val isCurrentContainerSandboxed = activeSandboxSession?.sourceContainerId == activeVm.id
+    var sandboxLaunchTargetCmd by remember(activeVm.id) { mutableStateOf<String?>(null) }
+    var showActiveSandboxDialog by remember(activeVm.id) { mutableStateOf(false) }
+    var sandboxClipboardDraft by remember(activeVm.id) { mutableStateOf(false) }
+    var sandboxOfflineDraft by remember(activeVm.id) { mutableStateOf(false) }
+    var sandboxCopyFolderDraft by remember(activeVm.id) { mutableStateOf(false) }
+    var sandboxWorking by remember(activeVm.id) { mutableStateOf(false) }
+    var sandboxFeedbackBanner by remember(activeVm.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isRunningForAutoSwitch, showLogsView) {
         if (!isRunningForAutoSwitch || showLogsView) {
@@ -569,14 +583,50 @@ fun WineContainerViewerScreen(
                             .background(statusDotColor)
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = activeVm.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = activeVm.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isCurrentContainerSandboxed) {
+                                Surface(
+                                    onClick = { showActiveSandboxDialog = true },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.72f)),
+                                    modifier = Modifier.testTag("wine_viewer_sandbox_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Security,
+                                            contentDescription = "Disposable Sandbox Active",
+                                            tint = Color(0xFFFBBF24),
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = "SANDBOX",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFFFDE68A),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         val statusLabel = when {
                             processState == QemuProcessState.RUNNING -> "Running"
                             processState == QemuProcessState.STARTING -> "Starting"
@@ -1093,6 +1143,7 @@ fun WineContainerViewerScreen(
                             )
 
                             var quickPillExpanded by remember(activeVm.id) { mutableStateOf(false) }
+                            val dockSnappySettings by com.ruralerides.snapvm.engine.SnappyContextPacker.settings.collectAsState()
                             com.ruralerides.snapvm.ui.components.QuickPillDockOverlay(
                                 expanded = quickPillExpanded,
                                 onToggleExpanded = { quickPillExpanded = !quickPillExpanded },
@@ -1110,6 +1161,19 @@ fun WineContainerViewerScreen(
                                     }
                                 },
                                 onCycleScaling = onCycleScalingMode,
+                                enabled = dockSnappySettings.quickPillDockEnabled,
+                                autoFadeEnabled = dockSnappySettings.autoHideQuickPillEnabled,
+                                aiOrbVisible = dockSnappySettings.floatingBubbleEnabled,
+                                onToggleAiOrbVisible = {
+                                    com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(context) {
+                                        it.copy(floatingBubbleEnabled = !it.floatingBubbleEnabled)
+                                    }
+                                },
+                                onHideDock = {
+                                    com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(context) {
+                                        it.copy(quickPillDockEnabled = false)
+                                    }
+                                },
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 8.dp)
@@ -1592,6 +1656,13 @@ fun WineContainerViewerScreen(
                                     selectedProfileExeKey = WineAppProfileStore.normalizeExeKey(guestCmd)
                                     showAppProfilesSheet = true
                                 },
+                                onRunInSandbox = { guestCmd ->
+                                    showStartMenu = false
+                                    sandboxClipboardDraft = false
+                                    sandboxOfflineDraft = false
+                                    sandboxCopyFolderDraft = false
+                                    sandboxLaunchTargetCmd = guestCmd.ifBlank { "explorer.exe" }
+                                },
                                 prefixDir = containerPrefixDir,
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -1939,6 +2010,11 @@ fun WineContainerViewerScreen(
             audioUnderruns = 0,
             activeInstallerWindowTitle = installerWindowTitle,
             onOpenSnappy = { showSnappyViewerModal = true },
+            onHideBubble = {
+                com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(context) {
+                    it.copy(floatingBubbleEnabled = false)
+                }
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 6.dp, bottom = if (taskbarVisibleNow) 40.dp else 8.dp)
@@ -1954,6 +2030,238 @@ fun WineContainerViewerScreen(
                     runCatching { wineX11Frame?.asAndroidBitmap() }.getOrNull()
                 },
                 onDismiss = { showSnappyViewerModal = false }
+            )
+        }
+
+        sandboxLaunchTargetCmd?.let { rawTargetCmd ->
+            val targetName = rawTargetCmd.trim().removeSurrounding("\"").replace('\\', '/').substringAfterLast('/').ifBlank { rawTargetCmd }
+            AlertDialog(
+                onDismissRequest = { if (!sandboxWorking) sandboxLaunchTargetCmd = null },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B)
+                        )
+                        Text("Run in Disposable Sandbox", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Clones '${activeVm.name}' into a throwaway prefix (<cacheDir>/sandbox_*) in ~2s via hardlinks. Host drives Z: and E: are unmounted so '$targetName' cannot access Android storage or other containers.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Clipboard Sync", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Off by default in Sandbox", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                            }
+                            Switch(
+                                checked = sandboxClipboardDraft,
+                                onCheckedChange = { sandboxClipboardDraft = it },
+                                modifier = Modifier.testTag("sandbox_toggle_clipboard")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Offline Network Kill-Switch", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Blocks outbound internet & DNS inside sandbox", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                            }
+                            Switch(
+                                checked = sandboxOfflineDraft,
+                                onCheckedChange = { sandboxOfflineDraft = it },
+                                modifier = Modifier.testTag("sandbox_toggle_offline")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Include Target App Folder", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Copy sibling DLLs for portable apps", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                            }
+                            Switch(
+                                checked = sandboxCopyFolderDraft,
+                                onCheckedChange = { sandboxCopyFolderDraft = it },
+                                modifier = Modifier.testTag("sandbox_toggle_folder")
+                            )
+                        }
+                        sandboxFeedbackBanner?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFF59E0B)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !sandboxWorking,
+                        onClick = {
+                            sandboxWorking = true
+                            sandboxFeedbackBanner = null
+                            scope.launch {
+                                val basePrefix = File(context.filesDir, "wine_prefix_vm_${activeVm.id}")
+                                val hostExe = WineEngineFutureGuard.resolveGuestPathToHostFile(rawTargetCmd, basePrefix)
+                                val res = SandboxContainerManager.createSandboxSession(
+                                    cacheDir = context.cacheDir,
+                                    sourceContainerId = activeVm.id,
+                                    sourcePrefixDir = basePrefix,
+                                    targetHostExe = hostExe,
+                                    fallbackGuestCommand = rawTargetCmd,
+                                    options = SandboxContainerManager.SandboxOptions(
+                                        clipboardSyncEnabled = sandboxClipboardDraft,
+                                        offlineNetworkKillSwitch = sandboxOfflineDraft,
+                                        copyTargetParentFolder = sandboxCopyFolderDraft
+                                    )
+                                )
+                                sandboxWorking = false
+                                if (res.success && res.session != null) {
+                                    sandboxLaunchTargetCmd = null
+                                    if (isRunning) {
+                                        onStopWine()
+                                    }
+                                    onLaunchWine()
+                                    onLaunchWindowsApp(res.session.targetGuestCommand)
+                                } else {
+                                    sandboxFeedbackBanner = res.message
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("sandbox_confirm_launch_btn")
+                    ) {
+                        Text(if (sandboxWorking) "Cloning..." else "Launch Sandbox")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !sandboxWorking,
+                        onClick = { sandboxLaunchTargetCmd = null }
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        if (showActiveSandboxDialog && isCurrentContainerSandboxed) {
+            val activeSb = activeSandboxSession
+            if (activeSb != null) {
+                AlertDialog(
+                    onDismissRequest = { showActiveSandboxDialog = false },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = Color(0xFFF59E0B))
+                            Text("Disposable Sandbox Active")
+                        }
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Session: ${activeSb.targetDisplayName} (${activeSb.sandboxPrefixDir.name})",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "• Host storage Z: & E: unmounted\n• Offline Kill-Switch: ${if (activeSb.options.offlineNetworkKillSwitch) "Enabled (Blocked)" else "Off"}\n• All changes auto-wipe when closed unless promoted.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Allow Clipboard Sync", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = activeSb.options.clipboardSyncEnabled,
+                                    onCheckedChange = { enabled ->
+                                        SandboxContainerManager.updateActiveSandboxOptions { it.copy(clipboardSyncEnabled = enabled) }
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showActiveSandboxDialog = false
+                                onStopWine()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                            modifier = Modifier.testTag("sandbox_stop_and_wipe_btn")
+                        ) {
+                            Text("Stop & Exit Sandbox")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showActiveSandboxDialog = false }) {
+                            Text("Keep Running")
+                        }
+                    }
+                )
+            }
+        }
+
+        pendingExitSandbox?.let { exitingSb ->
+            AlertDialog(
+                onDismissRequest = {
+                    scope.launch { SandboxContainerManager.wipePendingSandbox() }
+                },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = Color(0xFFF59E0B))
+                        Text("Disposable Sandbox Closed")
+                    }
+                },
+                text = {
+                    Text(
+                        text = "The isolated sandbox for '${exitingSb.targetDisplayName}' has stopped cleanly. Wipe all temporary files now, or promote this sandbox into a permanent SnapVM container?",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val promotedName = "${activeVm.name} (Promoted ${exitingSb.targetDisplayName.substringBeforeLast('.')})"
+                            onCloneContainer(promotedName)
+                        },
+                        modifier = Modifier.testTag("sandbox_promote_permanent_btn")
+                    ) {
+                        Text("Promote to Permanent")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            scope.launch { SandboxContainerManager.wipePendingSandbox() }
+                        },
+                        modifier = Modifier.testTag("sandbox_wipe_now_btn")
+                    ) {
+                        Text("Wipe & Discard")
+                    }
+                }
             )
         }
     }
@@ -4000,6 +4308,7 @@ private fun WineDesktopStartMenuPopup(
     onRestartPrefix: () -> Unit,
     onShutDown: () -> Unit,
     onEditAppProfile: (String) -> Unit = {},
+    onRunInSandbox: (String) -> Unit = {},
     prefixDir: File? = null,
     modifier: Modifier = Modifier
 ) {
@@ -4139,12 +4448,28 @@ private fun WineDesktopStartMenuPopup(
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("wine_start_menu_run_btn")
                     ) {
                         Text("Run")
+                    }
+                    IconButton(
+                        onClick = {
+                            val cmd = runCommandDraft.trim().ifBlank { "explorer.exe" }
+                            runCommandDraft = ""
+                            onRunInSandbox(cmd)
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("wine_start_menu_sandbox_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = "Run in Disposable Sandbox",
+                            tint = Color(0xFFF59E0B)
+                        )
                     }
                     IconButton(
                         onClick = {
@@ -4415,6 +4740,19 @@ private fun WineDesktopStartMenuPopup(
                                             color = Color(0xFF6EE7B7),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRunInSandbox(installer.guestCommand) },
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .testTag("wine_start_installer_sandbox_${installer.title.lowercase(Locale.ROOT).replace(' ', '_')}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Security,
+                                            contentDescription = "Run ${installer.title} in Disposable Sandbox",
+                                            tint = Color(0xFFF59E0B),
+                                            modifier = Modifier.size(15.dp)
                                         )
                                     }
                                     IconButton(

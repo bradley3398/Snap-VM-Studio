@@ -6,9 +6,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
@@ -278,6 +281,12 @@ fun SnappySettingsCard(
         SnappyToggleRow("Floating Co-Pilot Bubble in Viewer (VM & Wine)", settings.floatingBubbleEnabled) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(floatingBubbleEnabled = enabled) }
         }
+        SnappyToggleRow("Quick-Pill Tools Dock in Viewer", settings.quickPillDockEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(quickPillDockEnabled = enabled) }
+        }
+        SnappyToggleRow("Auto-Fade Top Tools Pill After 3s", settings.autoHideQuickPillEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(autoHideQuickPillEnabled = enabled) }
+        }
         SnappyToggleRow("Auto-Download Missing Runtimes Silently", settings.autoDownloadRuntimesSilently) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(autoDownloadRuntimesSilently = enabled) }
         }
@@ -419,6 +428,7 @@ private fun SnappyToggleRow(
  * ONLY on crash, thermal spike, RAM pressure, or audio underrun, PLUS a subtle non-blocking
  * Smart Installer Tip Pill when an NSIS/Inno/MSI installer window is active.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SnappyFloatingCoPilotOverlay(
     enabled: Boolean,
@@ -428,12 +438,14 @@ fun SnappyFloatingCoPilotOverlay(
     audioUnderruns: Int,
     activeInstallerWindowTitle: String?,
     onOpenSnappy: () -> Unit,
+    onHideBubble: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (!enabled) return
 
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    var dismissedInstallerTitle by remember { mutableStateOf<String?>(null) }
 
     val isRedAlert = hasCrashAlert || batteryTempC >= 43f
     val isAmberAlert = !isRedAlert && (batteryTempC >= 40f || ramRssMb >= 2200 || audioUnderruns >= 3)
@@ -463,7 +475,7 @@ fun SnappyFloatingCoPilotOverlay(
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (!activeInstallerWindowTitle.isNullOrBlank()) {
+        if (!activeInstallerWindowTitle.isNullOrBlank() && activeInstallerWindowTitle != dismissedInstallerTitle) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xCC0A1922),
@@ -481,6 +493,15 @@ fun SnappyFloatingCoPilotOverlay(
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFE2E8F0)
                     )
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss installer tip",
+                        tint = Color(0xFF94A3B8),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { dismissedInstallerTitle = activeInstallerWindowTitle }
+                            .testTag("snappy_dismiss_installer_tip_btn")
+                    )
                 }
             }
         }
@@ -496,7 +517,10 @@ fun SnappyFloatingCoPilotOverlay(
                         offsetY += dragAmount.y
                     }
                 }
-                .clickable(onClick = onOpenSnappy)
+                .combinedClickable(
+                    onClick = onOpenSnappy,
+                    onLongClick = { onHideBubble?.invoke() }
+                )
                 .testTag("snappy_floating_copilot_orb"),
             contentAlignment = Alignment.Center
         ) {
@@ -511,10 +535,30 @@ fun SnappyFloatingCoPilotOverlay(
             ) {
                 Icon(
                     imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = "Open Snappy Co-Pilot",
+                    contentDescription = "Open Snappy Co-Pilot (long-press to hide)",
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+            if (onHideBubble != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xE60F172A))
+                        .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                        .clickable { onHideBubble() }
+                        .testTag("snappy_hide_orb_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Hide Snappy floating orb",
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
             }
         }
     }

@@ -1,6 +1,0 @@
-<resources>
-    <string name="app_name">SnapVM Studio</string>
-    <string name="qs_tile_snapvm_active">SnapVM Active</string>
-    <string name="widget_pinned_vms_label">SnapVM Quick Launch</string>
-    <string name="widget_pinned_vms_description">Pinned virtual machines with live status and 1-tap launch</string>
-</resources>

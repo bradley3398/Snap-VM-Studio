@@ -2,16 +2,81 @@ package com.ruralerides.snapvm.engine
 
 import java.io.File
 
+/**
+ * Live 48-bit vs. 39-bit Virtual Address Space prober for Android ARM64 kernels.
+ * Parses `/proc/self/maps` at boot (`> 0x80_0000_0000` = Native 48-Bit VA; otherwise 39-Bit Kernel
+ * with silent 48-Bit -> 39-Bit user-space remap) and exposes a neutral status badge.
+ */
 object VirtualAddressSpaceProber {
+
+    const val THRESHOLD_48BIT_VA: Long = 0x80_0000_0000L
+
+    data class VaSpaceProbeResult(
+        val is39BitKernel: Boolean,
+        val maxObservedAddress: Long,
+        val statusBadge: String
+    ) {
+        val maxObservedAddressHex: String
+            get() = "0x${maxObservedAddress.toString(16)}"
+    }
+
     @Volatile
     var override39BitForTesting: Boolean? = null
 
-    fun is39BitKernel(): Boolean {
-        override39BitForTesting?.let { return it }
-        val arch = System.getProperty("os.arch") ?: "aarch64"
-        // Default true on ARM64 mobile/Android unless overridden or verified 48-bit
-        return arch.contains("arm") || arch.contains("aarch64")
+    @Volatile
+    var mapsContentOverrideForTesting: String? = null
+
+    fun parseMaxAddressFromMaps(mapsContent: String): Long {
+        var maxEnd = 0L
+        mapsContent.lineSequence().forEach { line ->
+            val rangeToken = line.trimStart().substringBefore(' ')
+            val dashIdx = rangeToken.indexOf('-')
+            if (dashIdx > 0 && dashIdx + 1 < rangeToken.length) {
+                val endHex = rangeToken.substring(dashIdx + 1)
+                val parsed = endHex.toLongOrNull(16) ?: 0L
+                if (parsed > maxEnd) maxEnd = parsed
+            }
+        }
+        return maxEnd
     }
+
+    fun probe(): VaSpaceProbeResult {
+        override39BitForTesting?.let { forced39 ->
+            val maxAddr = if (forced39) 0x7f_ffff_ffffL else 0x7fff_ffff_ffffL
+            return VaSpaceProbeResult(
+                is39BitKernel = forced39,
+                maxObservedAddress = maxAddr,
+                statusBadge = if (forced39) "VA Space: 48-Bit Remap" else "VA Space: 48-Bit Native"
+            )
+        }
+
+        val mapsText = mapsContentOverrideForTesting ?: runCatching {
+            val mapsFile = File("/proc/self/maps")
+            if (mapsFile.isFile && mapsFile.canRead()) mapsFile.readText() else ""
+        }.getOrDefault("")
+
+        if (mapsText.isNotBlank()) {
+            val maxAddr = parseMaxAddressFromMaps(mapsText)
+            if (maxAddr > 0L) {
+                val is39 = maxAddr <= THRESHOLD_48BIT_VA
+                return VaSpaceProbeResult(
+                    is39BitKernel = is39,
+                    maxObservedAddress = maxAddr,
+                    statusBadge = if (is39) "VA Space: 48-Bit Remap" else "VA Space: 48-Bit Native"
+                )
+            }
+        }
+
+        val arch = System.getProperty("os.arch").orEmpty().lowercase()
+        val fallback39 = arch.contains("arm") || arch.contains("aarch64")
+        return VaSpaceProbeResult(
+            is39BitKernel = fallback39,
+            maxObservedAddress = if (fallback39) 0x7f_ffff_ffffL else 0x7fff_ffff_ffffL,
+            statusBadge = if (fallback39) "VA Space: 48-Bit Remap" else "VA Space: 48-Bit Native"
+        )
+    }
+
+    fun is39BitKernel(): Boolean = probe().is39BitKernel
 
     fun applyWine39BitEnvironment(env: MutableMap<String, String>, runtimeDir: File? = null) {
         if (!is39BitKernel()) return
@@ -21,12 +86,19 @@ object VirtualAddressSpaceProber {
         env["WINEPRELOADRESERVE"] = "0x00010000-0x7f00000000"
 
         if (runtimeDir != null) {
-            val fexArm64Ec = File(runtimeDir, "libarm64ecfex.dll")
-            val fexWow64 = File(runtimeDir, "libwow64fex.dll")
-            if (fexArm64Ec.exists()) {
-                env["HODLL"] = "libarm64ecfex.dll"
-            } else if (fexWow64.exists()) {
-                env["HODLL"] = "libwow64fex.dll"
+            val arm64EcCandidates = listOf(
+                File(runtimeDir, "libarm64ecfex.dll"),
+                File(runtimeDir, "lib/wine/aarch64-windows/libarm64ecfex.dll"),
+                File(runtimeDir, "lib64/wine/aarch64-windows/libarm64ecfex.dll")
+            )
+            val wow64FexCandidates = listOf(
+                File(runtimeDir, "libwow64fex.dll"),
+                File(runtimeDir, "lib/wine/aarch64-windows/libwow64fex.dll"),
+                File(runtimeDir, "lib64/wine/aarch64-windows/libwow64fex.dll")
+            )
+            when {
+                arm64EcCandidates.any { it.isFile } -> env["HODLL"] = "libarm64ecfex.dll"
+                wow64FexCandidates.any { it.isFile } -> env["HODLL"] = "libwow64fex.dll"
             }
         }
     }

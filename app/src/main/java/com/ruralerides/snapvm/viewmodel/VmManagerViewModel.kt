@@ -6125,6 +6125,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val srcCfg = WineContainerConfigStore.loadOrCreate(app, sourceVm)
             val clonedCfg = srcCfg.copy(containerId = newId, name = cloneName)
             WineContainerConfigStore.save(app.filesDir, clonedCfg)
+            val pendingSandbox = com.ruralerides.snapvm.engine.SandboxContainerManager.pendingExitSandbox.value
+                ?.takeIf { it.sourceContainerId == sourceVm.id && cloneName.contains("Promoted", ignoreCase = true) }
+            if (pendingSandbox != null) {
+                val promo = com.ruralerides.snapvm.engine.SandboxContainerManager.promoteSandboxToPermanentContainer(
+                    session = pendingSandbox,
+                    targetContainerId = newId,
+                    filesDir = app.filesDir
+                )
+                _statusBanner.value = promo.message
+                return@launch
+            }
             val srcPrefix = File(app.filesDir, "wine_prefix_vm_${sourceVm.id}")
             val dstPrefix = File(app.filesDir, "wine_prefix_vm_$newId")
             val ok = com.ruralerides.snapvm.engine.WinePrefixSnapshotHelper.clonePrefixDirectory(

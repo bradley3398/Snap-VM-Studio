@@ -38,6 +38,7 @@ object VulkanCapabilityProber {
         D7VK("d7vk", "D7VK (D3D1-7 -> Vulkan)"),
         CNC_DDRAW("cnc_ddraw", "CNC-DDraw (DirectDraw 2D)"),
         DXVK_MODERN("dxvk_modern", "DXVK 2.7/3.x (Vulkan 1.3+)"),
+        DXVK_ZINK("dxvk_zink", "DXVK + Zink (Vulkan 1.3 + GL 4.6)"),
         DXVK_SAREK("dxvk_sarek", "DXVK-Sarek (Vulkan 1.1 Safe)"),
         VKD3D_PROTON("vkd3d_proton", "VKD3D-Proton (D3D12 -> Vulkan 1.3)"),
         WINED3D_OPENGL("wined3d_opengl", "WineD3D OpenGL Fallback")
@@ -83,6 +84,41 @@ object VulkanCapabilityProber {
         val dllOverrides: String,
         val summary: String
     )
+
+    data class VulkanHandoffDecision(
+        val check7Passed: Boolean,
+        val activeD3dRoute: D3dTranslatorRoute,
+        val useZinkOpenGlOverVulkan: Boolean,
+        val circuitBreakerTripped: Boolean,
+        val envOverrides: Map<String, String>,
+        val summary: String
+    )
+
+    /**
+     * Adreno 830 / 8xx (Snapdragon 8 Elite) requires Turnip v26.1+ / Gen8 (A8XX) or OEM Vulkan ICD.
+     * Legacy Turnip v24/v25 drivers built for Adreno 6xx/7xx crash on Gen8 hardware.
+     */
+    fun isTurnipDriverCompatible(gpuFamily: GpuFamily, driverTag: String): Boolean {
+        val low = driverTag.lowercase(Locale.ROOT)
+        if (low.contains("system") || low.contains("vortek") || low.contains("oem") || low.contains("adreno_proprietary")) {
+            return true
+        }
+        return when (gpuFamily) {
+            GpuFamily.ADRENO_8XX -> {
+                low.contains("a8xx") ||
+                    low.contains("gen8") ||
+                    low.contains("830") ||
+                    low.contains("8xx") ||
+                    low.contains("26.1") ||
+                    low.contains("26.2") ||
+                    low.contains("v26") ||
+                    low.contains("sysmem")
+            }
+            GpuFamily.ADRENO_7XX, GpuFamily.ADRENO_6XX -> true
+            GpuFamily.MALI_IMMORTALIS, GpuFamily.XCLIPSE_RDNA, GpuFamily.POWERVR -> !low.contains("turnip")
+            GpuFamily.UNKNOWN -> true
+        }
+    }
 
     fun classifyGpuFamily(rendererOrHardware: String): GpuFamily {
         val low = rendererOrHardware.lowercase(Locale.ROOT)
@@ -215,18 +251,25 @@ object VulkanCapabilityProber {
         caps: VulkanCapabilities,
         requestedWrapper: WineDxWrapperOption,
         vulkanAvailable: Boolean,
-        box64ModernOrFex: Boolean = true
+        box64ModernOrFex: Boolean = true,
+        circuitBreakerTripped: Boolean = false
     ): D3dRoutingDecision {
-        if (!vulkanAvailable ||
+        if (circuitBreakerTripped ||
+            !vulkanAvailable ||
             requestedWrapper == WineDxWrapperOption.WINED3D_OPENGL ||
             !caps.isVulkan11OrHigher
         ) {
+            val reason = if (circuitBreakerTripped) {
+                "WineD3D OpenGL fallback (GPU Circuit Breaker tripped)"
+            } else {
+                "WineD3D OpenGL fallback (Vulkan unavailable or WineD3D requested)"
+            }
             return D3dRoutingDecision(
                 d3d1To7 = D3dTranslatorRoute.CNC_DDRAW,
                 d3d8To11 = D3dTranslatorRoute.WINED3D_OPENGL,
                 d3d12 = D3dTranslatorRoute.WINED3D_OPENGL,
                 dllOverrides = WineEngineFutureGuard.WINED3D_BUILTIN_OVERRIDES,
-                summary = "WineD3D OpenGL fallback (Vulkan unavailable or WineD3D requested)"
+                summary = reason
             )
         }
 
@@ -264,6 +307,76 @@ object VulkanCapabilityProber {
             d3d12 = d3d12,
             dllOverrides = overrides,
             summary = "D3D1-7=${d3d1To7.label} | D3D8-11=${d3d8To11.label} | D3D12=${d3d12.label}"
+        )
+    }
+
+    /**
+     * Unified Check #7 -> Check #8 Vulkan/DXVK + Zink Handoff with automated GpuCircuitBreaker.
+     * - Verifies Vulkan >= 1.1 and Turnip compatibility (Adreno 830 gated to v26.1+/Gen8).
+     * - When Vulkan 1.3+ is healthy and the circuit breaker is clear, upgrades Direct3D + OpenGL
+     *   to DXVK_ZINK (DXVK + Mesa Zink over Vulkan with mailbox WSI).
+     * - When tripped or incompatible, cleanly drops to safe WineD3D OpenGL.
+     */
+    fun resolveVulkanHandoff(
+        context: Context? = null,
+        containerId: Int = 1,
+        caps: VulkanCapabilities,
+        requestedWrapper: WineDxWrapperOption,
+        vulkanAvailable: Boolean,
+        turnipDriverTag: String = "turnip_a8xx_v26.1",
+        armCircuitBreaker: Boolean = false
+    ): VulkanHandoffDecision {
+        val tripped = context != null && GpuCircuitBreaker.isTripped(context, containerId)
+        val driverCompatible = isTurnipDriverCompatible(caps.gpuFamily, turnipDriverTag)
+        val check7Ok = vulkanAvailable && caps.isVulkan11OrHigher && driverCompatible && !tripped
+
+        if (!check7Ok || requestedWrapper == WineDxWrapperOption.WINED3D_OPENGL) {
+            val env = linkedMapOf(
+                "PROTON_USE_WINED3D" to "1",
+                "WINE_D3D_CONFIG" to "renderer=gl",
+                "WINEDLLOVERRIDES" to WineEngineFutureGuard.WINED3D_BUILTIN_OVERRIDES
+            )
+            val reason = when {
+                tripped -> "Circuit breaker tripped -> safe WineD3D OpenGL fallback"
+                !driverCompatible -> "Incompatible driver '$turnipDriverTag' for ${caps.gpuFamily.label} -> WineD3D OpenGL"
+                !vulkanAvailable -> "Vulkan unavailable -> WineD3D OpenGL"
+                else -> "WineD3D OpenGL selected"
+            }
+            return VulkanHandoffDecision(
+                check7Passed = false,
+                activeD3dRoute = D3dTranslatorRoute.WINED3D_OPENGL,
+                useZinkOpenGlOverVulkan = false,
+                circuitBreakerTripped = tripped,
+                envOverrides = env,
+                summary = reason
+            )
+        }
+
+        if (armCircuitBreaker && context != null) {
+            GpuCircuitBreaker.armVulkanLaunch(context, containerId)
+        }
+
+        val useZink = caps.isVulkan13OrHigher && requestedWrapper != WineDxWrapperOption.DXVK_SAREK
+        val activeRoute = if (useZink) D3dTranslatorRoute.DXVK_ZINK else D3dTranslatorRoute.DXVK_SAREK
+        val bcnPolicy = computeBcnWrapperPolicy(caps.gpuFamily)
+        val env = linkedMapOf(
+            "MESA_VK_WSI_PRESENT_MODE" to "mailbox",
+            "DXVK_ASYNC" to "1"
+        )
+        if (useZink) {
+            env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+            env["GALLIUM_DRIVER"] = "zink"
+            env["ZINK_DESCRIPTORS"] = "lazy"
+        }
+        applyBcnWrapperEnvironment(bcnPolicy, env)
+
+        return VulkanHandoffDecision(
+            check7Passed = true,
+            activeD3dRoute = activeRoute,
+            useZinkOpenGlOverVulkan = useZink,
+            circuitBreakerTripped = false,
+            envOverrides = env,
+            summary = "Check #7->#8 Handoff: ${activeRoute.label} (${bcnPolicy.summary})"
         )
     }
 

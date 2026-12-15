@@ -1315,6 +1315,7 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 env["VK_ICD_FILENAMES"] = freedrenoIcd.absolutePath
             }
         }
+        VirtualAddressSpaceProber.applyWine39BitEnvironment(env = env)
         return env
     }
 

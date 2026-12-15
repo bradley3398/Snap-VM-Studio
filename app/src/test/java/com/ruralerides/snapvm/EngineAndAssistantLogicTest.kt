@@ -33,8 +33,19 @@ import com.ruralerides.snapvm.engine.WineOnlineDllResolver
 import com.ruralerides.snapvm.engine.WineProcessHibernator
 import com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine
 import com.ruralerides.snapvm.engine.WineThemeRegistrySync
+import com.ruralerides.snapvm.engine.DexTrackpadController
+import com.ruralerides.snapvm.engine.FastCloneContainerEngine
+import com.ruralerides.snapvm.engine.GpuCircuitBreaker
+import com.ruralerides.snapvm.engine.SandboxContainerManager
+import com.ruralerides.snapvm.engine.SmartMediaOffloadBridge
+import com.ruralerides.snapvm.engine.SnapBackupManager
+import com.ruralerides.snapvm.engine.SnapVmFramePacer
 import com.ruralerides.snapvm.engine.VirtualAddressSpaceProber
+import com.ruralerides.snapvm.engine.VirtualDriveManager
+import com.ruralerides.snapvm.engine.WindowsEraThemeEngine
+import com.ruralerides.snapvm.engine.ZeroSpofRedundancyManager
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,12 +55,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -812,6 +829,443 @@ class EngineAndAssistantLogicTest {
             assertTrue(cmd48.any { it.contains("highmem=on") })
         } finally {
             VirtualAddressSpaceProber.override39BitForTesting = null
+        }
+    }
+
+    /**
+     * Symlink-safe recursive temp directory deletion using NIO walkFileTree (never follows symlinks).
+     */
+    private fun deleteDirectoryNoFollow(dir: File) {
+        if (!dir.exists() && !Files.isSymbolicLink(dir.toPath())) return
+        Files.walkFileTree(dir.toPath(), object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.deleteIfExists(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(d: Path, exc: IOException?): FileVisitResult {
+                Files.deleteIfExists(d)
+                return FileVisitResult.CONTINUE
+            }
+        })
+    }
+
+    @Test
+    fun `VirtualAddressSpaceProber parses proc self maps for 39-bit vs 48-bit kernels`() {
+        try {
+            VirtualAddressSpaceProber.override39BitForTesting = null
+            VirtualAddressSpaceProber.mapsContentOverrideForTesting =
+                "00400000-00452000 r-xp 00000000 00:00 0 /app\n7f8a100000-7f8a200000 rw-p 00000000 00:00 0 [stack]\n"
+            val probe39 = VirtualAddressSpaceProber.probe()
+            assertTrue(probe39.is39BitKernel)
+            assertEquals("VA Space: 48-Bit Remap", probe39.statusBadge)
+
+            VirtualAddressSpaceProber.mapsContentOverrideForTesting =
+                "00400000-00452000 r-xp 00000000 00:00 0 /app\n7ffe8a100000-7ffe8a200000 rw-p 00000000 00:00 0 [stack]\n"
+            val probe48 = VirtualAddressSpaceProber.probe()
+            assertFalse(probe48.is39BitKernel)
+            assertEquals("VA Space: 48-Bit Native", probe48.statusBadge)
+        } finally {
+            VirtualAddressSpaceProber.mapsContentOverrideForTesting = null
+            VirtualAddressSpaceProber.override39BitForTesting = null
+        }
+    }
+
+    @Test
+    fun `SnappyCloudClient 5-minute TTL diagnostic query cache returns cached result without extra transport calls`() = runBlocking {
+        var calls = 0
+        try {
+            SnappyCloudClient.clearDiagnosticCache()
+            SnappyCloudClient.enableQueryCacheInTests = true
+            SnappyCloudClient.transportOverride = { _, _, _ ->
+                calls++
+                val replyJson = JSONObject().apply {
+                    put("summary", "Cached response OK")
+                    put("root_cause", "None")
+                    put("confidence", "high")
+                    put("requires_restart", false)
+                    put("actions", org.json.JSONArray())
+                }
+                val body = JSONObject().apply {
+                    put(
+                        "candidates",
+                        org.json.JSONArray().put(
+                            JSONObject().put(
+                                "content",
+                                JSONObject().put(
+                                    "parts",
+                                    org.json.JSONArray().put(JSONObject().put("text", replyJson.toString()))
+                                )
+                            )
+                        )
+                    )
+                }.toString()
+                SnappyCloudClient.HttpAttemptResult(200, body, null)
+            }
+
+            val ctx = JSONObject().put("container_id", 1).put("exit_code", 0)
+            val first = SnappyCloudClient.requestStructuredDiagnosis(
+                userMessage = "Check my Vulkan health",
+                sanitizedContextJson = ctx,
+                explanationStyle = SnappyContextPacker.ExplanationStyle.SIMPLE,
+                isAdvancedMode = false,
+                explicitKeyChain = listOf("primary" to "test-key-1")
+            )
+            assertTrue(first.success)
+            assertFalse(first.fromCache)
+            assertEquals(1, calls)
+
+            val second = SnappyCloudClient.requestStructuredDiagnosis(
+                userMessage = "Check my Vulkan health",
+                sanitizedContextJson = ctx,
+                explanationStyle = SnappyContextPacker.ExplanationStyle.SIMPLE,
+                isAdvancedMode = false,
+                explicitKeyChain = listOf("primary" to "test-key-1")
+            )
+            assertTrue(second.success)
+            assertTrue(second.fromCache)
+            assertEquals(1, calls)
+        } finally {
+            SnappyCloudClient.transportOverride = null
+            SnappyCloudClient.enableQueryCacheInTests = false
+            SnappyCloudClient.clearDiagnosticCache()
+        }
+    }
+
+    @Test
+    fun `GpuCircuitBreaker and VulkanCapabilityProber enforce Adreno 830 Turnip gate and DXVK_ZINK handoff`() {
+        val context = RuntimeEnvironment.getApplication()
+        val cid = 909
+        GpuCircuitBreaker.reset(context, cid)
+        try {
+            // Adreno 830 rejects legacy Turnip v25, accepts v26.1 / Gen8 / System
+            assertFalse(VulkanCapabilityProber.isTurnipDriverCompatible(VulkanCapabilityProber.GpuFamily.ADRENO_8XX, "turnip_v25.0_a7xx"))
+            assertTrue(VulkanCapabilityProber.isTurnipDriverCompatible(VulkanCapabilityProber.GpuFamily.ADRENO_8XX, "turnip_a8xx_v26.1"))
+            assertTrue(VulkanCapabilityProber.isTurnipDriverCompatible(VulkanCapabilityProber.GpuFamily.ADRENO_8XX, "system_oem_vulkan"))
+
+            val caps = VulkanCapabilityProber.VulkanCapabilities(
+                gpuRendererName = "Adreno (TM) 830",
+                gpuFamily = VulkanCapabilityProber.GpuFamily.ADRENO_8XX,
+                vulkanApiMajor = 1,
+                vulkanApiMinor = 3,
+                hasGraphicsPipelineLibrary = true,
+                hasRobustness2 = true,
+                hasPushDescriptor = true,
+                hasMapMemoryPlaced = true,
+                hasMutableDescriptorType = true,
+                hasUpdateAfterBind = true,
+                pageSizeBytes = 16384L
+            )
+            val healthy = VulkanCapabilityProber.resolveVulkanHandoff(
+                context = context,
+                containerId = cid,
+                caps = caps,
+                requestedWrapper = WineDxWrapperOption.DXVK_GPLASYNC,
+                vulkanAvailable = true,
+                turnipDriverTag = "turnip_a8xx_v26.1",
+                armCircuitBreaker = true
+            )
+            assertTrue(healthy.check7Passed)
+            assertEquals(VulkanCapabilityProber.D3dTranslatorRoute.DXVK_ZINK, healthy.activeD3dRoute)
+            assertTrue(healthy.useZinkOpenGlOverVulkan)
+            assertEquals("zink", healthy.envOverrides["GALLIUM_DRIVER"])
+
+            // Simulate GPU fault crash -> trips circuit breaker to safe WineD3D OpenGL
+            val tripped = GpuCircuitBreaker.recordProcessExit(
+                context = context,
+                containerId = cid,
+                exitCode = 139,
+                lastErrorLine = "VK_ERROR_DEVICE_LOST during dxvk init"
+            )
+            assertTrue(tripped.isTripped)
+
+            val fallback = VulkanCapabilityProber.resolveVulkanHandoff(
+                context = context,
+                containerId = cid,
+                caps = caps,
+                requestedWrapper = WineDxWrapperOption.DXVK_GPLASYNC,
+                vulkanAvailable = true,
+                turnipDriverTag = "turnip_a8xx_v26.1"
+            )
+            assertFalse(fallback.check7Passed)
+            assertTrue(fallback.circuitBreakerTripped)
+            assertEquals(VulkanCapabilityProber.D3dTranslatorRoute.WINED3D_OPENGL, fallback.activeD3dRoute)
+            assertEquals("1", fallback.envOverrides["PROTON_USE_WINED3D"])
+        } finally {
+            GpuCircuitBreaker.reset(context, cid)
+        }
+    }
+
+    @Test
+    fun `ExePreflightAutoDetector writes Firefox YouTube decoder prefs and discovers platforms and _internal DLL subfolders`() {
+        val tmp = Files.createTempDirectory("snapvm_preflight_universal").toFile()
+        try {
+            val prefix = File(tmp, "prefix").apply { mkdirs() }
+            val ffDir = File(prefix, "drive_c/Program Files/Mozilla Firefox").apply { mkdirs() }
+            val ffExe = File(ffDir, "firefox.exe").apply { writeText("stub") }
+            val ffEnv = mutableMapOf<String, String>()
+            val ffReport = ExePreflightAutoDetector.prepareForLaunch(
+                guestCommand = "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\"",
+                prefixDir = prefix,
+                env = ffEnv,
+                hostExeFile = ffExe
+            )
+            assertTrue(ffReport.isGeckoLaunch)
+            val cfgFile = File(ffDir, ExePreflightAutoDetector.AUTOCONFIG_CFG_FILENAME)
+            assertTrue(cfgFile.isFile)
+            val cfgText = cfgFile.readText()
+            assertTrue(cfgText.contains("media.ffvpx.enabled"))
+            assertTrue(cfgText.contains("media.wmf.enabled"))
+
+            // Qt + PyInstaller platforms/ and _internal/ DLL subfolder discovery
+            val appDir = File(prefix, "drive_c/SnapVM_Apps/PyQtTool").apply { mkdirs() }
+            val qtExe = File(appDir, "tool.exe").apply { writeText("stub") }
+            File(appDir, "Qt6Core.dll").writeText("stub")
+            File(appDir, "platforms").apply { mkdirs() }.let { File(it, "qwindows.dll").writeText("stub") }
+            File(appDir, "_internal").apply { mkdirs() }.let { File(it, "python312.dll").writeText("stub") }
+
+            val qtEnv = mutableMapOf<String, String>()
+            ExePreflightAutoDetector.prepareForLaunch(
+                guestCommand = "C:\\SnapVM_Apps\\PyQtTool\\tool.exe",
+                prefixDir = prefix,
+                env = qtEnv,
+                hostExeFile = qtExe
+            )
+            val winePath = qtEnv["WINEPATH"].orEmpty()
+            assertTrue(winePath.contains("platforms"))
+            assertTrue(winePath.contains("_internal"))
+            assertEquals("software", qtEnv["QT_OPENGL"])
+            assertEquals("1", qtEnv["PYTHONUTF8"])
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `ProtonRuntimeAuditor separates Vanilla vs Proton manifests and lists missing filenames inline`() {
+        val tmp = Files.createTempDirectory("snapvm_auditor_split").toFile()
+        try {
+            assertEquals(21, ProtonRuntimeAuditor.FULL_UNIX_SO_MANIFEST.size)
+
+            val vanillaRoot = File(tmp, "wine-10.0-wow64").apply { mkdirs() }
+            val vanillaReport = ProtonRuntimeAuditor.auditRuntime(vanillaRoot)
+            assertEquals(ProtonRuntimeAuditor.RuntimeKind.VANILLA_WINE, vanillaReport.runtimeKind)
+            assertTrue(vanillaReport.missingProtonExclusiveDlls.isEmpty())
+            assertTrue(vanillaReport.summary.contains("missing [", ignoreCase = true))
+            assertTrue(vanillaReport.summary.contains("ntdll.so"))
+
+            val protonRoot = File(tmp, "proton-10.0-bionic").apply { mkdirs() }
+            val protonReport = ProtonRuntimeAuditor.auditRuntime(protonRoot)
+            assertEquals(ProtonRuntimeAuditor.RuntimeKind.PROTON_10, protonReport.runtimeKind)
+            assertTrue(protonReport.missingProtonExclusiveDlls.contains("lsteamclient.dll"))
+            assertTrue(protonReport.missingProtonExclusiveDlls.contains("winedmo.dll"))
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `SnappyAutoDownloader exposes 61 verified packages and 5 one-tap preset bundles`() {
+        val context = RuntimeEnvironment.getApplication()
+        val packages = SnappyAutoDownloader.listExtensionsByCategory(null)
+        assertTrue(packages.size >= 61)
+        assertEquals(5, SnappyAutoDownloader.PRESET_BUNDLES.size)
+        assertTrue(packages.all { spec -> spec.allCandidateUrls.isNotEmpty() && spec.allCandidateUrls.all { u -> u.startsWith("https://") } })
+        val dxvkSpec = SnappyAutoDownloader.resolvePackageSpec(context, "dxvk_modern")
+        assertNotNull(dxvkSpec)
+        val idSet = packages.map { spec -> spec.id }.toSet()
+        SnappyAutoDownloader.PRESET_BUNDLES.forEach { bundle ->
+            bundle.packageIds.forEach { pid ->
+                assertTrue("Preset bundle ${bundle.id} references unknown package $pid", pid in idSet)
+            }
+        }
+    }
+
+    @Test
+    fun `Zero-SPOF backups, FastClone hardlinks, VirtualDriveManager, SnapBackupManager, FramePacer, Trackpad and Win95 Era work cleanly`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val tmp = Files.createTempDirectory("snapvm_workstation_suite").toFile()
+        try {
+            val srcPrefix = File(tmp, "prefix_src").apply { mkdirs() }
+            // Healthy win64 system.reg (>= 50_000 bytes + #arch=win64)
+            val healthyRegBody = buildString {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine(";; All keys relative to \\\\Machine")
+                appendLine("#arch=win64")
+                repeat(2000) { appendLine("[Software\\\\SnapVM\\\\Key$it] 1700000000") }
+            }
+            File(srcPrefix, "system.reg").writeText(healthyRegBody)
+            File(srcPrefix, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n")
+            val sys32 = File(srcPrefix, "drive_c/windows/system32").apply { mkdirs() }
+            File(sys32, "kernel32.dll").writeText("dll-bytes")
+            val appDir = File(srcPrefix, "drive_c/SnapVM_Apps/NotePad").apply { mkdirs() }
+            File(appDir, "notes.txt").writeText("hello-snapvm")
+
+            // 1. Zero-SPOF Registry Backup & Restore
+            val snapDir = ZeroSpofRedundancyManager.captureHealthyRegistryBackup(42, srcPrefix)
+            assertNotNull(snapDir)
+            File(srcPrefix, "system.reg").writeText("corrupted-tiny")
+            assertFalse(WineEngineFutureGuard.hasHealthyWin64SystemReg(srcPrefix))
+            val restored = ZeroSpofRedundancyManager.restoreLatestHealthyRegistryBackup(42, srcPrefix)
+            assertTrue(restored)
+            assertTrue(WineEngineFutureGuard.hasHealthyWin64SystemReg(srcPrefix))
+
+            // 2. Fast-Clone Container Engine (hardlinks + safe relative c:/e: symlinks, NO z: symlink!)
+            val dstPrefix = File(tmp, "prefix_clone")
+            val cloneRes = FastCloneContainerEngine.fastClonePrefix(42, 43, srcPrefix, dstPrefix)
+            assertTrue(cloneRes.success)
+            assertTrue(cloneRes.hardlinkedFiles >= 1)
+            assertTrue(File(dstPrefix, "drive_c/windows/system32/kernel32.dll").isFile)
+            assertTrue(Files.isSymbolicLink(File(dstPrefix, "dosdevices/c:").toPath()))
+            assertFalse(File(dstPrefix, "dosdevices/z:").exists())
+            assertFalse(Files.isSymbolicLink(File(dstPrefix, "dosdevices/z:").toPath()))
+
+            // 3. VirtualDriveManager mounts G:, protects C: and Z:
+            val sharedFolder = File(tmp, "shared_g").apply { mkdirs() }
+            assertFalse(VirtualDriveManager.mountDrive(dstPrefix, 'c', sharedFolder))
+            assertFalse(VirtualDriveManager.mountDrive(dstPrefix, 'z', sharedFolder))
+            assertTrue(VirtualDriveManager.mountDrive(dstPrefix, 'g', sharedFolder))
+            assertTrue(VirtualDriveManager.listMountedDrives(dstPrefix).any { it.letter == 'G' && it.targetExists })
+            assertTrue(VirtualDriveManager.unmountDrive(dstPrefix, 'g'))
+
+            // 4. SnapBackupManager export & restore
+            val archive = File(tmp, "container42.snapbackup")
+            val exportRes = SnapBackupManager.exportContainerBackup(42, srcPrefix, null, archive)
+            assertTrue(exportRes.success)
+            assertTrue(exportRes.fileCount >= 3)
+            val restorePrefix = File(tmp, "prefix_restored")
+            val importRes = SnapBackupManager.restoreContainerBackup(44, archive, restorePrefix)
+            assertTrue(importRes.success)
+            assertTrue(File(restorePrefix, "drive_c/SnapVM_Apps/NotePad/notes.txt").isFile)
+
+            // 5. SmartMediaOffloadBridge, FramePacer, DexTrackpadController, WindowsEraThemeEngine
+            val media = SmartMediaOffloadBridge.detectFromText("Watch https://www.youtube.com/watch?v=dQw4w9WgXcQ now")
+            assertNotNull(media)
+            assertEquals("YouTube Video", media?.displayTitle)
+
+            val pacerHot = SnapVmFramePacer.buildEnvOverrides(SnapVmFramePacer.PacerMode.ADAPTIVE, batteryTempC = 43.0f)
+            assertEquals("30", pacerHot["DXVK_FRAME_RATE"])
+            assertEquals("mailbox", pacerHot["MESA_VK_WSI_PRESENT_MODE"])
+
+            val delta = DexTrackpadController.transformPointerDelta(10f, -5f)
+            assertTrue(delta.dx > 10f && delta.dy < -5f)
+
+            val eraReport = WindowsEraThemeEngine.applyEraTheme(
+                context = context,
+                era = SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC,
+                prefixDir = srcPrefix
+            )
+            assertTrue(eraReport.registrySynced)
+            assertEquals(SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC, eraReport.era)
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `SandboxContainerManager strips z and e drives inside sandbox while leaving base container untouched`() = runBlocking {
+        val tmp = Files.createTempDirectory("snapvm_sandbox_isolation").toFile()
+        try {
+            val cacheDir = File(tmp, "cache").apply { mkdirs() }
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val basePrefix = File(filesDir, "wine_prefix_vm_77").apply { mkdirs() }
+
+            // Create healthy win64 system.reg + base drive_c + dosdevices (c:, e:, z: pointing safely inside tmp)
+            val healthyRegBody = buildString {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine("#arch=win64")
+                repeat(2000) { appendLine("[Software\\\\SnapVM\\\\Base$it] 1700000000") }
+            }
+            File(basePrefix, "system.reg").writeText(healthyRegBody)
+            File(basePrefix, "user.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n")
+            val baseSys32 = File(basePrefix, "drive_c/windows/system32").apply { mkdirs() }
+            File(baseSys32, "kernel32.dll").writeText("base-kernel32")
+            val baseApps = File(basePrefix, "drive_c/SnapVM_Apps").apply { mkdirs() }
+            val installerExe = File(baseApps, "untrusted_setup.exe").apply { writeText("MZ-fake-installer") }
+            File(baseApps, "other_private_file.txt").writeText("secret-do-not-expose")
+
+            val baseDos = File(basePrefix, "dosdevices").apply { mkdirs() }
+            val fakeHostStorage = File(tmp, "fake_sdcard").apply { mkdirs() }
+            FastCloneContainerEngine.createRelativeSymlink(File(baseDos, "c:"), "../drive_c")
+            FastCloneContainerEngine.createRelativeSymlink(File(baseDos, "e:"), "../drive_c/SnapVM_Apps")
+            FastCloneContainerEngine.createRelativeSymlink(File(baseDos, "z:"), fakeHostStorage.absolutePath)
+
+            // Launch Disposable Sandbox with default clipboard OFF and Offline Kill-Switch ON
+            val created = SandboxContainerManager.createSandboxSession(
+                cacheDir = cacheDir,
+                sourceContainerId = 77,
+                sourcePrefixDir = basePrefix,
+                targetHostExe = installerExe,
+                options = SandboxContainerManager.SandboxOptions(
+                    clipboardSyncEnabled = false,
+                    offlineNetworkKillSwitch = true
+                )
+            )
+            assertTrue(created.success)
+            val session = created.session!!
+            assertTrue(session.sandboxPrefixDir.parentFile?.canonicalPath == cacheDir.canonicalPath)
+            assertTrue(session.sandboxPrefixDir.name.startsWith(SandboxContainerManager.SANDBOX_DIR_PREFIX))
+
+            // Verify ONLY target .exe copied into drive_c/SandboxApp/ and SnapVM_Apps excluded
+            assertTrue(File(session.sandboxPrefixDir, "drive_c/SandboxApp/untrusted_setup.exe").isFile)
+            assertFalse(File(session.sandboxPrefixDir, "drive_c/SnapVM_Apps/other_private_file.txt").exists())
+
+            // Verify strict isolation: dosdevices/c: exists, z: and e: are STRIPPED inside sandbox
+            val sbDos = File(session.sandboxPrefixDir, "dosdevices")
+            assertTrue(Files.isSymbolicLink(File(sbDos, "c:").toPath()))
+            assertFalse(File(sbDos, "z:").exists())
+            assertFalse(Files.isSymbolicLink(File(sbDos, "z:").toPath()))
+            assertFalse(File(sbDos, "e:").exists())
+            assertFalse(Files.isSymbolicLink(File(sbDos, "e:").toPath()))
+
+            // Verify base container dosdevices remain 100% untouched!
+            assertTrue(Files.isSymbolicLink(File(baseDos, "c:").toPath()))
+            assertTrue(Files.isSymbolicLink(File(baseDos, "e:").toPath()))
+            assertTrue(Files.isSymbolicLink(File(baseDos, "z:").toPath()))
+
+            // Verify Clipboard Sync gate defaults OFF and Offline Network Kill-Switch env overrides apply
+            assertFalse(SandboxContainerManager.shouldAllowClipboardSync(defaultContainerSetting = true))
+            val env = mutableMapOf("RES_OPTIONS" to "timeout:1", "WINEDNS" to "8.8.8.8")
+            SandboxContainerManager.applySandboxEnvironment(env, session)
+            assertEquals("http://127.0.0.1:1", env["http_proxy"])
+            assertEquals("http://127.0.0.1:1", env["https_proxy"])
+            assertNull(env["RES_OPTIONS"])
+            assertNull(env["WINEDNS"])
+            assertTrue(env["WINEDLLOVERRIDES"].orEmpty().contains("wininet,winhttp,dnsapi=d"))
+
+            // Terminate & wipe sandbox cleans up <cacheDir>/sandbox_<uuid>/ completely
+            val wiped = SandboxContainerManager.terminateAndWipeSandbox(session)
+            assertTrue(wiped)
+            assertFalse(session.sandboxPrefixDir.exists())
+            assertNull(SandboxContainerManager.activeSandboxSession.value)
+        } finally {
+            SandboxContainerManager.activeSandboxSession.value?.let { SandboxContainerManager.terminateAndWipeSandbox(it) }
+            SandboxContainerManager.wipePendingSandbox()
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `SandboxContainerManager sweeps orphaned sandbox directories safely on startup`() = runBlocking {
+        val tmp = Files.createTempDirectory("snapvm_sandbox_sweep").toFile()
+        try {
+            val cacheDir = File(tmp, "cache").apply { mkdirs() }
+            val orphan1 = File(cacheDir, "sandbox_deadbeef01").apply { mkdirs() }
+            File(orphan1, "drive_c/SandboxApp").apply { mkdirs() }.let { File(it, "test.exe").writeText("x") }
+            val orphan2 = File(cacheDir, "sandbox_deadbeef02").apply { mkdirs() }
+            File(orphan2, "dosdevices").apply { mkdirs() }.also { dos ->
+                FastCloneContainerEngine.createRelativeSymlink(File(dos, "c:"), "../drive_c")
+            }
+            val normalCacheDir = File(cacheDir, "http_cache").apply { mkdirs() }
+            File(normalCacheDir, "keep.dat").writeText("keep")
+
+            val sweptCount = SandboxContainerManager.sweepOrphanedSandboxes(cacheDir)
+            assertEquals(2, sweptCount)
+            assertFalse(orphan1.exists())
+            assertFalse(orphan2.exists())
+            assertTrue(File(normalCacheDir, "keep.dat").isFile)
+        } finally {
+            deleteDirectoryNoFollow(tmp)
         }
     }
 }

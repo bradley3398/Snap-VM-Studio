@@ -31,22 +31,54 @@ object SnappyAutoDownloader {
 
     const val MIN_FREE_STORAGE_BYTES = 500L * 1024L * 1024L
 
-    val VERIFIED_PACKAGE_IDS: Set<String> = linkedSetOf(
-        "vcredist_aio",
-        "dx_jun2010",
-        "dxvk_modern",
-        "dxvk_sarek",
-        "d7vk",
-        "vkd3d_proton",
-        "cnc_ddraw",
-        "openal_soft",
-        "faudio",
-        "wine_mono",
-        "wine_gecko",
-        "core_fonts",
-        "firefox_win32_esr",
-        "proton_9_0_wcp",
-        "tls_ca_bundle"
+    enum class ExtensionCategory(val id: String, val label: String) {
+        GRAPHICS_DX("graphics", "DirectX & Vulkan"),
+        VCPP_RUNTIME("vcpp", "Visual C++"),
+        AUDIO_MEDIA("audio", "Audio & Media"),
+        DOTNET_FRAMEWORK("dotnet", ".NET & Legacy"),
+        FONTS_BROWSER_TLS("fonts", "Fonts, Browser & TLS"),
+        PROTON_STEAM("proton", "Proton & Steam"),
+        TRANSLATOR_CORE("translator", "Box64 / FEX / Wine")
+    }
+
+    data class PresetBundle(
+        val id: String,
+        val displayName: String,
+        val description: String,
+        val packageIds: List<String>
+    )
+
+    val PRESET_BUNDLES: List<PresetBundle> = listOf(
+        PresetBundle(
+            id = "gaming_essentials",
+            displayName = "Gaming Essentials",
+            description = "VC++ x64/x86, DirectX 2010, DXVK 2.4+, VKD3D-Proton, FAudio & OpenAL",
+            packageIds = listOf("vcredist_aio", "vcredist_x86", "dx_jun2010", "dxvk_modern", "vkd3d_proton", "faudio", "openal_soft")
+        ),
+        PresetBundle(
+            id = "browsers_youtube",
+            displayName = "Browsers & YouTube",
+            description = "Firefox 115 ESR Win32, OpenH264, FFmpeg, Core Fonts & Mozilla TLS CA",
+            packageIds = listOf("firefox_win32_esr", "openh264_codec", "ffmpeg_shared_win64", "core_fonts", "tls_ca_bundle")
+        ),
+        PresetBundle(
+            id = "office_productivity",
+            displayName = "Office & Productivity",
+            description = "VC++ x64/x86, Wine Mono, .NET 8 Desktop, Carlito/Core Fonts & TLS CA",
+            packageIds = listOf("vcredist_aio", "vcredist_x86", "wine_mono", "dotnet_desktop_8_x64", "core_fonts", "carlito_calibri_sub", "tls_ca_bundle")
+        ),
+        PresetBundle(
+            id = "proton_full_stack",
+            displayName = "Proton Full Stack",
+            description = "Proton 9/10 Bionic, DXVK-GPLAsync, VKD3D-Proton, DXVK-NVAPI, WineDMO & Steam Input",
+            packageIds = listOf("proton_9_0_wcp", "dxvk_gplasync", "vkd3d_proton", "dxvk_nvapi", "winedmo_proton_media", "steam_input_hidapi", "faudio")
+        ),
+        PresetBundle(
+            id = "legacy_win95_xp",
+            displayName = "Legacy Win95/XP Classics",
+            description = "CNC-DDraw, D7VK, dgVoodoo2, VC++ 2005/2008/2010, VB6 Runtime & DSound",
+            packageIds = listOf("cnc_ddraw", "d7vk", "dgvoodoo2", "vcrun2005_x86", "vcrun2008_x86", "vcrun2010_x86", "vb6_runtime", "dsound_compat")
+        )
     )
 
     data class VerifiedPackageSpec(
@@ -57,8 +89,13 @@ object SnappyAutoDownloader {
         val fileName: String,
         val expectedSha256: String? = null,
         val approxSizeMb: Int = 20,
-        val registerNativeBuiltinDlls: List<String> = emptyList()
-    )
+        val registerNativeBuiltinDlls: List<String> = emptyList(),
+        val category: ExtensionCategory = ExtensionCategory.GRAPHICS_DX,
+        val mirrorUrls: List<String> = emptyList()
+    ) {
+        val allCandidateUrls: List<String>
+            get() = (listOf(downloadUrl) + mirrorUrls).filter { it.startsWith("https://") }.distinct()
+    }
 
     data class DownloadProgress(
         val packageId: String,
@@ -93,137 +130,89 @@ object SnappyAutoDownloader {
             .build()
     }
 
-    private val OFFICIAL_FALLBACK_SPECS: Map<String, VerifiedPackageSpec> = mapOf(
-        "vcredist_aio" to VerifiedPackageSpec(
-            id = "vcredist_aio",
-            displayName = "Visual C++ 2015–2022 Redistributable (x64)",
-            description = "Official Microsoft VC++ runtime (vcruntime140, msvcp140, ucrtbase)",
-            downloadUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe",
-            fileName = "vc_redist.x64.exe",
-            approxSizeMb = 25,
-            registerNativeBuiltinDlls = listOf("vcruntime140", "vcruntime140_1", "msvcp140")
-        ),
-        "dx_jun2010" to VerifiedPackageSpec(
-            id = "dx_jun2010",
-            displayName = "DirectX End-User Runtime (June 2010 Offline)",
-            description = "Official Microsoft D3DX9/10/11, XInput & XAudio2 libraries",
-            downloadUrl = "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe",
-            fileName = "directx_Jun2010_redist.exe",
-            approxSizeMb = 96,
-            registerNativeBuiltinDlls = listOf("d3dx9_43", "d3dcompiler_43", "d3dcompiler_47", "xinput1_3", "xaudio2_7")
-        ),
-        "dxvk_modern" to VerifiedPackageSpec(
-            id = "dxvk_modern",
-            displayName = "DXVK 2.4+ (Vulkan 1.3 D3D8–11)",
-            description = "Official DXVK release for Adreno 7xx/8xx & Vulkan 1.3+",
-            downloadUrl = "https://github.com/doitsujin/dxvk/releases/latest",
-            fileName = "dxvk_modern.zip",
-            approxSizeMb = 12,
-            registerNativeBuiltinDlls = listOf("d3d9", "d3d10core", "d3d11", "dxgi")
-        ),
-        "dxvk_sarek" to VerifiedPackageSpec(
-            id = "dxvk_sarek",
-            displayName = "DXVK-Sarek (Vulkan 1.1–1.2 Compatible)",
-            description = "Optimized DXVK fork for Vulkan 1.1 / older Adreno & Mali GPUs",
-            downloadUrl = "https://github.com/pythonlover02/DXVK-Sarek/releases/latest",
-            fileName = "dxvk_sarek.zip",
-            approxSizeMb = 10,
-            registerNativeBuiltinDlls = listOf("d3d9", "d3d10core", "d3d11", "dxgi")
-        ),
-        "d7vk" to VerifiedPackageSpec(
-            id = "d7vk",
-            displayName = "D7VK (Direct3D 5–7 to Vulkan)",
-            description = "Official D7VK wrapper for classic DirectDraw / D3D7 titles",
-            downloadUrl = "https://github.com/WinterSnowfall/d7vk/releases/latest",
-            fileName = "d7vk.zip",
-            approxSizeMb = 6,
-            registerNativeBuiltinDlls = listOf("ddraw")
-        ),
-        "vkd3d_proton" to VerifiedPackageSpec(
-            id = "vkd3d_proton",
-            displayName = "VKD3D-Proton (Direct3D 12 to Vulkan 1.3)",
-            description = "Official Valve/HansKristian VKD3D-Proton DirectX 12 translation layer",
-            downloadUrl = "https://github.com/HansKristian-Work/vkd3d-proton/releases/latest",
-            fileName = "vkd3d_proton.zip",
-            approxSizeMb = 8,
-            registerNativeBuiltinDlls = listOf("d3d12", "d3d12core")
-        ),
-        "cnc_ddraw" to VerifiedPackageSpec(
-            id = "cnc_ddraw",
-            displayName = "CNC-DDraw (Classic 2D/DirectDraw Wrapper)",
-            description = "Open-source DirectDraw wrapper for retro Windows 95/98/XP apps",
-            downloadUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest",
-            fileName = "cnc_ddraw.zip",
-            approxSizeMb = 4,
-            registerNativeBuiltinDlls = listOf("ddraw")
-        ),
-        "openal_soft" to VerifiedPackageSpec(
-            id = "openal_soft",
-            displayName = "OpenAL Soft (3D Positional Audio)",
-            description = "Open-source OpenAL32.dll audio library",
-            downloadUrl = "https://github.com/kcat/openal-soft/releases/latest",
-            fileName = "openal_soft.zip",
-            approxSizeMb = 3,
-            registerNativeBuiltinDlls = listOf("openal32")
-        ),
-        "faudio" to VerifiedPackageSpec(
-            id = "faudio",
-            displayName = "FAudio (XAudio2 / XACT Reimplementation)",
-            description = "Open-source FNA XAudio2 compatibility runtime",
-            downloadUrl = "https://github.com/FNA-XNA/FAudio/releases/latest",
-            fileName = "faudio.zip",
-            approxSizeMb = 4,
-            registerNativeBuiltinDlls = listOf("xaudio2_7", "x3daudio1_7")
-        ),
-        "wine_mono" to VerifiedPackageSpec(
-            id = "wine_mono",
-            displayName = "Wine Mono (.NET Framework Runtime)",
-            description = "Official WineHQ Mono MSI for .NET / C# apps",
-            downloadUrl = "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi",
-            fileName = "wine-mono-9.4.0-x86.msi",
-            approxSizeMb = 55
-        ),
-        "wine_gecko" to VerifiedPackageSpec(
-            id = "wine_gecko",
-            displayName = "Wine Gecko (Embedded HTML Engine)",
-            description = "Official WineHQ Gecko MSI for embedded MSHTML views",
-            downloadUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi",
-            fileName = "wine-gecko-2.47.4-x86_64.msi",
-            approxSizeMb = 58
-        ),
-        "core_fonts" to VerifiedPackageSpec(
-            id = "core_fonts",
-            displayName = "Core Windows Font Substitutes",
-            description = "Metric-compatible Liberation/DejaVu font mappings for sharp Win32 text",
-            downloadUrl = "https://github.com/liberationfonts/liberation-fonts/releases/latest",
-            fileName = "core_fonts.zip",
-            approxSizeMb = 4
-        ),
-        "firefox_win32_esr" to VerifiedPackageSpec(
-            id = "firefox_win32_esr",
-            displayName = "Mozilla Firefox 115 ESR (32-bit Win32)",
-            description = "Official Mozilla 32-bit ESR installer — avoids Android 39-bit OOM",
-            downloadUrl = "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win&lang=en-US",
-            fileName = "Firefox_115_ESR_Win32.exe",
-            approxSizeMb = 56
-        ),
-        "proton_9_0_wcp" to VerifiedPackageSpec(
-            id = "proton_9_0_wcp",
-            displayName = "Proton 9.0 ARM64EC/WoW64 Runtime Pack",
-            description = "Valve/WineHQ Proton 9.0 compatibility runtime bundle",
-            downloadUrl = "https://github.com/ValveSoftware/Proton/releases",
-            fileName = "proton_9_0.wcp",
-            approxSizeMb = 180
-        ),
-        "tls_ca_bundle" to VerifiedPackageSpec(
-            id = "tls_ca_bundle",
-            displayName = "Mozilla Root TLS CA Certificate Bundle",
-            description = "Curl/Mozilla cacert.pem for HTTPS downloads & Windows browsers",
-            downloadUrl = "https://curl.se/ca/cacert.pem",
-            fileName = "cacert.pem",
-            approxSizeMb = 1
-        )
+    private val OFFICIAL_FALLBACK_SPECS: Map<String, VerifiedPackageSpec> = linkedMapOf(
+        // --- Visual C++ & C Runtimes (10) ---
+        "vcredist_aio" to VerifiedPackageSpec("vcredist_aio", "Visual C++ 2015–2022 (x64)", "Official Microsoft VC++ x64 runtime (vcruntime140, msvcp140, ucrtbase)", "https://aka.ms/vs/17/release/vc_redist.x64.exe", "vc_redist.x64.exe", approxSizeMb = 25, registerNativeBuiltinDlls = listOf("vcruntime140", "vcruntime140_1", "msvcp140"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcredist_x86" to VerifiedPackageSpec("vcredist_x86", "Visual C++ 2015–2022 (x86)", "Official Microsoft VC++ 32-bit runtime for WoW64 apps", "https://aka.ms/vs/17/release/vc_redist.x86.exe", "vc_redist.x86.exe", approxSizeMb = 14, registerNativeBuiltinDlls = listOf("vcruntime140", "msvcp140"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcrun2005_x86" to VerifiedPackageSpec("vcrun2005_x86", "Visual C++ 2005 SP1 (x86)", "Legacy msvcr80 / msvcp80 runtime for classic Windows XP apps", "https://download.microsoft.com/download/8/B/4/8B42259F-5D70-43F4-AC2E-4B208FD8D66A/vcredist_x86.EXE", "vcredist_2005_x86.exe", approxSizeMb = 3, registerNativeBuiltinDlls = listOf("msvcr80", "msvcp80"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcrun2008_x86" to VerifiedPackageSpec("vcrun2008_x86", "Visual C++ 2008 SP1 (x86)", "Legacy msvcr90 / msvcp90 runtime for 2008–2011 apps", "https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_x86.exe", "vcredist_2008_x86.exe", approxSizeMb = 4, registerNativeBuiltinDlls = listOf("msvcr90", "msvcp90"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcrun2010_x64" to VerifiedPackageSpec("vcrun2010_x64", "Visual C++ 2010 SP1 (x64)", "msvcr100 / msvcp100 64-bit runtime", "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe", "vcredist_2010_x64.exe", approxSizeMb = 6, registerNativeBuiltinDlls = listOf("msvcr100", "msvcp100"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcrun2010_x86" to VerifiedPackageSpec("vcrun2010_x86", "Visual C++ 2010 SP1 (x86)", "msvcr100 / msvcp100 32-bit runtime", "https://download.microsoft.com/download/1/6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe", "vcredist_2010_x86.exe", approxSizeMb = 5, registerNativeBuiltinDlls = listOf("msvcr100", "msvcp100"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcrun2012_x64" to VerifiedPackageSpec("vcrun2012_x64", "Visual C++ 2012 Update 4 (x64)", "msvcr110 / msvcp110 64-bit runtime", "https://download.microsoft.com/download/1/6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe", "vcredist_2012_x64.exe", approxSizeMb = 7, registerNativeBuiltinDlls = listOf("msvcr110", "msvcp110"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcrun2013_x64" to VerifiedPackageSpec("vcrun2013_x64", "Visual C++ 2013 (x64)", "msvcr120 / msvcp120 64-bit runtime", "https://aka.ms/highdpimfc2013x64enu", "vcredist_2013_x64.exe", approxSizeMb = 7, registerNativeBuiltinDlls = listOf("msvcr120", "msvcp120"), category = ExtensionCategory.VCPP_RUNTIME),
+        "vcrun2013_x86" to VerifiedPackageSpec("vcrun2013_x86", "Visual C++ 2013 (x86)", "msvcr120 / msvcp120 32-bit runtime", "https://aka.ms/highdpimfc2013x86enu", "vcredist_2013_x86.exe", approxSizeMb = 6, registerNativeBuiltinDlls = listOf("msvcr120", "msvcp120"), category = ExtensionCategory.VCPP_RUNTIME),
+        "ucrt_runtime" to VerifiedPackageSpec("ucrt_runtime", "Universal C Runtime (ucrtbase)", "Windows 10+ Universal CRT api-ms-win-crt runtime", "https://aka.ms/vs/17/release/vc_redist.x64.exe", "ucrt_redist.x64.exe", approxSizeMb = 25, registerNativeBuiltinDlls = listOf("ucrtbase"), category = ExtensionCategory.VCPP_RUNTIME),
+
+        // --- DirectX, DXVK, VKD3D & GPU Wrappers (17) ---
+        "dx_jun2010" to VerifiedPackageSpec("dx_jun2010", "DirectX End-User Runtime (June 2010)", "Official Microsoft D3DX9/10/11, XInput & XAudio2 libraries", "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe", "directx_Jun2010_redist.exe", approxSizeMb = 96, registerNativeBuiltinDlls = listOf("d3dx9_43", "d3dcompiler_43", "d3dcompiler_47", "xinput1_3", "xaudio2_7"), category = ExtensionCategory.GRAPHICS_DX),
+        "dxvk_modern" to VerifiedPackageSpec("dxvk_modern", "DXVK 2.4+ (Vulkan 1.3 D3D8–11)", "Official DXVK release for Adreno 7xx/8xx & Vulkan 1.3+", "https://github.com/doitsujin/dxvk/releases/latest", "dxvk_modern.zip", approxSizeMb = 12, registerNativeBuiltinDlls = listOf("d3d9", "d3d10core", "d3d11", "dxgi"), category = ExtensionCategory.GRAPHICS_DX),
+        "dxvk_gplasync" to VerifiedPackageSpec("dxvk_gplasync", "DXVK-GPLAsync (Zero-Stutter Shaders)", "Async pipeline compilation fork of DXVK for smooth mobile gaming", "https://gitlab.com/Ph42oN/dxvk-gplasync/-/releases", "dxvk_gplasync.zip", approxSizeMb = 12, registerNativeBuiltinDlls = listOf("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"), category = ExtensionCategory.GRAPHICS_DX),
+        "dxvk_sarek" to VerifiedPackageSpec("dxvk_sarek", "DXVK-Sarek (Vulkan 1.1–1.2 Safe)", "Optimized DXVK fork for Vulkan 1.1 / older Adreno & Mali GPUs", "https://github.com/pythonlover02/DXVK-Sarek/releases/latest", "dxvk_sarek.zip", approxSizeMb = 10, registerNativeBuiltinDlls = listOf("d3d9", "d3d10core", "d3d11", "dxgi"), category = ExtensionCategory.GRAPHICS_DX),
+        "dxvk_nvapi" to VerifiedPackageSpec("dxvk_nvapi", "DXVK-NVAPI (NVIDIA Reflex/DLSS Stub)", "Open-source NVAPI implementation for DXVK/Proton", "https://github.com/jp7677/dxvk-nvapi/releases/latest", "dxvk_nvapi.zip", approxSizeMb = 4, registerNativeBuiltinDlls = listOf("nvapi", "nvapi64"), category = ExtensionCategory.GRAPHICS_DX),
+        "d7vk" to VerifiedPackageSpec("d7vk", "D7VK (Direct3D 5–7 -> Vulkan)", "Official D7VK wrapper for classic DirectDraw / D3D7 titles", "https://github.com/WinterSnowfall/d7vk/releases/latest", "d7vk.zip", approxSizeMb = 6, registerNativeBuiltinDlls = listOf("ddraw"), category = ExtensionCategory.GRAPHICS_DX),
+        "d8vk_legacy" to VerifiedPackageSpec("d8vk_legacy", "D8VK (Direct3D 8 -> Vulkan)", "Direct3D 8 translation layer for 2001–2004 Windows games", "https://github.com/AlpyneDreams/d8vk/releases/latest", "d8vk.zip", approxSizeMb = 5, registerNativeBuiltinDlls = listOf("d3d8"), category = ExtensionCategory.GRAPHICS_DX),
+        "vkd3d_proton" to VerifiedPackageSpec("vkd3d_proton", "VKD3D-Proton (Direct3D 12 -> Vulkan 1.3)", "Official Valve/HansKristian DirectX 12 translation layer", "https://github.com/HansKristian-Work/vkd3d-proton/releases/latest", "vkd3d_proton.zip", approxSizeMb = 8, registerNativeBuiltinDlls = listOf("d3d12", "d3d12core"), category = ExtensionCategory.GRAPHICS_DX),
+        "cnc_ddraw" to VerifiedPackageSpec("cnc_ddraw", "CNC-DDraw (Classic 2D/DirectDraw)", "Open-source DirectDraw wrapper for retro Windows 95/98/XP apps", "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest", "cnc_ddraw.zip", approxSizeMb = 4, registerNativeBuiltinDlls = listOf("ddraw"), category = ExtensionCategory.GRAPHICS_DX),
+        "dgvoodoo2" to VerifiedPackageSpec("dgvoodoo2", "dgVoodoo2 (3dfx Glide / D3D1–8)", "Translates 3dfx Glide & legacy DirectDraw/D3D1-8 to D3D11", "https://github.com/dege-diosg/dgVoodoo2/releases/latest", "dgvoodoo2.zip", approxSizeMb = 6, registerNativeBuiltinDlls = listOf("ddraw", "d3dimm", "glide2x"), category = ExtensionCategory.GRAPHICS_DX),
+        "d3dcompiler_47" to VerifiedPackageSpec("d3dcompiler_47", "D3DCompiler_47 (HLSL Shader Compiler)", "Required by Electron, Unity, Unreal & modern DirectX 11 apps", "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe", "d3dcompiler_47_pkg.exe", approxSizeMb = 96, registerNativeBuiltinDlls = listOf("d3dcompiler_47"), category = ExtensionCategory.GRAPHICS_DX),
+        "d3dcompiler_43" to VerifiedPackageSpec("d3dcompiler_43", "D3DCompiler_43 (DX10/11 Legacy Shaders)", "Required by 2010–2016 DirectX 10/11 titles & tools", "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe", "d3dcompiler_43_pkg.exe", approxSizeMb = 96, registerNativeBuiltinDlls = listOf("d3dcompiler_43"), category = ExtensionCategory.GRAPHICS_DX),
+        "mesa_turnip_gen8" to VerifiedPackageSpec("mesa_turnip_gen8", "Mesa Turnip Gen8 / AdrenoTools ICD", "Vulkan 1.3 Turnip driver pack for Snapdragon Adreno 7xx/830", "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/latest", "turnip_adrenotools.zip", approxSizeMb = 8, category = ExtensionCategory.GRAPHICS_DX),
+        "mesa_zink_gl46" to VerifiedPackageSpec("mesa_zink_gl46", "Mesa Zink (Desktop OpenGL 4.6 -> Vulkan)", "Runs Blender, CAD & OpenGL 4.6 apps over host Vulkan", "https://github.com/mesa3d/mesa/releases", "mesa_zink.zip", approxSizeMb = 14, category = ExtensionCategory.GRAPHICS_DX),
+        "virgl_gallium" to VerifiedPackageSpec("virgl_gallium", "VirGL Gallium OpenGL ES Bridge", "Universal OpenGL 3.x–4.5 bridge for non-Vulkan hosts", "https://github.com/mesa3d/mesa/releases", "virgl_gallium.zip", approxSizeMb = 10, category = ExtensionCategory.GRAPHICS_DX),
+        "vulkan_loader_rt" to VerifiedPackageSpec("vulkan_loader_rt", "Khronos Vulkan Loader Runtime", "Official Vulkan ICD loader verification package", "https://github.com/KhronosGroup/Vulkan-Loader/releases/latest", "vulkan_loader.zip", approxSizeMb = 4, category = ExtensionCategory.GRAPHICS_DX),
+        "opengl_mesa_sw" to VerifiedPackageSpec("opengl_mesa_sw", "Mesa3D Software OpenGL32 (LLVMpipe)", "CPU fallback opengl32.dll for installers & zero-GPU debug mode", "https://github.com/pal1000/mesa-dist-win/releases/latest", "mesa_opengl32_sw.zip", approxSizeMb = 22, registerNativeBuiltinDlls = listOf("opengl32"), category = ExtensionCategory.GRAPHICS_DX),
+
+        // --- Audio, Codecs & Physics (9) ---
+        "openal_soft" to VerifiedPackageSpec("openal_soft", "OpenAL Soft (3D Positional Audio)", "Open-source OpenAL32.dll audio library", "https://github.com/kcat/openal-soft/releases/latest", "openal_soft.zip", approxSizeMb = 3, registerNativeBuiltinDlls = listOf("openal32"), category = ExtensionCategory.AUDIO_MEDIA),
+        "faudio" to VerifiedPackageSpec("faudio", "FAudio (XAudio2 / XACT Runtime)", "Open-source FNA XAudio2 compatibility runtime", "https://github.com/FNA-XNA/FAudio/releases/latest", "faudio.zip", approxSizeMb = 4, registerNativeBuiltinDlls = listOf("xaudio2_7", "x3daudio1_7"), category = ExtensionCategory.AUDIO_MEDIA),
+        "xaudio2_redist" to VerifiedPackageSpec("xaudio2_redist", "XAudio2 2.7–2.9 Redistributable", "Microsoft XAudio2 low-latency audio libraries", "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe", "xaudio2_redist.exe", approxSizeMb = 96, registerNativeBuiltinDlls = listOf("xaudio2_7"), category = ExtensionCategory.AUDIO_MEDIA),
+        "xact_audio" to VerifiedPackageSpec("xact_audio", "XACT Audio Engine (xactengine3)", "DirectX Cross-Platform Audio Creation Tool libraries", "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe", "xact_redist.exe", approxSizeMb = 96, registerNativeBuiltinDlls = listOf("xactengine3_7"), category = ExtensionCategory.AUDIO_MEDIA),
+        "openh264_codec" to VerifiedPackageSpec("openh264_codec", "Cisco OpenH264 Video Decoder", "Royalty-free H.264 decoder for Firefox & YouTube playback", "https://github.com/cisco/openh264/releases/latest", "openh264.zip", approxSizeMb = 2, category = ExtensionCategory.AUDIO_MEDIA),
+        "lav_filters" to VerifiedPackageSpec("lav_filters", "LAV Filters (DirectShow FFmpeg)", "Open-source DirectShow audio/video splitters & decoders", "https://github.com/Nevcairiel/LAVFilters/releases/latest", "lav_filters.zip", approxSizeMb = 12, category = ExtensionCategory.AUDIO_MEDIA),
+        "ffmpeg_shared_win64" to VerifiedPackageSpec("ffmpeg_shared_win64", "FFmpeg Shared Win64 Libraries", "avcodec / avformat / swscale libraries for media players & browsers", "https://github.com/BtbN/FFmpeg-Builds/releases/latest", "ffmpeg_win64.zip", approxSizeMb = 35, category = ExtensionCategory.AUDIO_MEDIA),
+        "dsound_compat" to VerifiedPackageSpec("dsound_compat", "DSOAL DirectSound -> OpenAL", "Hardware-free EAX & DirectSound wrapper for classic XP games", "https://github.com/kcat/dsoal/releases/latest", "dsoal.zip", approxSizeMb = 2, registerNativeBuiltinDlls = listOf("dsound"), category = ExtensionCategory.AUDIO_MEDIA),
+        "physx_legacy" to VerifiedPackageSpec("physx_legacy", "PhysX Open-Source Physics SDK", "CPU-compatible PhysX runtime for 3D titles", "https://github.com/NVIDIA-Omniverse/PhysX/releases/latest", "physx_sdk.zip", approxSizeMb = 18, category = ExtensionCategory.AUDIO_MEDIA),
+
+        // --- .NET, Mono, Gecko & Legacy Frameworks (10) ---
+        "wine_mono" to VerifiedPackageSpec("wine_mono", "Wine Mono (.NET Framework Runtime)", "Official WineHQ Mono MSI for .NET / C# apps", "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi", "wine-mono-9.4.0-x86.msi", approxSizeMb = 55, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "wine_gecko" to VerifiedPackageSpec("wine_gecko", "Wine Gecko x86_64 (MSHTML Engine)", "Official WineHQ 64-bit Gecko MSI for embedded HTML views", "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi", "wine-gecko-2.47.4-x86_64.msi", approxSizeMb = 58, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "wine_gecko_x86" to VerifiedPackageSpec("wine_gecko_x86", "Wine Gecko x86 (32-bit MSHTML)", "Official WineHQ 32-bit Gecko MSI for legacy installers", "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi", "wine-gecko-2.47.4-x86.msi", approxSizeMb = 52, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "dotnet_desktop_8_x64" to VerifiedPackageSpec("dotnet_desktop_8_x64", ".NET 8.0 Desktop Runtime (x64)", "Official Microsoft .NET 8 LTS Windows Desktop Runtime", "https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe", "windowsdesktop-runtime-8-x64.exe", approxSizeMb = 56, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "dotnet_desktop_9_x64" to VerifiedPackageSpec("dotnet_desktop_9_x64", ".NET 9.0 Desktop Runtime (x64)", "Official Microsoft .NET 9 Windows Desktop Runtime", "https://aka.ms/dotnet/9.0/windowsdesktop-runtime-win-x64.exe", "windowsdesktop-runtime-9-x64.exe", approxSizeMb = 58, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "dotnet_desktop_6_x64" to VerifiedPackageSpec("dotnet_desktop_6_x64", ".NET 6.0 Desktop Runtime (x64)", "Official Microsoft .NET 6 Windows Desktop Runtime", "https://aka.ms/dotnet/6.0/windowsdesktop-runtime-win-x64.exe", "windowsdesktop-runtime-6-x64.exe", approxSizeMb = 54, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "dotnet_fx48_offline" to VerifiedPackageSpec("dotnet_fx48_offline", ".NET Framework 4.8 Offline", "Microsoft .NET Framework 4.8 full offline installer", "https://go.microsoft.com/fwlink/?linkid=2088631", "ndp48-x86-x64-allos-enu.exe", approxSizeMb = 112, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "webview2_evergreen" to VerifiedPackageSpec("webview2_evergreen", "Edge WebView2 Runtime", "Microsoft WebView2 runtime for modern WinUI/.NET apps", "https://go.microsoft.com/fwlink/p/?LinkId=2124703", "MicrosoftEdgeWebview2Setup.exe", approxSizeMb = 2, category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "vb6_runtime" to VerifiedPackageSpec("vb6_runtime", "Visual Basic 6.0 Runtime (msvbvm60)", "Official Microsoft VB6 runtime for retro Windows 95/XP tools", "https://download.microsoft.com/download/5/a/d/5ad868a0-8ecd-4bb0-a882-fe53eb7ef348/VB6.0-KB290887-X86.exe", "VB6_Runtime.exe", approxSizeMb = 1, registerNativeBuiltinDlls = listOf("msvbvm60"), category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "msxml6_parser" to VerifiedPackageSpec("msxml6_parser", "MSXML 6.0 XML Parser Support", "XML DOM/SAX compatibility overrides via Wine Mono", "https://dl.winehq.org/wine/wine-mono/9.4.0/wine-mono-9.4.0-x86.msi", "msxml6_support.msi", approxSizeMb = 55, registerNativeBuiltinDlls = listOf("msxml6"), category = ExtensionCategory.DOTNET_FRAMEWORK),
+
+        // --- Fonts, Browsers & TLS Security (6) ---
+        "core_fonts" to VerifiedPackageSpec("core_fonts", "Core Windows Font Substitutes", "Metric-compatible Liberation font mappings for sharp Win32 text", "https://github.com/liberationfonts/liberation-fonts/releases/latest", "core_fonts.zip", approxSizeMb = 4, category = ExtensionCategory.FONTS_BROWSER_TLS),
+        "noto_cjk_fonts" to VerifiedPackageSpec("noto_cjk_fonts", "Google Noto CJK Font Pack", "Japanese, Korean & Chinese glyph support for Wine apps", "https://github.com/notofonts/noto-cjk/releases/latest", "noto_cjk_fonts.zip", approxSizeMb = 24, category = ExtensionCategory.FONTS_BROWSER_TLS),
+        "dejavu_fonts" to VerifiedPackageSpec("dejavu_fonts", "DejaVu Unicode Font Suite", "Broad Unicode & math symbol coverage for IDEs & terminals", "https://github.com/dejavu-fonts/dejavu-fonts/releases/latest", "dejavu_fonts.zip", approxSizeMb = 6, category = ExtensionCategory.FONTS_BROWSER_TLS),
+        "carlito_calibri_sub" to VerifiedPackageSpec("carlito_calibri_sub", "Carlito (Calibri Metric Substitute)", "Pixel-accurate metric substitute for Microsoft Office Calibri", "https://github.com/googlefonts/carlito/releases", "carlito_fonts.zip", approxSizeMb = 2, category = ExtensionCategory.FONTS_BROWSER_TLS),
+        "firefox_win32_esr" to VerifiedPackageSpec("firefox_win32_esr", "Mozilla Firefox 115 ESR (Win32)", "Official Mozilla 32-bit ESR installer — avoids Android 39-bit OOM", "https://download.mozilla.org/?product=firefox-esr115-latest-ssl&os=win&lang=en-US", "Firefox_115_ESR_Win32.exe", approxSizeMb = 56, category = ExtensionCategory.FONTS_BROWSER_TLS),
+        "tls_ca_bundle" to VerifiedPackageSpec("tls_ca_bundle", "Mozilla Root TLS CA Bundle", "Curl/Mozilla cacert.pem for HTTPS downloads & Windows browsers", "https://curl.se/ca/cacert.pem", "cacert.pem", approxSizeMb = 1, category = ExtensionCategory.FONTS_BROWSER_TLS, mirrorUrls = listOf("https://raw.githubusercontent.com/bagder/ca-bundle/master/ca-bundle.crt")),
+
+        // --- Proton & Steam Ecosystem (6) ---
+        "proton_9_0_wcp" to VerifiedPackageSpec("proton_9_0_wcp", "Proton 9.0 Bionic ARM64EC Pack", "Valve/WineHQ Proton 9.0 compatibility runtime bundle", "https://github.com/ValveSoftware/Proton/releases", "proton_9_0.wcp", approxSizeMb = 180, category = ExtensionCategory.PROTON_STEAM),
+        "proton_10_bionic_wcp" to VerifiedPackageSpec("proton_10_bionic_wcp", "Proton 10 Bionic ARM64EC Pack", "Next-gen Proton 10 Bionic runtime with NTSync & WineDMO", "https://github.com/ValveSoftware/Proton/releases", "proton_10_bionic.wcp", approxSizeMb = 195, category = ExtensionCategory.PROTON_STEAM),
+        "proton_ge_custom" to VerifiedPackageSpec("proton_ge_custom", "GE-Proton Custom Compatibility Pack", "GloriousEggroll Proton media & game fix builds", "https://github.com/GloriousEggroll/proton-ge-custom/releases/latest", "proton_ge_custom.wcp", approxSizeMb = 210, category = ExtensionCategory.PROTON_STEAM),
+        "lsteamclient_shim" to VerifiedPackageSpec("lsteamclient_shim", "Proton lsteamclient Bridge", "Linux-to-Windows Steam API bridge DLL for Proton prefixes", "https://github.com/ValveSoftware/Proton/releases", "lsteamclient_shim.zip", approxSizeMb = 4, registerNativeBuiltinDlls = listOf("lsteamclient"), category = ExtensionCategory.PROTON_STEAM),
+        "steam_input_hidapi" to VerifiedPackageSpec("steam_input_hidapi", "SDL2 / Steam Input HIDAPI", "Modern Xbox/DualSense/Switch controller mapping layer", "https://github.com/libsdl-org/SDL/releases/latest", "sdl2_hidapi.zip", approxSizeMb = 5, category = ExtensionCategory.PROTON_STEAM),
+        "winedmo_proton_media" to VerifiedPackageSpec("winedmo_proton_media", "Proton WineDMO Media Decoder", "DirectX Media Objects bridge for Proton video cutscenes", "https://github.com/ValveSoftware/Proton/releases", "winedmo_media.zip", approxSizeMb = 6, registerNativeBuiltinDlls = listOf("winedmo"), category = ExtensionCategory.PROTON_STEAM),
+
+        // --- Translators & Core Wine Engines (3) ---
+        "box64_dynarec_arm64" to VerifiedPackageSpec("box64_dynarec_arm64", "Box64 ARM64 Dynarec Translator", "ptitSeb x86_64 -> ARM64 dynamic recompiler", "https://github.com/ptitSeb/box64/releases/latest", "box64_arm64.zip", approxSizeMb = 6, category = ExtensionCategory.TRANSLATOR_CORE),
+        "fexcore_arm64ec" to VerifiedPackageSpec("fexcore_arm64ec", "FEXCore ARM64EC / WoW64 DLLs", "Native 48->39-bit FEXCore JIT DLLs (libarm64ecfex / libwow64fex)", "https://github.com/FEX-Emu/FEX/releases/latest", "fexcore_arm64ec.zip", approxSizeMb = 10, category = ExtensionCategory.TRANSLATOR_CORE),
+        "wine_wow64_bionic" to VerifiedPackageSpec("wine_wow64_bionic", "Vanilla Wine 10 WoW64 Runtime", "Upstream WineHQ WoW64 runtime pack", "https://dl.winehq.org/wine/source/", "wine_wow64.wcp", approxSizeMb = 165, category = ExtensionCategory.TRANSLATOR_CORE)
     )
+
+    val VERIFIED_PACKAGE_IDS: Set<String> = OFFICIAL_FALLBACK_SPECS.keys
+
+    fun listExtensionsByCategory(category: ExtensionCategory? = null): List<VerifiedPackageSpec> {
+        val all = OFFICIAL_FALLBACK_SPECS.values.toList()
+        return if (category == null) all else all.filter { it.category == category }
+    }
 
     fun resolvePackageSpec(context: Context?, packageId: String): VerifiedPackageSpec? {
         val norm = packageId.trim().lowercase(Locale.ROOT)
@@ -231,28 +220,46 @@ object SnappyAutoDownloader {
         val fallback = OFFICIAL_FALLBACK_SPECS[norm] ?: return null
         if (context == null) return fallback
 
-        // Prefer live URLs defined in bundled assets/dll_sources.json or assets/catalog.json
-        val assetUrl = runCatching {
+        var primaryFromAsset: String? = null
+        val mirrorsFromAsset = mutableListOf<String>()
+
+        runCatching {
             val dllJson = context.assets.open("dll_sources.json").bufferedReader().use { it.readText() }
-            val pkgs = JSONObject(dllJson).optJSONObject("packages")
-            pkgs?.optJSONObject(norm)?.optString("url", "")?.takeIf { it.startsWith("https://") }
-        }.getOrNull() ?: runCatching {
-            val catJson = context.assets.open("catalog.json").bufferedReader().use { it.readText() }
-            val items = JSONObject(catJson).optJSONArray("items")
-            var found: String? = null
-            if (items != null) {
-                for (i in 0 until items.length()) {
-                    val o = items.optJSONObject(i) ?: continue
-                    if (o.optString("id").equals(norm, ignoreCase = true)) {
-                        found = o.optString("downloadUrl", "").takeIf { it.startsWith("https://") }
-                        break
+            val pkgObj = JSONObject(dllJson).optJSONObject("packages")?.optJSONObject(norm)
+            if (pkgObj != null) {
+                primaryFromAsset = pkgObj.optString("url", "").takeIf { it.startsWith("https://") }
+                val urlsArr = pkgObj.optJSONArray("urls")
+                if (urlsArr != null) {
+                    for (i in 0 until urlsArr.length()) {
+                        val u = urlsArr.optString(i, "")
+                        if (u.startsWith("https://")) mirrorsFromAsset += u
                     }
                 }
             }
-            found
-        }.getOrNull()
+        }
 
-        return if (assetUrl != null) fallback.copy(downloadUrl = assetUrl) else fallback
+        if (primaryFromAsset == null) {
+            primaryFromAsset = runCatching {
+                val catJson = context.assets.open("catalog.json").bufferedReader().use { it.readText() }
+                val items = JSONObject(catJson).optJSONArray("items")
+                var found: String? = null
+                if (items != null) {
+                    for (i in 0 until items.length()) {
+                        val o = items.optJSONObject(i) ?: continue
+                        if (o.optString("id").equals(norm, ignoreCase = true)) {
+                            found = o.optString("downloadUrl", "").takeIf { it.startsWith("https://") }
+                            break
+                        }
+                    }
+                }
+                found
+            }.getOrNull()
+        }
+
+        return fallback.copy(
+            downloadUrl = primaryFromAsset ?: fallback.downloadUrl,
+            mirrorUrls = (mirrorsFromAsset + fallback.mirrorUrls).distinct()
+        )
     }
 
     fun getRuntimeCacheDir(filesDir: File): File = File(filesDir, "runtime_cache").apply { mkdirs() }
@@ -520,59 +527,62 @@ object SnappyAutoDownloader {
         val finalFile = File(cacheDir, spec.fileName)
         val partFile = File(cacheDir, "${spec.fileName}.part")
 
-        for (attempt in 1..3) {
-            val result = runCatching {
-                val existingBytes = if (partFile.isFile) partFile.length() else 0L
-                val reqBuilder = Request.Builder()
-                    .url(spec.downloadUrl)
-                    .header("User-Agent", "SnapVMStudio/2026 (Android ARM64)")
-                if (existingBytes > 0L) {
-                    reqBuilder.header("Range", "bytes=$existingBytes-")
-                }
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful && resp.code != 206) return@runCatching false
-                    val ctype = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-                    if (ctype.contains("text/html")) return@runCatching false
-                    val body = resp.body ?: return@runCatching false
-                    val appendMode = resp.code == 206 && existingBytes > 0L
-                    val totalBytes = if (appendMode) existingBytes + body.contentLength() else body.contentLength()
-                    val startMs = System.currentTimeMillis()
-                    var written = if (appendMode) existingBytes else 0L
-                    FileOutputStream(partFile, appendMode).use { fos ->
-                        val buf = ByteArray(64 * 1024)
-                        val ins = body.byteStream()
-                        var lastReportMs = 0L
-                        while (true) {
-                            val read = ins.read(buf)
-                            if (read <= 0) break
-                            fos.write(buf, 0, read)
-                            written += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportMs >= 250L) {
-                                lastReportMs = now
-                                val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000f
-                                val mbps = ((written - existingBytes) / (1024f * 1024f)) / elapsedSec
-                                val pct = if (totalBytes > 0L) ((written * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
-                                val eta = if (totalBytes > written && mbps > 0.01f) {
-                                    (((totalBytes - written) / (1024f * 1024f)) / mbps).toInt()
-                                } else 0
-                                onProgress?.invoke(
-                                    DownloadProgress(spec.id, spec.displayName, pct, mbps, eta, "Downloading ${pct}% (${"%.1f".format(mbps)} MB/s)")
-                                )
-                            }
-                        }
-                        fos.fd.sync()
+        val candidateUrls = spec.allCandidateUrls
+        for ((urlIdx, candidateUrl) in candidateUrls.withIndex()) {
+            for (attempt in 1..3) {
+                val result = runCatching {
+                    val existingBytes = if (partFile.isFile) partFile.length() else 0L
+                    val reqBuilder = Request.Builder()
+                        .url(candidateUrl)
+                        .header("User-Agent", "SnapVMStudio/2026 (Android ARM64)")
+                    if (existingBytes > 0L && urlIdx == 0) {
+                        reqBuilder.header("Range", "bytes=$existingBytes-")
                     }
-                    if (finalFile.exists()) finalFile.delete()
-                    partFile.renameTo(finalFile) || partFile.copyTo(finalFile, overwrite = true).also { partFile.delete() }.exists()
-                }
-            }.getOrDefault(false)
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (!resp.isSuccessful && resp.code != 206) return@runCatching false
+                        val ctype = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                        if (ctype.contains("text/html")) return@runCatching false
+                        val body = resp.body ?: return@runCatching false
+                        val appendMode = resp.code == 206 && existingBytes > 0L
+                        val totalBytes = if (appendMode) existingBytes + body.contentLength() else body.contentLength()
+                        val startMs = System.currentTimeMillis()
+                        var written = if (appendMode) existingBytes else 0L
+                        FileOutputStream(partFile, appendMode).use { fos ->
+                            val buf = ByteArray(64 * 1024)
+                            val ins = body.byteStream()
+                            var lastReportMs = 0L
+                            while (true) {
+                                val read = ins.read(buf)
+                                if (read <= 0) break
+                                fos.write(buf, 0, read)
+                                written += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportMs >= 250L) {
+                                    lastReportMs = now
+                                    val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000f
+                                    val mbps = ((written - existingBytes) / (1024f * 1024f)) / elapsedSec
+                                    val pct = if (totalBytes > 0L) ((written * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
+                                    val eta = if (totalBytes > written && mbps > 0.01f) {
+                                        (((totalBytes - written) / (1024f * 1024f)) / mbps).toInt()
+                                    } else 0
+                                    onProgress?.invoke(
+                                        DownloadProgress(spec.id, spec.displayName, pct, mbps, eta, "Downloading ${pct}% (${"%.1f".format(mbps)} MB/s)")
+                                    )
+                                }
+                            }
+                            fos.fd.sync()
+                        }
+                        if (finalFile.exists()) finalFile.delete()
+                        partFile.renameTo(finalFile) || partFile.copyTo(finalFile, overwrite = true).also { partFile.delete() }.exists()
+                    }
+                }.getOrDefault(false)
 
-            if (result && finalFile.isFile && finalFile.length() > 0L) {
-                onProgress?.invoke(DownloadProgress(spec.id, spec.displayName, 100, 0f, 0, "Download complete"))
-                return finalFile
+                if (result && finalFile.isFile && finalFile.length() > 0L) {
+                    onProgress?.invoke(DownloadProgress(spec.id, spec.displayName, 100, 0f, 0, "Download complete"))
+                    return finalFile
+                }
+                if (attempt < 3) delay(750L * attempt)
             }
-            if (attempt < 3) delay(750L * attempt)
         }
         return null
     }

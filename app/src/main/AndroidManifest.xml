@@ -73,6 +73,7 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="com.ruralerides.snapvm.ACTION_LAUNCH_PINNED_VM" />
+                <action android:name="com.ruralerides.snapvm.ACTION_LAUNCH_WINDOWS_SHORTCUT" />
 
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>

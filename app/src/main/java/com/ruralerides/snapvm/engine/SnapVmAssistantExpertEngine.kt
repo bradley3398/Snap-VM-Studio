@@ -392,7 +392,22 @@ object SnapVmAssistantExpertEngine {
         val cpuTopo = WineSyncAndTopologyEngine.probeCpuTopology()
         val vkCaps = VulkanCapabilityProber.probeHostCapabilities(context)
         val bcnPolicy = VulkanCapabilityProber.computeBcnWrapperPolicy(vkCaps.gpuFamily)
-        val d3dRoute = VulkanCapabilityProber.resolveD3dRouting(vkCaps, config.dxWrapper, vulkanAvailable = true)
+        val circuitState = GpuCircuitBreaker.inspect(context, config.containerId)
+        val handoff = VulkanCapabilityProber.resolveVulkanHandoff(
+            context = context,
+            containerId = config.containerId,
+            caps = vkCaps,
+            requestedWrapper = config.dxWrapper,
+            vulkanAvailable = vkCaps.isVulkan11OrHigher,
+            turnipDriverTag = config.graphicsDriver.id,
+            armCircuitBreaker = false
+        )
+        val d3dRoute = VulkanCapabilityProber.resolveD3dRouting(
+            caps = vkCaps,
+            requestedWrapper = config.dxWrapper,
+            vulkanAvailable = vkCaps.isVulkan11OrHigher,
+            circuitBreakerTripped = circuitState.isTripped
+        )
         val sysRegHealthy = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)
         val eDriveOk = File(prefixDir, "dosdevices/e:").exists() || File(prefixDir, "drive_c/SnapVM_Apps").isDirectory
         val shaderDir = VulkanCapabilityProber.getShaderCacheDir(prefixDir)
@@ -408,12 +423,12 @@ object SnapVmAssistantExpertEngine {
             SmokeTestCheckItem(5, "cpu_topology", "Big.LITTLE WINE_CPU_TOPOLOGY", cpuTopo.wineCpuTopology.isNotBlank(), cpuTopo.summary),
             SmokeTestCheckItem(6, "governor_hibernator", "Adaptive Governor & Zero-CPU Hibernator", true, "Governor=${SnapVmAdaptiveGovernor.currentDecision.value.state.label}, Hibernated=${WineProcessHibernator.hibernatedProcesses.value.size}"),
             SmokeTestCheckItem(7, "gpu_bcn_vulkan", "GPU / AdrenoTools / Auto-Gated BCn", !vkCaps.gpuFamily.isAdreno || bcnPolicy.disableBcnEnvValue == "all", "${vkCaps.gpuFamily.label} • Vulkan ${vkCaps.vulkanApiMajor}.${vkCaps.vulkanApiMinor} • ${bcnPolicy.summary}"),
-            SmokeTestCheckItem(8, "d3d_router", "Direct3D 1–12 Translation Matrix", true, d3dRoute.summary),
+            SmokeTestCheckItem(8, "d3d_router", "Direct3D 1–12 & DXVK+Zink Handoff", true, "${handoff.summary} | ${d3dRoute.summary}"),
             SmokeTestCheckItem(9, "system_reg_win64", "Win64 system.reg (>= 50 KB #arch=win64)", sysRegHealthy, if (sysRegHealthy) "Healthy win64 hive verified" else "Needs boot or restore from .reg_backups/", if (!sysRegHealthy) SnapVmLocalDoctor.DoctorFixAction.RESTORE_HEALTHY_REG_BACKUP else null),
             SmokeTestCheckItem(10, "e_drive_mount", "Clean E: App Mount (No Nesting)", eDriveOk, if (eDriveOk) "E: -> drive_c/SnapVM_Apps clean" else "E: mount missing"),
             SmokeTestCheckItem(11, "browser_readiness", "Browser Readiness & 39-Bit Guard", config.box64Mmap32, if (config.box64Mmap32) "BOX64_MMAP32=1 + Gecko/Chromium guards armed" else "BOX64_MMAP32 off (tap Auto-Fix)", if (!config.box64Mmap32) SnapVmLocalDoctor.DoctorFixAction.ENABLE_39BIT_MEMORY_GUARD else null),
             SmokeTestCheckItem(12, "shader_cache", "Persistent Shader Cache (.shader_cache/)", shaderDir.isDirectory && config.dxvkStateCacheEnabled, if (config.dxvkStateCacheEnabled) "Shader cache ready at ${shaderDir.name}" else "Shader cache disabled", if (!config.dxvkStateCacheEnabled) SnapVmLocalDoctor.DoctorFixAction.ENABLE_DXVK_ASYNC_AND_CACHE else null),
-            SmokeTestCheckItem(13, "x11_window_chrome", "[SNAPVM-X11] Surface & XP–11 Chrome", true, "GPU-accelerated Windows XP–11 decorator + #0A141A backdrop active (${activeGpuTier?.chipLabel ?: "Auto"})"),
+            SmokeTestCheckItem(13, "x11_window_chrome", "[SNAPVM-X11] Surface & Win95–11 Chrome", true, "GPU-accelerated Windows 95–11 decorator + #0A141A backdrop active (${activeGpuTier?.chipLabel ?: "Auto"})"),
             SmokeTestCheckItem(14, "clipboard_bridge", "Bidirectional Android <-> X11 Clipboard", config.clipboardSyncEnabled, if (config.clipboardSyncEnabled) "Clipboard sync enabled" else "Clipboard sync disabled"),
             SmokeTestCheckItem(15, "audio_48k", "Native 48 kHz Android Audio Bridge", audio48k, "Sample rate ${config.audioSampleRateHz} Hz (buffer ${config.audioBufferMs} ms)"),
             SmokeTestCheckItem(16, "free_storage", "Device Free Storage (>= 500 MB)", freeMb >= 500L, "$freeMb MB available for runtimes & shader caches")

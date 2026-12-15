@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <files-path name="exports" path="exports/" />
-    <files-path name="screenshots" path="screenshots/" />
-    <files-path name="benchmarks" path="benchmarks/" />
-    <cache-path name="share_cache" path="." />
-</paths>

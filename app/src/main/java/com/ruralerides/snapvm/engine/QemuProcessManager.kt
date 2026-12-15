@@ -1511,14 +1511,14 @@ class QemuProcessManager(
                             }
                         },
                         clipboardTextProvider = {
-                            if (!wineCfg.clipboardSyncEnabled) null
+                            if (!SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled)) null
                             else runCatching {
                                 clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
                                     ?.getItemAt(0)?.coerceToText(context)?.toString()
                             }.getOrNull()
                         },
                         onClipboardTextCopied = { text ->
-                            if (wineCfg.clipboardSyncEnabled && text.isNotEmpty()) {
+                            if (SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled) && text.isNotEmpty()) {
                                 runCatching {
                                     clipboardManager?.setPrimaryClip(
                                         android.content.ClipData.newPlainText("SnapVM Wine", text)
@@ -1706,8 +1706,18 @@ class QemuProcessManager(
                 }
 
                 val pb = ProcessBuilder(plan.commandArgs)
+                val activeSandbox = if (isWineSession) {
+                    SandboxContainerManager.getActiveSandboxForContainer(effectiveVm.id)
+                } else {
+                    null
+                }
                 val winePrefixDir = if (isWineSession) {
-                    File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}").apply { mkdirs() }
+                    if (activeSandbox != null) {
+                        SandboxContainerManager.enforceHostStorageIsolation(activeSandbox.sandboxPrefixDir)
+                        activeSandbox.sandboxPrefixDir
+                    } else {
+                        File(context.filesDir, "wine_prefix_vm_${effectiveVm.id}").apply { mkdirs() }
+                    }
                 } else {
                     null
                 }
@@ -1922,6 +1932,14 @@ class QemuProcessManager(
                         return@launch
                     }
 
+                    if (activeSandbox != null) {
+                        SandboxContainerManager.applySandboxEnvironment(env, activeSandbox)
+                        SandboxContainerManager.enforceHostStorageIsolation(activeSandbox.sandboxPrefixDir)
+                        appendLog(
+                            "SYSTEM",
+                            "[SNAPVM-SANDBOX] Isolated prefix armed (${activeSandbox.sandboxPrefixDir.name}; clipboard=${activeSandbox.options.clipboardSyncEnabled}; offline=${activeSandbox.options.offlineNetworkKillSwitch}; z:/e: unmounted)"
+                        )
+                    }
                     val activeRuntimeOption = Box64WineRootfsHelper.getSelectedBionicRuntime(context)
                     activeWineTranslatorPath = plan.binaryPath
                     activeWineRootfsDir = readyWineRootfsForEnv
@@ -2124,8 +2142,12 @@ class QemuProcessManager(
                                 }
 
                                 val cfgNow = WineContainerConfigStore.loadOrCreate(context, effectiveVm)
-                                WineContainerConfigStore.ensureWineDosDevices(filesDir = context.filesDir, prefixDir = winePrefixDir, config = cfgNow)
-                                WineContainerConfigStore.syncCatalogToWinePrefix(filesDir = context.filesDir, containerId = effectiveVm.id, prefixDir = winePrefixDir) { _, _ -> }
+                                if (activeSandbox != null) {
+                                    SandboxContainerManager.enforceHostStorageIsolation(winePrefixDir)
+                                } else {
+                                    WineContainerConfigStore.ensureWineDosDevices(filesDir = context.filesDir, prefixDir = winePrefixDir, config = cfgNow)
+                                    WineContainerConfigStore.syncCatalogToWinePrefix(filesDir = context.filesDir, containerId = effectiveVm.id, prefixDir = winePrefixDir) { _, _ -> }
+                                }
                                 WineContainerConfigStore.applyConfigToPrefix(
                                     filesDir = context.filesDir,
                                     prefixDir = winePrefixDir,
@@ -4546,6 +4568,8 @@ class QemuProcessManager(
             }
         }
         if (winePrefix != null) {
+            val activeSandboxToClose = SandboxContainerManager.activeSandboxSession.value
+                ?.takeIf { !preserveActiveStateForRecovery && it.sandboxPrefixDir.absolutePath == winePrefix.absolutePath }
             val runCleanup = {
                 killWinePrefixProcesses(
                     translatorPath = wineTranslator,
@@ -4554,6 +4578,9 @@ class QemuProcessManager(
                     env = wineEnv,
                     reason = if (preserveActiveStateForRecovery) "session-recovery" else "session-stop"
                 )
+                if (activeSandboxToClose != null) {
+                    SandboxContainerManager.markSandboxSessionExited(activeSandboxToClose)
+                }
             }
             if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
                 scope.launch(Dispatchers.IO) { runCleanup() }

@@ -30,6 +30,19 @@ object WineThemeRegistrySync {
 
     fun resolveHighContrastPalette(era: SnapVmWindowDecorator.WindowsEraTheme): InteriorPalette {
         return when (era) {
+            SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC -> InteriorPalette(
+                era = era,
+                activeTitle = "0 0 128",
+                titleText = "255 255 255",
+                buttonFace = "192 192 192",
+                buttonText = "0 0 0",
+                windowBg = "255 255 255",
+                windowText = "0 0 0",
+                hilight = "0 0 128",
+                hilightText = "255 255 255",
+                menuBg = "192 192 192",
+                menuText = "0 0 0"
+            )
             SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE -> InteriorPalette(
                 era = era,
                 activeTitle = "0 88 230",

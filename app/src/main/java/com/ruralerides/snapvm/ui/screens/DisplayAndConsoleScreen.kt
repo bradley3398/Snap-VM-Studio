@@ -1219,6 +1219,7 @@ private fun DisplayConsoleBody(
         val liveInstallerTitle = remember(consoleLogs.size) {
             consoleLogs.lastOrNull { it.text.contains("setup", true) || it.text.contains("installer", true) }?.text
         }
+        val dockContext = LocalContext.current
         SnappyFloatingCoPilotOverlay(
             enabled = snappySettings.floatingBubbleEnabled && !kioskModeLocked,
             hasCrashAlert = crashDiagnosis != null || hasCriticalRuntimeError,
@@ -1227,6 +1228,11 @@ private fun DisplayConsoleBody(
             audioUnderruns = 0,
             activeInstallerWindowTitle = liveInstallerTitle,
             onOpenSnappy = { showSnappyDialog = true },
+            onHideBubble = {
+                com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(dockContext) {
+                    it.copy(floatingBubbleEnabled = false)
+                }
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 10.dp, bottom = if (!isImmersiveFullscreen && showProKeyboardToolbar) 128.dp else 14.dp)
@@ -1248,6 +1254,19 @@ private fun DisplayConsoleBody(
                 onShowPerfHudDefaultChange(next)
             },
             onCycleScaling = onCycleScalingMode,
+            enabled = snappySettings.quickPillDockEnabled && !kioskModeLocked,
+            autoFadeEnabled = snappySettings.autoHideQuickPillEnabled,
+            aiOrbVisible = snappySettings.floatingBubbleEnabled,
+            onToggleAiOrbVisible = {
+                com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(dockContext) {
+                    it.copy(floatingBubbleEnabled = !it.floatingBubbleEnabled)
+                }
+            },
+            onHideDock = {
+                com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(dockContext) {
+                    it.copy(quickPillDockEnabled = false)
+                }
+            },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = if (isImmersiveFullscreen) 8.dp else 4.dp)

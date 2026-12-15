@@ -28,12 +28,11 @@ import java.util.concurrent.TimeUnit
  *
  * Key Redundancy & Failover Chain:
  * 1. User API Key Override (if set in Settings -> Snappy AI)
- * 2. BuildConfig.SNAPPY_API_KEY (injected via GitHub Secrets / CI env / GEMINI_API_KEY)
- * 3. BuildConfig.SNAPPY_API_KEY_BACKUP (on HTTP 429 / 403 / quota error)
- * 4. Dual Google Cloud Gateways: Auto-failover between Generative Language API & Vertex AI Express
- * 5. Fast verified fallback models: `gemini-2.0-flash` -> `gemini-2.0-flash-lite` -> `gemini-1.5-flash`
- * 6. Native Android package name & signing certificate SHA-1/SHA-256 header injection for GCP key restrictions
- * 7. Clean typed failure so SnappyAiOrchestrator drops seamlessly to Snappy Offline.
+ * 2. BuildConfig.SNAPPY_API_KEY -> SNAPPY_API_KEY_BACKUP -> SNAPPY_API_KEY_TERTIARY (3-key Spark Plan failover)
+ * 3. Dual Google Cloud Gateways: Auto-failover between Generative Language API & Vertex AI Express
+ * 4. Fast verified Spark Plan models: `gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` with 5-minute TTL cache
+ * 5. Native Android package name & signing certificate SHA-1/SHA-256 header injection for GCP key restrictions
+ * 6. Clean typed failure so SnappyAiOrchestrator drops seamlessly to Snappy Offline.
  *
  * Includes live [checkApiOnlineStatus] probe reporting real HTTP latency, endpoint type,
  * active key tier, and failure diagnostics.
@@ -45,6 +44,24 @@ object SnappyCloudClient {
     private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val VERTEX_EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google/models"
     val MODEL_TIERS = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    const val QUERY_CACHE_TTL_MS: Long = 5 * 60 * 1000L
+    private const val MAX_CACHE_ENTRIES = 32
+
+    private data class CachedDiagnosisEntry(
+        val storedAtMs: Long,
+        val result: CloudCallResult
+    )
+
+    private val queryCache = LinkedHashMap<String, CachedDiagnosisEntry>(16, 0.75f, true)
+
+    @Volatile
+    internal var enableQueryCacheInTests: Boolean = false
+
+    fun clearDiagnosticCache() {
+        synchronized(queryCache) {
+            queryCache.clear()
+        }
+    }
 
     @Volatile
     private var cachedPackageName: String? = null
@@ -146,7 +163,8 @@ object SnappyCloudClient {
         val keyTierUsed: String = "none",
         val failoversAttempted: Int = 0,
         val latencyMs: Long = 0L,
-        val failureReason: String? = null
+        val failureReason: String? = null,
+        val fromCache: Boolean = false
     )
 
     /**
@@ -334,6 +352,35 @@ object SnappyCloudClient {
             )
         }
 
+        val useCache = transportOverride == null || enableQueryCacheInTests
+        val cacheKey = if (useCache) {
+            buildDiagnosticCacheKey(
+                userMessage = userMessage,
+                sanitizedContextJson = sanitizedContextJson,
+                explanationStyle = explanationStyle,
+                isAdvancedMode = isAdvancedMode,
+                isVmMode = isVmMode,
+                preferredModel = preferredModel,
+                visionByteCount = visionJpegBytes?.size ?: 0
+            )
+        } else null
+
+        if (cacheKey != null) {
+            val nowMs = System.currentTimeMillis()
+            val cached = synchronized(queryCache) {
+                val entry = queryCache[cacheKey]
+                if (entry != null && (nowMs - entry.storedAtMs) < QUERY_CACHE_TTL_MS) {
+                    entry.result
+                } else {
+                    if (entry != null) queryCache.remove(cacheKey)
+                    null
+                }
+            }
+            if (cached != null) {
+                return@withContext cached.copy(fromCache = true, latencyMs = 0L)
+            }
+        }
+
         val payloadJson = buildGeminiPayload(
             userMessage = SnappyContextPacker.sanitizeText(userMessage),
             sanitizedContextJson = sanitizedContextJson,
@@ -364,14 +411,25 @@ object SnappyCloudClient {
                             keyTier = tierName,
                             endpointType = res.gatewayUsed
                         )
-                        return@withContext CloudCallResult(
+                        val successResult = CloudCallResult(
                             success = true,
                             rawJsonResponse = extracted,
                             modelUsed = model,
                             keyTierUsed = tierName,
                             failoversAttempted = attempts - 1,
-                            latencyMs = latencyMs
+                            latencyMs = latencyMs,
+                            fromCache = false
                         )
+                        if (cacheKey != null) {
+                            synchronized(queryCache) {
+                                queryCache[cacheKey] = CachedDiagnosisEntry(System.currentTimeMillis(), successResult)
+                                while (queryCache.size > MAX_CACHE_ENTRIES) {
+                                    val oldestKey = queryCache.keys.firstOrNull() ?: break
+                                    queryCache.remove(oldestKey)
+                                }
+                            }
+                        }
+                        return@withContext successResult
                     }
                     lastError = "Empty structured response from $model"
                 } else {
@@ -391,6 +449,31 @@ object SnappyCloudClient {
             failoversAttempted = attempts,
             failureReason = lastError
         )
+    }
+
+    private fun buildDiagnosticCacheKey(
+        userMessage: String,
+        sanitizedContextJson: JSONObject,
+        explanationStyle: SnappyContextPacker.ExplanationStyle,
+        isAdvancedMode: Boolean,
+        isVmMode: Boolean,
+        preferredModel: String,
+        visionByteCount: Int
+    ): String {
+        val raw = buildString {
+            append(userMessage.trim().lowercase(Locale.ROOT)).append('|')
+            append(explanationStyle.id).append('|')
+            append(isAdvancedMode).append('|')
+            append(isVmMode).append('|')
+            append(preferredModel.lowercase(Locale.ROOT)).append('|')
+            append(visionByteCount).append('|')
+            append(sanitizedContextJson.toString())
+        }
+        return runCatching {
+            MessageDigest.getInstance("SHA-256")
+                .digest(raw.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(Locale.US, it) }
+        }.getOrDefault(raw.hashCode().toString())
     }
 
     internal fun resolveEndpointUrl(model: String, apiKey: String, useVertex: Boolean? = null): String {

@@ -98,6 +98,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
+import kotlinx.coroutines.launch
 import android.util.Rational
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -233,14 +234,37 @@ class MainActivity : FragmentActivity() {
         }.start()
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        val pinnedVmId = intent?.getIntExtra(EXTRA_LAUNCH_VM_ID, -1) ?: -1
-        val pinnedGuestCmd = intent?.getStringExtra(EXTRA_LAUNCH_GUEST_CMD)
+    private fun handleLaunchShortcutIntent(incoming: Intent?) {
+        if (incoming == null) return
+        if (incoming.action == com.ruralerides.snapvm.engine.WindowsShortcutPinner.ACTION_LAUNCH_WINDOWS_SHORTCUT) {
+            val containerId = incoming.getIntExtra(
+                com.ruralerides.snapvm.engine.WindowsShortcutPinner.EXTRA_CONTAINER_ID,
+                -1
+            )
+            val guestExe = incoming.getStringExtra(
+                com.ruralerides.snapvm.engine.WindowsShortcutPinner.EXTRA_GUEST_EXE_PATH
+            )
+            if (containerId > 0) {
+                vmViewModel.launchVmById(containerId, guestExe)
+                return
+            }
+        }
+        val pinnedVmId = incoming.getIntExtra(EXTRA_LAUNCH_VM_ID, -1)
+        val pinnedGuestCmd = incoming.getStringExtra(EXTRA_LAUNCH_GUEST_CMD)
         if (pinnedVmId > 0) {
             vmViewModel.launchVmById(pinnedVmId, pinnedGuestCmd)
         }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // Automatically sweep orphaned <cacheDir>/sandbox_* folders left behind by a force-close
+        val appCacheDir = cacheDir
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            com.ruralerides.snapvm.engine.SandboxContainerManager.sweepOrphanedSandboxes(appCacheDir)
+        }
+        handleLaunchShortcutIntent(intent)
         handleIncomingWindowsFileIntent(intent)
         setContent {
             val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
@@ -258,11 +282,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val pinnedVmId = intent.getIntExtra(EXTRA_LAUNCH_VM_ID, -1)
-        val pinnedGuestCmd = intent.getStringExtra(EXTRA_LAUNCH_GUEST_CMD)
-        if (pinnedVmId > 0) {
-            vmViewModel.launchVmById(pinnedVmId, pinnedGuestCmd)
-        }
+        handleLaunchShortcutIntent(intent)
         handleIncomingWindowsFileIntent(intent)
     }
 

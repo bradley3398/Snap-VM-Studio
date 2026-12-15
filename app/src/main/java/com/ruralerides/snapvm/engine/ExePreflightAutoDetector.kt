@@ -59,7 +59,12 @@ object ExePreflightAutoDetector {
         "gfx.webrender.all" to "false",
         "layers.acceleration.disabled" to "true",
         "media.hardware-video-decoding.enabled" to "false",
+        "media.ffvpx.enabled" to "true",
+        "media.rdd-ffvpx.enabled" to "false",
+        "media.mediasource.vp9.enabled" to "true",
         "media.av1.enabled" to "false",
+        "media.gmp-gmpopenh264.enabled" to "true",
+        "media.wmf.enabled" to "false",
         "javascript.options.wasm" to "false",
         "javascript.options.wasm_baselinejit" to "false",
         "javascript.options.wasm_ionjit" to "false",
@@ -172,6 +177,95 @@ object ExePreflightAutoDetector {
         "_JAVA_OPTIONS" to "-Xmx384m -XX:ReservedCodeCacheSize=96m -Dsun.java2d.d3d=false"
     )
 
+    fun isQtApp(hostExeFile: File? = null, preScan: WinePePreFlightResult? = null): Boolean {
+        if (preScan?.importedDlls?.any { it.startsWith("qt5", true) || it.startsWith("qt6", true) } == true) return true
+        val dir = hostExeFile?.parentFile?.takeIf { it.isDirectory } ?: return false
+        return dir.listFiles()?.any {
+            val n = it.name.lowercase(Locale.ROOT)
+            (it.isFile && (n.startsWith("qt5") || n.startsWith("qt6")) && n.endsWith(".dll")) ||
+                (it.isDirectory && n == "platforms" && File(it, "qwindows.dll").isFile)
+        } == true
+    }
+
+    fun isUnityApp(hostExeFile: File? = null, preScan: WinePePreFlightResult? = null): Boolean {
+        if (preScan?.framework == WinePeFramework.UNITY) return true
+        if (preScan?.importedDlls?.any { it.equals("unityplayer.dll", true) } == true) return true
+        val dir = hostExeFile?.parentFile?.takeIf { it.isDirectory } ?: return false
+        return File(dir, "UnityPlayer.dll").isFile || File(dir, "GameAssembly.dll").isFile
+    }
+
+    fun isUnrealApp(commandOrExe: String, hostExeFile: File? = null, preScan: WinePePreFlightResult? = null): Boolean {
+        if (preScan?.framework?.name?.contains("UNREAL", ignoreCase = true) == true) return true
+        val low = (hostExeFile?.absolutePath ?: commandOrExe).lowercase(Locale.ROOT)
+        if (low.contains("win64-shipping.exe") || low.contains("ue4") || low.contains("ue5")) return true
+        val dir = hostExeFile?.parentFile?.takeIf { it.isDirectory } ?: return false
+        return File(dir, "Engine").isDirectory || dir.name.equals("Win64", true) && dir.parentFile?.name.equals("Binaries", true)
+    }
+
+    fun isGodotApp(commandOrExe: String, hostExeFile: File? = null): Boolean {
+        val name = (hostExeFile?.name ?: extractExecutableName(commandOrExe)).lowercase(Locale.ROOT)
+        if (name.contains("godot")) return true
+        val dir = hostExeFile?.parentFile?.takeIf { it.isDirectory } ?: return false
+        return dir.listFiles()?.any { it.isFile && it.extension.equals("pck", true) } == true
+    }
+
+    fun isPythonApp(commandOrExe: String, hostExeFile: File? = null, preScan: WinePePreFlightResult? = null): Boolean {
+        val name = (hostExeFile?.name ?: extractExecutableName(commandOrExe)).lowercase(Locale.ROOT)
+        if (name.startsWith("python") && name.endsWith(".exe")) return true
+        if (preScan?.importedDlls?.any { it.lowercase(Locale.ROOT).startsWith("python3") } == true) return true
+        val dir = hostExeFile?.parentFile?.takeIf { it.isDirectory } ?: return false
+        return File(dir, "_internal").isDirectory ||
+            dir.listFiles()?.any { it.isFile && it.name.lowercase(Locale.ROOT).matches(Regex("""python3\d+\.dll""")) } == true
+    }
+
+    fun isLegacyWin32App(hostExeFile: File? = null, preScan: WinePePreFlightResult? = null): Boolean {
+        val imports = preScan?.importedDlls?.map { it.lowercase(Locale.ROOT) }.orEmpty()
+        if (imports.any { it.startsWith("msvbvm") || it.startsWith("mfc42") || it == "ddraw.dll" || it == "vbrun300.dll" }) {
+            return true
+        }
+        val dir = hostExeFile?.parentFile?.takeIf { it.isDirectory } ?: return false
+        return File(dir, "msvbvm60.dll").isFile || File(dir, "mfc42.dll").isFile
+    }
+
+    fun buildQtEnvOverrides(): Map<String, String> = linkedMapOf(
+        "QT_QPA_PLATFORM" to "windows",
+        "QT_OPENGL" to "software",
+        "QT_QUICK_BACKEND" to "software",
+        "QTWEBENGINE_CHROMIUM_FLAGS" to "--no-sandbox --disable-gpu"
+    )
+
+    fun buildUnityEnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "BOX64_DYNAREC_STRONGMEM" to "1",
+        "BOX64_DYNAREC_BIGBLOCK" to "0",
+        "BOX64_DYNAREC_CALLRET" to "0",
+        "WINE_LARGE_ADDRESS_AWARE" to "1"
+    )
+
+    fun buildUnrealEnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "DXVK_ASYNC" to "1",
+        "WINE_LARGE_ADDRESS_AWARE" to "1",
+        "MESA_VK_WSI_PRESENT_MODE" to "mailbox"
+    )
+
+    fun buildGodotEnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "MESA_GL_VERSION_OVERRIDE" to "3.3",
+        "WINE_LARGE_ADDRESS_AWARE" to "1"
+    )
+
+    fun buildPythonEnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "PYTHONUTF8" to "1",
+        "PYTHONDONTWRITEBYTECODE" to "1"
+    )
+
+    fun buildLegacyWin32EnvOverrides(): Map<String, String> = linkedMapOf(
+        "BOX64_MMAP32" to "1",
+        "WINE_LARGE_ADDRESS_AWARE" to "0"
+    )
+
     fun discoverDllBearingSubdirectories(appDir: File?): List<File> {
         if (appDir == null || !appDir.isDirectory) return emptyList()
         val dirs = mutableSetOf<File>()
@@ -179,7 +273,7 @@ object ExePreflightAutoDetector {
         appDir.listFiles()?.filter { it.isDirectory }?.forEach { sub ->
             val name = sub.name.lowercase(Locale.ROOT)
             val isVersionFolder = name.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) || name.matches(Regex("""\d+\.\d+\.\d+"""))
-            val isCommonSubdir = name in setOf("bin", "lib", "dll", "dlls", "resources", "support", "components", "plugins")
+            val isCommonSubdir = name in setOf("bin", "lib", "dll", "dlls", "resources", "support", "components", "plugins", "platforms", "_internal")
             val hasDlls = sub.listFiles()?.any { it.isFile && it.extension.equals("dll", ignoreCase = true) } == true
             if (isVersionFolder || isCommonSubdir || hasDlls) {
                 dirs.add(sub)
@@ -530,6 +624,30 @@ object ExePreflightAutoDetector {
         if (isJava) {
             env.putAll(buildJavaEnvOverrides())
         }
+        val isQt = isQtApp(resolvedHostExe, preScan)
+        if (isQt) {
+            env.putAll(buildQtEnvOverrides())
+        }
+        val isUnity = isUnityApp(resolvedHostExe, preScan)
+        if (isUnity) {
+            env.putAll(buildUnityEnvOverrides())
+        }
+        val isUnreal = isUnrealApp(guestCommand, resolvedHostExe, preScan)
+        if (isUnreal) {
+            env.putAll(buildUnrealEnvOverrides())
+        }
+        val isGodot = isGodotApp(guestCommand, resolvedHostExe)
+        if (isGodot) {
+            env.putAll(buildGodotEnvOverrides())
+        }
+        val isPython = isPythonApp(guestCommand, resolvedHostExe, preScan)
+        if (isPython) {
+            env.putAll(buildPythonEnvOverrides())
+        }
+        val isLegacyWin32 = isLegacyWin32App(resolvedHostExe, preScan)
+        if (isLegacyWin32) {
+            env.putAll(buildLegacyWin32EnvOverrides())
+        }
 
         val isGecko = isGeckoBrowserLaunch(guestCommand, resolvedHostExe, preScan)
         if (!isGecko) {
@@ -537,6 +655,12 @@ object ExePreflightAutoDetector {
             if (isChromium) applied.putAll(buildChromiumEnvOverrides())
             if (isDotNet) applied.putAll(buildDotNetEnvOverrides())
             if (isJava) applied.putAll(buildJavaEnvOverrides())
+            if (isQt) applied.putAll(buildQtEnvOverrides())
+            if (isUnity) applied.putAll(buildUnityEnvOverrides())
+            if (isUnreal) applied.putAll(buildUnrealEnvOverrides())
+            if (isGodot) applied.putAll(buildGodotEnvOverrides())
+            if (isPython) applied.putAll(buildPythonEnvOverrides())
+            if (isLegacyWin32) applied.putAll(buildLegacyWin32EnvOverrides())
             return GeckoPreflightReport(
                 isGeckoLaunch = false,
                 envApplied = applied,
