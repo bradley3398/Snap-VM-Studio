@@ -797,14 +797,50 @@ object MicrodroidEl2RootfsBridge {
             themeRegFile.writeText(themeRegContent)
             File(softwareHubDir, "snapvm_active_theme.reg").writeText(themeRegContent)
 
-            // Generate authentic Windows 95 to 11 theme files for fast in-container and live GUI switching
+            // Generate authentic Windows 95 to 11 theme files & File Explorer integration packs
+            val themesDir = File(softwareHubDir, "Themes")
+            themesDir.mkdirs()
+            val winThemesDir = File(winePrefixDir, "drive_c/windows/Resources/Themes")
+            winThemesDir.mkdirs()
+
+            val openThemesBat = File(softwareHubDir, "Open_Themes_Explorer.bat")
+            openThemesBat.writeText("@echo off\r\ntitle SnapVM Studio — Windows Themes & Visual Styles\r\ncolor 0B\r\necho Opening Themes in File Explorer (C:\\SnapVM_Software\\Themes)...\r\nstart winefile C:\\SnapVM_Software\\Themes\r\n")
+
             WineDesktopThemeOption.entries.forEach { themeOpt ->
                 val optRegContent = generateSnapVmWineThemeReg(themeOpt.id)
-                val optRegFile = File(softwareHubDir, "theme_${themeOpt.id.lowercase()}.reg")
+                val optRegFile = File(themesDir, "theme_${themeOpt.id.lowercase()}.reg")
                 optRegFile.writeText(optRegContent)
+                File(softwareHubDir, "theme_${themeOpt.id.lowercase()}.reg").writeText(optRegContent)
 
-                val optBatFile = File(softwareHubDir, "Theme_${themeOpt.id}.bat")
-                optBatFile.writeText("@echo off\r\ntitle SnapVM Studio — Switch to ${themeOpt.label}\r\nregedit /S C:\\SnapVM_Software\\theme_${themeOpt.id.lowercase()}.reg\r\necho Theme applied: ${themeOpt.label}\r\n")
+                val optBatFile = File(themesDir, "Theme_${themeOpt.id}.bat")
+                optBatFile.writeText("@echo off\r\ntitle SnapVM Studio — Switch to ${themeOpt.label}\r\nregedit /S C:\\SnapVM_Software\\Themes\\theme_${themeOpt.id.lowercase()}.reg\r\necho Theme applied: ${themeOpt.label}\r\n")
+                File(softwareHubDir, "Theme_${themeOpt.id}.bat").writeText(optBatFile.readText())
+
+                val palette = WineDesktopThemeOption.resolvePalette(themeOpt.id)
+                val themeFileContent = buildString {
+                    append("[Theme]\r\n")
+                    append("DisplayName=${themeOpt.label}\r\n")
+                    append("ToolTip=${themeOpt.subtitle}\r\n\r\n")
+                    append("[Control Panel\\Colors]\r\n")
+                    append("ActiveTitle=${palette.activeTitle}\r\n")
+                    append("GradientActiveTitle=${palette.gradientActiveTitle}\r\n")
+                    append("InactiveTitle=${palette.inactiveTitle}\r\n")
+                    append("ButtonFace=${palette.buttonFace}\r\n")
+                    append("ButtonText=${palette.buttonText}\r\n")
+                    append("Hilight=${palette.highlight}\r\n")
+                    append("HilightText=${palette.highlightText}\r\n")
+                    append("Background=${palette.background}\r\n")
+                    append("Window=${palette.window}\r\n")
+                    append("WindowText=${palette.windowText}\r\n")
+                    append("Menu=${palette.menu}\r\n")
+                    append("MenuText=${palette.menuText}\r\n\r\n")
+                    append("[Control Panel\\Desktop]\r\n")
+                    append("Wallpaper=$WALLPAPER_WIN_PATH\r\n")
+                    append("WallpaperStyle=2\r\n")
+                    append("TileWallpaper=0\r\n")
+                }
+                File(themesDir, "${themeOpt.id}.theme").writeText(themeFileContent)
+                File(winThemesDir, "${themeOpt.id}.theme").writeText(themeFileContent)
             }
         }
         runCatching {

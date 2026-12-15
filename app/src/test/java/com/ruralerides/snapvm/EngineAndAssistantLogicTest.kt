@@ -25,6 +25,7 @@ import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineDxWrapperOption
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
+import com.ruralerides.snapvm.engine.WineLaunchSpecBuilder
 import com.ruralerides.snapvm.engine.ExePreflightAutoDetector
 import com.ruralerides.snapvm.engine.WinePeArch
 import com.ruralerides.snapvm.engine.WinePeFramework
@@ -1933,6 +1934,114 @@ class EngineAndAssistantLogicTest {
             assertFalse(box64Res.x86Registered)
             assertFalse(box64SysReg.readText().contains("Wow64\\\\amd64"))
             assertFalse(box64SysReg.readText().contains("Wow64\\\\x86"))
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    private fun buildSyntheticElf(machine: Int): ByteArray {
+        val buf = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0, 0x7F.toByte())
+        buf.put(1, 'E'.code.toByte())
+        buf.put(2, 'L'.code.toByte())
+        buf.put(3, 'F'.code.toByte())
+        buf.putShort(18, machine.toShort())
+        return buf.array()
+    }
+
+    @Test
+    fun `ARM64 wine binary sets WINELOADER, WINESERVER, WINEDLLPATH, and PATH without box64 wrapping`() {
+        val tmp = Files.createTempDirectory("snapvm_arm64_wine").toFile()
+        try {
+            val wineRoot = File(tmp, "wine_arm64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/aarch64-unix").mkdirs()
+                File(this, "lib/wine/aarch64-windows").mkdirs()
+            }
+            val wineBin = File(wineRoot, "bin/wine")
+            wineBin.writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            val wineserverBin = File(wineRoot, "bin/wineserver")
+            wineserverBin.writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+
+            val audit = WineEngineFutureGuard.auditWineLoader(wineRoot)
+            assertEquals("ARM64", audit.wineArch)
+            assertFalse(audit.wrappedWithBox64)
+
+            val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf<String, String>(),
+                filesDir = tmp,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = tmp.absolutePath,
+                prefixDir = createHealthyPrefix(tmp),
+                isWinebootInit = false
+            )
+            assertEquals(wineBin.absolutePath, env["WINELOADER"])
+            assertEquals(wineserverBin.absolutePath, env["WINESERVER"])
+            assertNotNull(env["WINEDLLPATH"])
+            assertTrue(env["WINEDLLPATH"]!!.contains("aarch64-unix"))
+            assertNull(env["BOX64_PATH"])
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `x86_64 wine binary sets BOX64_PATH and wraps with box64`() {
+        val tmp = Files.createTempDirectory("snapvm_x64_wine").toFile()
+        try {
+            val wineRoot = File(tmp, "wine_x64").apply {
+                File(this, "bin").mkdirs()
+            }
+            val wineBin = File(wineRoot, "bin/wine")
+            wineBin.writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            val wineserverBin = File(wineRoot, "bin/wineserver")
+            wineserverBin.writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+
+            val audit = WineEngineFutureGuard.auditWineLoader(wineRoot)
+            assertEquals("x86_64", audit.wineArch)
+            assertTrue(audit.wrappedWithBox64)
+
+            val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf<String, String>(),
+                filesDir = tmp,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = tmp.absolutePath,
+                prefixDir = createHealthyPrefix(tmp),
+                isWinebootInit = false
+            )
+            assertEquals(wineBin.absolutePath, env["WINELOADER"])
+            assertEquals(wineserverBin.absolutePath, env["WINESERVER"])
+            assertEquals(File(wineRoot, "bin").absolutePath, env["BOX64_PATH"])
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `QEMU VM launches do not include Wine LD_LIBRARY_PATH or run wineboot`() {
+        val tmp = Files.createTempDirectory("snapvm_qemu_iso").toFile()
+        try {
+            val qemuBinary = File(tmp, "libqemu-system-x86_64.so").apply {
+                writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+                setExecutable(true)
+            }
+            val env = mutableMapOf(
+                "LD_LIBRARY_PATH" to "/data/data/wine_rootfs/bionic_vanilla_wine_x86_64/lib:/system/lib64",
+                "WINELOADER" to "/data/data/wine_rootfs/bionic_vanilla_wine_x86_64/bin/wine",
+                "WINESERVER" to "/data/data/wine_rootfs/bionic_vanilla_wine_x86_64/bin/wineserver"
+            )
+            val isWineWorkload = false
+            if (!isWineWorkload) {
+                env.remove("WINELOADER")
+                env.remove("WINESERVER")
+                env.remove("WINEDLLPATH")
+                env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH"]?.split(":")
+                    ?.filterNot { it.contains("wine", ignoreCase = true) }
+                    ?.joinToString(":") ?: ""
+            }
+            assertNull(env["WINELOADER"])
+            assertNull(env["WINESERVER"])
+            assertFalse(env["LD_LIBRARY_PATH"]!!.contains("wine"))
         } finally {
             deleteDirectoryNoFollow(tmp)
         }

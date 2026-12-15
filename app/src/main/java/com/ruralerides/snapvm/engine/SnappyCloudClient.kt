@@ -285,14 +285,14 @@ object SnappyCloudClient {
         if (primary.isNotEmpty() && keys.none { it.second == primary }) keys += "primary" to primary
         if (backup.isNotEmpty() && keys.none { it.second == backup }) keys += "backup" to backup
         if (tertiary.isNotEmpty() && keys.none { it.second == tertiary }) keys += "tertiary" to tertiary
-        val sparkKeys = keys.filter { it.second.startsWith("AIza") || it.second.startsWith("AQ.") }
-        val nonSparkKeys = keys.filterNot { it.second.startsWith("AIza") || it.second.startsWith("AQ.") }
+        val sparkKeys = keys.filter { it.second.startsWith("AIza") || it.second.startsWith("AQ.") || it.second.startsWith("AQ") }
+        val nonSparkKeys = keys.filterNot { it.second.startsWith("AIza") || it.second.startsWith("AQ.") || it.second.startsWith("AQ") }
         return sparkKeys + nonSparkKeys
     }
 
     fun describeActiveKeySource(userOverrideKey: String): String {
         val first = resolveCandidateKeys(userOverrideKey).firstOrNull()
-            ?: return "No API key configured (add an AIza* or AQ.* key from Google AI Studio / GCP)"
+            ?: return "No API key configured (add an AIza* or AQ* key from Google AI Studio / GCP)"
         val (tier, value) = first
         val tierLabel = when (tier) {
             "user_override" -> "Personal Override"
@@ -301,7 +301,7 @@ object SnappyCloudClient {
             else -> "Tertiary Secret"
         }
         val redactedPrefix = if (value.length >= 6) "${value.take(6)}…" else "***"
-        val sparkHint = if (value.startsWith("AQ.") || value.startsWith("AIza")) "Gemini API ready" else "Custom Key"
+        val sparkHint = if (value.startsWith("AQ.") || value.startsWith("AQ") || value.startsWith("AIza")) "Gemini API ready" else "Custom Key"
         return "$tierLabel ($redactedPrefix • $sparkHint)"
     }
 

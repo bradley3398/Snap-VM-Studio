@@ -450,6 +450,23 @@ object TurnipDriverManager {
         nativeLibraryDir: String,
         config: WineContainerConfig
     ): ResolvedVulkanDriverSpec {
+        if (config.graphicsDriver in listOf(
+            WineGraphicsDriverOption.MALI_PANVK_ZINK,
+            WineGraphicsDriverOption.LLVMPIPE_CPU,
+            WineGraphicsDriverOption.VIRGL_OPENGL,
+            WineGraphicsDriverOption.VORTEK_UNIVERSAL
+        )) {
+            return ResolvedVulkanDriverSpec(
+                source = when (config.graphicsDriver) {
+                    WineGraphicsDriverOption.LLVMPIPE_CPU -> WineGpuDriverSource.LLVMPIPE_CPU
+                    else -> WineGpuDriverSource.SYSTEM_VULKAN
+                },
+                icdJsonPath = null,
+                extraLdLibraryPath = null,
+                driverDisplayName = config.graphicsDriver.label,
+                isSoftwareFallback = config.graphicsDriver == WineGraphicsDriverOption.LLVMPIPE_CPU
+            )
+        }
         return when (config.effectiveGpuDriverSource()) {
             WineGpuDriverSource.SYSTEM_VULKAN -> ResolvedVulkanDriverSpec(
                 source = WineGpuDriverSource.SYSTEM_VULKAN,

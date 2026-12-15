@@ -1140,4 +1140,43 @@ object WineEngineFutureGuard {
             lastErrLine = cleanErr
         )
     }
+
+    data class WineLoaderAuditInfo(
+        val wineArch: String,
+        val wine64Arch: String,
+        val preloaderExists: Boolean,
+        val wineLoaderPath: String,
+        val wrappedWithBox64: Boolean,
+        val logLine: String
+    )
+
+    fun auditWineLoader(wineRoot: File?): WineLoaderAuditInfo {
+        if (wineRoot == null || !wineRoot.isDirectory) {
+            return WineLoaderAuditInfo("UNKNOWN", "UNKNOWN", false, "", false, "[WINE-LOADER-AUDIT] wineArch=UNKNOWN wine64Arch=UNKNOWN preloader=false WINELOADER=none wrappedWithBox64=false")
+        }
+        val wineBin = File(wineRoot, "bin/wine")
+        val wine64Bin = File(wineRoot, "bin/wine64")
+        val preloader = File(wineRoot, "bin/wine-preloader")
+        val wineMachine = getElfMachine(wineBin)
+        val wine64Machine = getElfMachine(wine64Bin)
+
+        val archStr = when (wineMachine) {
+            ELF_MACHINE_AARCH64 -> "ARM64"
+            ELF_MACHINE_X86_64 -> "x86_64"
+            else -> if (wineBin.exists() && wineBin.readText().startsWith("#!")) "SCRIPT" else "UNKNOWN"
+        }
+        val arch64Str = when (wine64Machine) {
+            ELF_MACHINE_AARCH64 -> "ARM64"
+            ELF_MACHINE_X86_64 -> "x86_64"
+            else -> if (wine64Bin.exists() && wine64Bin.readText().startsWith("#!")) "SCRIPT" else "NONE"
+        }
+        val hasPreloader = preloader.exists()
+        val loaderPath = (if (wine64Bin.exists()) wine64Bin else wineBin).absolutePath
+        val isArm64 = wineMachine == ELF_MACHINE_AARCH64 || archStr == "ARM64"
+        val wrapped = !isArm64
+
+        val log = "[WINE-LOADER-AUDIT] wineArch=$archStr wine64Arch=$arch64Str preloader=$hasPreloader WINELOADER=$loaderPath wrappedWithBox64=$wrapped"
+        return WineLoaderAuditInfo(archStr, arch64Str, hasPreloader, loaderPath, wrapped, log)
+    }
 }
+

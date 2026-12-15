@@ -239,7 +239,7 @@ object SnappyContextPacker {
     // Privacy Sanitizer — redacts personal paths, usernames, emails & API keys
     // -------------------------------------------------------------------------
 
-    private val apiKeyRegex = Regex("""(AIza[0-9A-Za-z_\-]{16,}|AQ\.[0-9A-Za-z._\-]{16,}|sk-[0-9A-Za-z]{16,}|Bearer\s+[0-9A-Za-z._\-]{12,})""")
+    private val apiKeyRegex = Regex("""(AIza[0-9A-Za-z_\-]{16,}|AQ\.[0-9A-Za-z._\-]{16,}|AQ[0-9A-Za-z._\-]{16,}|sk-[0-9A-Za-z]{16,}|Bearer\s+[0-9A-Za-z._\-]{12,})""")
     private val emailRegex = Regex("""[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""")
     private val androidUserPathRegex = Regex("""/(?:storage/emulated/\d+|sdcard|data/user/\d+/[^/\s]+|data/data/[^/\s]+)""")
     private val windowsUserPathRegex = Regex("""(?i)([A-Z]:\\users\\)([^\\/\s"']+)""")
