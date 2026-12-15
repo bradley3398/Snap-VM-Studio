@@ -150,6 +150,9 @@ object SnappyActionExecutor {
         }
 
         val okCount = results.count { it.success }
+        if (execCtx.context != null && execCtx.recentLogLines.isNotEmpty()) {
+            SnappyContextPacker.setLastAcknowledgedLogOffset(execCtx.context, execCtx.containerId, execCtx.recentLogLines.size)
+        }
         PlaybookExecutionResult(
             success = okCount == results.size,
             updatedConfig = currentConfig,

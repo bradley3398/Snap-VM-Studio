@@ -654,4 +654,23 @@ object SnappyContextPacker {
             if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
         }
     }
+
+    fun getLastAcknowledgedLogOffset(context: Context?, containerId: Int): Int {
+        if (context == null) return 0
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getInt("log_offset_$containerId", 0)
+    }
+
+    fun setLastAcknowledgedLogOffset(context: Context?, containerId: Int, offset: Int) {
+        if (context == null) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt("log_offset_$containerId", offset).apply()
+    }
+
+    fun filterActiveLogLines(context: Context?, containerId: Int, allLines: List<String>): List<String> {
+        val offset = getLastAcknowledgedLogOffset(context, containerId)
+        if (offset <= 0 || allLines.isEmpty()) return allLines
+        if (offset >= allLines.size) return emptyList()
+        return allLines.subList(offset, allLines.size)
+    }
 }

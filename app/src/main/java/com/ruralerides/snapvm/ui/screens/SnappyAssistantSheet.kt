@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.ProcTelemetryReader
@@ -246,8 +247,12 @@ fun SnappyAssistantPanel(
     val isVmMode = remember(selectedVm) {
         selectedVm != null && !WineContainerConfigStore.isWineEnvironment(selectedVm)
     }
-    val logAnomalies = remember(recentLogLines) {
-        SnappyVmFeaturePack.extractLogAnomalies(recentLogLines)
+    val containerId = selectedVm?.id ?: 1
+    val activeLogLines = remember(recentLogLines, containerId) {
+        SnappyContextPacker.filterActiveLogLines(context, containerId, recentLogLines)
+    }
+    val logAnomalies = remember(activeLogLines) {
+        SnappyVmFeaturePack.extractLogAnomalies(activeLogLines)
     }
 
     var activeTab by remember { mutableStateOf("chat") } // "chat" or "guide"
@@ -313,7 +318,7 @@ fun SnappyAssistantPanel(
                 prefixDir = prefixDir,
                 config = cfg,
                 gpuTier = activeGpuTier,
-                recentLogs = recentLogLines,
+                recentLogs = activeLogLines,
                 lastExitCode = lastExitCode,
                 liveFps = liveFps,
                 vmEntity = selectedVm,
@@ -450,7 +455,7 @@ fun SnappyAssistantPanel(
                             val cfg = selectedVm?.let { WineContainerConfigStore.loadOrCreate(context, it) }
                             val specs = withContext(Dispatchers.IO) { runCatching { ProcTelemetryReader(context).readHostSpecs() }.getOrNull() }
                             val telemetry = SnappyContextPacker.collectLiveTelemetry(
-                                context, cid, selectedVm?.name ?: "Default", prefixDir, cfg, activeGpuTier, recentLogLines,
+                                context, cid, selectedVm?.name ?: "Default", prefixDir, cfg, activeGpuTier, activeLogLines,
                                 lastExitCode = lastExitCode, liveFps = liveFps, vmEntity = selectedVm, hostSpecs = specs
                             )
                             privacyPreviewJson = SnappyContextPacker.buildSanitizedContextJson(telemetry).toString(2)
@@ -518,61 +523,6 @@ fun SnappyAssistantPanel(
                 }
             }
         } else {
-            // Live Log Anomaly Quick Alert Strip
-            if (logAnomalies.isNotEmpty()) {
-                val topAnomaly = logAnomalies.first()
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF3B1D1D),
-                    border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.5f)),
-                        modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            if (topAnomaly.tag.contains("OOM", true) || topAnomaly.tag.contains("39-Bit", true)) {
-                                scope.launch {
-                                    val cid = selectedVm?.id ?: 1
-                                    val prefixDir = File(context.filesDir, "wine_prefix_vm_$cid").apply { mkdirs() }
-                                    val cfg = selectedVm?.let { WineContainerConfigStore.loadOrCreate(context, it) } ?: WineContainerConfigStore.loadConfig(context.filesDir, cid)
-                                    val execCtx = SnappyActionExecutor.ExecutionContext(
-                                        context = context,
-                                        filesDir = context.filesDir,
-                                        containerId = cid,
-                                        containerName = selectedVm?.name ?: "Container #$cid",
-                                        prefixDir = prefixDir,
-                                        config = cfg,
-                                        activeGpuTier = activeGpuTier ?: WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL,
-                                        vmEntity = selectedVm,
-                                        onUpdateVmEntity = onUpdateVmEntity,
-                                        onVmActionCallback = onVmActionCallback
-                                    )
-                                    val step = SnappyAiOrchestrator.PlaybookStep(
-                                        actionId = SnappyAiOrchestrator.SnappyActionId.FIX_39BIT_BROWSER_OOM,
-                                        label = "Apply Global 39-Bit Memory Fix"
-                                    )
-                                    SnappyActionExecutor.executePlaybook(execCtx, listOf(step))
-                                    onConfigUpdated()
-                                }
-                            } else {
-                                sendPrompt("Analyze ${topAnomaly.tag}: ${topAnomaly.sampleLine}")
-                            }
-                        }
-                        .testTag("snappy_log_anomaly_strip")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
-                        Text(
-                            text = "${topAnomaly.tag} (${topAnomaly.severity}): Tap to diagnose",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFECACA),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
 
             // Quick-Help Starter Chips
             val starterChips = if (isVmMode) SNAPPY_VM_STARTER_CHIPS else SNAPPY_WINE_STARTER_CHIPS
@@ -814,11 +764,22 @@ private fun SnappyMessageBubble(
                     text = if (entry.isUser) (if (entry.includedVision) "You + Screen Capture" else "You") else (entry.response?.sourceMode ?: "Snappy"),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = tealAccent
+                    color = tealAccent,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 entry.response?.readinessGrade?.let { grade ->
                     Surface(shape = RoundedCornerShape(6.dp), color = tealAccent.copy(alpha = 0.2f)) {
-                        Text("Grade $grade", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tealAccent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        Text(
+                            text = "Grade $grade",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tealAccent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
                 }
             }
