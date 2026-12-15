@@ -28,6 +28,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore any missing project files from git history
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] && [[ "${GITHUB_REF}" == "refs/heads/main" || "${GITHUB_REF}" == "refs/heads/master" ]]; then
+            bash scripts/restore_missing_repo_files.sh --commit-and-push
+          else
+            bash scripts/restore_missing_repo_files.sh
+          fi
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4

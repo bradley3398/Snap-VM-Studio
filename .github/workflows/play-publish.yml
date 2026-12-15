@@ -35,6 +35,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore any missing project files from git history
+        run: bash scripts/restore_missing_repo_files.sh
 
       - name: Validate Play & Keystore GitHub Secrets
         env:
