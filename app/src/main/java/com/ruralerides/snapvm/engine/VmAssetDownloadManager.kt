@@ -1283,6 +1283,33 @@ class VmAssetDownloadManager(
                         }
                         candidates
                     }
+                    VmAssetId.FEX_EMU_ARM64_BINARY -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live FEXCore ARM64EC / WoW64 .wcp releases..."
+                            )
+                        )
+                        val liveFex = resolveGitHubReleaseAssetUrls(
+                            repos = listOf(
+                                "StevenMXZ/Winlator-Contents",
+                                "Xnick417x/winlator-nightly-wcp",
+                                "K11MCH1/Winlator101"
+                            ),
+                            perPage = 12,
+                            maxResults = 6
+                        ) { name ->
+                            val low = name.lowercase()
+                            (low.contains("fex") || low.contains("arm64ec")) &&
+                                (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz") || low.endsWith(".zip"))
+                        }
+                        (liveFex + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
+                            .map { it.trim() }
+                            .filter { (it.startsWith("http://") || it.startsWith("https://")) && !it.endsWith("contents.json", ignoreCase = true) }
+                            .distinct()
+                    }
                     VmAssetId.TURNIP_MESA_VK_PACK -> {
                         updateState(
                             assetId,
@@ -1979,7 +2006,24 @@ class VmAssetDownloadManager(
 
             VmAssetId.TURNIP_MESA_VK_PACK -> {
                 val outDir = File(context.filesDir, "wine_turnip_vk").apply { mkdirs() }
+                if (targetFile.name.endsWith(".zip", ignoreCase = true)) {
+                    runCatching {
+                        TurnipDriverManager.importAdrenoToolsZipFile(context.filesDir, targetFile, targetFile.name)
+                    }
+                }
                 unpackArchiveToDirectory(targetFile, outDir)
+                val soFiles = outDir.walkTopDown().filter { it.isFile && it.name.endsWith(".so", ignoreCase = true) }.toList()
+                val primarySo = soFiles.firstOrNull { it.name.startsWith("libvulkan_freedreno") }
+                    ?: soFiles.firstOrNull { it.name.startsWith("vulkan.") }
+                    ?: soFiles.firstOrNull()
+                if (primarySo != null) {
+                    TurnipDriverManager.writeFreedrenoIcdJson(outDir, primarySo)
+                    runCatching {
+                        val driverDir = File(TurnipDriverManager.gpuDriversRootDir(context.filesDir), "turnip_adreno_pack").apply { mkdirs() }
+                        primarySo.copyTo(File(driverDir, primarySo.name), overwrite = true)
+                        TurnipDriverManager.writeFreedrenoIcdJson(driverDir, File(driverDir, primarySo.name))
+                    }
+                }
             }
 
             VmAssetId.ZINK_MESA_GL_PACK -> {
@@ -2482,13 +2526,18 @@ class VmAssetDownloadManager(
 
     private fun scoreWineOrProtonArchiveVersion(url: String, label: String): Int {
         val text = "$url $label".lowercase()
-        val match = Regex("""(?:proton|wine|ge)[^0-9]{0,8}(\d{1,2})(?:\.(\d{1,2}))?""").find(text)
+        val match = Regex("""(?:proton|wine|ge)[^0-9]{0,10}(\d{1,2})(?:\.(\d{1,2}))?""").find(text)
             ?: Regex("""\b(\d{1,2})\.(\d{1,2})\b""").find(text)
         val major = match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
         val minor = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-        val versionScore = (major * 100) + minor
-        val bionicScore = if (text.contains("bionic") || text.contains("cmod")) 25 else 0
-        val wow64Score = if (text.contains("wow64") || text.contains("x86_64")) 10 else 0
+        val modernTierBonus = when {
+            major >= 11 -> 180
+            major == 10 -> 120
+            else -> 0
+        }
+        val versionScore = (major * 100) + minor + modernTierBonus
+        val bionicScore = if (text.contains("bionic") || text.contains("cmod") || text.contains(".wcp")) 30 else 0
+        val wow64Score = if (text.contains("wow64") || text.contains("x86_64") || text.contains("arm64ec")) 15 else 0
         return versionScore + bionicScore + wow64Score
     }
 
@@ -2512,7 +2561,7 @@ class VmAssetDownloadManager(
                 lowerUrl.endsWith(".tar.gz")
             if (!isArchive) return
             if (combined.contains("box64") || combined.contains("dxvk") || combined.contains("vkd3d") ||
-                combined.contains("turnip") || combined.contains("fex") || combined.contains("wowbox")
+                combined.contains("turnip") || combined.contains("fexcore") || combined.contains("wowbox")
             ) {
                 return
             }
@@ -2521,10 +2570,9 @@ class VmAssetDownloadManager(
                 combined.contains("wine-ge") ||
                 combined.contains("ge-proton")
             if (!looksProton) return
-            // Exclude arm64ec-only and pure desktop Linux glibc packs
-            if (combined.contains("arm64ec")) return
             if (combined.contains("glibc") && !combined.contains("bionic")) return
-            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || !combined.contains("aarch64")
+            val isArm64EcOrWow64 = combined.contains("arm64ec") || combined.contains("wow64")
+            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || isArm64EcOrWow64 || !combined.contains("aarch64")
             if (!isX8664) return
 
             val score = scoreWineOrProtonArchiveVersion(cleanUrl, label)
@@ -2632,18 +2680,17 @@ class VmAssetDownloadManager(
                 lowerUrl.endsWith(".tar.gz")
             if (!isArchive) return
             if (combined.contains("box64") || combined.contains("dxvk") || combined.contains("vkd3d") ||
-                combined.contains("turnip") || combined.contains("fex") || combined.contains("wowbox")
+                combined.contains("turnip") || combined.contains("fexcore") || combined.contains("wowbox")
             ) {
                 return
             }
             val looksWine = explicitType.equals("Wine", ignoreCase = true) ||
                 combined.contains("wine") || combined.contains("ge")
             if (!looksWine) return
-            // Exclude arm64ec-only and pure Linux glibc packs
-            if (combined.contains("arm64ec")) return
             if (combined.contains("glibc") && !combined.contains("bionic")) return
 
-            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || !combined.contains("aarch64")
+            val isArm64EcOrWow64 = combined.contains("arm64ec") || combined.contains("wow64")
+            val isX8664 = combined.contains("x86_64") || combined.contains("amd64") || combined.contains("x64") || isArm64EcOrWow64 || !combined.contains("aarch64")
             if (!isX8664) return
             val isProton = combined.contains("proton")
             val isBionic = combined.contains("bionic") || combined.contains("android") || combined.contains("cmod") || cleanUrl.endsWith(".wcp") || cleanUrl.endsWith(".wcp.xz") || cleanUrl.endsWith(".wcp.zst")
@@ -3207,6 +3254,65 @@ class VmAssetDownloadManager(
             }
             try {
                 unpackArchiveToDirectory(archiveOrElf, stageDir)
+                if (assetId == VmAssetId.FEX_EMU_ARM64_BINARY) {
+                    val fexDlls = stageDir.walkTopDown()
+                        .filter {
+                            it.isFile && it.length() > 4096L && (
+                                it.name.equals("libarm64ecfex.dll", ignoreCase = true) ||
+                                    it.name.equals("libwow64fex.dll", ignoreCase = true)
+                                )
+                        }
+                        .toList()
+                    if (fexDlls.isNotEmpty()) {
+                        val fexDllOut = File(engineDir, "fexcore_dlls").apply { mkdirs() }
+                        val copiedDlls = mutableListOf<File>()
+                        fexDlls.forEach { dll ->
+                            val outFile = File(fexDllOut, dll.name.lowercase())
+                            dll.copyTo(outFile, overwrite = true)
+                            copiedDlls += outFile
+                        }
+                        // Propagate FEXCore ARM64EC/WoW64 DLLs into any installed Wine 10/11 or Proton 10/11 runtimes
+                        val wineBase = File(filesDir, "wine_rootfs")
+                        if (wineBase.isDirectory) {
+                            wineBase.listFiles()?.filter { it.isDirectory }?.forEach { runtimeDir ->
+                                val archWinDir = listOf(
+                                    File(runtimeDir, "lib/wine/aarch64-windows"),
+                                    File(runtimeDir, "aarch64-windows")
+                                ).firstOrNull { it.isDirectory } ?: File(runtimeDir, "aarch64-windows").apply { mkdirs() }
+                                copiedDlls.forEach { outDll ->
+                                    runCatching { outDll.copyTo(File(archWinDir, outDll.name), overwrite = true) }
+                                }
+                            }
+                        }
+                        // Also wire existing healthy 64-bit prefixes cleanly
+                        filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_") }?.forEach { prefix ->
+                            copiedDlls.forEach { outDll ->
+                                val sys32 = File(prefix, "drive_c/windows/system32").apply { mkdirs() }
+                                val dest = File(sys32, outDll.name)
+                                ContainerLockManager.unlinkBeforeWrite(dest)
+                                ContainerLockManager.atomicCopy(outDll, dest)
+                            }
+                            runCatching {
+                                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(null, prefix)
+                            }
+                        }
+                        val candidates = stageDir.walkTopDown()
+                            .filter { it.isFile && it.length() > 4096L && QemuVirtualizationEngine.isValidElfBinary(it) }
+                            .toList()
+                        val runnableMatch = candidates.firstOrNull {
+                            ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(it) &&
+                                (candidateNames.any { n -> it.name.equals(n, ignoreCase = true) } ||
+                                    it.name.contains("fexinterpreter", ignoreCase = true) ||
+                                    it.name.contains("fexloader", ignoreCase = true))
+                        }
+                        if (runnableMatch != null) {
+                            runnableMatch.copyTo(destFile, overwrite = true)
+                            destFile.setExecutable(true, false)
+                            return@runCatching destFile
+                        }
+                        return@runCatching copiedDlls.first()
+                    }
+                }
                 val candidates = stageDir.walkTopDown()
                     .filter { it.isFile && it.length() > 4096L && QemuVirtualizationEngine.isValidElfBinary(it) }
                     .toList()

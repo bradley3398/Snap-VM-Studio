@@ -363,6 +363,30 @@ class EngineAndAssistantLogicTest {
             assertFalse(blockedSync)
             assertFalse(File(emptyPrefix, "user.reg").exists())
 
+            // Modern Windows 10 / 11 dual-layer theming & ThemeManager verification
+            val win11Sync = WineThemeRegistrySync.syncThemeToRegistry(prefix, SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK.id)
+            assertTrue(win11Sync)
+            val userRegTextWin11 = File(prefix, "user.reg").readText()
+            assertTrue(userRegTextWin11.contains("\"Managed\"=\"Y\""))
+            assertTrue(userRegTextWin11.contains("\"Decorated\"=\"Y\""))
+            assertTrue(userRegTextWin11.contains("\"ThemeActive\"=\"1\""))
+            assertTrue(userRegTextWin11.contains("light.msstyles"))
+            assertTrue(File(prefix, "drive_c/windows/resources/themes/light/light.msstyles").exists())
+
+            val win10Sync = WineThemeRegistrySync.syncThemeToRegistry(prefix, SnapVmWindowDecorator.WindowsEraTheme.WIN10_DARK.id)
+            assertTrue(win10Sync)
+            val userRegTextWin10 = File(prefix, "user.reg").readText()
+            assertTrue(userRegTextWin10.contains("\"Managed\"=\"Y\""))
+            assertTrue(userRegTextWin10.contains("\"Decorated\"=\"Y\""))
+            assertTrue(userRegTextWin10.contains("\"ThemeActive\"=\"1\""))
+            assertTrue(userRegTextWin10.contains("light.msstyles"))
+
+            // Windows 95 Classic disables ThemeActive cleanly
+            val win95Sync = WineThemeRegistrySync.syncThemeToRegistry(prefix, SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC.id)
+            assertTrue(win95Sync)
+            val userRegTextWin95 = File(prefix, "user.reg").readText()
+            assertTrue(userRegTextWin95.contains("\"ThemeActive\"=\"0\""))
+
             // Snapshot manager creates & lists restore points
             val rp = ContainerSnapshotManager.createRestorePoint(1, prefix, "Before Test")
             assertTrue(rp.success)

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
+import com.ruralerides.snapvm.ui.theme.snapVmTonalButtonColors
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -101,11 +102,41 @@ fun SnapVmAdvancedSettingsSuite(
     var selectedGovMode by remember { mutableStateOf(SnapVmAdaptiveGovernor.GovernorMode.AUTO_SMART) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
+    val prefixDir = remember(context, activeContainer?.id) {
+        activeContainer?.let { File(context.filesDir, "wine_prefix_vm_${it.id}") }
+    }
+    var hasCustomMsstyles by remember(prefixDir) {
+        mutableStateOf(prefixDir?.let { File(it, "drive_c/windows/resources/themes/custom/custom.msstyles").isFile } ?: false)
+    }
+
     val provisionProgress by ContainerMaxProvisioner.progress.collectAsState()
     val hibernatedList by WineProcessHibernator.hibernatedProcesses.collectAsState()
 
-    val prefixDir = remember(context, activeContainer?.id) {
-        activeContainer?.let { File(context.filesDir, "wine_prefix_vm_${it.id}") }
+    val msstylesPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && prefixDir != null) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val temp = File(context.cacheDir, "picked_theme_${System.currentTimeMillis()}.msstyles")
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        java.io.FileOutputStream(temp).use { output -> input.copyTo(output) }
+                    }
+                    val imported = WineThemeRegistrySync.importCustomMsstyles(prefixDir, temp)
+                    WineThemeRegistrySync.syncThemeToRegistry(prefixDir, selectedEra.id, customMsstylesPath = imported.absolutePath)
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        hasCustomMsstyles = true
+                        statusNotice = "Imported custom theme: ${imported.name} & applied to ThemeManager."
+                    }
+                } catch (e: Exception) {
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        statusNotice = "Failed to import .msstyles: ${e.message}"
+                    }
+                } finally {
+                    temp.delete()
+                }
+            }
+        }
     }
     val wineRoot = remember(context) { Box64WineRootfsHelper.findWineRootfs(context) }
     val vkCaps = remember(context) { VulkanCapabilityProber.probeHostCapabilities(context) }
@@ -209,6 +240,56 @@ fun SnapVmAdvancedSettingsSuite(
                             .heightIn(min = 48.dp)
                             .testTag("era_theme_chip_${era.id.lowercase()}")
                     )
+                }
+            }
+
+            // Custom .msstyles Theme Import & Reset
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { msstylesPickerLauncher.launch(arrayOf("*/*")) },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, tokens.borderColor),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("import_custom_msstyles_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (hasCustomMsstyles) "Change Custom .msstyles" else "Import Custom .msstyles",
+                        maxLines = 1
+                    )
+                }
+                if (hasCustomMsstyles) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = {
+                            if (prefixDir != null) {
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    WineThemeRegistrySync.resetToBuiltInModernTheme(prefixDir, selectedEra.id)
+                                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        hasCustomMsstyles = false
+                                        statusNotice = "Reset to Built-In Modern Theme (${selectedEra.displayName})"
+                                    }
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = snapVmTonalButtonColors(tokens),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("reset_to_builtin_modern_theme_btn")
+                    ) {
+                        Text("Reset Built-In")
+                    }
                 }
             }
 

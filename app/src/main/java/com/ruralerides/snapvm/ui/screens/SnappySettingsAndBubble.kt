@@ -252,13 +252,43 @@ fun SnappySettingsCard(
                         )
                         val clipboardManager = LocalClipboardManager.current
                         val diag = SnappyCloudClient.getClientDiagnostics()
+                        Text(
+                            text = "Key Source: ${SnappyCloudClient.describeActiveKeySource(settings.userApiKeyOverride)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                        if (settings.userApiKeyOverride.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    apiKeyDraft = ""
+                                    val cleared = SnappyContextPacker.updateSettings(context) {
+                                        it.copy(userApiKeyOverride = "")
+                                    }
+                                    feedbackMsg = "Cleared personal key override. Re-probing Spark secret..."
+                                    scope.launch {
+                                        SnappyCloudClient.attachContext(context)
+                                        val st = SnappyCloudClient.checkApiOnlineStatus(
+                                            userOverrideKey = cleared.userApiKeyOverride,
+                                            preferredModel = cleared.preferredModel
+                                        )
+                                        feedbackMsg = st.detailLabel
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("snappy_clear_override_key_btn")
+                            ) {
+                                Text("Clear Saved Override Key & Retry", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                         Button(
                             onClick = {
                                 val textToCopy = "Package: ${diag["packageName"]}\nSHA-1: ${diag["sha1"]}\nSHA-256: ${diag["sha256"]}"
                                 clipboardManager.setText(AnnotatedString(textToCopy))
                                 feedbackMsg = "Copied package & fingerprints to clipboard!"
                             },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).testTag("snappy_copy_gcp_fingerprint_btn")
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("snappy_copy_gcp_fingerprint_btn")
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))

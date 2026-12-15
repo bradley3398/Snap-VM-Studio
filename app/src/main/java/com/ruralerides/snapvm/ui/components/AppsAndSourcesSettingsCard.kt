@@ -209,7 +209,7 @@ fun AppsAndSourcesSettingsCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Download Bionic Vanilla Wine / Proton 9.0, Bionic ARM64 Sysroot, UEFI/OVMF firmware & customize upstream mirror URLs with SHA-256 verification.",
+                            text = "Download Bionic Vanilla Wine 11 / 10 / Proton 11 / 10, Bionic ARM64 Sysroot, UEFI/OVMF firmware & customize upstream mirror URLs with SHA-256 verification.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -45,18 +45,17 @@ android {
       }
     }
     fun resolveSnappySecret(vararg keys: String): String {
-      for (k in keys) {
+      val candidates = keys.mapNotNull { k ->
         val raw = System.getenv(k)?.trim().orEmpty()
           .ifEmpty { optionalLocalProps.getProperty(k, "").trim() }
-        if (raw.isNotEmpty()) {
-          return raw.replace("\r", "").replace("\n", "").replace("\\", "\\\\").replace("\"", "\\\"")
-        }
+        raw.takeIf { it.isNotEmpty() }
       }
-      return ""
+      val preferred = candidates.firstOrNull { it.startsWith("AIza") } ?: candidates.firstOrNull() ?: return ""
+      return preferred.replace("\r", "").replace("\n", "").replace("\\", "\\\\").replace("\"", "\\\"")
     }
     buildConfigField("String", "SNAPPY_API_KEY", "\"${resolveSnappySecret("SNAPPY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_API_KEY")}\"")
-    buildConfigField("String", "SNAPPY_API_KEY_BACKUP", "\"${resolveSnappySecret("SNAPPY_API_KEY_BACKUP", "GEMINI_API_KEY_BACKUP")}\"")
-    buildConfigField("String", "SNAPPY_API_KEY_TERTIARY", "\"${resolveSnappySecret("SNAPPY_API_KEY_TERTIARY", "GEMINI_API_KEY_TERTIARY")}\"")
+    buildConfigField("String", "SNAPPY_API_KEY_BACKUP", "\"${resolveSnappySecret("GEMINI_API_KEY", "SNAPPY_API_KEY_BACKUP", "GEMINI_API_KEY_BACKUP", "GOOGLE_API_KEY")}\"")
+    buildConfigField("String", "SNAPPY_API_KEY_TERTIARY", "\"${resolveSnappySecret("GOOGLE_API_KEY", "SNAPPY_API_KEY_TERTIARY", "GEMINI_API_KEY_TERTIARY")}\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,

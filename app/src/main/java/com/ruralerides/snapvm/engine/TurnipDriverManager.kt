@@ -418,6 +418,24 @@ object TurnipDriverManager {
         val inNative = File(nativeLibraryDir, "libvulkan_freedreno.so")
         if (inNative.isFile && inNative.length() > 0L) return inNative
 
+        // Check custom imported/downloaded drivers in custom_gpu_drivers
+        val customDrivers = listCustomDrivers(filesDir)
+        val validCustom = customDrivers.firstOrNull { File(it.soFilePath).isFile }
+        if (validCustom != null) return File(validCustom.soFilePath)
+
+        // Check wine_turnip_vk directory
+        val inTurnipVk = File(filesDir, "wine_turnip_vk")
+        if (inTurnipVk.isDirectory) {
+            val found = inTurnipVk.walkTopDown().firstOrNull { f ->
+                f.isFile && (f.name.startsWith("libvulkan_freedreno") || f.name.startsWith("vulkan.")) && f.length() > 1024L
+            }
+            if (found != null) return found
+        }
+
+        // Check custom_so directories
+        val inCustomSo = File(filesDir, "custom_so/arm64_bionic/libvulkan_freedreno.so")
+        if (inCustomSo.isFile && inCustomSo.length() > 0L) return inCustomSo
+
         val inSysroot = File(filesDir, "bionic_arm64_sysroot/usr/lib/libvulkan_freedreno.so")
         if (inSysroot.isFile && inSysroot.length() > 0L) return inSysroot
 

@@ -1679,9 +1679,9 @@ private fun WineBinariesTab(
                         onClick = { onSelectBionicRuntime(option) },
                         label = {
                             val shortTitle = if (option == BionicWineRuntimeOption.VANILLA_WINE) {
-                                "Vanilla Wine"
+                                "Vanilla Wine 11 / 10"
                             } else {
-                                "Proton 9.0"
+                                "Proton 11 / 10"
                             }
                             Text(
                                 text = if (optionInstalled) "$shortTitle (Installed)" else "$shortTitle (Not Installed)",
@@ -1711,11 +1711,11 @@ private fun WineBinariesTab(
 
         // 1A. Full Android Bionic Vanilla Wine (x86_64 .wcp) — without Steam/Gamescope winex11 patches
         WineAssetDownloadCard(
-            title = "Full Android Bionic Vanilla Wine (x86_64 .wcp)",
+            title = "Full Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
             subtitle = if (vanillaWineReady) {
-                "Verified Android Bionic Vanilla Wine x86_64 runtime installed (non-Proton winex11)"
+                "Verified Android Bionic Vanilla Wine 11 / 10 x86_64 runtime installed (non-Proton winex11)"
             } else {
-                "Full Android Bionic Vanilla Wine (.wcp) without Steam/Gamescope patches — download or import a local .wcp / .tar.xz / .tar.zst archive"
+                "Full Android Bionic Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope patches — download or import a local .wcp / .tar.xz / .tar.zst archive"
             },
             state = vanillaWineState,
             isInstalledOverride = vanillaWineReady,
@@ -1727,13 +1727,13 @@ private fun WineBinariesTab(
             importButtonLabel = "Import Local Full Wine .wcp"
         )
 
-        // 1B. Android Bionic Proton 9.0 (x86_64) Runtime Pack
+        // 1B. Android Bionic Proton 11 / 10 (x86_64) Runtime Pack
         WineAssetDownloadCard(
-            title = "Android Bionic Proton 9.0 (x86_64)",
+            title = "Android Bionic Proton 11 / 10 (x86_64)",
             subtitle = if (protonReady) {
-                "Verified Android Bionic Proton x86_64 ELF runtime installed (bin/wine64 & wineserver)"
+                "Verified Android Bionic Proton 11 / 10 ELF runtime installed (bin/wine64 & wineserver)"
             } else {
-                "Android Bionic Proton 9.0 compatibility runtime (.wcp) — download or import a local Proton .wcp"
+                "Android Bionic Proton 11 / 10 compatibility runtime (.wcp) — download or import a local Proton .wcp"
             },
             state = wineState,
             isInstalledOverride = protonReady,
@@ -1742,7 +1742,7 @@ private fun WineBinariesTab(
             onCancel = { onCancelAssetDownload(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
             onDelete = { onDeleteAsset(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
             onImportFile = { onImportLocalWineWcp(BionicWineRuntimeOption.PROTON_9_0) },
-            importButtonLabel = "Import Proton .wcp"
+            importButtonLabel = "Import Proton 11 / 10 .wcp"
         )
 
         // 2. Android Bionic ARM64 Sysroot (Required)
@@ -2716,7 +2716,7 @@ private fun WineSettingsTab(
                 )
             }
             Text(
-                text = "• Wine 9.21 WoW64 (Kron4ek builds) — GNU LGPL-2.1-or-later\n" +
+                text = "• Wine 11 / 10 WoW64 / Proton 11 / 10 (Kron4ek, Valve & Winlator builds) — GNU LGPL-2.1-or-later\n" +
                     "• Box64 x86_64→ARM64 Dynarec — MIT License (ptitSeb)\n" +
                     "• FEX-Emu / FEXCore — MIT License (FEX-Emu Contributors)\n" +
                     "• DXVK & VKD3D-Proton — zlib/libpng & LGPL-2.1\n" +

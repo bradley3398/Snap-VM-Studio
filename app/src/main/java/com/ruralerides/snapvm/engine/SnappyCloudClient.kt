@@ -285,7 +285,24 @@ object SnappyCloudClient {
         if (primary.isNotEmpty() && keys.none { it.second == primary }) keys += "primary" to primary
         if (backup.isNotEmpty() && keys.none { it.second == backup }) keys += "backup" to backup
         if (tertiary.isNotEmpty() && keys.none { it.second == tertiary }) keys += "tertiary" to tertiary
-        return keys
+        val sparkKeys = keys.filter { it.second.startsWith("AIza") }
+        val nonSparkKeys = keys.filterNot { it.second.startsWith("AIza") }
+        return sparkKeys + nonSparkKeys
+    }
+
+    fun describeActiveKeySource(userOverrideKey: String): String {
+        val first = resolveCandidateKeys(userOverrideKey).firstOrNull()
+            ?: return "No API key configured (add an AIza* key or use Offline Mode)"
+        val (tier, value) = first
+        val tierLabel = when (tier) {
+            "user_override" -> "Personal Override"
+            "primary" -> "Primary Secret"
+            "backup" -> "Backup Secret"
+            else -> "Tertiary Secret"
+        }
+        val redactedPrefix = if (value.length >= 6) "${value.take(6)}…" else "***"
+        val sparkHint = if (value.startsWith("AQ.")) "Vertex AQ.* blocked on Spark" else "Spark AIza* ready"
+        return "$tierLabel ($redactedPrefix • $sparkHint)"
     }
 
     /**

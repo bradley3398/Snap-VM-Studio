@@ -88,6 +88,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewQuilt
+import com.ruralerides.snapvm.engine.SnapVmWindowDecorator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -787,13 +788,52 @@ fun WineContainerViewerScreen(
                 }
             }
 
-        // 2. Main Viewport: Either Dedicated Wine X11 Desktop Canvas OR Dedicated Wine Logs View
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(Color(0xFF0A141A))
-        ) {
+            // 1b. Period-Accurate Windows Era Active Titlebar (Managed / Reparented Mode)
+            val selectedEra = SnapVmWindowDecorator.loadSelectedEra(context)
+            val activeTitle = wineMappedWindows.firstOrNull { it.isFocused }?.title?.ifBlank { null }
+                ?: wineMappedWindows.firstOrNull()?.title?.ifBlank { null }
+                ?: activeVm.name
+            AnimatedVisibility(visible = !isImmersiveFullscreen && isRunning) {
+                SnapVmWindowDecorator.EraTitlebarChrome(
+                    title = activeTitle,
+                    era = selectedEra,
+                    isActive = isRunning,
+                    onMinimize = {
+                        val focused = wineMappedWindows.firstOrNull { it.isFocused } ?: wineMappedWindows.firstOrNull()
+                        if (focused != null) onToggleMinimizeWineWindow(focused.windowId)
+                        else onBackToContainers()
+                    },
+                    onMaximize = {
+                        val focused = wineMappedWindows.firstOrNull { it.isFocused } ?: wineMappedWindows.firstOrNull()
+                        if (focused != null) onToggleMaximizeWineWindow(focused.windowId)
+                        else onToggleFullscreen()
+                    },
+                    onClose = {
+                        val focused = wineMappedWindows.firstOrNull { it.isFocused } ?: wineMappedWindows.firstOrNull()
+                        if (focused != null) onCloseWineWindow(focused.windowId)
+                        else onStopWine()
+                    },
+                    onSnapLayout = { choice: SnapVmWindowDecorator.SnapLayoutChoice ->
+                        val focused = wineMappedWindows.firstOrNull { it.isFocused } ?: wineMappedWindows.firstOrNull()
+                        if (focused != null) {
+                            when (choice) {
+                                SnapVmWindowDecorator.SnapLayoutChoice.LEFT_HALF -> onSnapWineWindowLeft(focused.windowId)
+                                SnapVmWindowDecorator.SnapLayoutChoice.RIGHT_HALF -> onSnapWineWindowRight(focused.windowId)
+                                SnapVmWindowDecorator.SnapLayoutChoice.MAXIMIZE -> onToggleMaximizeWineWindow(focused.windowId)
+                                SnapVmWindowDecorator.SnapLayoutChoice.CENTER -> onToggleMaximizeWineWindow(focused.windowId)
+                            }
+                        }
+                    }
+                )
+            }
+
+            // 2. Main Viewport: Either Dedicated Wine X11 Desktop Canvas OR Dedicated Wine Logs View
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Color(0xFF0A141A))
+            ) {
             if (showLogsView) {
                 WineLogsPanel(
                     consoleLogs = wineOnlyLogs,

@@ -5944,7 +5944,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             val profile = DeviceHardwareProfiler.getOrProbeProfile(app)
-            val existingWine = Box64WineRootfsHelper.findWineRootfs(app)
+            val selectedOpt = Box64WineRootfsHelper.getSelectedBionicRuntime(app)
+            val existingWine = Box64WineRootfsHelper.findWineRootfsIn(app.filesDir, selectedOpt)
+            val targetAsset = if (selectedOpt == BionicWineRuntimeOption.VANILLA_WINE) {
+                VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+            } else {
+                VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+            }
 
             if (existingWine != null && Box64WineRootfsHelper.hasRealWineElfBinaries(existingWine)) {
                 val report = UniversalAutoConfigEngine.autoConfigureWineEnvironment(app, profile, environmentType)
@@ -5970,7 +5976,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                             ramLimitMb = 4096,
                             primaryImageUri = "",
-                            primaryImageName = "Android Bionic Proton 11 / 10 (x86_64)",
+                            primaryImageName = selectedOpt.label,
                             primaryImageFormat = "ROOTFS",
                             primaryImageSizeBytes = 0L,
                             vmFolderTag = "Wine Containers"
@@ -5983,9 +5989,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     if (launchWhenReady) launchVm(insertedVm)
                 }
             } else {
-                _statusBanner.value = "Downloading Android Bionic Proton 11 / 10 (x86_64) and auto-configuring environment..."
+                _statusBanner.value = "Downloading ${selectedOpt.label} and auto-configuring environment..."
                 assetDownloadManager.downloadAsset(
-                    assetId = VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
+                    assetId = targetAsset,
                     resumeIfPossible = true,
                     onComplete = { verifiedState ->
                         viewModelScope.launch(Dispatchers.IO) {
@@ -6011,7 +6017,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                                             cpuCores = _hostSpecs.value.cpuCoreCount.coerceIn(4, 8),
                                             ramLimitMb = 4096,
                                             primaryImageUri = "",
-                                            primaryImageName = "Android Bionic Proton 11 / 10 (x86_64)",
+                                            primaryImageName = selectedOpt.label,
                                             primaryImageFormat = "ROOTFS",
                                             primaryImageSizeBytes = 0L,
                                             vmFolderTag = "Wine Containers"

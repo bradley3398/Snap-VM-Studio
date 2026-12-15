@@ -69,7 +69,7 @@ enum class BionicWineRuntimeOption(
 ) {
     VANILLA_WINE(
         id = "VANILLA_WINE",
-        label = "Android Bionic Vanilla Wine (x86_64)",
+        label = "Android Bionic Vanilla Wine 11 / 10 (x86_64)",
         dirName = "bionic_vanilla_wine_x86_64"
     ),
     PROTON_9_0(

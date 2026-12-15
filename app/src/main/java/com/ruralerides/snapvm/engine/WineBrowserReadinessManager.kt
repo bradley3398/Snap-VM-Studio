@@ -664,6 +664,15 @@ $prefixFontsXml    <dir>${File(sysrootBase, "usr/share/fonts").absolutePath}</di
                     actions += "Termux fetch skipped (${res.exceptionOrNull()?.message ?: "offline"})"
                 }
             }
+            if (VulkanLoaderManager.findKhronosLoader(filesDir) == null) {
+                runCatching {
+                    onProgress("Ensuring Khronos Vulkan loader runtime...")
+                    kotlinx.coroutines.runBlocking {
+                        VulkanLoaderManager.provisionKhronosLoader(filesDir, context.cacheDir) { p -> onProgress(p) }
+                    }
+                    actions += "Khronos Vulkan loader"
+                }
+            }
         }
 
         val finalReport = audit(

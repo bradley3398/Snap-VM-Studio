@@ -515,11 +515,11 @@ private fun WineSourcesDownloadCard(
                 color = Color(0xFF7DD3FC)
             )
             DownloadSourceRow(
-                title = "Android Bionic Proton 9.0 (x86_64 .wcp)",
+                title = "Android Bionic Proton 11 / 10 (x86_64 .wcp)",
                 sourceUrl = wineState?.downloadUrl ?: VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.defaultUrl,
                 isInstalled = isWineInstalled,
                 state = wineState,
-                installLabel = if (isWineInstalled) "Re-Verify Proton 9.0" else "Download Proton 9.0",
+                installLabel = if (isWineInstalled) "Re-Verify Proton 11 / 10" else "Download Proton 11 / 10",
                 buttonTag = "wine_create_download_wine_btn",
                 onDownload = onDownloadWine,
                 onCancel = onCancelWine
