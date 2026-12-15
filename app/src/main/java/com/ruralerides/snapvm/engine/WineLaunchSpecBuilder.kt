@@ -400,7 +400,7 @@ object WineLaunchSpecBuilder {
         } else if (swLlvm) {
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         }
-        if (nativeLibraryDir.isNotBlank()) {
+        if (nativeLibraryDir.isNotBlank() || bionicArmLibDir(filesDir).isDirectory) {
             val hostLd = buildHostLdLibraryPath(filesDir, nativeLibraryDir, swLlvm)
             val currentVulkanDir = env["LD_LIBRARY_PATH"]?.split(':')?.firstOrNull {
                 it.contains("vulkan_khronos") || it.contains("vulkan_system")

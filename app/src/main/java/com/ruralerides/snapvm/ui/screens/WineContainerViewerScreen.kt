@@ -1174,6 +1174,11 @@ fun WineContainerViewerScreen(
                                         it.copy(quickPillDockEnabled = false)
                                     }
                                 },
+                                onShowDock = {
+                                    com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(context) {
+                                        it.copy(quickPillDockEnabled = true)
+                                    }
+                                },
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 8.dp)
@@ -1272,26 +1277,62 @@ fun WineContainerViewerScreen(
                                                 ) {
                                                     when (diag.category) {
                                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MISSING_DLL -> {
-                                                            Button(
-                                                                onClick = { onInstallRuntimePackage(VmSoftwarePackageId.VCREDIST_2015_2022_X64) },
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                                modifier = Modifier.height(30.dp).testTag("crash_install_vcredist_btn")
-                                                            ) {
-                                                                Text("Install VC++ x64", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0A141A))
+                                                            val missingName = diag.missingDllName?.trim()?.takeIf { it.isNotEmpty() }
+                                                            val detectedFix = missingName?.let {
+                                                                com.ruralerides.snapvm.engine.WineMissingDllDetector.buildDetectedMissingDll(it, prompt.exeName)
                                                             }
-                                                            OutlinedButton(
-                                                                onClick = {
-                                                                    onDismissSafeModePrompt()
-                                                                    onImportCustomDll()
-                                                                },
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
-                                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                                modifier = Modifier.height(30.dp).testTag("crash_import_dll_btn")
-                                                            ) {
-                                                                Text("Import .dll", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                                                            val targetPkg = when {
+                                                                missingName == null -> VmSoftwarePackageId.VCREDIST_2015_2022_X64
+                                                                else -> detectedFix?.softwarePackageId
+                                                            }
+                                                            if (targetPkg != null) {
+                                                                Button(
+                                                                    onClick = { onInstallRuntimePackage(targetPkg) },
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                    modifier = Modifier.height(30.dp).testTag("crash_install_vcredist_btn")
+                                                                ) {
+                                                                    Text(
+                                                                        diag.primaryActionLabel ?: detectedFix?.actionLabel ?: "Install VC++ x64",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = Color(0xFF0A141A)
+                                                                    )
+                                                                }
+                                                                OutlinedButton(
+                                                                    onClick = {
+                                                                        onDismissSafeModePrompt()
+                                                                        onImportCustomDll()
+                                                                    },
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                    modifier = Modifier.height(30.dp).testTag("crash_import_dll_btn")
+                                                                ) {
+                                                                    Text("Import .dll", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                                                                }
+                                                            } else {
+                                                                Button(
+                                                                    onClick = {
+                                                                        onDismissSafeModePrompt()
+                                                                        onImportCustomDll()
+                                                                    },
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                    modifier = Modifier.height(30.dp).testTag("crash_import_dll_btn")
+                                                                ) {
+                                                                    Text("Import .dll", style = MaterialTheme.typography.labelSmall, color = Color(0xFF0A141A))
+                                                                }
+                                                                OutlinedButton(
+                                                                    onClick = { onRelaunchSafeMode(prompt) },
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.7f)),
+                                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                    modifier = Modifier.height(30.dp).testTag("crash_safe_mode_btn")
+                                                                ) {
+                                                                    Text("Safe Mode", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                                                                }
                                                             }
                                                         }
                                                         com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.WOW64_INSTALLER -> {
@@ -1410,7 +1451,9 @@ fun WineContainerViewerScreen(
                                     }
                                 }
 
-                                detectedMissingDll?.let { missing ->
+                                val suppressDuplicateMissingDllBanner =
+                                    safeModeCrashPrompt?.diagnosis?.category == com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MISSING_DLL
+                                if (!suppressDuplicateMissingDllBanner) detectedMissingDll?.let { missing ->
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = Color(0xEE1E1B4B),

@@ -130,6 +130,24 @@ class RegressionContractTest {
         assertTrue(ciText.contains("SNAPPY_API_KEY_TERTIARY"))
         assertTrue(ciText.contains(":app:verifyPermanentSigningKey"))
 
+        // Permanent upgrade signing key contracts: zero ephemeral keygen fallbacks, and APK fingerprint audit in every APK workflow
+        assertTrue("app/debug.keystore.base64 must exist as permanent backup", File(repoRoot, "app/debug.keystore.base64").isFile)
+        assertTrue(gradleText.contains("app/debug.keystore.base64"))
+        listOf(
+            ".github/workflows/build.yml",
+            ".github/workflows/snapvm-ci.yml",
+            ".github/workflows/ci-release-gate.yml",
+            ".github/workflows/play-publish.yml"
+        ).forEach { wfRel ->
+            val wfFile = File(repoRoot, wfRel)
+            assertTrue("Missing workflow $wfRel", wfFile.isFile)
+            val wfText = wfFile.readText(Charsets.UTF_8)
+            assertFalse("$wfRel must NEVER generate an ephemeral keytool debug key", wfText.contains("keytool -genkeypair"))
+            if (wfRel != ".github/workflows/play-publish.yml") {
+                assertTrue("$wfRel must verify built APK SHA-256 via keytool -printcert -jarfile", wfText.contains("keytool -printcert -jarfile"))
+            }
+        }
+
         val manifestText = File(repoRoot, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("android.intent.action.VIEW"))
         assertTrue(manifestText.contains("SnapVmSessionService"))

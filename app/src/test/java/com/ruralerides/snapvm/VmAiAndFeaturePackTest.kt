@@ -76,34 +76,32 @@ class VmAiAndFeaturePackTest {
     }
 
     @Test
-    fun `SnappyCloudClient checkApiOnlineStatus distinguishes Vertex Express, Gemini API, 429, 401-403, Offline and NoKey`() = runBlocking {
+    fun `SnappyCloudClient checkApiOnlineStatus enforces Spark-plan Gemini Developer API and rejects AQ keys`() = runBlocking {
         // 1. NoKeyConfigured when keyChain is explicitly empty
         val noKey = SnappyCloudClient.checkApiOnlineStatus(explicitKeyChain = emptyList())
         assertTrue(noKey is SnappyCloudClient.ApiOnlineStatus.NoKeyConfigured)
         assertFalse(noKey.isOnline)
 
-        // 2. HTTP 200 with AQ.* key -> Online + Vertex AI Express + latencyMs > 0
-        SnappyCloudClient.transportOverride = { _, apiKey, _ ->
-            val gw = if (apiKey.startsWith("AQ.")) "Vertex AI Express" else "Gemini Developer API"
-            SnappyCloudClient.HttpAttemptResult(200, """{"candidates":[]}""", gatewayUsed = gw)
+        // 2. AQ.* Vertex AI Express keys are blocked by Spark Plan policy with AuthError(403)
+        SnappyCloudClient.transportOverride = { _, _, _ ->
+            SnappyCloudClient.HttpAttemptResult(200, """{"candidates":[]}""", gatewayUsed = "Gemini Developer API (Spark Free Tier)")
         }
-        val vertexOnline = SnappyCloudClient.checkApiOnlineStatus(
+        val aqBlocked = SnappyCloudClient.checkApiOnlineStatus(
             explicitKeyChain = listOf("user_override" to "AQ.FakeVertexExpressTestKey123456")
         )
-        assertTrue(vertexOnline is SnappyCloudClient.ApiOnlineStatus.Online)
-        vertexOnline as SnappyCloudClient.ApiOnlineStatus.Online
-        assertEquals("Vertex AI Express", vertexOnline.endpointType)
-        assertTrue(vertexOnline.latencyMs > 0L)
-        assertTrue(vertexOnline.isOnline)
+        assertTrue("AQ.* Blaze keys must be blocked under Spark Plan policy", aqBlocked is SnappyCloudClient.ApiOnlineStatus.AuthError)
+        assertEquals(403, (aqBlocked as SnappyCloudClient.ApiOnlineStatus.AuthError).httpCode)
+        assertFalse(aqBlocked.isOnline)
 
-        // 3. HTTP 200 with AIza* key -> Online + Gemini Developer API
+        // 3. HTTP 200 with AIza* key -> Online + Gemini Developer API (Spark Free Tier)
         val geminiOnline = SnappyCloudClient.checkApiOnlineStatus(
             explicitKeyChain = listOf("primary" to "AIzaSyFakeGeminiKeyForTest123456")
         )
         assertTrue(geminiOnline is SnappyCloudClient.ApiOnlineStatus.Online)
         geminiOnline as SnappyCloudClient.ApiOnlineStatus.Online
-        assertEquals("Gemini Developer API", geminiOnline.endpointType)
+        assertEquals("Gemini Developer API (Spark Free Tier)", geminiOnline.endpointType)
         assertTrue(geminiOnline.latencyMs > 0L)
+        assertTrue(geminiOnline.isOnline)
 
         // 4. HTTP 429 -> RateLimited
         SnappyCloudClient.transportOverride = { _, _, _ ->
@@ -409,7 +407,7 @@ class VmAiAndFeaturePackTest {
             preFlight = preFlight,
             wineInstalled = true,
             turnipReady = true,
-            apiStatus = SnappyCloudClient.ApiOnlineStatus.Online(42L, "gemini-2.0-flash", "primary", "Vertex AI Express")
+            apiStatus = SnappyCloudClient.ApiOnlineStatus.Online(42L, SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, "primary", "Gemini Developer API (Spark Free Tier)")
         )
         assertEquals(5, readiness.size)
         assertTrue(readiness.last().ok)

@@ -435,11 +435,14 @@ object WineFixesAndDxToolkit {
         val reportFile = findFileCaseInsensitive(File(prefixDir, "drive_c"), "dxdiag_report.txt")
         val parsedReport = reportFile?.let { parseDxDiagReportFile(it) }
 
-        val backupsDir = File(prefixDir, "snapvm_reg_backups")
-        val backupDirs = backupsDir.listFiles()
-            ?.filter { it.isDirectory && File(it, "user.reg").isFile }
-            ?.sortedByDescending { it.name }
-            .orEmpty()
+        val backupDirs = listOf(
+            File(prefixDir, "snapvm_reg_backups"),
+            File(prefixDir, WineEngineFutureGuard.REG_BACKUPS_DIR_NAME)
+        ).flatMap { root ->
+            root.listFiles()
+                ?.filter { it.isDirectory && (File(it, "user.reg").isFile || File(it, "system.reg").isFile) }
+                .orEmpty()
+        }.sortedByDescending { it.lastModified() }
 
         return DxDiagSnapshot(
             containerName = config.name,
@@ -894,10 +897,14 @@ object WineFixesAndDxToolkit {
             }
 
             WineQuickFixId.RESTORE_LATEST_REGISTRY_BACKUP -> {
-                val backupsRoot = File(prefixDir, "snapvm_reg_backups")
-                val latest = backupsRoot.listFiles()
-                    ?.filter { it.isDirectory && (File(it, "user.reg").isFile || File(it, "system.reg").isFile) }
-                    ?.maxByOrNull { it.name }
+                val latest = listOf(
+                    File(prefixDir, "snapvm_reg_backups"),
+                    File(prefixDir, WineEngineFutureGuard.REG_BACKUPS_DIR_NAME)
+                ).flatMap { root ->
+                    root.listFiles()
+                        ?.filter { it.isDirectory && (File(it, "user.reg").isFile || File(it, "system.reg").isFile) }
+                        .orEmpty()
+                }.maxByOrNull { it.lastModified() }
                 if (latest == null) {
                     WineFixResult(
                         success = false,
@@ -935,24 +942,30 @@ object WineFixesAndDxToolkit {
         packDir.walkTopDown()
             .filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) && it.length() > 1024L }
             .forEach { dll ->
+                val peMachine = WineEngineFutureGuard.inspectPeMachine(dll)
+                if (peMachine == WineEngineFutureGuard.PE_MACHINE_ARM64) {
+                    return@forEach
+                }
                 val parentLow = dll.parentFile?.name?.lowercase(Locale.ROOT).orEmpty()
                 val pathLow = dll.absolutePath.lowercase(Locale.ROOT)
-                val targetDir = when {
-                    parentLow in setOf("x64", "win64", "amd64", "x86_64", "system32") ||
-                        pathLow.contains("/x64/") || pathLow.contains("/win64/") -> sys32
-                    parentLow in setOf("x32", "x86", "win32", "i386", "syswow64") ||
-                        pathLow.contains("/x32/") || pathLow.contains("/x86/") || pathLow.contains("/win32/") -> syswow64
-                    else -> {
-                        // Top-level DLL (e.g., cnc-ddraw ddraw.dll): deploy to syswow64 & system32 if 32/64 compatible
-                        runCatching { dll.copyTo(File(syswow64, dll.name), overwrite = true) }
-                        sys32
+                val targetDirs: List<File> = when (peMachine) {
+                    WineEngineFutureGuard.PE_MACHINE_AMD64 -> listOf(sys32)
+                    WineEngineFutureGuard.PE_MACHINE_I386 -> listOf(syswow64)
+                    else -> when {
+                        parentLow in setOf("x64", "win64", "amd64", "x86_64", "system32") ||
+                            pathLow.contains("/x64/") || pathLow.contains("/win64/") -> listOf(sys32)
+                        parentLow in setOf("x32", "x86", "win32", "i386", "syswow64") ||
+                            pathLow.contains("/x32/") || pathLow.contains("/x86/") || pathLow.contains("/win32/") -> listOf(syswow64)
+                        else -> listOf(syswow64, sys32)
                     }
                 }
-                val copied = runCatching {
-                    dll.copyTo(File(targetDir, dll.name), overwrite = true)
-                    true
-                }.getOrDefault(false)
-                if (copied) {
+                var anyCopied = false
+                targetDirs.forEach { targetDir ->
+                    if (ProtonRuntimeAuditor.installDllSymlinkSafe(dll, File(targetDir, dll.name))) {
+                        anyCopied = true
+                    }
+                }
+                if (anyCopied) {
                     deployed.add(dll.name)
                 }
             }

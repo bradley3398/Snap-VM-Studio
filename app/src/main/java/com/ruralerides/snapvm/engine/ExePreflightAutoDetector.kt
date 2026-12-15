@@ -12,15 +12,26 @@ import java.util.Locale
 object ExePreflightAutoDetector {
 
     val APP_PRIVATE_DLL_ALLOWLIST: Set<String> = setOf(
-        "chrome_elf.dll", "chrome.dll", "progwrp.dll", "ffmpeg.dll",
-        "xul.dll", "mozglue.dll", "unityplayer.dll", "libcef.dll",
-        "electron.dll", "libegl.dll", "libglesv2.dll", "vk_swiftshader.dll"
+        "chrome_elf.dll", "chrome.dll", "progwrp.dll", "ffmpeg.dll", "ffmpegsumo.dll",
+        "mojo_core.dll", "widevinecdm.dll", "pdf.dll", "swiftshader.dll",
+        "xul.dll", "mozglue.dll", "nss3.dll", "nspr4.dll", "softokn3.dll",
+        "freebl3.dll", "lgpllibs.dll", "mozavutil.dll", "mozavcodec.dll",
+        "unityplayer.dll", "gameassembly.dll", "libcef.dll",
+        "electron.dll", "libegl.dll", "libglesv2.dll", "vk_swiftshader.dll",
+        "d3dcompiler_47.dll", "p_advp32.dll", "p_krn32.dll", "p_user32.dll",
+        "p_shell32.dll", "p_ole32.dll", "p_ws2_32.dll", "p_crypt32.dll",
+        "p_secur32.dll", "p_gdi32.dll"
     )
 
     fun isAppPrivateOrWildcardDll(dllName: String): Boolean {
         val low = dllName.lowercase(Locale.ROOT)
         if (low in APP_PRIVATE_DLL_ALLOWLIST) return true
+        if (low.startsWith("p_") && low.endsWith(".dll")) return true
         if (low.startsWith("qt5") || low.startsWith("qt6")) return true
+        if (low.startsWith("icudt") || low.startsWith("icuuc") || low.startsWith("icuin")) return true
+        if (low.startsWith("python3") || low.startsWith("pywintypes")) return true
+        if (low.startsWith("swiftshader") || low.startsWith("vk_swiftshader")) return true
+        if (low.startsWith("v8") || low.startsWith("nacl")) return true
         return false
     }
 
@@ -39,12 +50,20 @@ object ExePreflightAutoDetector {
 
     private val CHROMIUM_EXE_NAMES: Set<String> = setOf(
         "chrome.exe",
+        "chrome_pwa_launcher.exe",
+        "notification_helper.exe",
+        "elevation_service.exe",
+        "chromium.exe",
+        "ungoogled_chromium.exe",
         "supermium.exe",
         "thorium.exe",
         "brave.exe",
         "msedge.exe",
         "vivaldi.exe",
         "opera.exe",
+        "cent.exe",
+        "iridium.exe",
+        "srware_iron.exe",
         "electron.exe"
     )
 
@@ -268,17 +287,47 @@ object ExePreflightAutoDetector {
 
     fun discoverDllBearingSubdirectories(appDir: File?): List<File> {
         if (appDir == null || !appDir.isDirectory) return emptyList()
-        val dirs = mutableSetOf<File>()
+        val dirs = LinkedHashSet<File>()
+        val versionRegex = Regex("""\d+\.\d+\.\d+(?:\.\d+)?""")
+        val commonSubdirNames = setOf(
+            "bin", "lib", "dll", "dlls", "resources", "support",
+            "components", "plugins", "platforms", "_internal", "swiftshader", "locales"
+        )
+        val containerRoots = setOf(
+            "drive_c", "program files", "program files (x86)", "users",
+            "windows", "snapvm_apps", "snapvm_software", "downloads"
+        )
+
+        fun hasDirectDll(dir: File): Boolean =
+            dir.listFiles()?.any { it.isFile && it.extension.equals("dll", ignoreCase = true) } == true
+
         dirs.add(appDir)
-        appDir.listFiles()?.filter { it.isDirectory }?.forEach { sub ->
-            val name = sub.name.lowercase(Locale.ROOT)
-            val isVersionFolder = name.matches(Regex("""\d+\.\d+\.\d+\.\d+""")) || name.matches(Regex("""\d+\.\d+\.\d+"""))
-            val isCommonSubdir = name in setOf("bin", "lib", "dll", "dlls", "resources", "support", "components", "plugins", "platforms", "_internal")
-            val hasDlls = sub.listFiles()?.any { it.isFile && it.extension.equals("dll", ignoreCase = true) } == true
-            if (isVersionFolder || isCommonSubdir || hasDlls) {
-                dirs.add(sub)
+        runCatching {
+            appDir.walkTopDown()
+                .maxDepth(3)
+                .filter { it.isDirectory && it != appDir }
+                .forEach { sub ->
+                    val name = sub.name.lowercase(Locale.ROOT)
+                    if (versionRegex.matches(name) || name in commonSubdirNames || hasDirectDll(sub)) {
+                        dirs.add(sub)
+                    }
+                }
+        }
+
+        // Also check parent/sibling directories (e.g. Application/<ver>/p_advp32.dll vs Application/chrome_pwa_launcher.exe)
+        val parentDir = appDir.parentFile?.takeIf { it.isDirectory }
+        if (parentDir != null && parentDir.name.lowercase(Locale.ROOT) !in containerRoots) {
+            if (hasDirectDll(parentDir)) {
+                dirs.add(parentDir)
+            }
+            parentDir.listFiles()?.filter { it.isDirectory && it != appDir }?.forEach { sibling ->
+                val sibLow = sibling.name.lowercase(Locale.ROOT)
+                if (versionRegex.matches(sibLow) || sibLow in commonSubdirNames || hasDirectDll(sibling)) {
+                    dirs.add(sibling)
+                }
             }
         }
+
         return dirs.toList()
     }
 

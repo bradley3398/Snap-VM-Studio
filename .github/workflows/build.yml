@@ -93,16 +93,9 @@ jobs:
             elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ] && decode_b64_var "$DEBUG_KEYSTORE_BASE64" debug.keystore; then
               echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
             else
-              echo "Notice: Generating fallback CI debug.keystore..."
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              echo "ERROR: Permanent debug.keystore missing and could not be restored from debug.keystore.base64, app/debug.keystore.base64, or DEBUG_KEYSTORE_BASE64."
+              echo "Refusing to generate an ephemeral keystore so APKs always remain upgrade-compatible over previous installs."
+              exit 1
             fi
           fi
 
@@ -189,7 +182,7 @@ jobs:
             TAG="${GITHUB_REF#refs/tags/}"
           else
             VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-            TAG="v${VER:-77.0}"
+            TAG="v${VER:-78.0}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG}"
@@ -235,6 +228,13 @@ jobs:
         run: |
           "$GRADLE_CMD" :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/apk/debug/app-debug.apk
+          EXPECTED_SHA=$(tr -d '[:space:]' < app/signing-fingerprint.txt | tr '[:lower:]' '[:upper:]')
+          ACTUAL_SHA=$(keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk | grep -m1 'SHA256:' | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+          echo "Verified output APK SHA-256: $ACTUAL_SHA"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: Built APK certificate ($ACTUAL_SHA) does not match pinned app/signing-fingerprint.txt ($EXPECTED_SHA)"
+            exit 1
+          fi
 
       - name: Clean up decoded keystore
         if: always()
@@ -286,6 +286,7 @@ jobs:
             - **Storage, Snapshots & Security**: 6 virtual disk formats (`QCOW2`, `RAW`, `VMDK`, `VHDX`, `VHD`, `VDI`), Zero-Space Linked Clones, Snapshot Tree, AES-256 LUKS disk encryption, Cloud-Init ISO builder, LAN QR-Code Remote Desktop, and Live H.264 MP4 Recorder
             - **16 KB Page-Size Compliant**: All **135** bundled `arm64-v8a` `.so` libraries verified `>= 0x4000` ELF LOAD aligned for Android 15–17, plus Disposable Windows Sandbox, 48-Bit/39-Bit VA remap, Snappy Hybrid Co-Pilot, and hideable viewer overlays
 
-            ### Install Instructions & Official Portals
-            1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below and install on any ARM64 Android device.
-            2. Visit **[SnapVM Studio Desktop Site](https://bradley3398.github.io/Snap-VM-Studio/)** or **[SnapVM Studio Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html)** for live Galaxy S25+ screenshots, interactive UI showcase, hardware matrix, and GPL-2.0 source verification.
+            ### Install Instructions & Permanent Signing Verification
+            1. Download **`SnapVM-Studio-${{ steps.version.outputs.tag }}-arm64-v8a.apk`** below and install directly over previous SnapVM Studio builds (no uninstall required).
+            2. Permanent Upgrade Signing Key SHA-256: `D6:24:E7:9F:12:BA:4C:DE:BE:7B:6C:EF:12:62:66:A3:E8:05:4B:45:D7:19:98:0B:60:4D:A8:35:2D:88:E3:7F` (Token `D624E79F12BA`).
+            3. Visit **[SnapVM Studio Desktop Site](https://bradley3398.github.io/Snap-VM-Studio/)** or **[SnapVM Studio Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html)** for live Galaxy S25+ screenshots, interactive UI showcase, hardware matrix, and GPL-2.0 source verification.

@@ -437,13 +437,43 @@ object BionicSoRepositoryManager {
         CuratedBionicSoPack("gnutls", "GnuTLS (libgnutls.so.30)", "Wine secur32/schannel HTTPS handshake runtime"),
         CuratedBionicSoPack("freetype", "FreeType 2 (libfreetype.so.6)", "Core font glyph rasterizer for Wine GDI"),
         CuratedBionicSoPack("fontconfig", "Fontconfig (libfontconfig.so.1)", "System & prefix font discovery for Wine"),
+        CuratedBionicSoPack("harfbuzz", "HarfBuzz (libharfbuzz.so.0)", "Complex text shaping for DirectWrite & browsers"),
         CuratedBionicSoPack("openal-soft", "OpenAL Soft (libopenal.so.1)", "3D hardware-accelerated PC game audio"),
         CuratedBionicSoPack("sdl2", "SDL2 (libSDL2-2.0.so.0)", "Game controller, windowing & audio layer"),
+        CuratedBionicSoPack("sdl2-image", "SDL2_image (libSDL2_image-2.0.so.0)", "PNG/JPEG/WebP image loader for SDL2 apps"),
+        CuratedBionicSoPack("sdl2-mixer", "SDL2_mixer (libSDL2_mixer-2.0.so.0)", "Multi-channel audio mixer for SDL2 games"),
+        CuratedBionicSoPack("sdl2-ttf", "SDL2_ttf (libSDL2_ttf-2.0.so.0)", "TrueType font rendering for SDL2 engines"),
+        CuratedBionicSoPack("sdl3", "SDL3 (libSDL3.so.0)", "Next-gen SDL3 input, audio & GPU abstraction"),
         CuratedBionicSoPack("vulkan-loader-generic", "Vulkan Loader (libvulkan.so.1)", "ICD loader bridging Wine/DXVK to Turnip"),
+        CuratedBionicSoPack("mesa", "Mesa 3D (libGL / libEGL / Zink)", "OpenGL & EGL translation layer for WineD3D"),
+        CuratedBionicSoPack("mesa-vulkan-icd-freedreno", "Mesa Turnip Adreno ICD", "Open-source Vulkan 1.3 driver for Qualcomm Adreno"),
+        CuratedBionicSoPack("libdrm", "libdrm (libdrm.so.2)", "Direct Rendering Manager buffer & sync bridge"),
+        CuratedBionicSoPack("libepoxy", "libepoxy (libepoxy.so.0)", "OpenGL/EGL function pointer dispatch library"),
+        CuratedBionicSoPack("libwayland", "Wayland Client (libwayland-client.so.0)", "Wayland display client & EGL surface runtime"),
+        CuratedBionicSoPack("virglrenderer", "VirGL Renderer (libvirglrenderer.so.1)", "Hardware-accelerated Gallium3D guest GPU bridge"),
         CuratedBionicSoPack("libpng", "libpng16 (libpng16.so.16)", "PNG decoding for Wine UI, themes & games"),
         CuratedBionicSoPack("libjpeg-turbo", "libjpeg-turbo (libjpeg / libturbojpeg)", "Fast JPEG codec for WIC & game textures"),
+        CuratedBionicSoPack("libwebp", "libwebp (libwebp.so.7)", "WebP image & animation decoder for browsers"),
+        CuratedBionicSoPack("libtiff", "libtiff (libtiff.so.6)", "TIFF image codec for Wine WIC & graphics tools"),
+        CuratedBionicSoPack("libjxl", "libjxl (libjxl.so.0)", "JPEG XL next-gen image codec library"),
+        CuratedBionicSoPack("libdav1d", "dav1d AV1 (libdav1d.so.7)", "High-speed ARM64 NEON AV1 video decoder"),
         CuratedBionicSoPack("zlib", "zlib (libz.so.1)", "Core compression library for ELF & installers"),
+        CuratedBionicSoPack("zstd", "Zstandard (libzstd.so.1)", "Fast Zstd decompression for archives & Vulkan"),
+        CuratedBionicSoPack("liblz4", "LZ4 (liblz4.so.1)", "Ultra-fast lossless compression for caches"),
+        CuratedBionicSoPack("xz-utils", "liblzma / XZ (liblzma.so.5)", "XZ/LZMA archive & package decompression"),
+        CuratedBionicSoPack("libbz2", "bzip2 (libbz2.so.1.0)", "BZip2 compression library for installers"),
+        CuratedBionicSoPack("brotli", "Brotli (libbrotlidec.so.1)", "HTTP & font Brotli compression runtime"),
+        CuratedBionicSoPack("libarchive", "libarchive (libarchive.so.13)", "Multi-format archive extraction engine"),
         CuratedBionicSoPack("pulseaudio", "PulseAudio (libpulse.so.0)", "Low-latency Wine audio backend"),
+        CuratedBionicSoPack("alsa-lib", "ALSA (libasound.so.2)", "Direct ALSA audio backend for Wine"),
+        CuratedBionicSoPack("libsndfile", "libsndfile (libsndfile.so.1)", "WAV/FLAC/OGG PCM audio file I/O"),
+        CuratedBionicSoPack("libvorbis", "libvorbis (libvorbis.so.0)", "Ogg Vorbis audio decoder for PC games"),
+        CuratedBionicSoPack("libopus", "libopus (libopus.so.0)", "Opus voice & media audio codec"),
+        CuratedBionicSoPack("libflac", "libFLAC (libFLAC.so.12)", "Lossless FLAC audio codec library"),
+        CuratedBionicSoPack("mpg123", "mpg123 (libmpg123.so.0)", "MP3 audio codec for legacy Windows games"),
+        CuratedBionicSoPack("gstreamer", "GStreamer 1.0 (libgstreamer-1.0.so.0)", "Core multimedia pipeline for Wine Media Foundation"),
+        CuratedBionicSoPack("gst-plugins-base", "GStreamer Base Plugins", "Audio/video converter & playback plugins"),
+        CuratedBionicSoPack("gst-plugins-good", "GStreamer Good Plugins", "MP4/Matroska/WAV/FLAC demuxers & codecs"),
         CuratedBionicSoPack("libx11", "libX11 (libX11.so.6)", "X11 client transport for SnapVM X11 display"),
         CuratedBionicSoPack("libxext", "libXext (libXext.so.6)", "X11 MIT-SHM & shape extensions"),
         CuratedBionicSoPack("libxrandr", "libXrandr (libXrandr.so.2)", "Resolution & fullscreen display mode switching"),
@@ -451,36 +481,159 @@ object BionicSoRepositoryManager {
         CuratedBionicSoPack("libxfixes", "libXfixes (libXfixes.so.3)", "X11 cursor & selection region fixes"),
         CuratedBionicSoPack("libxi", "libXi (libXi.so.6)", "Raw mouse & multi-pointer input extension"),
         CuratedBionicSoPack("libxcursor", "libXcursor (libXcursor.so.1)", "Animated & hardware Wine mouse cursors"),
-        CuratedBionicSoPack("zstd", "Zstandard (libzstd.so.1)", "Fast Zstd decompression for archives & Vulkan"),
+        CuratedBionicSoPack("libxcomposite", "libXcomposite (libXcomposite.so.1)", "X11 window compositing for hardware overlays"),
+        CuratedBionicSoPack("libxdamage", "libXdamage (libXdamage.so.1)", "Dirty-region tracking for X11/Mesa acceleration"),
+        CuratedBionicSoPack("libxinerama", "libXinerama (libXinerama.so.1)", "Multi-monitor geometry extension for Wine"),
+        CuratedBionicSoPack("libxss", "libXss (libXss.so.1)", "X11 screensaver inhibit extension for games"),
+        CuratedBionicSoPack("libxkbcommon", "libxkbcommon (libxkbcommon.so.0)", "Keyboard layout & dead-key state engine"),
+        CuratedBionicSoPack("libxcb", "libxcb (libxcb.so.1)", "X11 C-binding protocol transport library"),
+        CuratedBionicSoPack("libxshmfence", "libxshmfence (libxshmfence.so.1)", "DRI3 shared-memory synchronization fences"),
+        CuratedBionicSoPack("libxxf86vm", "libXxf86vm (libXxf86vm.so.1)", "Classic fullscreen video mode extension"),
         CuratedBionicSoPack("libxml2", "libxml2 (libxml2.so.2)", "XML/SVG parsing for Wine MSXML & Fontconfig"),
-        CuratedBionicSoPack("mpg123", "mpg123 (libmpg123.so.0)", "MP3 audio codec for legacy Windows games")
+        CuratedBionicSoPack("libcurl", "libcurl (libcurl.so.4)", "HTTP/2 & HTTP/3 transfer library for launchers"),
+        CuratedBionicSoPack("libsqlite", "SQLite 3 (libsqlite3.so.0)", "Embedded SQL database engine for apps & browsers"),
+        CuratedBionicSoPack("libusb", "libusb 1.0 (libusb-1.0.so.0)", "USB OTG gamepad & device passthrough library"),
+        CuratedBionicSoPack("glib", "GLib 2.0 (libglib-2.0.so.0)", "Core event loop & object runtime for GTK/GStreamer"),
+        CuratedBionicSoPack("libcairo", "Cairo 2D (libcairo.so.2)", "2D vector drawing engine for GTK & apps"),
+        CuratedBionicSoPack("pango", "Pango (libpango-1.0.so.0)", "Internationalized text layout engine"),
+        CuratedBionicSoPack("dbus", "D-Bus (libdbus-1.so.3)", "IPC message bus for PulseAudio & desktop bridges"),
+        CuratedBionicSoPack("libgcrypt", "libgcrypt (libgcrypt.so.20)", "Cryptographic cipher primitives for GnuTLS/Wine"),
+        CuratedBionicSoPack("libuuid", "libuuid (libuuid.so.1)", "DCE-compatible UUID generator for Wine COM/OLE"),
+        CuratedBionicSoPack("shaderc", "Google Shaderc (libshaderc_shared.so.1)", "GLSL/HLSL to SPIR-V shader compiler used by VK/DXVK tools"),
+        CuratedBionicSoPack("glslang", "Khronos glslang", "Official Khronos SPIR-V shader front-end & optimizer libraries"),
+        CuratedBionicSoPack("spirv-tools", "Khronos SPIRV-Tools", "SPIR-V validation, linking & optimization shared libraries"),
+        CuratedBionicSoPack("ocl-icd", "OpenCL ICD Loader (libOpenCL.so.1)", "OpenCL compute runtime dispatch library for creative & scientific apps"),
+        CuratedBionicSoPack("angle-android", "ANGLE on Android (libGLESv2 / libEGL)", "Khronos OpenGL ES over Vulkan translation layer"),
+        CuratedBionicSoPack("ffmpeg", "FFmpeg 9 Shared Libraries (libavcodec / libavformat)", "Hardware/NEON accelerated video & audio decode libraries"),
+        CuratedBionicSoPack("gst-plugins-bad", "GStreamer Bad Plugins", "H.265/HEVC, AAC, Opus, WebRTC & modern media codecs"),
+        CuratedBionicSoPack("gst-plugins-ugly", "GStreamer Ugly Plugins", "MPEG-2, DVD & x264 media decoder plugins for Wine"),
+        CuratedBionicSoPack("libass", "libass (libass.so.9)", "Hardware/alpha-blended ASS/SSA subtitle renderer for media players"),
+        CuratedBionicSoPack("libplacebo", "libplacebo (libplacebo.so)", "Vulkan GPU-accelerated video scaling, HDR tone-mapping & shaders"),
+        CuratedBionicSoPack("fluidsynth", "FluidSynth (libfluidsynth.so.3)", "SoundFont (.sf2/.sf3) real-time MIDI synthesizer for classic games"),
+        CuratedBionicSoPack("portaudio", "PortAudio (libportaudio.so.2)", "Cross-platform low-latency audio I/O for synthesizers & DAWs"),
+        CuratedBionicSoPack("jack2", "JACK2 Audio Kit (libjack.so.0)", "Low-latency pro-audio routing server & client library"),
+        CuratedBionicSoPack("libmodplug", "libmodplug (libmodplug.so.1)", "MOD/XM/S3M/IT tracker music synthesizer for PC demos & games"),
+        CuratedBionicSoPack("libmad", "libmad (libmad.so.0)", "High-precision fixed-point MPEG audio decoder"),
+        CuratedBionicSoPack("libtheora", "libtheora (libtheora.so.0)", "Ogg Theora open video codec library"),
+        CuratedBionicSoPack("libvpx", "libvpx (libvpx.so.9)", "VP8 & VP9 video codec library for browsers & WebM playback"),
+        CuratedBionicSoPack("libx264", "x264 (libx264.so)", "High-speed H.264/AVC encoder & decoder library"),
+        CuratedBionicSoPack("libx265", "x265 (libx265.so)", "High Efficiency Video Coding (HEVC / H.265) library"),
+        CuratedBionicSoPack("rav1e", "rav1e (librav1e.so.0)", "Rust-based fast AV1 encoder shared library"),
+        CuratedBionicSoPack("svt-av1", "SVT-AV1 (libSvtAv1Enc.so)", "Scalable Video Technology AV1 codec library"),
+        CuratedBionicSoPack("libxmp", "libxmp (libxmp.so.4)", "Extended Module Player synthesizer for classic tracker formats"),
+        CuratedBionicSoPack("libbs2b", "libbs2b (libbs2b.so.0)", "Bauer stereophonic-to-binaural headphone DSP library"),
+        CuratedBionicSoPack("wavpack", "WavPack (libwavpack.so.1)", "Lossless/hybrid PCM audio compression shared library"),
+        CuratedBionicSoPack("libbluray", "libbluray (libbluray.so.2)", "Blu-ray disc playback & navigation shared library"),
+        CuratedBionicSoPack("libdvdread", "libdvdread (libdvdread.so.8)", "DVD-Video structure & sector reading library"),
+        CuratedBionicSoPack("libdvdnav", "libdvdnav (libdvdnav.so.4)", "DVD interactive menu navigation shared library"),
+        CuratedBionicSoPack("libxft", "libXft (libXft.so.2)", "X11 FreeType anti-aliased client-side font library"),
+        CuratedBionicSoPack("libxt", "libXt (libXt.so.6)", "X11 Toolkit Intrinsics library for Motif/Xaw utilities"),
+        CuratedBionicSoPack("libxtst", "libXtst (libXtst.so.6)", "X11 RECORD & XTest synthetic input injection library"),
+        CuratedBionicSoPack("libxv", "libXv (libXv.so.1)", "X11 XVideo hardware YUV overlay extension library"),
+        CuratedBionicSoPack("libdecor", "libdecor (libdecor-0.so.0)", "Wayland client-side window decoration plugin library"),
+        CuratedBionicSoPack("libslirp", "libslirp (libslirp.so.0)", "Userspace TCP/IP NAT networking stack for QEMU/slirp"),
+        CuratedBionicSoPack("libspice-server", "SPICE Server (libspice-server.so.1)", "Remote display, clipboard & USB redirection server library"),
+        CuratedBionicSoPack("elfutils", "elfutils (libelf.so.1 / libdw.so.1)", "ELF & DWARF debug symbol inspection shared libraries"),
+        CuratedBionicSoPack("liblzo", "LZO (liblzo2.so.2)", "Real-time lossless compression library for QEMU & VMs"),
+        CuratedBionicSoPack("libgraphite", "Graphite2 (libgraphite2.so.3)", "Smart complex-script font rendering engine for HarfBuzz"),
+        CuratedBionicSoPack("libusbredir", "usbredir (libusbredirparser.so.1)", "USB over network/SPICE protocol parser library"),
+        CuratedBionicSoPack("libavif", "libavif (libavif.so.16)", "AV1 Image File Format (AVIF) encoder/decoder library"),
+        CuratedBionicSoPack("libspeex", "Speex (libspeex.so.1)", "Open-source voice & low-bitrate audio codec library"),
+        CuratedBionicSoPack("fribidi", "FriBidi (libfribidi.so.0)", "Unicode bidirectional (RTL/LTR) text layout library"),
+        CuratedBionicSoPack("libunistring", "GNU libunistring (libunistring.so.5)", "Unicode string & IDN manipulation library for GnuTLS/cURL"),
+        CuratedBionicSoPack("libidn2", "GNU libidn2 (libidn2.so.0)", "Internationalized domain name TLS validation library"),
+        CuratedBionicSoPack("libsoup3", "libsoup 3 (libsoup-3.0.so.0)", "HTTP/HTTPS client/server runtime for GLib & WebKit"),
+        CuratedBionicSoPack("icu", "ICU Unicode (libicuuc / libicui18n)", "Internationalization & locale tables for browsers & Proton"),
+        CuratedBionicSoPack("python", "Python 3 Bionic Shared (libpython3)", "Embeddable CPython 3 shared runtime for automation tools"),
+        CuratedBionicSoPack("libunwind", "libunwind (libunwind.so.1)", "Low-overhead ARM64 stack unwinding for LLVM, Wine & tracers")
     )
 
     val SONAME_TO_TERMUX_PACKAGE: Map<String, String> = mapOf(
         "libvulkan.so.1" to "vulkan-loader-generic",
         "libvulkan.so" to "vulkan-loader-generic",
+        "libgl.so.1" to "mesa",
+        "libegl.so.1" to "mesa",
+        "libgbm.so.1" to "mesa",
+        "libdrm.so.2" to "libdrm",
+        "libepoxy.so.0" to "libepoxy",
+        "libwayland-client.so.0" to "libwayland",
+        "libwayland-cursor.so.0" to "libwayland",
+        "libwayland-egl.so.1" to "libwayland",
+        "libvirglrenderer.so.1" to "virglrenderer",
         "libgnutls.so.30" to "gnutls",
         "libgnutls.so" to "gnutls",
         "libssl.so.3" to "openssl",
         "libcrypto.so.3" to "openssl",
         "libssl.so.1.1" to "openssl",
         "libcrypto.so.1.1" to "openssl",
+        "libgmp.so.10" to "libgmp",
+        "libnettle.so.8" to "libnettle",
+        "libhogweed.so.6" to "libnettle",
+        "libtasn1.so.6" to "libtasn1",
+        "libp11-kit.so.0" to "p11-kit",
+        "libidn2.so.0" to "libidn2",
+        "libunistring.so.5" to "libunistring",
+        "libgcrypt.so.20" to "libgcrypt",
+        "libgcrypt.so" to "libgcrypt",
+        "libgpg-error.so.0" to "libgpg-error",
+        "libgpg-error.so" to "libgpg-error",
         "libfreetype.so.6" to "freetype",
         "libfreetype.so" to "freetype",
         "libfontconfig.so.1" to "fontconfig",
         "libfontconfig.so" to "fontconfig",
+        "libharfbuzz.so.0" to "harfbuzz",
+        "libfribidi.so.0" to "fribidi",
+        "libcairo.so.2" to "libcairo",
+        "libcairo-gobject.so.2" to "libcairo",
+        "libpixman-1.so.0" to "libpixman",
+        "libpango-1.0.so.0" to "pango",
+        "libpangocairo-1.0.so.0" to "pango",
+        "libpangoft2-1.0.so.0" to "pango",
+        "libgtk-3.so.0" to "gtk3",
+        "libgdk-3.so.0" to "gtk3",
+        "libgdk_pixbuf-2.0.so.0" to "gdk-pixbuf",
         "libopenal.so.1" to "openal-soft",
         "libopenal.so" to "openal-soft",
         "libsdl2-2.0.so.0" to "sdl2",
         "libsdl2.so" to "sdl2",
+        "libsdl2_image-2.0.so.0" to "sdl2-image",
+        "libsdl2_mixer-2.0.so.0" to "sdl2-mixer",
+        "libsdl2_ttf-2.0.so.0" to "sdl2-ttf",
+        "libsdl3.so.0" to "sdl3",
         "libz.so.1" to "zlib",
         "libz.so" to "zlib",
+        "libzstd.so.1" to "zstd",
+        "liblz4.so.1" to "liblz4",
+        "liblzma.so.5" to "xz-utils",
+        "libbz2.so.1.0" to "libbz2",
+        "libbrotlidec.so.1" to "brotli",
+        "libbrotlicommon.so.1" to "brotli",
+        "libbrotlienc.so.1" to "brotli",
+        "libarchive.so.13" to "libarchive",
         "libpng16.so.16" to "libpng",
         "libpng16.so" to "libpng",
         "libjpeg.so.8" to "libjpeg-turbo",
+        "libjpeg.so.62" to "libjpeg-turbo",
         "libturbojpeg.so.0" to "libjpeg-turbo",
+        "libwebp.so.7" to "libwebp",
+        "libwebpdemux.so.2" to "libwebp",
+        "libsharpyuv.so.0" to "libwebp",
+        "libtiff.so.6" to "libtiff",
+        "libtiff.so.5" to "libtiff",
+        "libjxl.so.0" to "libjxl",
+        "libdav1d.so.7" to "libdav1d",
+        "libaom.so.3" to "libaom",
         "libpulse.so.0" to "pulseaudio",
         "libpulse-simple.so.0" to "pulseaudio",
+        "libasound.so.2" to "alsa-lib",
+        "libsndfile.so.1" to "libsndfile",
+        "libvorbis.so.0" to "libvorbis",
+        "libvorbisenc.so.2" to "libvorbis",
+        "libopus.so.0" to "libopus",
+        "libflac.so.12" to "libflac",
+        "libmp3lame.so.0" to "libmp3lame",
+        "libmpg123.so.0" to "mpg123",
+        "libsamplerate.so.0" to "libsamplerate",
         "libx11.so.6" to "libx11",
         "libx11-xcb.so.1" to "libx11",
         "libxext.so.6" to "libxext",
@@ -489,27 +642,88 @@ object BionicSoRepositoryManager {
         "libxfixes.so.3" to "libxfixes",
         "libxi.so.6" to "libxi",
         "libxcursor.so.1" to "libxcursor",
-        "libzstd.so.1" to "zstd",
-        "libxml2.so.2" to "libxml2",
-        "libmpg123.so.0" to "mpg123",
-        "libasound.so.2" to "alsa-lib",
-        "libexpat.so.1" to "libexpat",
+        "libxcomposite.so.1" to "libxcomposite",
+        "libxdamage.so.1" to "libxdamage",
+        "libxinerama.so.1" to "libxinerama",
+        "libxss.so.1" to "libxss",
+        "libxxf86vm.so.1" to "libxxf86vm",
+        "libxshmfence.so.1" to "libxshmfence",
+        "libxkbcommon.so.0" to "libxkbcommon",
         "libxcb.so.1" to "libxcb",
+        "libxcb-shm.so.0" to "libxcb",
+        "libxcb-render.so.0" to "libxcb",
         "libxau.so.6" to "libxau",
         "libxdmcp.so.6" to "libxdmcp",
-        "libharfbuzz.so.0" to "harfbuzz",
+        "libxml2.so.2" to "libxml2",
+        "libexpat.so.1" to "libexpat",
         "libglib-2.0.so.0" to "glib",
+        "libgobject-2.0.so.0" to "glib",
+        "libgio-2.0.so.0" to "glib",
+        "libgmodule-2.0.so.0" to "glib",
         "libpcre2-8.so.0" to "pcre2",
         "libffi.so.8" to "libffi",
         "libiconv.so" to "libiconv",
+        "libiconv.so.2" to "libiconv",
+        "libdbus-1.so.3" to "dbus",
+        "libcurl.so.4" to "libcurl",
+        "libnghttp2.so.14" to "libnghttp2",
+        "libnghttp3.so.9" to "libnghttp3",
+        "libngtcp2.so.16" to "libngtcp2",
+        "libssh2.so.1" to "libssh2",
+        "libssh.so.4" to "libssh",
+        "libsasl2.so.3" to "libsasl",
+        "libsqlite3.so.0" to "libsqlite",
+        "libncursesw.so.6" to "ncurses",
+        "libdb-18.1.so" to "libdb",
+        "libslirp.so.0" to "libslirp",
+        "libspice-server.so.1" to "libspice-server",
         "libandroid-shmem.so" to "libandroid-shmem",
         "libandroid-support.so" to "libandroid-support",
+        "libusb-1.0.so.0" to "libusb",
         "libusb-1.0.so" to "libusb",
-        "libbz2.so.1.0" to "libbz2",
-        "libbrotlidec.so.1" to "brotli",
         "libuuid.so.1" to "libuuid",
         "libgstreamer-1.0.so.0" to "gstreamer",
-        "libgstbase-1.0.so.0" to "gstreamer"
+        "libgstbase-1.0.so.0" to "gstreamer",
+        "libgstapp-1.0.so.0" to "gst-plugins-base",
+        "libgstvideo-1.0.so.0" to "gst-plugins-base",
+        "libgstaudio-1.0.so.0" to "gst-plugins-base",
+        "libgstallocators-1.0.so.0" to "gst-plugins-base",
+        "liborc-0.4.so.0" to "liborc",
+        "libshaderc_shared.so.1" to "shaderc",
+        "libopencl.so.1" to "ocl-icd",
+        "libass.so.9" to "libass",
+        "libfluidsynth.so.3" to "fluidsynth",
+        "libportaudio.so.2" to "portaudio",
+        "libjack.so.0" to "jack2",
+        "libmodplug.so.1" to "libmodplug",
+        "libmad.so.0" to "libmad",
+        "libtheora.so.0" to "libtheora",
+        "libtheoradec.so.1" to "libtheora",
+        "libvpx.so.9" to "libvpx",
+        "librav1e.so.0" to "rav1e",
+        "libsvtav1enc.so.2" to "svt-av1",
+        "libsvtav1enc.so.3" to "svt-av1",
+        "libxmp.so.4" to "libxmp",
+        "libbs2b.so.0" to "libbs2b",
+        "libwavpack.so.1" to "wavpack",
+        "libbluray.so.2" to "libbluray",
+        "libdvdread.so.8" to "libdvdread",
+        "libdvdnav.so.4" to "libdvdnav",
+        "libxft.so.2" to "libxft",
+        "libxt.so.6" to "libxt",
+        "libxtst.so.6" to "libxtst",
+        "libxv.so.1" to "libxv",
+        "libdecor-0.so.0" to "libdecor",
+        "libelf.so.1" to "elfutils",
+        "libdw.so.1" to "elfutils",
+        "liblzo2.so.2" to "liblzo",
+        "libgraphite2.so.3" to "libgraphite",
+        "libusbredirparser.so.1" to "libusbredir",
+        "libavif.so.16" to "libavif",
+        "libspeex.so.1" to "libspeex",
+        "libsoup-3.0.so.0" to "libsoup3",
+        "libunwind.so.1" to "libunwind",
+        "libopenblas.so" to "openblas"
     )
 
     private val ANDROID_SYSTEM_PROVIDED_SONAMES = setOf(
@@ -534,14 +748,95 @@ object BionicSoRepositoryManager {
             low.startsWith("libgnutls.so") -> "gnutls"
             low.startsWith("libfreetype.so") -> "freetype"
             low.startsWith("libfontconfig.so") -> "fontconfig"
+            low.startsWith("libharfbuzz.so") -> "harfbuzz"
+            low.startsWith("libcairo") -> "libcairo"
+            low.startsWith("libpango") -> "pango"
             low.startsWith("libopenal.so") -> "openal-soft"
+            low.startsWith("libsdl2_image") -> "sdl2-image"
+            low.startsWith("libsdl2_mixer") -> "sdl2-mixer"
+            low.startsWith("libsdl2_ttf") -> "sdl2-ttf"
             low.startsWith("libsdl2") -> "sdl2"
+            low.startsWith("libsdl3") -> "sdl3"
             low.startsWith("libvulkan.so") -> "vulkan-loader-generic"
+            low.startsWith("libdrm.so") -> "libdrm"
+            low.startsWith("libwayland-") -> "libwayland"
+            low.startsWith("libgstaudio") || low.startsWith("libgstvideo") ||
+                low.startsWith("libgstpbutils") || low.startsWith("libgstriff") ||
+                low.startsWith("libgsttag") || low.startsWith("libgstapp") ||
+                low.startsWith("libgstallocators") -> "gst-plugins-base"
+            low.startsWith("libgst") -> "gstreamer"
+            low.startsWith("libqt6") -> "qt6-qtbase"
+            low.startsWith("libqt5") -> "qt5-qtbase"
+            low.startsWith("libpython3") -> "python"
+            low.startsWith("libllvm") -> "llvm"
+            low.startsWith("libicu") -> "icu"
+            low.startsWith("libunistring") -> "libunistring"
+            low.startsWith("libidn2") -> "libidn2"
+            low.startsWith("libsoup") -> "libsoup3"
+            low.startsWith("libgmp") -> "libgmp"
+            low.startsWith("libnettle") || low.startsWith("libhogweed") -> "libnettle"
+            low.startsWith("libtasn1") -> "libtasn1"
+            low.startsWith("libp11-kit") -> "p11-kit"
+            low.startsWith("libgpg-error") -> "libgpg-error"
+            low.startsWith("libgcrypt") -> "libgcrypt"
+            low.startsWith("libunwind") -> "libunwind"
+            low.startsWith("libopenblas") -> "openblas"
+            low.startsWith("libavcodec") || low.startsWith("libavformat") ||
+                low.startsWith("libavutil") || low.startsWith("libswscale") ||
+                low.startsWith("libswresample") -> "ffmpeg"
+            low.startsWith("libshaderc") -> "shaderc"
+            low.startsWith("libopencl") -> "ocl-icd"
+            low.startsWith("libass.so") -> "libass"
+            low.startsWith("libplacebo.so") -> "libplacebo"
+            low.startsWith("libfluidsynth.so") -> "fluidsynth"
+            low.startsWith("libportaudio.so") -> "portaudio"
+            low.startsWith("libjack.so") -> "jack2"
+            low.startsWith("libmodplug.so") -> "libmodplug"
+            low.startsWith("libtheora") -> "libtheora"
+            low.startsWith("libvpx.so") -> "libvpx"
+            low.startsWith("libx264.so") -> "libx264"
+            low.startsWith("libx265.so") -> "libx265"
+            low.startsWith("librav1e.so") -> "rav1e"
+            low.startsWith("libsvtav1") -> "svt-av1"
+            low.startsWith("libxmp.so") -> "libxmp"
+            low.startsWith("libwavpack.so") -> "wavpack"
+            low.startsWith("libbluray.so") -> "libbluray"
+            low.startsWith("libdvdread.so") -> "libdvdread"
+            low.startsWith("libdvdnav.so") -> "libdvdnav"
+            low.startsWith("libxft.so") -> "libxft"
+            low.startsWith("libxt.so") -> "libxt"
+            low.startsWith("libxtst.so") -> "libxtst"
+            low.startsWith("libxv.so") -> "libxv"
+            low.startsWith("libdecor-") -> "libdecor"
+            low.startsWith("libelf.so") || low.startsWith("libdw.so") -> "elfutils"
+            low.startsWith("liblzo2.so") -> "liblzo"
+            low.startsWith("libgraphite2.so") -> "libgraphite"
+            low.startsWith("libusbredir") -> "libusbredir"
+            low.startsWith("libavif.so") -> "libavif"
+            low.startsWith("libspeex.so") -> "libspeex"
             low.startsWith("libpng") -> "libpng"
             low.startsWith("libjpeg") || low.startsWith("libturbojpeg") -> "libjpeg-turbo"
+            low.startsWith("libwebp") || low.startsWith("libsharpyuv") -> "libwebp"
+            low.startsWith("libtiff") -> "libtiff"
+            low.startsWith("libjxl") -> "libjxl"
+            low.startsWith("libdav1d") -> "libdav1d"
+            low.startsWith("libaom") -> "libaom"
             low.startsWith("libzstd.so") -> "zstd"
+            low.startsWith("liblz4.so") -> "liblz4"
+            low.startsWith("liblzma.so") -> "xz-utils"
+            low.startsWith("libbrotli") -> "brotli"
+            low.startsWith("libarchive.so") -> "libarchive"
             low.startsWith("libxml2.so") -> "libxml2"
+            low.startsWith("libcurl.so") -> "libcurl"
+            low.startsWith("libsqlite3.so") -> "libsqlite"
             low.startsWith("libmpg123.so") -> "mpg123"
+            low.startsWith("libvorbis") -> "libvorbis"
+            low.startsWith("libopus.so") -> "libopus"
+            low.startsWith("libflac.so") -> "libflac"
+            low.startsWith("libsndfile.so") -> "libsndfile"
+            low.startsWith("libdbus-1.so") -> "dbus"
+            low.startsWith("libxcb") -> "libxcb"
+            low.startsWith("libglib-") || low.startsWith("libgobject-") || low.startsWith("libgio-") -> "glib"
             else -> null
         }
     }
@@ -1135,6 +1430,26 @@ object BionicSoRepositoryManager {
             }
         }
         return out
+    }
+
+    fun listBundledNativeSoFiles(nativeLibraryDir: String): List<CustomSoFileEntry> {
+        if (nativeLibraryDir.isBlank()) return emptyList()
+        val dir = File(nativeLibraryDir)
+        if (!dir.isDirectory) return emptyList()
+        return dir.listFiles()
+            ?.filter { it.isFile && (it.name.endsWith(".so") || it.name.contains(".so.")) }
+            ?.sortedBy { it.name.lowercase(Locale.ROOT) }
+            ?.map { f ->
+                CustomSoFileEntry(
+                    fileName = f.name,
+                    absolutePath = f.absolutePath,
+                    bucket = "bundled_apk_arm64",
+                    sizeBytes = f.length(),
+                    isSymlink = false,
+                    inspection = null
+                )
+            }
+            .orEmpty()
     }
 
     fun deleteCustomSoFile(absolutePath: String): Boolean {

@@ -30,9 +30,13 @@ object WineAppCompatShims {
 
         when {
             lowName == "chrome.exe" || lowName == "chromium.exe" ||
+                lowName == "chrome_pwa_launcher.exe" || lowName == "notification_helper.exe" ||
+                lowName == "elevation_service.exe" || lowName == "ungoogled_chromium.exe" ||
                 lowName == "supermium.exe" || lowName == "thorium.exe" ||
                 lowName == "brave.exe" || lowName == "msedge.exe" ||
-                lowName == "vivaldi.exe" || lowName == "opera.exe" -> {
+                lowName == "vivaldi.exe" || lowName == "opera.exe" ||
+                lowName == "cent.exe" || lowName == "iridium.exe" ||
+                lowName == "srware_iron.exe" -> {
                 profileName = "Chromium Browser"
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"

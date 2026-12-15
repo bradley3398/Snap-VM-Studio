@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -88,6 +90,7 @@ import kotlin.math.roundToInt
  * round-trip latency pill, preferred Gemini model selector, hybrid co-pilot toggles,
  * Explanation Style selector, Privacy Viewer, Memory clear, and optional user API key override.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SnappySettingsCard(
     activeContainer: VirtualMachineEntity?,
@@ -146,7 +149,7 @@ fun SnappySettingsCard(
                     color = tokens.textPrimary
                 )
                 Text(
-                    text = "Offline deterministic repair + live Gemini / Vertex REST",
+                    text = "Gemini 4 Hydrogen • 3.8 Flash • 3.5 Flash-Lite + Offline Engine",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary
                 )
@@ -241,9 +244,9 @@ fun SnappySettingsCard(
                             )
                         }
                         Text(
-                            "1. Enable 'Generative Language API' or 'Vertex AI API' in your GCP project (APIs & Services > Library).\n" +
-                            "2. If your API key has API restrictions, check 'Generative Language API'.\n" +
-                            "3. If key is restricted to Android apps, register package name & SHA-1 below.",
+                            "1. Enable 'Generative Language API' in your GCP / Firebase Spark project (APIs & Services > Library).\n" +
+                            "2. If your API key has API restrictions, select only 'Generative Language API'.\n" +
+                            "3. If restricted to Android apps, register the package name & SHA-1 below.",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textPrimary
                         )
@@ -296,19 +299,44 @@ fun SnappySettingsCard(
         SnappyToggleRow("Startup Subsystem Auto-Checkup", settings.startupAutoCheckupEnabled) { enabled ->
             SnappyContextPacker.updateSettings(context) { it.copy(startupAutoCheckupEnabled = enabled) }
         }
+        SnappyToggleRow("Multi-Turn Conversation Memory (10 turns)", settings.deepMemoryContextEnabled) { enabled ->
+            SnappyContextPacker.updateSettings(context) { it.copy(deepMemoryContextEnabled = enabled) }
+        }
 
-        Text("Preferred Cloud Model", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                "auto" to "Auto Failover",
-                "gemini-3.5-flash-lite" to "3.5 Flash-Lite",
-                "gemini-3.1-flash-lite" to "3.1 Flash-Lite"
-            ).forEach { (id, label) ->
+        Text("Preferred Cloud Model (Spark Plan Free Tier)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SnappyCloudClient.SELECTABLE_MODEL_PROFILES.forEach { profile ->
                 FilterChip(
-                    selected = settings.preferredModel.equals(id, true),
-                    onClick = { SnappyContextPacker.updateSettings(context) { it.copy(preferredModel = id) } },
-                    label = { Text(label) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_model_$id")
+                    selected = settings.preferredModel.equals(profile.id, true),
+                    onClick = { SnappyContextPacker.updateSettings(context) { it.copy(preferredModel = profile.id) } },
+                    label = { Text(profile.shortLabel) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_model_${profile.id}")
+                )
+            }
+        }
+        val activeProfile = SnappyCloudClient.SELECTABLE_MODEL_PROFILES.firstOrNull {
+            it.id.equals(settings.preferredModel, true)
+        } ?: SnappyCloudClient.SELECTABLE_MODEL_PROFILES.first()
+        Text(
+            text = activeProfile.description,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.textSecondary
+        )
+
+        Text("Reasoning Depth (Thinking Config)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SnappyCloudClient.ReasoningDepth.entries.forEach { depth ->
+                FilterChip(
+                    selected = settings.reasoningDepth == depth,
+                    onClick = { SnappyContextPacker.updateSettings(context) { it.copy(reasoningDepth = depth) } },
+                    label = { Text("${depth.label} • ${depth.hint}") },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_reasoning_${depth.id}")
                 )
             }
         }
@@ -513,8 +541,8 @@ fun SnappyFloatingCoPilotOverlay(
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
-                        offsetX += dragAmount.x
-                        offsetY += dragAmount.y
+                        offsetX = (offsetX + dragAmount.x).coerceIn(-1200f, 240f)
+                        offsetY = (offsetY + dragAmount.y).coerceIn(-1800f, 240f)
                     }
                 }
                 .combinedClickable(

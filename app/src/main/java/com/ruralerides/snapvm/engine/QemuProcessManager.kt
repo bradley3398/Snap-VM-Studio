@@ -3631,6 +3631,8 @@ class QemuProcessManager(
             runCatching { AutoRecipeSynthesizer.synthesizeForExecutable(exe, prefixDir) }.getOrNull()
         }
 
+        _detectedMissingDll.value = null
+        _pendingDotNetMonoPrompt.value = null
         val preScan = WinePePreFlightScanner.scanSafely(
             guestCommand = guestExecutable,
             prefixDir = prefixDir,
@@ -3640,9 +3642,12 @@ class QemuProcessManager(
         if (preScan.isDotNetMissingMono) {
             _pendingDotNetMonoPrompt.value = Pair(vm.id, guestExecutable)
         }
-        if (preScan.missingDlls.isNotEmpty()) {
+        val firstRuntimeMissing = preScan.missingDlls.firstOrNull {
+            !ExePreflightAutoDetector.isAppPrivateOrWildcardDll(it)
+        }
+        if (firstRuntimeMissing != null) {
             _detectedMissingDll.value = WineMissingDllDetector.buildDetectedMissingDll(
-                preScan.missingDlls.first(),
+                firstRuntimeMissing,
                 preScan.exeName
             )
         }
@@ -3901,7 +3906,8 @@ class QemuProcessManager(
                     } else {
                         SnappyAiOrchestrator.clearCrashLoopHistory(exeKey)
                     }
-                    val isDiagnosticFailure = code == 53 || code == 84 || code == 137 || !lastMissingDll.isNullOrBlank()
+                    val effectiveMissingDll = lastMissingDll ?: preScan.missingDlls.firstOrNull()
+                    val isDiagnosticFailure = code == 53 || code == 84 || code == 137 || !effectiveMissingDll.isNullOrBlank()
                     val shouldPrompt = code != 0 && (
                         isDiagnosticFailure ||
                             WineAppProfileStore.shouldOfferSafeModeRetry(guestExecutable, code, elapsed, forceSafeMode)
@@ -3912,9 +3918,12 @@ class QemuProcessManager(
                             exitCode = code,
                             peMachine = peMachine,
                             lastErrLine = effectiveErrLine,
-                            missingDllName = lastMissingDll,
+                            missingDllName = effectiveMissingDll,
                             activeGpuTier = execGpu.tier
                         )
+                        if (diagnosis.category == WineEngineFutureGuard.CrashDiagnosisCategory.MISSING_DLL) {
+                            _detectedMissingDll.value = null
+                        }
                         _safeModeCrashPrompt.value = SafeModeCrashPrompt(
                             containerId = vm.id,
                             guestCommand = guestExecutable,

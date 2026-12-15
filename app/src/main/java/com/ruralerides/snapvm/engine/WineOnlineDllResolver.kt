@@ -123,8 +123,8 @@ object WineOnlineDllResolver {
         val dll = dllRaw.trim().lowercase(Locale.ROOT)
         return when {
             dll.startsWith("vcruntime") || dll.startsWith("msvcp") || dll.startsWith("msvcr") ||
-                dll.startsWith("concrt") || dll.startsWith("vcomp") || dll.startsWith("mfc140") ||
-                dll == "ucrtbase.dll" -> DllResolutionItem(
+                dll.startsWith("concrt") || dll.startsWith("vcomp") || dll.startsWith("mfc") ||
+                dll.startsWith("atl") || dll == "ucrtbase.dll" -> DllResolutionItem(
                 dllName = dll,
                 kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
                 runtimeId = "vcpp_2015_2022_x64",
@@ -133,12 +133,19 @@ object WineOnlineDllResolver {
             )
             dll.startsWith("d3dx") || dll.startsWith("d3dcompiler") || dll.startsWith("d3dcsx") ||
                 dll.startsWith("xinput") || dll.startsWith("xaudio2") || dll.startsWith("x3daudio") ||
-                dll.startsWith("xactengine") -> DllResolutionItem(
+                dll.startsWith("xactengine") || dll.startsWith("xapofx") -> DllResolutionItem(
                 dllName = dll,
                 kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
                 runtimeId = "directx_june_2010",
                 actionLabel = "Install DirectX June 2010",
                 explanation = "Official DirectX June 2010 offline redistributable provides $dll."
+            )
+            dll == "d3d8to9.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "d3d8to9_wrapper",
+                actionLabel = "Deploy d3d8to9 Wrapper",
+                explanation = "Open-source crosire/d3d8to9 translates Direct3D 8 calls into Direct3D 9 ($dll)."
             )
             dll == "d3d8.dll" || dll == "d3d9.dll" || dll == "d3d10core.dll" || dll == "d3d11.dll" || dll == "dxgi.dll" ->
                 DllResolutionItem(
@@ -155,12 +162,19 @@ object WineOnlineDllResolver {
                 actionLabel = "Deploy VKD3D-Proton",
                 explanation = "Open-source VKD3D-Proton provides Direct3D 12 ($dll)."
             )
-            dll == "ddraw.dll" || dll == "d3dimm.dll" -> DllResolutionItem(
+            dll == "nvapi.dll" || dll == "nvapi64.dll" || dll == "nvofapi64.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "dxvk_nvapi",
+                actionLabel = "Deploy DXVK-NVAPI",
+                explanation = "Open-source DXVK-NVAPI provides NVIDIA API translation ($dll)."
+            )
+            dll == "ddraw.dll" || dll == "d3dimm.dll" || dll == "dinput.dll" -> DllResolutionItem(
                 dllName = dll,
                 kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
                 runtimeId = "d7vk_cnc_ddraw",
                 actionLabel = "Deploy D7VK / CNC-DDraw",
-                explanation = "Open-source D7VK / CNC-DDraw provides classic DirectDraw ($dll)."
+                explanation = "Open-source D7VK / CNC-DDraw / DXWrapper provides classic DirectDraw/DInput ($dll)."
             )
             dll == "openal32.dll" || dll == "soft_oal.dll" -> DllResolutionItem(
                 dllName = dll,
@@ -169,7 +183,73 @@ object WineOnlineDllResolver {
                 actionLabel = "Deploy OpenAL Soft",
                 explanation = "Open-source OpenAL Soft provides $dll."
             )
-            dll == "mscoree.dll" || dll == "clr.dll" -> DllResolutionItem(
+            dll == "dsound.dll" || dll == "dinput8.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "dxwrapper_compat",
+                actionLabel = "Deploy DXWrapper / DSOAL",
+                explanation = "Open-source DXWrapper / DSOAL provides drop-in $dll compatibility."
+            )
+            dll == "faudio.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "faudio_audio",
+                actionLabel = "Deploy FAudio",
+                explanation = "Open-source FAudio provides XAudio2/XACT/X3DAudio playback ($dll)."
+            )
+            dll == "sdl2.dll" || dll == "sdl3.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "sdl_win_runtime",
+                actionLabel = "Deploy SDL2 / SDL3",
+                explanation = "Official open-source SDL Windows DLL provides gamepad & audio support ($dll)."
+            )
+            dll == "glfw3.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "glfw3_win64",
+                actionLabel = "Deploy GLFW 3.5 DLL",
+                explanation = "Official GLFW Win64 binary provides OpenGL/Vulkan windowing ($dll)."
+            )
+            dll == "glew32.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "glew_win64",
+                actionLabel = "Deploy GLEW 2.3 DLL",
+                explanation = "Official GLEW OpenGL extension loader provides $dll."
+            )
+            dll == "sqlite3.dll" -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "sqlite3_win64",
+                actionLabel = "Deploy SQLite 3 DLL",
+                explanation = "Official sqlite.org Win64 build provides $dll."
+            )
+            dll.startsWith("libcurl") || dll.startsWith("libssl-3") || dll.startsWith("libcrypto-3") || dll == "zlib1.dll" ->
+                DllResolutionItem(
+                    dllName = dll,
+                    kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                    runtimeId = "curl_win64",
+                    actionLabel = "Deploy cURL / OpenSSL 3",
+                    explanation = "Official curl.se Win64 MinGW bundle provides $dll."
+                )
+            dll.startsWith("avcodec") || dll.startsWith("avformat") || dll.startsWith("avutil") ||
+                dll.startsWith("swscale") || dll.startsWith("swresample") -> DllResolutionItem(
+                dllName = dll,
+                kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                runtimeId = "ffmpeg_shared_win64",
+                actionLabel = "Deploy FFmpeg Win64 DLLs",
+                explanation = "Official BtbN FFmpeg shared Win64 build provides $dll."
+            )
+            dll == "coreclr.dll" || dll == "hostfxr.dll" || dll == "hostpolicy.dll" || dll.startsWith("wpfgfx_cor") ->
+                DllResolutionItem(
+                    dllName = dll,
+                    kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
+                    runtimeId = "dotnet_desktop_8",
+                    actionLabel = "Install .NET 8 Desktop",
+                    explanation = "Official Microsoft .NET 8 Desktop Runtime provides modern CoreCLR ($dll)."
+                )
+            dll == "mscoree.dll" || dll == "clr.dll" || dll == "mono-2.0-bdwgc.dll" -> DllResolutionItem(
                 dllName = dll,
                 kind = DllResolutionKind.OFFICIAL_RUNTIME_INSTALL,
                 runtimeId = "wine_mono",
@@ -282,13 +362,66 @@ object WineOnlineDllResolver {
         val userReg = File(prefixDir, "user.reg")
         if (!userReg.isFile) return false
         val current = runCatching { userReg.readText(StandardCharsets.UTF_8) }.getOrNull() ?: return false
-        val sectionHeader = "[Software\\\\Wine\\\\DllOverrides]"
-        val normalizedNames = dllNames.map { it.lowercase(Locale.ROOT).removeSuffix(".dll") }.distinct()
-        val entriesBlock = normalizedNames.joinToString("\n") { "\"$it\"=\"native,builtin\"" }
-        val updated = if (current.contains(sectionHeader)) {
-            current.replace(sectionHeader, "$sectionHeader\n$entriesBlock")
+        val sectionKey = "Software\\\\Wine\\\\DllOverrides"
+        val normalizedNames = dllNames
+            .map { WineDllCatalog.normalizeOverrideKey(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (normalizedNames.isEmpty()) return true
+
+        val lines = current.lines().toMutableList()
+        var secStartIdx = -1
+        var secEndIdx = lines.size
+        for (i in lines.indices) {
+            val trimmed = lines[i].trim()
+            if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                val secName = trimmed.substringAfter("[").substringBefore("]").trim()
+                if (secStartIdx < 0 && secName.equals(sectionKey, ignoreCase = true)) {
+                    secStartIdx = i
+                } else if (secStartIdx >= 0) {
+                    secEndIdx = i
+                    break
+                }
+            }
+        }
+
+        val updated = if (secStartIdx >= 0) {
+            val existingKeyLineIndices = HashMap<String, Int>()
+            for (i in (secStartIdx + 1) until secEndIdx) {
+                val trimmed = lines[i].trim()
+                if (trimmed.startsWith("\"") && trimmed.contains("\"=")) {
+                    val key = trimmed.substring(1).substringBefore("\"")
+                        .trim()
+                        .lowercase(Locale.ROOT)
+                        .removeSuffix(".dll")
+                    if (key.isNotEmpty() && key !in existingKeyLineIndices) {
+                        existingKeyLineIndices[key] = i
+                    }
+                }
+            }
+            val toInsert = mutableListOf<String>()
+            for (name in normalizedNames) {
+                val entryLine = "\"$name\"=\"native,builtin\""
+                val existingIdx = existingKeyLineIndices[name]
+                if (existingIdx != null) {
+                    lines[existingIdx] = entryLine
+                } else {
+                    toInsert += entryLine
+                }
+            }
+            if (toInsert.isNotEmpty()) {
+                var insertPos = secEndIdx
+                while (insertPos > secStartIdx + 1 && lines[insertPos - 1].isBlank()) {
+                    insertPos--
+                }
+                lines.addAll(insertPos, toInsert)
+            }
+            lines.joinToString("\n").trimEnd('\n') + "\n"
         } else {
-            "$current\n\n$sectionHeader 1700000000\n$entriesBlock\n"
+            val epochSec = System.currentTimeMillis() / 1000L
+            val entriesBlock = normalizedNames.joinToString("\n") { "\"$it\"=\"native,builtin\"" }
+            val prefixText = current.trimEnd('\r', '\n')
+            "$prefixText\n\n[$sectionKey] $epochSec\n$entriesBlock\n"
         }
         return ContainerLockManager.atomicWriteText(userReg, updated)
     }

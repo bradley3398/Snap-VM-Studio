@@ -56,18 +56,32 @@ object WinePePreFlightScanner {
 
     private val CORE_WINDOWS_SYSTEM_DLLS: Set<String> = setOf(
         "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll", "gdiplus.dll",
-        "advapi32.dll", "shell32.dll", "shlwapi.dll", "ole32.dll", "oleaut32.dll", "comctl32.dll",
-        "comdlg32.dll", "msvcrt.dll", "ucrtbase.dll", "ws2_32.dll", "winmm.dll", "version.dll",
-        "crypt32.dll", "bcrypt.dll", "ncrypt.dll", "secur32.dll", "rpcrt4.dll", "imm32.dll",
-        "wininet.dll", "winhttp.dll", "urlmon.dll", "iphlpapi.dll", "dnsapi.dll", "netapi32.dll",
-        "userenv.dll", "wtsapi32.dll", "psapi.dll", "dbghelp.dll", "setupapi.dll", "cfgmgr32.dll",
-        "uxtheme.dll", "dwmapi.dll", "dwrite.dll", "d2d1.dll", "dxgi.dll", "d3d9.dll",
-        "d3d10.dll", "d3d10core.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll", "glu32.dll",
-        "dsound.dll", "mmdevapi.dll", "avrt.dll", "oleacc.dll", "uiautomationcore.dll",
-        "usp10.dll", "msimg32.dll", "winspool.drv", "spoolss.dll", "mpr.dll", "cabinet.dll",
-        "msi.dll", "imagehlp.dll", "powrprof.dll", "pdh.dll", "wevtapi.dll", "propsys.dll",
-        "credui.dll", "wintrust.dll", "normaliz.dll", "hid.dll", "dinput8.dll", "xinput1_3.dll",
-        "xinput1_4.dll", "xinput9_1_0.dll", "xaudio2_7.dll", "mscoree.dll"
+        "win32u.dll", "advapi32.dll", "sechost.dll", "combase.dll", "shcore.dll",
+        "shell32.dll", "shlwapi.dll", "ole32.dll", "oleaut32.dll", "comctl32.dll",
+        "comdlg32.dll", "msvcrt.dll", "ucrtbase.dll", "ws2_32.dll", "wsock32.dll",
+        "winmm.dll", "version.dll", "crypt32.dll", "cryptbase.dll", "bcrypt.dll",
+        "bcryptprimitives.dll", "ncrypt.dll", "secur32.dll", "schannel.dll", "sspicli.dll",
+        "rpcrt4.dll", "imm32.dll", "wininet.dll", "winhttp.dll", "urlmon.dll",
+        "iphlpapi.dll", "dnsapi.dll", "netapi32.dll", "wkscli.dll", "srvcli.dll", "samcli.dll",
+        "userenv.dll", "profapi.dll", "wtsapi32.dll", "psapi.dll", "dbghelp.dll",
+        "setupapi.dll", "cfgmgr32.dll", "uxtheme.dll", "dwmapi.dll", "dwrite.dll",
+        "d2d1.dll", "dcomp.dll", "dxcore.dll", "dxgi.dll", "d3d9.dll", "d3d10.dll",
+        "d3d10core.dll", "d3d11.dll", "d3d12.dll", "opengl32.dll", "glu32.dll",
+        "vulkan-1.dll", "winevulkan.dll", "wined3d.dll", "dsound.dll", "mmdevapi.dll",
+        "avrt.dll", "oleacc.dll", "uiautomationcore.dll", "usp10.dll", "msimg32.dll",
+        "winspool.drv", "spoolss.dll", "mpr.dll", "cabinet.dll", "msi.dll", "imagehlp.dll",
+        "powrprof.dll", "pdh.dll", "wevtapi.dll", "propsys.dll", "credui.dll",
+        "wintrust.dll", "normaliz.dll", "hid.dll", "dinput8.dll", "xinput1_3.dll",
+        "xinput1_4.dll", "xinput9_1_0.dll", "xaudio2_7.dll", "mscoree.dll",
+        "mf.dll", "mfplat.dll", "mfreadwrite.dll", "msacm32.dll", "mswsock.dll",
+        "nsi.dll", "dhcpcsvc.dll", "winnsi.dll", "shfolder.dll", "rasapi32.dll",
+        "tapi32.dll", "rtutils.dll", "kernel.appcore.dll", "rmclient.dll",
+        "twinapi.appcore.dll", "windows.storage.dll", "runtimeobject.dll",
+        "coremessaging.dll", "textinputframework.dll", "ninput.dll", "advpack.dll",
+        "shdocvw.dll", "browseui.dll", "activeds.dll", "adsldpc.dll", "atl.dll",
+        "avifil32.dll", "msvfw32.dll", "quartz.dll", "evr.dll", "wmvcore.dll",
+        "riched20.dll", "riched32.dll", "msxml3.dll", "msxml4.dll", "msxml6.dll",
+        "mshtml.dll", "odbc32.dll", "taskschd.dll"
     )
 
     private data class PeSection(
@@ -418,12 +432,16 @@ object WinePePreFlightScanner {
         wineRootfs: File?
     ): List<String> {
         if (importedDlls.isEmpty()) return emptyList()
+        val winRoot = File(prefixDir, "drive_c/windows")
         val sys32 = File(prefixDir, "drive_c/windows/system32")
         val syswow64 = File(prefixDir, "drive_c/windows/syswow64")
         val wineWin64 = wineRootfs?.let { File(it, "lib/wine/x86_64-windows") }
         val wineWin32 = wineRootfs?.let { File(it, "lib/wine/i386-windows") }
+        val winePe64 = wineRootfs?.let { File(it, "lib/wine/x86_64-pe") }
+        val winePe32 = wineRootfs?.let { File(it, "lib/wine/i386-pe") }
         val subDirs = ExePreflightAutoDetector.discoverDllBearingSubdirectories(appDir)
-        val searchDirs = (subDirs + listOfNotNull(sys32, syswow64, wineWin64, wineWin32)).filter { it.isDirectory }
+        val searchDirs = (subDirs + listOfNotNull(winRoot, sys32, syswow64, wineWin64, wineWin32, winePe64, winePe32))
+            .filter { it.isDirectory }
         val availableLower = HashSet<String>()
         searchDirs.forEach { dir ->
             dir.listFiles()?.forEach { f ->
@@ -531,13 +549,30 @@ object WineMissingDllDetector {
     private val VCREDIST_DLLS = setOf(
         "vcruntime140.dll",
         "vcruntime140_1.dll",
+        "vcruntime140_threads.dll",
+        "vccorlib140.dll",
         "msvcp140.dll",
         "msvcp140_1.dll",
         "msvcp140_2.dll",
+        "msvcp140_atomic_wait.dll",
+        "msvcp140_codecvt_ids.dll",
         "concrt140.dll",
         "vcomp140.dll",
+        "mfc140.dll",
+        "mfc140u.dll",
+        "mfc140enu.dll",
+        "atl140.dll",
         "ucrtbase.dll",
         "api-ms-win-crt-runtime-l1-1-0.dll"
+    )
+
+    private val VCREDIST_2013_DLLS = setOf(
+        "msvcr120.dll",
+        "msvcp120.dll",
+        "vcomp120.dll",
+        "mfc120u.dll",
+        "mfc120.dll",
+        "atl120.dll"
     )
 
     fun parseLine(line: String): DetectedMissingDll? {
@@ -561,10 +596,10 @@ object WineMissingDllDetector {
                 neededBy = neededBy,
                 fixKind = MissingDllFixKind.CUSTOM_DLL_IMPORT,
                 softwarePackageId = null,
-                actionLabel = "Re-run Setup / Extract Archive",
-                description = "Incomplete App Install — Re-run setup or extract the full zip archive ($dllName missing from app folder)."
+                actionLabel = "Import Custom .dll",
+                description = "App-private or proxy DLL $dllName is missing from the app directory. Keep extracted app folders intact or import $dllName."
             )
-            lowDll in VCREDIST_DLLS -> DetectedMissingDll(
+            lowDll in VCREDIST_DLLS || lowDll.startsWith("api-ms-win-crt-") -> DetectedMissingDll(
                 dllName = dllName,
                 neededBy = neededBy,
                 fixKind = MissingDllFixKind.VCREDIST_2015_2022,
@@ -572,13 +607,70 @@ object WineMissingDllDetector {
                 actionLabel = "Install Visual C++ 2015–2022",
                 description = "App needs $dllName from Visual C++ 2015–2022 Runtime."
             )
-            lowDll == "d3dcompiler_43.dll" ||
-                lowDll == "d3dcompiler_47.dll" ||
+            lowDll in VCREDIST_2013_DLLS -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.VCREDIST_2015_2022,
+                softwarePackageId = VmSoftwarePackageId.VCREDIST_2013_X64,
+                actionLabel = "Install Visual C++ 2013",
+                description = "App needs $dllName from Microsoft Visual C++ 2013 Runtime."
+            )
+            lowDll.startsWith("msvcr100") || lowDll.startsWith("msvcp100") ||
+                lowDll.startsWith("msvcr110") || lowDll.startsWith("msvcp110") ||
+                lowDll.startsWith("msvcr90") || lowDll.startsWith("msvcp90") ||
+                lowDll.startsWith("msvcr80") || lowDll.startsWith("msvcp80") ||
+                lowDll.startsWith("mfc100") || lowDll.startsWith("mfc110") ||
+                lowDll == "atl100.dll" || lowDll == "vcomp100.dll" || lowDll == "vcomp110.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.VCREDIST_2015_2022,
+                softwarePackageId = VmSoftwarePackageId.VCREDIST_AIO_WIN,
+                actionLabel = "Install Visual C++ AIO",
+                description = "App needs legacy $dllName from Visual C++ 2005–2022 All-in-One."
+            )
+            lowDll == "d3d8to9.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.DIRECTX_LEGACY_RUNTIME,
+                softwarePackageId = VmSoftwarePackageId.D3D8TO9_DLL_WRAPPER,
+                actionLabel = "Install d3d8to9 Wrapper",
+                description = "App needs $dllName from open-source d3d8to9."
+            )
+            lowDll == "d3d8.dll" || lowDll == "d3d9.dll" || lowDll == "d3d10core.dll" ||
+                lowDll == "d3d11.dll" || lowDll == "dxgi.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.DIRECTX_LEGACY_RUNTIME,
+                softwarePackageId = VmSoftwarePackageId.DXVK_OFFICIAL_DLL_PACK,
+                actionLabel = "Install DXVK DLL Pack",
+                description = "App needs Direct3D/DXGI library $dllName (DXVK / WineD3D)."
+            )
+            lowDll == "d3d12.dll" || lowDll == "d3d12core.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.DIRECTX_LEGACY_RUNTIME,
+                softwarePackageId = VmSoftwarePackageId.VKD3D_PROTON_DLL_PACK,
+                actionLabel = "Install VKD3D-Proton",
+                description = "App needs Direct3D 12 library $dllName from VKD3D-Proton."
+            )
+            lowDll == "ddraw.dll" || lowDll == "d3dimm.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.DIRECTX_LEGACY_RUNTIME,
+                softwarePackageId = VmSoftwarePackageId.CNC_DDRAW_WIN_ZIP,
+                actionLabel = "Install CNC-DDraw",
+                description = "App needs classic DirectDraw library $dllName."
+            )
+            lowDll.startsWith("d3dcompiler_") ||
                 lowDll.startsWith("d3dx9_") ||
                 lowDll.startsWith("d3dx10_") ||
                 lowDll.startsWith("d3dx11_") ||
+                lowDll.startsWith("d3dcsx_") ||
                 lowDll.startsWith("xinput1_") ||
-                lowDll.startsWith("xaudio2_") -> DetectedMissingDll(
+                lowDll.startsWith("xaudio2_") ||
+                lowDll.startsWith("x3daudio1_") ||
+                lowDll.startsWith("xactengine") ||
+                lowDll.startsWith("xapofx") -> DetectedMissingDll(
                 dllName = dllName,
                 neededBy = neededBy,
                 fixKind = MissingDllFixKind.DIRECTX_LEGACY_RUNTIME,
@@ -586,7 +678,31 @@ object WineMissingDllDetector {
                 actionLabel = "Install DirectX June 2010",
                 description = "App needs $dllName from Microsoft DirectX End-User Runtime (June 2010)."
             )
-            lowDll == "mscoree.dll" -> DetectedMissingDll(
+            lowDll == "openal32.dll" || lowDll == "soft_oal.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.DIRECTX_LEGACY_RUNTIME,
+                softwarePackageId = VmSoftwarePackageId.OPENAL_SOFT_DLL_PACK,
+                actionLabel = "Install OpenAL Soft",
+                description = "App needs $dllName for 3D spatial game audio."
+            )
+            lowDll == "nvapi.dll" || lowDll == "nvapi64.dll" || lowDll == "nvofapi64.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.DIRECTX_LEGACY_RUNTIME,
+                softwarePackageId = VmSoftwarePackageId.DXVK_NVAPI_DLL_PACK,
+                actionLabel = "Install DXVK-NVAPI",
+                description = "App needs $dllName from DXVK-NVAPI."
+            )
+            lowDll == "coreclr.dll" || lowDll == "hostfxr.dll" || lowDll == "hostpolicy.dll" -> DetectedMissingDll(
+                dllName = dllName,
+                neededBy = neededBy,
+                fixKind = MissingDllFixKind.WINE_MONO_RUNTIME,
+                softwarePackageId = VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
+                actionLabel = "Install .NET 8 Desktop",
+                description = "Modern .NET app needs $dllName from Microsoft .NET 8 Desktop Runtime."
+            )
+            lowDll == "mscoree.dll" || lowDll == "clr.dll" -> DetectedMissingDll(
                 dllName = dllName,
                 neededBy = neededBy,
                 fixKind = MissingDllFixKind.WINE_MONO_RUNTIME,

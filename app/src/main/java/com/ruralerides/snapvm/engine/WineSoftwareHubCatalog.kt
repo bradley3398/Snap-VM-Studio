@@ -695,6 +695,337 @@ object WineSoftwareHubCatalog {
             isPortableZip = true,
             installFolderName = "GZDoom",
             compatibilityBadge = "Vulkan 3D Test"
+        ),
+        CuratedSoftwareItem(
+            id = "mgba_win64",
+            name = "mGBA Game Boy Advance Emulator (Win64)",
+            category = "Gaming & Emulators",
+            description = "High-accuracy Game Boy, GBC, and GBA emulator with OpenGL shaders & XInput support.",
+            downloadUrl = "https://github.com/mgba-emu/mgba/releases/latest",
+            fileName = "mGBA-win64-installer.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "melonds_win64",
+            name = "melonDS Nintendo DS / DSi Emulator (Portable ZIP)",
+            category = "Gaming & Emulators",
+            description = "Accurate portable DS/DSi emulator with OpenGL upscaling extracted directly to Program Files.",
+            downloadUrl = "https://github.com/melonDS-emu/melonDS/releases/latest",
+            fileName = "melonDS-windows-x86_64.zip",
+            isPortableZip = true,
+            installFolderName = "melonDS",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "snes9x_win64",
+            name = "Snes9x Super Nintendo Emulator (Portable ZIP)",
+            category = "Gaming & Emulators",
+            description = "Classic low-overhead SNES emulator with Direct3D/OpenGL shaders & XInput support.",
+            downloadUrl = "https://github.com/snes9xgit/snes9x/releases/latest",
+            fileName = "snes9x-win32-x64.zip",
+            isPortableZip = true,
+            installFolderName = "Snes9x",
+            compatibilityBadge = "Portable ZIP • Blazing Fast"
+        ),
+        CuratedSoftwareItem(
+            id = "duckstation_win64",
+            name = "DuckStation PlayStation 1 Emulator (Portable ZIP)",
+            category = "Gaming & Emulators",
+            description = "High-speed PS1 emulator with Vulkan/D3D11/OpenGL upscaling & PGXP geometry correction.",
+            downloadUrl = "https://github.com/stenzek/duckstation/releases/latest",
+            fileName = "duckstation-windows-x64-release.zip",
+            isPortableZip = true,
+            installFolderName = "DuckStation",
+            compatibilityBadge = "Vulkan / DXVK Ready"
+        ),
+        CuratedSoftwareItem(
+            id = "scummvm_win64",
+            name = "ScummVM Classic Adventure Engine (Win64)",
+            category = "Gaming & Emulators",
+            description = "Open-source engine for classic point-and-click adventures and 1990s PC RPGs.",
+            downloadUrl = "https://github.com/scummvm/scummvm/releases/latest",
+            fileName = "scummvm-win64.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "openttd_win64",
+            name = "OpenTTD Transport Tycoon Engine (Win64)",
+            category = "Gaming & Emulators",
+            description = "Open-source transport simulation game running natively at full speed on Box64.",
+            downloadUrl = "https://github.com/OpenTTD/OpenTTD/releases/latest",
+            fileName = "openttd-windows-win64.exe",
+            isMsi = false,
+            compatibilityBadge = "Blazing Fast on Box64"
+        ),
+
+        // ── Native DLL Compatibility Wrappers ──────────────────────────────────────────────────
+        CuratedSoftwareItem(
+            id = "d3d8to9_dll_wrapper",
+            name = "d3d8to9 Direct3D 8-to-9 Wrapper (d3d8.dll)",
+            category = "DirectX & GPU Tools",
+            description = "Official crosire/d3d8to9 drop-in d3d8.dll enabling DXVK Vulkan translation for classic DirectX 8 games.",
+            downloadUrl = "https://github.com/crosire/d3d8to9/releases/latest/download/d3d8.dll",
+            fileName = "d3d8.dll",
+            isMsi = false,
+            compatibilityBadge = "DirectX 8 → DXVK Fix"
+        ),
+        CuratedSoftwareItem(
+            id = "dxwrapper_compat_pack",
+            name = "DXWrapper Legacy DirectX DLL Suite (Portable ZIP)",
+            category = "DirectX & GPU Tools",
+            description = "Official elishacloud/dxwrapper bundle fixing DirectDraw, Direct3D 1–9, DirectInput & DirectSound in classic games.",
+            downloadUrl = "https://github.com/elishacloud/dxwrapper/releases/latest/download/dxwrapper.zip",
+            fileName = "dxwrapper.zip",
+            isPortableZip = true,
+            installFolderName = "DXWrapper",
+            compatibilityBadge = "Legacy DX1–9 DLL Fix"
+        ),
+        CuratedSoftwareItem(
+            id = "dinputto8_dll_wrapper",
+            name = "dinputto8 DirectInput 1–7 Wrapper (dinput.dll)",
+            category = "DirectX & GPU Tools",
+            description = "Official elishacloud/dinputto8 drop-in dinput.dll routing legacy game input cleanly through DirectInput 8.",
+            downloadUrl = "https://github.com/elishacloud/dinputto8/releases/latest/download/dinput.dll",
+            fileName = "dinput.dll",
+            isMsi = false,
+            compatibilityBadge = "Legacy Input DLL Fix"
+        ),
+
+        // ── Additional Development, CLI & Sysinternals Tools ───────────────────────────────────
+        CuratedSoftwareItem(
+            id = "notepad3_win64",
+            name = "Notepad3 Scintilla Code Editor (x64)",
+            category = "Productivity",
+            description = "Ultra-fast native Win32 Scintilla text & syntax-highlighted code editor.",
+            downloadUrl = "https://github.com/rizonesoft/Notepad3/releases/latest",
+            fileName = "Notepad3_x64_Setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Blazing Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "winmerge_win64",
+            name = "WinMerge Visual File & Folder Diff (x64)",
+            category = "Development & Admin",
+            description = "Native Win32 visual diff and 3-way merge tool for source code, configs, and directories.",
+            downloadUrl = "https://github.com/WinMerge/winmerge/releases/latest",
+            fileName = "WinMerge-x64-Setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "db_browser_sqlite_win64",
+            name = "DB Browser for SQLite (x64 MSI)",
+            category = "Development & Admin",
+            description = "Visual SQLite database creator, table browser, and SQL query workbench.",
+            downloadUrl = "https://github.com/sqlitebrowser/sqlitebrowser/releases/latest",
+            fileName = "DB.Browser.for.SQLite-win64.msi",
+            isMsi = true,
+            compatibilityBadge = "Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "geany_ide_win64",
+            name = "Geany Fast Lightweight IDE (x64)",
+            category = "Development & Admin",
+            description = "Compact, zero-bloat IDE with integrated build runner and syntax support for 50+ languages.",
+            downloadUrl = "https://download.geany.org/geany-2.0_setup.exe",
+            fileName = "geany-2.0_setup.exe",
+            isMsi = false,
+            compatibilityBadge = "Blazing Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "nodejs_22_lts_win64",
+            name = "Node.js 22 LTS JavaScript Runtime (x64 MSI)",
+            category = "Development & Admin",
+            description = "Official Node.js 22 LTS Windows x64 runtime with npm and npx CLI tools.",
+            downloadUrl = "https://nodejs.org/dist/v22.14.0/node-v22.14.0-x64.msi",
+            fileName = "node-v22.14.0-x64.msi",
+            isMsi = true,
+            compatibilityBadge = "Box64 Verified"
+        ),
+        CuratedSoftwareItem(
+            id = "ripgrep_cli_win64",
+            name = "ripgrep (rg.exe) Ultra-Fast Code Search (Portable ZIP)",
+            category = "Development & Admin",
+            description = "Blazing-fast recursive regex search CLI binary extracted to C:\\Program Files\\ripgrep\\.",
+            downloadUrl = "https://github.com/BurntSushi/ripgrep/releases/latest",
+            fileName = "ripgrep-x86_64-pc-windows-msvc.zip",
+            isPortableZip = true,
+            installFolderName = "ripgrep",
+            compatibilityBadge = "Portable CLI • Fast"
+        ),
+        CuratedSoftwareItem(
+            id = "jq_json_cli_win64",
+            name = "jq JSON Processor CLI (jq-windows-amd64.exe)",
+            category = "Development & Admin",
+            description = "Standalone native Windows x64 JSON query & transformation command-line binary.",
+            downloadUrl = "https://github.com/jqlang/jq/releases/latest/download/jq-windows-amd64.exe",
+            fileName = "jq-windows-amd64.exe",
+            isMsi = false,
+            compatibilityBadge = "Standalone .exe"
+        ),
+        CuratedSoftwareItem(
+            id = "ninja_build_win64",
+            name = "Ninja Fast Build System (ninja.exe Portable ZIP)",
+            category = "Development & Admin",
+            description = "Small, speed-focused Windows build tool for C/C++/CMake/Meson projects.",
+            downloadUrl = "https://github.com/ninja-build/ninja/releases/latest/download/ninja-win.zip",
+            fileName = "ninja-win.zip",
+            isPortableZip = true,
+            installFolderName = "Ninja",
+            compatibilityBadge = "Portable CLI • Fast"
+        ),
+        CuratedSoftwareItem(
+            id = "sysinternals_tcpview",
+            name = "Sysinternals TCPView Network Monitor (Portable)",
+            category = "Development & Admin",
+            description = "Live Microsoft Sysinternals GUI showing every active TCP/UDP socket & remote endpoint.",
+            downloadUrl = "https://download.sysinternals.com/files/TCPView.zip",
+            fileName = "TCPView.zip",
+            isPortableZip = true,
+            installFolderName = "TCPView",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "sysinternals_rammap",
+            name = "Sysinternals RAMMap Memory Analyzer (Portable)",
+            category = "Development & Admin",
+            description = "Inspect physical memory usage, mapped DLLs, and process working sets.",
+            downloadUrl = "https://download.sysinternals.com/files/RAMMap.zip",
+            fileName = "RAMMap.zip",
+            isPortableZip = true,
+            installFolderName = "RAMMap",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "sysinternals_handle",
+            name = "Sysinternals Handle File Lock Inspector (Portable)",
+            category = "Development & Admin",
+            description = "Identify which Windows process holds an open file or DLL handle.",
+            downloadUrl = "https://download.sysinternals.com/files/Handle.zip",
+            fileName = "Handle.zip",
+            isPortableZip = true,
+            installFolderName = "Handle",
+            compatibilityBadge = "Portable ZIP • CLI"
+        ),
+        CuratedSoftwareItem(
+            id = "sysinternals_strings",
+            name = "Sysinternals Strings Binary Inspector (Portable)",
+            category = "Development & Admin",
+            description = "Scan Windows .exe and .dll binaries for embedded ASCII/Unicode strings.",
+            downloadUrl = "https://download.sysinternals.com/files/Strings.zip",
+            fileName = "Strings.zip",
+            isPortableZip = true,
+            installFolderName = "Strings",
+            compatibilityBadge = "Portable ZIP • CLI"
+        ),
+        CuratedSoftwareItem(
+            id = "far_manager_win64",
+            name = "Far Manager Classic Console File Manager (x64)",
+            category = "Utilities",
+            description = "Ultra-fast Norton Commander-style dual-pane console file manager & archive browser.",
+            downloadUrl = "https://github.com/FarGroup/FarManager/releases/latest",
+            fileName = "FarManager-x64.msi",
+            isMsi = true,
+            compatibilityBadge = "Blazing Fast on Box64"
+        ),
+        CuratedSoftwareItem(
+            id = "handbrake_win64",
+            name = "HandBrake Video Transcoder (x64)",
+            category = "Media & Graphics",
+            description = "Open-source H.264, H.265 & AV1 video converter and batch encoder.",
+            downloadUrl = "https://github.com/HandBrake/HandBrake/releases/latest",
+            fileName = "HandBrake-x86_64-Win_GUI.exe",
+            isMsi = false,
+            compatibilityBadge = "Box64 Verified"
+        ),
+        CuratedSoftwareItem(
+            id = "sysinternals_procmon",
+            name = "Sysinternals Process Monitor (Portable)",
+            category = "Development & Admin",
+            description = "Real-time Windows filesystem, registry, DLL load & process activity monitor.",
+            downloadUrl = "https://download.sysinternals.com/files/ProcessMonitor.zip",
+            fileName = "ProcessMonitor.zip",
+            isPortableZip = true,
+            installFolderName = "ProcessMonitor",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "sqlite3_cli_win64",
+            name = "SQLite 3 CLI & Database Tools (Win64 Portable)",
+            category = "Development & Admin",
+            description = "Official sqlite3.exe, sqldiff.exe & sqlite3_analyzer.exe command-line tools.",
+            downloadUrl = "https://www.sqlite.org/2026/sqlite-tools-win-x64-3510200.zip",
+            fileName = "sqlite-tools-win-x64-3510200.zip",
+            isPortableZip = true,
+            installFolderName = "SQLite3",
+            compatibilityBadge = "Portable CLI • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "curl_cli_win64",
+            name = "cURL Official Windows x64 Binary & TLS Suite",
+            category = "Development & Admin",
+            description = "Official curl.exe HTTP/HTTPS/TLS CLI with libcurl-x64.dll and CA bundle.",
+            downloadUrl = "https://curl.se/windows/latest.cgi?p=win64-mingw.zip",
+            fileName = "curl-win64-mingw.zip",
+            isPortableZip = true,
+            installFolderName = "cURL",
+            compatibilityBadge = "Portable CLI • Verified"
+        ),
+        CuratedSoftwareItem(
+            id = "ffmpeg_cli_win64",
+            name = "FFmpeg & FFprobe Shared Win64 Suite (Portable)",
+            category = "Media & Graphics",
+            description = "Full ffmpeg.exe, ffplay.exe & ffprobe.exe with avcodec/avformat/avutil DLLs.",
+            downloadUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl-shared.zip",
+            fileName = "ffmpeg-master-latest-win64-gpl-shared.zip",
+            isPortableZip = true,
+            installFolderName = "FFmpeg",
+            compatibilityBadge = "Portable CLI • +DLLs"
+        ),
+        CuratedSoftwareItem(
+            id = "rufus_portable_win64",
+            name = "Rufus Portable Disk & ISO Utility (Win64)",
+            category = "Utilities",
+            description = "Standalone native Win32 disk image inspection & ISO utility (no installer required).",
+            downloadUrl = "https://github.com/pbatard/rufus/releases/download/v4.16/rufus-4.16p.exe",
+            fileName = "rufus-4.16p.exe",
+            isMsi = false,
+            compatibilityBadge = "Standalone .exe"
+        ),
+        CuratedSoftwareItem(
+            id = "pe_bear_win64",
+            name = "PE-bear Windows EXE/DLL Reverser & Inspector",
+            category = "Development & Admin",
+            description = "Inspect PE headers, imports, exports, sections & DLL dependencies visually.",
+            downloadUrl = "https://github.com/hasherezade/pe-bear/releases/download/v0.7.2/PE-bear_0.7.2_qt5_x64_win_vs17.zip",
+            fileName = "PE-bear_0.7.2_qt5_x64_win_vs17.zip",
+            isPortableZip = true,
+            installFolderName = "PE-bear",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
+        ),
+        CuratedSoftwareItem(
+            id = "flycast_win64",
+            name = "Flycast Dreamcast / Naomi Emulator (Win64 Portable)",
+            category = "Gaming & Emulators",
+            description = "Multi-platform Sega Dreamcast, Naomi & Atomiswave emulator with Vulkan/DX11 backends.",
+            downloadUrl = "https://github.com/flyinghead/flycast/releases/download/v2.7/flycast-win64-2.7.zip",
+            fileName = "flycast-win64-2.7.zip",
+            isPortableZip = true,
+            installFolderName = "Flycast",
+            compatibilityBadge = "Vulkan / DXVK Ready"
+        ),
+        CuratedSoftwareItem(
+            id = "notepadpp_portable_win64",
+            name = "Notepad++ Portable Code Editor (Win64 ZIP)",
+            category = "Productivity",
+            description = "Zero-installer portable Notepad++ 8.7.5 x64 extracted directly to C:\\Program Files\\Notepad++\\.",
+            downloadUrl = "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.7.5/npp.8.7.5.portable.x64.zip",
+            fileName = "npp.8.7.5.portable.x64.zip",
+            isPortableZip = true,
+            installFolderName = "Notepad++Portable",
+            compatibilityBadge = "Portable ZIP • Instant Start Menu"
         )
     )
 

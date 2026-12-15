@@ -43,6 +43,14 @@ import com.ruralerides.snapvm.engine.SnapVmFramePacer
 import com.ruralerides.snapvm.engine.VirtualAddressSpaceProber
 import com.ruralerides.snapvm.engine.VirtualDriveManager
 import com.ruralerides.snapvm.engine.WindowsEraThemeEngine
+import com.ruralerides.snapvm.engine.BionicSoRepositoryManager
+import com.ruralerides.snapvm.engine.VmSoftwarePackageId
+import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
+import com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry
+import com.ruralerides.snapvm.engine.WineDllCatalog
+import com.ruralerides.snapvm.engine.WineMissingDllDetector
+import com.ruralerides.snapvm.engine.WineSoftwareHubCatalog
+import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.ZeroSpofRedundancyManager
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -77,6 +85,8 @@ class EngineAndAssistantLogicTest {
     @After
     fun tearDown() {
         SnappyCloudClient.transportOverride = null
+        SnappyCloudClient.clearModelCooldowns()
+        SnappyCloudClient.clearDiagnosticCache()
         SnappyAiOrchestrator.clearCrashLoopHistory()
     }
 
@@ -402,8 +412,10 @@ class EngineAndAssistantLogicTest {
 
         assertFalse("Must redact Google API keys", raw.contains("AIzaSy"))
         assertFalse("Must redact Vertex AQ. API keys", raw.contains("AQ.SampleFake"))
-        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.5-flash-lite", "AQ.TestKey123").startsWith("https://aiplatform.googleapis.com/"))
-        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.5-flash-lite", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
+        assertTrue(SnappyCloudClient.SPARK_PLAN_ONLY)
+        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-4-hydrogen", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.8-flash", "AIzaTestKey123").startsWith("https://generativelanguage.googleapis.com/"))
+        assertTrue(SnappyCloudClient.resolveEndpointUrl("gemini-3.5-flash-lite", "AQ.TestKey123").startsWith("https://generativelanguage.googleapis.com/"))
         assertFalse("Must redact emails", raw.contains("user@example.com"))
         assertFalse("Must redact /storage/emulated/0", raw.contains("/storage/emulated/0"))
         assertFalse("Must redact Windows username Alice", raw.contains("Alice"))
@@ -1065,19 +1077,48 @@ class EngineAndAssistantLogicTest {
     }
 
     @Test
-    fun `SnappyAutoDownloader exposes 61 verified packages and 5 one-tap preset bundles`() {
+    fun `SnappyAutoDownloader exposes expanded verified packages, archive header detection, GitHub asset resolver, and 5 preset bundles`() {
         val context = RuntimeEnvironment.getApplication()
         val packages = SnappyAutoDownloader.listExtensionsByCategory(null)
-        assertTrue(packages.size >= 61)
+        assertTrue("Expected >= 70 SnappyAutoDownloader packages, got ${packages.size}", packages.size >= 70)
         assertEquals(5, SnappyAutoDownloader.PRESET_BUNDLES.size)
         assertTrue(packages.all { spec -> spec.allCandidateUrls.isNotEmpty() && spec.allCandidateUrls.all { u -> u.startsWith("https://") } })
         val dxvkSpec = SnappyAutoDownloader.resolvePackageSpec(context, "dxvk_modern")
         assertNotNull(dxvkSpec)
+        listOf("sqlite3_win64", "curl_win64", "glfw3_win64", "glew_win64", "d3d8to9_wrapper", "dxwrapper_compat", "dinputto8_wrapper").forEach { pid ->
+            assertNotNull("Missing verified package $pid", SnappyAutoDownloader.resolvePackageSpec(context, pid))
+        }
         val idSet = packages.map { spec -> spec.id }.toSet()
         SnappyAutoDownloader.PRESET_BUNDLES.forEach { bundle ->
             bundle.packageIds.forEach { pid ->
                 assertTrue("Preset bundle ${bundle.id} references unknown package $pid", pid in idSet)
             }
+        }
+
+        // Magic-byte archive detection (ZIP, GZIP, ZSTD, XZ, MZ/PE)
+        val tmpHdrDir = Files.createTempDirectory("snapvm_hdr_kind").toFile()
+        try {
+            val zipF = File(tmpHdrDir, "p.bin").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0, 0)) }
+            val gzF = File(tmpHdrDir, "g.bin").apply { writeBytes(byteArrayOf(0x1F, 0x8B.toByte(), 0x08, 0, 0, 0)) }
+            val zstF = File(tmpHdrDir, "z.bin").apply { writeBytes(byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte(), 0, 0)) }
+            val xzF = File(tmpHdrDir, "x.bin").apply { writeBytes(byteArrayOf(0xFD.toByte(), 0x37, 0x7A, 0x58, 0x5A, 0)) }
+            val peF = File(tmpHdrDir, "e.bin").apply { writeBytes(byteArrayOf(0x4D, 0x5A, 0x90.toByte(), 0, 0, 0)) }
+            assertEquals("zip", SnappyAutoDownloader.detectPayloadArchiveKind(zipF))
+            assertEquals("tar", SnappyAutoDownloader.detectPayloadArchiveKind(gzF))
+            assertEquals("tar", SnappyAutoDownloader.detectPayloadArchiveKind(zstF))
+            assertEquals("tar", SnappyAutoDownloader.detectPayloadArchiveKind(xzF))
+            assertEquals("pe", SnappyAutoDownloader.detectPayloadArchiveKind(peF))
+
+            val assets = org.json.JSONArray().apply {
+                put(org.json.JSONObject().put("name", "source.tar.gz").put("browser_download_url", "https://example.com/source.tar.gz"))
+                put(org.json.JSONObject().put("name", "d7vk-v2.5.zip").put("browser_download_url", "https://github.com/WinterSnowfall/d7vk/releases/download/v2.5/d7vk-v2.5.zip"))
+            }
+            assertEquals(
+                "https://github.com/WinterSnowfall/d7vk/releases/download/v2.5/d7vk-v2.5.zip",
+                SnappyAutoDownloader.pickBestGithubReleaseAssetUrl(assets, "d7vk.zip")
+            )
+        } finally {
+            deleteDirectoryNoFollow(tmpHdrDir)
         }
     }
 
@@ -1267,5 +1308,320 @@ class EngineAndAssistantLogicTest {
         } finally {
             deleteDirectoryNoFollow(tmp)
         }
+    }
+
+    @Test
+    fun `SandboxContainerManager overrides pre-existing wininet DLL rules and SnappyCloudClient reports true applicationId`() = runBlocking {
+        val tmp = Files.createTempDirectory("snapvm_sandbox_hardening").toFile()
+        try {
+            val cacheDir = File(tmp, "cache").apply { mkdirs() }
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val basePrefix = createHealthyPrefix(File(filesDir, "wine_prefix_vm_301"))
+            val hostExe = File(tmp, "payload.exe").apply { writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte())) }
+
+            val created = SandboxContainerManager.createSandboxSession(
+                cacheDir = cacheDir,
+                sourceContainerId = 301,
+                sourcePrefixDir = basePrefix,
+                targetHostExe = hostExe,
+                options = SandboxContainerManager.SandboxOptions(offlineNetworkKillSwitch = true)
+            )
+            assertTrue(created.success)
+            val session = created.session!!
+
+            // Pre-existing wininet=n,b must NOT bypass the Offline Network Kill-Switch
+            val env = mutableMapOf("WINEDLLOVERRIDES" to "d3d11=b;wininet,ole32=n,b;dnsapi=n")
+            SandboxContainerManager.applySandboxEnvironment(env, session)
+            val overrides = env["WINEDLLOVERRIDES"].orEmpty()
+            assertTrue(overrides.contains("d3d11=b"))
+            assertTrue(overrides.contains("ole32=n,b"))
+            assertFalse("Pre-existing wininet=n,b must be stripped", overrides.contains("wininet=n"))
+            assertFalse("Pre-existing dnsapi=n must be stripped", overrides.contains("dnsapi=n"))
+            assertTrue("Must force wininet,winhttp,dnsapi=d", overrides.contains("wininet,winhttp,dnsapi=d"))
+
+            // Atomic promotion replaces an existing container cleanly and removes the throwaway folder
+            val existingTarget = File(filesDir, "wine_prefix_vm_302").apply { mkdirs() }
+            File(existingTarget, "old_marker.txt").writeText("old")
+            val promo = SandboxContainerManager.promoteSandboxToPermanentContainer(session, 302, filesDir)
+            assertTrue(promo.success)
+            assertTrue(File(filesDir, "wine_prefix_vm_302/drive_c/SandboxApp/payload.exe").isFile)
+            assertFalse(session.sandboxPrefixDir.exists())
+
+            // SnappyCloudClient must report the real applicationId and modern Gemini 4/3.x fleet (never 2.5 flash-lite)
+            assertEquals("com.aistudio.snapvmstudio.kxmpzq", SnappyCloudClient.getClientDiagnostics()["packageName"])
+            assertFalse(SnappyCloudClient.MODEL_TIERS.contains("gemini-2.5-flash-lite"))
+            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN))
+            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH))
+            assertTrue(SnappyCloudClient.MODEL_TIERS.contains(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE))
+        } finally {
+            SandboxContainerManager.activeSandboxSession.value?.let { SandboxContainerManager.terminateAndWipeSandbox(it) }
+            SandboxContainerManager.wipePendingSandbox()
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `Expanded native so bridges and Termux Bionic repository resolve bundled and upstream libraries`() {
+        val tmp = Files.createTempDirectory("snapvm_so_expansion").toFile()
+        try {
+            val nativeLibDir = File(tmp, "jni_arm64").apply { mkdirs() }
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val sysrootLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            val elfStub = ByteArray(2048).apply {
+                this[0] = 0x7f
+                this[1] = 'E'.code.toByte()
+                this[2] = 'L'.code.toByte()
+                this[3] = 'F'.code.toByte()
+            }
+            listOf(
+                "libgtk-3_0.so",
+                "libjxl.so",
+                "libnghttp3.so",
+                "libvirglrenderer.so",
+                "libSvtAv1Enc.so",
+                "libspice-server.so"
+            ).forEach { File(nativeLibDir, it).writeBytes(elfStub) }
+
+            val bundledList = BionicSoRepositoryManager.listBundledNativeSoFiles(nativeLibDir.absolutePath)
+            assertEquals(6, bundledList.size)
+            assertTrue(bundledList.all { it.sizeBytes >= 1024L && it.bucket == "bundled_apk_arm64" })
+
+            val repaired = WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
+                filesDir = filesDir,
+                nativeLibraryDir = nativeLibDir.absolutePath
+            )
+            assertTrue("Expected bundled .so aliases to be bridged into sysroot", repaired)
+            assertTrue(Files.isSymbolicLink(File(sysrootLibDir, "libgtk-3.so.0").toPath()))
+            assertTrue(Files.isSymbolicLink(File(sysrootLibDir, "libjxl.so.0").toPath()))
+            assertTrue(Files.isSymbolicLink(File(sysrootLibDir, "libnghttp3.so.9").toPath()))
+            assertTrue(Files.isSymbolicLink(File(sysrootLibDir, "libvirglrenderer.so.1").toPath()))
+            assertTrue(Files.isSymbolicLink(File(sysrootLibDir, "libSvtAv1Enc.so.2").toPath()))
+            assertTrue(Files.isSymbolicLink(File(sysrootLibDir, "libspice-server.so.1").toPath()))
+
+            // Curated Bionic Termux packs expanded cleanly with zero duplicates
+            val packs = BionicSoRepositoryManager.CURATED_BIONIC_PACKS
+            assertTrue("Expected >= 100 curated Bionic packs, got ${packs.size}", packs.size >= 100)
+            assertEquals(packs.size, packs.map { it.packageName }.toSet().size)
+
+            // Expanded SONAME -> Termux package mapping
+            assertEquals("harfbuzz", BionicSoRepositoryManager.mapSonameToTermuxPackage("libharfbuzz.so.0"))
+            assertEquals("libcairo", BionicSoRepositoryManager.mapSonameToTermuxPackage("libcairo.so.2"))
+            assertEquals("sdl3", BionicSoRepositoryManager.mapSonameToTermuxPackage("libSDL3.so.0"))
+            assertEquals("libsqlite", BionicSoRepositoryManager.mapSonameToTermuxPackage("libsqlite3.so.0"))
+            assertEquals("libdav1d", BionicSoRepositoryManager.mapSonameToTermuxPackage("libdav1d.so.7"))
+            assertEquals("libjxl", BionicSoRepositoryManager.mapSonameToTermuxPackage("libjxl.so.0"))
+            assertEquals("libnghttp3", BionicSoRepositoryManager.mapSonameToTermuxPackage("libnghttp3.so.9"))
+            assertEquals("shaderc", BionicSoRepositoryManager.mapSonameToTermuxPackage("libshaderc_shared.so.1"))
+            assertEquals("fluidsynth", BionicSoRepositoryManager.mapSonameToTermuxPackage("libfluidsynth.so.3"))
+            assertEquals("libxft", BionicSoRepositoryManager.mapSonameToTermuxPackage("libXft.so.2"))
+            assertEquals("libgraphite", BionicSoRepositoryManager.mapSonameToTermuxPackage("libgraphite2.so.3"))
+            assertEquals("libusbredir", BionicSoRepositoryManager.mapSonameToTermuxPackage("libusbredirparser.so.1"))
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `Expanded native DLL and EXE catalogs have zero duplicates and resolve modern runtimes`() {
+        val tmp = Files.createTempDirectory("snapvm_dll_exe_expansion").toFile()
+        try {
+            // 1. DLL catalog integrity & expanded count
+            val dlls = WineDllCatalog.ALL_DLLS
+            assertTrue("Expected >= 164 Wine DLL specs, got ${dlls.size}", dlls.size >= 164)
+            assertEquals("Duplicate DLL override keys detected", dlls.size, dlls.map { it.overrideKey.lowercase() }.toSet().size)
+            assertTrue(WineDllCatalog.MODERN_GAME_MIDDLEWARE_BUNDLE.containsKey("nvapi64"))
+            assertTrue(WineDllCatalog.MEDIA_CODECS_WEB_BUNDLE.containsKey("coreclr"))
+
+            // 2. Online DLL resolver maps newly added DLLs
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("d3d8to9.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("nvapi64.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("faudio.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("sdl2.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("coreclr.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("mfc140u.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("glfw3.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("glew32.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("sqlite3.dll"))
+            assertNotNull(WineOnlineDllResolver.resolveSingleDll("libcurl-x64.dll"))
+
+            // 3. Missing DLL detector maps legacy VC++, OpenAL, NVAPI, and .NET CoreCLR
+            assertEquals(
+                VmSoftwarePackageId.VCREDIST_2013_X64,
+                WineMissingDllDetector.parseLine("err:module:import_dll Library msvcr120.dll not found")?.softwarePackageId
+            )
+            assertEquals(
+                VmSoftwarePackageId.VCREDIST_2015_2022_X64,
+                WineMissingDllDetector.parseLine("err:module:import_dll Library msvcp140_atomic_wait.dll not found")?.softwarePackageId
+            )
+            assertEquals(
+                VmSoftwarePackageId.OPENAL_SOFT_DLL_PACK,
+                WineMissingDllDetector.parseLine("err:module:import_dll Library openal32.dll not found")?.softwarePackageId
+            )
+            assertEquals(
+                VmSoftwarePackageId.DXVK_NVAPI_DLL_PACK,
+                WineMissingDllDetector.parseLine("err:module:import_dll Library nvapi64.dll not found")?.softwarePackageId
+            )
+            assertEquals(
+                VmSoftwarePackageId.DOTNET_DESKTOP_8_WIN_X64,
+                WineMissingDllDetector.parseLine("err:module:import_dll Library coreclr.dll not found")?.softwarePackageId
+            )
+
+            // 4. Built-in EXE catalog & dynamic disk probing
+            assertTrue("Expected >= 82 built-in EXE specs, got ${WineBuiltinExeCatalog.ALL_EXES.size}", WineBuiltinExeCatalog.ALL_EXES.size >= 82)
+            val prefix = File(tmp, "prefix").apply { mkdirs() }
+            val sys32 = File(prefix, "drive_c/windows/system32").apply { mkdirs() }
+            listOf("calc.exe", "charmap.exe", "msinfo32.exe", "robocopy.exe", "where.exe", "attrib.exe", "ping.exe", "sc.exe").forEach {
+                File(sys32, it).writeText("MZ")
+            }
+            val basicDiscovered = WineBuiltinSuiteRegistry.discoverAvailableApps(prefix, null, includeAdvancedMode = false)
+            assertTrue(basicDiscovered.any { it.id == "calc" })
+            assertTrue(basicDiscovered.any { it.id == "charmap" })
+            assertTrue(basicDiscovered.any { it.id == "msinfo32" })
+            assertFalse("Absent exe must not be shown", basicDiscovered.any { it.id == "winemine" })
+            val advDiscovered = WineBuiltinSuiteRegistry.discoverAvailableApps(prefix, null, includeAdvancedMode = true)
+            assertTrue(advDiscovered.any { it.id == "robocopy" })
+            assertTrue(advDiscovered.any { it.id == "where_cli" })
+            assertTrue(advDiscovered.any { it.id == "attrib_cli" })
+            assertTrue(advDiscovered.any { it.id == "ping_cli" })
+            assertTrue(advDiscovered.any { it.id == "sc_cli" })
+
+            // 5. Curated Windows software hub & VmSoftwarePackageId uniqueness
+            val hubItems = WineSoftwareHubCatalog.items
+            assertTrue("Expected >= 80 curated hub items, got ${hubItems.size}", hubItems.size >= 80)
+            assertEquals("Duplicate WineSoftwareHubCatalog IDs", hubItems.size, hubItems.map { it.id }.toSet().size)
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.D3D8TO9_DLL_WRAPPER })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.MGBA_WIN64 })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.NOTEPAD3_WIN64 })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.SYSINTERNALS_TCPVIEW })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.SYSINTERNALS_PROCMON })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.SQLITE3_CLI_WIN64 })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.CURL_CLI_WIN64 })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.PE_BEAR_WIN64 })
+            assertTrue(VmSoftwarePackageId.entries.any { it == VmSoftwarePackageId.FLYCAST_WIN64 })
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `Gemini 4 and 3x AI upgrade removes 2_5 flash-lite, enforces thinking rules, migrates prefs, handles cooldowns & parses verification followups`() = runBlocking {
+        // 1. Deprecated models must never be in active tiers or selectable profiles
+        val deprecatedIds = listOf(
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-1.5-flash",
+            "gemini-1.5-pro",
+            "gemini-3.1-flash-lite",
+            "gemini-4-argon"
+        )
+        deprecatedIds.forEach { oldId ->
+            assertFalse("Active MODEL_TIERS must not contain $oldId", SnappyCloudClient.MODEL_TIERS.contains(oldId))
+            assertFalse("Supported list must not contain $oldId", SnappyCloudClient.SUPPORTED_MODELS.contains(oldId))
+            assertFalse("Selectable UI profiles must not list $oldId", SnappyCloudClient.SELECTABLE_MODEL_PROFILES.any { it.id == oldId })
+        }
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, SnappyCloudClient.normalizePreferredModel("gemini-2.5-flash-lite"))
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, SnappyCloudClient.normalizePreferredModel("gemini-2.5-flash"))
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, SnappyCloudClient.normalizePreferredModel("gemini-1.5-pro"))
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, SnappyCloudClient.normalizePreferredModel("gemini-4-argon"))
+        assertEquals(
+            listOf(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, SnappyCloudClient.MODEL_GEMINI_3_8_FLASH),
+            SnappyCloudClient.resolveOrderedModels("gemini-2.5-flash-lite")
+        )
+
+        // 2. SharedPreferences migration automatically scrubs saved retired or paid model IDs
+        val ctx = RuntimeEnvironment.getApplication()
+        ctx.getSharedPreferences("snapvm_snappy_copilot_prefs", android.content.Context.MODE_PRIVATE)
+            .edit()
+            .putString("preferred_model", "gemini-2.5-flash-lite")
+            .putString("reasoning_depth", "deep")
+            .commit()
+        val migratedSettings = SnappyContextPacker.loadSettings(ctx)
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, migratedSettings.preferredModel)
+        assertEquals(SnappyCloudClient.ReasoningDepth.DEEP, migratedSettings.reasoningDepth)
+
+        // 3. Thinking level guardrails: Gemini 4 Hydrogen & 3.8 Flash MUST NEVER emit MINIMAL (HTTP 400 risk)
+        for (depth in SnappyCloudClient.ReasoningDepth.entries) {
+            assertFalse("gemini-4-hydrogen rejects MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN, depth) == "MINIMAL")
+            assertFalse("gemini-3.8-flash rejects MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, depth) == "MINIMAL")
+        }
+        assertEquals("MINIMAL", SnappyCloudClient.resolveThinkingLevel(SnappyCloudClient.MODEL_GEMINI_3_5_FLASH_LITE, SnappyCloudClient.ReasoningDepth.FAST))
+
+        // 4. Structured payload includes responseSchema, maxOutputTokens=4096, and thinkingConfig
+        val payloadObj = JSONObject(
+            SnappyCloudClient.buildGeminiPayload(
+                userMessage = "Check DirectX",
+                sanitizedContextJson = SnappyContextPacker.buildSanitizedContextJson(SnappyContextPacker.TelemetryInput()),
+                explanationStyle = SnappyContextPacker.ExplanationStyle.PRO_ENGINEER,
+                isAdvancedMode = true,
+                visionJpegBytes = null,
+                conversationHistory = listOf(true to "Hi", false to "Hello"),
+                isVmMode = false,
+                thinkingLevel = "MEDIUM",
+                includeResponseSchema = true
+            )
+        )
+        val genCfg = payloadObj.getJSONObject("generationConfig")
+        assertEquals(4096, genCfg.getInt("maxOutputTokens"))
+        assertEquals("MEDIUM", genCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertTrue(genCfg.has("responseSchema"))
+
+        // 5. HTTP 400 thinkingConfig/responseSchema rejection automatically retries plain JSON payload, and 429 cooldown skips bad tier
+        val attempts = mutableListOf<Pair<String, String>>()
+        SnappyCloudClient.transportOverride = { model, _, rawPayload ->
+            val hasThinking = rawPayload.contains("thinkingConfig")
+            attempts += model to if (hasThinking) "thinking" else "plain"
+            when {
+                model == SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN && hasThinking ->
+                    SnappyCloudClient.HttpAttemptResult(400, """{"error":{"message":"thinkingConfig unsupported on proxy"}}""", "thinkingConfig unsupported")
+                model == SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN && !hasThinking ->
+                    SnappyCloudClient.HttpAttemptResult(429, "", "Rate limit on 4-hydrogen")
+                else -> {
+                    val replyJson = """
+                        {
+                          "reply": "Switched to 3.8 Flash successfully.",
+                          "spokenSummary": "Switched to Gemini 3.8 Flash.",
+                          "rootCause": "DXVK Shader Stall",
+                          "readinessGrade": "B",
+                          "confidence": 0.95,
+                          "playbookSteps": [{"actionId": "WINE_CLEAR_SHADER_CACHE", "label": "Clear shader cache"}],
+                          "requiredFiles": [],
+                          "verificationSteps": ["Confirm FPS > 45", "Verify zero shader stutter"],
+                          "followUpQuestions": ["Profile My App (30s)", "Look at My Screen"]
+                        }
+                    """.trimIndent()
+                    val body = """{"candidates":[{"content":{"parts":[{"text":${JSONObject.quote(replyJson)}}]}}]}"""
+                    SnappyCloudClient.HttpAttemptResult(200, body, gatewayUsed = "Gemini Developer API (Spark Free Tier)")
+                }
+            }
+        }
+
+        val firstRes = SnappyAiOrchestrator.askSnappy(
+            userMessage = "Fix DirectX stutter",
+            telemetry = SnappyContextPacker.TelemetryInput(),
+            settings = SnappyContextPacker.SnappySettings(
+                onlineModeEnabled = true,
+                preferredModel = "auto",
+                reasoningDepth = SnappyCloudClient.ReasoningDepth.DEEP
+            ),
+            explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
+        )
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, firstRes.modelUsed)
+        assertEquals(2, firstRes.verificationSteps.size)
+        assertEquals(listOf("Profile My App (30s)", "Look at My Screen"), firstRes.followUpQuestions)
+        assertTrue("4-hydrogen must retry plain after 400 before cooling down on 429",
+            attempts.contains(SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN to "plain"))
+
+        // Second call within cooldown window must skip rate-limited gemini-4-hydrogen directly and hit gemini-3.8-flash immediately
+        attempts.clear()
+        val secondRes = SnappyAiOrchestrator.askSnappy(
+            userMessage = "Check RAM pressure",
+            telemetry = SnappyContextPacker.TelemetryInput(),
+            settings = SnappyContextPacker.SnappySettings(onlineModeEnabled = true, preferredModel = "auto"),
+            explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
+        )
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_8_FLASH, secondRes.modelUsed)
+        assertFalse("Cooled-down model must be skipped immediately", attempts.any { it.first == SnappyCloudClient.MODEL_GEMINI_4_HYDROGEN })
     }
 }

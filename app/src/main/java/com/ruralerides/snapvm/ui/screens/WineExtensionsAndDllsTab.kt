@@ -405,9 +405,13 @@ internal fun WineExtensionsAndDllsTab(
         ) {
             listOf(
                 Triple("DirectX + D3DX", WineDllCatalog.DIRECTX_GAMING_BUNDLE, "wine_dll_bundle_dx"),
+                Triple("DX12 VKD3D", WineDllCatalog.DX12_VKD3D_BUNDLE, "wine_dll_bundle_dx12"),
+                Triple("Classic DirectDraw", WineDllCatalog.CLASSIC_DIRECTDRAW_BUNDLE, "wine_dll_bundle_ddraw"),
                 Triple("VC++ 2005–2022", WineDllCatalog.VCPP_RUNTIMES_BUNDLE, "wine_dll_bundle_vcpp"),
                 Triple("Office / Win32", WineDllCatalog.WIN32_OFFICE_BUNDLE, "wine_dll_bundle_office"),
-                Triple("Audio & Media", WineDllCatalog.AUDIO_MEDIA_BUNDLE, "wine_dll_bundle_audio")
+                Triple("Audio & Media", WineDllCatalog.AUDIO_MEDIA_BUNDLE, "wine_dll_bundle_audio"),
+                Triple("Game Middleware", WineDllCatalog.MODERN_GAME_MIDDLEWARE_BUNDLE, "wine_dll_bundle_middleware"),
+                Triple("Codecs & .NET", WineDllCatalog.MEDIA_CODECS_WEB_BUNDLE, "wine_dll_bundle_codecs_web")
             ).forEach { (label, bundle, tag) ->
                 FilledTonalButton(
                     onClick = {

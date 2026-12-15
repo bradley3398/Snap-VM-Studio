@@ -77,6 +77,7 @@ fun QuickPillDockOverlay(
     aiOrbVisible: Boolean = true,
     onToggleAiOrbVisible: (() -> Unit)? = null,
     onHideDock: (() -> Unit)? = null,
+    onShowDock: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -100,19 +101,22 @@ fun QuickPillDockOverlay(
         Box(
             modifier = modifier
                 .statusBarsPadding()
-                .heightIn(min = 24.dp)
+                .heightIn(min = 48.dp)
                 .clickable {
+                    if (!enabled) {
+                        onShowDock?.invoke()
+                    }
                     tuckedToEdge = false
                     interactionNonce++
                 }
-                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .padding(horizontal = 20.dp, vertical = 6.dp)
                 .testTag(if (!enabled) "quick_pill_restore_handle" else "quick_pill_edge_handle"),
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.TopCenter
         ) {
             Box(
                 modifier = Modifier
                     .width(46.dp)
-                    .height(5.dp)
+                    .height(4.dp)
                     .alpha(0.55f)
                     .clip(RoundedCornerShape(3.dp))
                     .background(scheme.onSurface.copy(alpha = 0.7f))

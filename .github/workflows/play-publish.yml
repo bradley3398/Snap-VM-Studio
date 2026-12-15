@@ -111,16 +111,8 @@ jobs:
             elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ] && decode_b64_var "$DEBUG_KEYSTORE_BASE64" debug.keystore; then
               echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
             else
-              echo "Notice: Generating fallback CI debug.keystore..."
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              echo "ERROR: Permanent debug.keystore missing and could not be restored from debug.keystore.base64, app/debug.keystore.base64, or DEBUG_KEYSTORE_BASE64."
+              exit 1
             fi
           fi
           if [ ! -f app/snapvm-dev.jks ]; then

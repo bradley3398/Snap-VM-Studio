@@ -554,7 +554,7 @@ object SnappyVmFeaturePack {
             StudioCommandEntry("tab_ai", "Open Smart Assistant", "Hybrid Gemini Cloud + Snappy Offline diagnostics", "AI"),
             StudioCommandEntry("tab_telemetry", "Open Telemetry & Thermal Guard", "CPU, RAM, battery drain & thermal alerts", "System"),
             StudioCommandEntry("tab_tools", "Open Tools & Subsystem Hub", "Binaries, drivers, Turnip & API keys", "System"),
-            StudioCommandEntry("action_check_api", "Test Snappy AI Online Status", "Measure live Vertex Express / Gemini API latency", "AI"),
+            StudioCommandEntry("action_check_api", "Test Snappy AI Online Status", "Measure live Spark-tier Gemini Developer API latency", "AI"),
             StudioCommandEntry("action_ai_advisor", "AI Hardware & Wine Spec Advisor", "Recommend optimal VM or Wine settings from a goal", "AI"),
             StudioCommandEntry("action_clean_sockets", "Clean Orphaned QEMU/VNC Sockets", "Remove stale .sock & .lock files immediately", "Maintenance"),
             StudioCommandEntry("action_capture_screenshot", "Capture Active VM Display PNG", "Save live VNC framebuffer to Pictures/SnapVM Studio", "Display")

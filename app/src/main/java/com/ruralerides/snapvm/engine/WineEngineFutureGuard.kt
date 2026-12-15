@@ -782,14 +782,41 @@ object WineEngineFutureGuard {
         }
 
         if (exitCode == 53 || !missingDllName.isNullOrBlank()) {
-            val dllLabel = missingDllName?.ifBlank { null } ?: "runtime library"
+            val cleanMissing = missingDllName?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanMissing != null) {
+                if (ExePreflightAutoDetector.isAppPrivateOrWildcardDll(cleanMissing)) {
+                    return AppCrashDiagnosis(
+                        category = CrashDiagnosisCategory.MISSING_DLL,
+                        title = "App-Private Library Missing ($cleanMissing)",
+                        message = "$cleanExe could not load bundled library $cleanMissing (code $exitCode). Keep the app's versioned folder intact or import $cleanMissing.",
+                        primaryActionLabel = "Import .dll",
+                        secondaryActionLabel = "Safe Mode",
+                        missingDllName = cleanMissing
+                    )
+                }
+                val resolvedFix = WineMissingDllDetector.buildDetectedMissingDll(cleanMissing, cleanExe)
+                val primaryLabel = if (resolvedFix.softwarePackageId != null) {
+                    resolvedFix.actionLabel
+                } else {
+                    "Import .dll"
+                }
+                val secondaryLabel = if (resolvedFix.softwarePackageId != null) "Import .dll" else "Safe Mode"
+                return AppCrashDiagnosis(
+                    category = CrashDiagnosisCategory.MISSING_DLL,
+                    title = "Missing Windows DLL ($cleanMissing)",
+                    message = "$cleanExe could not load $cleanMissing (code $exitCode). ${resolvedFix.description}",
+                    primaryActionLabel = primaryLabel,
+                    secondaryActionLabel = secondaryLabel,
+                    missingDllName = cleanMissing
+                )
+            }
             return AppCrashDiagnosis(
                 category = CrashDiagnosisCategory.MISSING_DLL,
-                title = "Missing Windows DLL ($dllLabel)",
-                message = "$cleanExe could not load $dllLabel (code $exitCode).",
+                title = "Missing Windows DLL ($cleanExe)",
+                message = "$cleanExe could not load a runtime library (code $exitCode).",
                 primaryActionLabel = "Install VC++ x64",
                 secondaryActionLabel = "Import .dll",
-                missingDllName = missingDllName
+                missingDllName = null
             )
         }
 

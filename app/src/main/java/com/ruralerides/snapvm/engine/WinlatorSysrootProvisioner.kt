@@ -1584,11 +1584,14 @@ object WinlatorSysrootProvisioner {
 
         val x64WinSrc = listOf(
             File(wineRootfs, "lib/wine/x86_64-windows"),
-            File(wineRootfs, "lib64/wine/x86_64-windows")
+            File(wineRootfs, "lib64/wine/x86_64-windows"),
+            File(wineRootfs, "lib/wine/x86_64-pe"),
+            File(wineRootfs, "lib64/wine/x86_64-pe")
         ).firstOrNull { it.isDirectory }
         val i386WinSrc = listOf(
             File(wineRootfs, "lib/wine/i386-windows"),
             File(wineRootfs, "lib64/wine/i386-windows"),
+            File(wineRootfs, "lib/wine/i386-pe"),
             File(wineRootfs, "lib/i386-windows")
         ).firstOrNull { it.isDirectory } ?: x64WinSrc
 
@@ -1671,7 +1674,12 @@ object WinlatorSysrootProvisioner {
         if (x64WinSrc != null) {
             populateDir(x64WinSrc, sys32Dir, is64Bit = true)
             // Also place core tools in C:\windows root directory
-            for (topExe in listOf("explorer.exe", "regedit.exe", "notepad.exe", "hh.exe", "winhlp32.exe", "wineboot.exe", "cmd.exe", "taskmgr.exe")) {
+            for (topExe in listOf(
+                "explorer.exe", "regedit.exe", "notepad.exe", "write.exe", "hh.exe",
+                "winhlp32.exe", "wineboot.exe", "cmd.exe", "taskmgr.exe", "taskkill.exe",
+                "control.exe", "winecfg.exe", "winefile.exe", "reg.exe", "dxdiag.exe",
+                "winver.exe", "msiexec.exe", "wscript.exe", "cscript.exe", "mshta.exe"
+            )) {
                 val src = File(x64WinSrc, topExe)
                 val dst = File(winDir, topExe)
                 if (src.isFile && (!dst.exists() || dst.length() == 0L || Files.isSymbolicLink(dst.toPath()))) {
@@ -2508,7 +2516,36 @@ object WinlatorSysrootProvisioner {
             "libgstpbutils-1.0.so.0" to "libgstpbutils-1.0.so",
             "libgstriff-1.0.so.0" to "libgstriff-1.0.so",
             "libgstfft-1.0.so.0" to "libgstfft-1.0.so",
-            "libandroid-sysv-semaphore.so" to "libandroid-sysv-semaphore.so"
+            "libandroid-sysv-semaphore.so" to "libandroid-sysv-semaphore.so",
+            "libXtst.so.6" to "libXtst.so",
+            "libXv.so.1" to "libXv.so",
+            "libXft.so.2" to "libXft.so",
+            "libfluidsynth.so.3" to "libfluidsynth.so",
+            "libportaudio.so.2" to "libportaudio.so",
+            "libjack.so.0" to "libjack.so",
+            "libass.so.9" to "libass.so",
+            "libvpx.so.9" to "libvpx.so",
+            "libshaderc_shared.so.1" to "libshaderc_shared.so",
+            "libOpenCL.so.1" to "libOpenCL.so",
+            "libdecor-0.so.0" to "libdecor-0.so",
+            "libelf.so.1" to "libelf.so",
+            "libdw.so.1" to "libdw.so",
+            "liblzo2.so.2" to "liblzo2.so",
+            "libgraphite2.so.3" to "libgraphite2.so",
+            "libusbredirparser.so.1" to "libusbredirparser.so",
+            "libslirp.so.0" to "libslirp.so",
+            "libspice-server.so.1" to "libspice-server.so",
+            "libavif.so.16" to "libavif.so",
+            "libwavpack.so.1" to "libwavpack.so",
+            "libtheora.so.0" to "libtheora.so",
+            "libmodplug.so.1" to "libmodplug.so",
+            "libbrotlienc.so.1" to "libbrotlienc.so",
+            "libnghttp3.so.9" to "libnghttp3.so",
+            "libngtcp2.so.16" to "libngtcp2.so",
+            "libxcb-shm.so.0" to "libxcb-shm.so",
+            "libxcb-render.so.0" to "libxcb-render.so",
+            "libsqlite3.so.0" to "libsqlite3.so",
+            "libc++.so" to "libc++_shared.so"
         )
         val hasLibGl = File(sysrootDir, "libGL.so.1").let { it.exists() && it.length() > 0L }
         if (!hasLibGl) {
@@ -2781,7 +2818,37 @@ object WinlatorSysrootProvisioner {
             "libaom.so" to listOf("libaom.so.3", "libaom.so"),
             "libavif.so" to listOf("libavif.so.16", "libavif.so"),
             "libSDL2_image-2.0_0.so" to listOf("libSDL2_image-2.0.so.0", "libSDL2_image.so"),
-            "libc++_shared.so" to listOf("libc++_shared.so")
+            "libc++_shared.so" to listOf("libc++_shared.so"),
+            "libSvtAv1Enc.so" to listOf("libSvtAv1Enc.so.2", "libSvtAv1Enc.so.3", "libSvtAv1Enc.so"),
+            "librav1e.so" to listOf("librav1e.so.0", "librav1e.so"),
+            "libjxl.so" to listOf("libjxl.so.0.11", "libjxl.so.0", "libjxl.so"),
+            "libjxl_cms.so" to listOf("libjxl_cms.so.0.11", "libjxl_cms.so.0", "libjxl_cms.so"),
+            "libhwy.so" to listOf("libhwy.so.1", "libhwy.so"),
+            "libwebpdemux.so" to listOf("libwebpdemux.so.2", "libwebpdemux.so"),
+            "libsharpyuv.so" to listOf("libsharpyuv.so.0", "libsharpyuv.so"),
+            "libbrotlienc.so" to listOf("libbrotlienc.so.1", "libbrotlienc.so"),
+            "libnghttp3.so" to listOf("libnghttp3.so.9", "libnghttp3.so"),
+            "libngtcp2.so" to listOf("libngtcp2.so.16", "libngtcp2.so"),
+            "libngtcp2_crypto_ossl.so" to listOf("libngtcp2_crypto_ossl.so.0", "libngtcp2_crypto_ossl.so"),
+            "libsasl2.so" to listOf("libsasl2.so.3", "libsasl2.so"),
+            "libjack_0.so" to listOf("libjack.so.0", "libjack.so"),
+            "libatk-1.0_0.so" to listOf("libatk-1.0.so.0", "libatk-1.0.so"),
+            "libcairo-gobject_2.so" to listOf("libcairo-gobject.so.2", "libcairo-gobject.so"),
+            "libgdk-3_0.so" to listOf("libgdk-3.so.0", "libgdk-3.so"),
+            "libgdk_pixbuf-2.0_0.so" to listOf("libgdk_pixbuf-2.0.so.0", "libgdk_pixbuf-2.0.so"),
+            "libgtk-3_0.so" to listOf("libgtk-3.so.0", "libgtk-3.so"),
+            "libpango-1.0_0.so" to listOf("libpango-1.0.so.0", "libpango-1.0.so"),
+            "libpangocairo-1.0_0.so" to listOf("libpangocairo-1.0.so.0", "libpangocairo-1.0.so"),
+            "libpangoft2-1.0_0.so" to listOf("libpangoft2-1.0.so.0", "libpangoft2-1.0.so"),
+            "libdb-18.1.so" to listOf("libdb-18.1.so", "libdb.so"),
+            "libargp.so" to listOf("libargp.so"),
+            "libfdt.so" to listOf("libfdt.so.1", "libfdt.so"),
+            "libslirp.so" to listOf("libslirp.so.0", "libslirp.so"),
+            "libspice-server.so" to listOf("libspice-server.so.1", "libspice-server.so"),
+            "libusbredirparser.so" to listOf("libusbredirparser.so.1", "libusbredirparser.so"),
+            "libvirglrenderer.so" to listOf("libvirglrenderer.so.1", "libvirglrenderer.so"),
+            "libc++_shared.so" to listOf("libc++_shared.so", "libc++.so"),
+            "libSvtAv1Enc.so" to listOf("libSvtAv1Enc.so.2", "libSvtAv1Enc.so.3", "libSvtAv1Enc.so")
         )
         for ((nativeName, aliases) in bundledAliasMap) {
             val nativeFile = File(nativeDir, nativeName)
@@ -2934,13 +3001,11 @@ object WinlatorSysrootProvisioner {
         runCatching { Files.deleteIfExists(linkFile.toPath()) }
         val symlinked = runCatching {
             Os.symlink(targetFile.absolutePath, linkFile.absolutePath)
-            true
-        }.getOrElse {
-            runCatching {
-                Files.createSymbolicLink(linkFile.toPath(), targetFile.toPath())
-                true
-            }.getOrDefault(false)
-        }
+            Files.isSymbolicLink(linkFile.toPath())
+        }.getOrDefault(false) || runCatching {
+            Files.createSymbolicLink(linkFile.toPath(), targetFile.toPath())
+            Files.isSymbolicLink(linkFile.toPath())
+        }.getOrDefault(false)
         if (symlinked) return true
         return runCatching {
             targetFile.copyTo(linkFile, overwrite = true)

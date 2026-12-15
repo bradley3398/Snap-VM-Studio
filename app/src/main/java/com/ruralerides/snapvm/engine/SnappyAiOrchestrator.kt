@@ -101,6 +101,9 @@ object SnappyAiOrchestrator {
         val confidence: Float = 0.85f,
         val playbookSteps: List<PlaybookStep> = emptyList(),
         val requiredFiles: List<String> = emptyList(),
+        val verificationSteps: List<String> = emptyList(),
+        val followUpQuestions: List<String> = emptyList(),
+        val modelUsed: String? = null,
         val touchLayoutProfile: TouchLayoutProfile? = null,
         val gamepadMappingProfile: GamepadMappingProfile? = null,
         val sourceMode: String = "Snappy Offline",
@@ -187,7 +190,8 @@ object SnappyAiOrchestrator {
 
     fun parseStructuredResponse(
         rawJson: String,
-        sourceMode: String = "Snappy Online"
+        sourceMode: String = "Snappy Online",
+        modelUsed: String? = null
     ): SnappyResponse? = runCatching {
         val obj = JSONObject(rawJson.trim())
         val reply = obj.optString("reply", "").trim()
@@ -231,6 +235,24 @@ object SnappyAiOrchestrator {
             }
         }
 
+        val verificationSteps = mutableListOf<String>()
+        val rawVerify = obj.optJSONArray("verificationSteps") ?: JSONArray()
+        for (i in 0 until rawVerify.length().coerceAtMost(4)) {
+            val check = SnappyContextPacker.sanitizeText(rawVerify.optString(i, "").trim())
+            if (check.isNotEmpty() && !containsUnsafeShellOrRegPayload(check)) {
+                verificationSteps += check.take(140)
+            }
+        }
+
+        val followUps = mutableListOf<String>()
+        val rawFollowUps = obj.optJSONArray("followUpQuestions") ?: JSONArray()
+        for (i in 0 until rawFollowUps.length().coerceAtMost(4)) {
+            val q = SnappyContextPacker.sanitizeText(rawFollowUps.optString(i, "").trim())
+            if (q.isNotEmpty() && !containsUnsafeShellOrRegPayload(q)) {
+                followUps += q.take(90)
+            }
+        }
+
         val touchLayout = parseValidatedTouchLayout(obj.optJSONObject("touchLayoutProfile"))
         val gamepadProfile = parseValidatedGamepadProfile(obj.optJSONObject("gamepadMappingProfile"))
 
@@ -242,6 +264,9 @@ object SnappyAiOrchestrator {
             confidence = confidence,
             playbookSteps = steps,
             requiredFiles = requiredFiles,
+            verificationSteps = verificationSteps,
+            followUpQuestions = followUps,
+            modelUsed = modelUsed,
             touchLayoutProfile = touchLayout,
             gamepadMappingProfile = gamepadProfile,
             sourceMode = sourceMode,
@@ -325,18 +350,29 @@ object SnappyAiOrchestrator {
                 visionJpegBytes = if (settings.visionEnabled) visionJpegBytes else null,
                 userOverrideKey = settings.userApiKeyOverride,
                 preferredModel = settings.preferredModel,
-                conversationHistory = conversationHistory,
+                conversationHistory = if (settings.deepMemoryContextEnabled) conversationHistory else emptyList(),
                 isVmMode = telemetry.isVmMode,
-                explicitKeyChain = explicitKeyChain
+                explicitKeyChain = explicitKeyChain,
+                reasoningDepth = settings.reasoningDepth
             )
             if (cloud.success && !cloud.rawJsonResponse.isNullOrBlank()) {
                 val parsed = parseStructuredResponse(
                     rawJson = cloud.rawJsonResponse,
-                    sourceMode = "Snappy Online (${cloud.modelUsed ?: "Gemini"} • ${cloud.keyTierUsed})"
+                    sourceMode = "Snappy Online (${cloud.modelUsed ?: "Gemini"} • ${cloud.keyTierUsed})",
+                    modelUsed = cloud.modelUsed
                 )
                 if (parsed != null) {
                     return@withContext parsed.copy(
-                        technicalProof = "Model=${cloud.modelUsed}, KeyTier=${cloud.keyTierUsed}, Latency=${cloud.latencyMs}ms, Failovers=${cloud.failoversAttempted}, Workspace=${if (telemetry.isVmMode) "VM" else "Wine"}"
+                        technicalProof = buildString {
+                            append("Model=").append(cloud.modelUsed)
+                            append(", Thinking=").append(cloud.thinkingLevelUsed ?: "default")
+                            append(", Gateway=").append(cloud.gatewayUsed ?: "REST")
+                            append(", KeyTier=").append(cloud.keyTierUsed)
+                            append(", Latency=").append(cloud.latencyMs).append("ms")
+                            append(", Cached=").append(cloud.fromCache)
+                            append(", Failovers=").append(cloud.failoversAttempted)
+                            append(", Workspace=").append(if (telemetry.isVmMode) "VM" else "Wine")
+                        }
                     )
                 }
             }
@@ -536,6 +572,32 @@ object SnappyAiOrchestrator {
             "Snappy Offline"
         }
 
+        val verificationSteps = if (telemetry.isVmMode) {
+            listOf(
+                "Confirm guest boots cleanly without exit code != 0",
+                "Verify free host RAM stays above ${maxOf(800, telemetry.vmRamLimitMb / 3)} MB"
+            )
+        } else {
+            listOf(
+                "Launch target app and verify zero 0xc000007b / 137 errors",
+                "Confirm FPS stabilizes smoothly and audio has zero underruns"
+            )
+        }
+
+        val followUps = if (telemetry.isVmMode) {
+            listOf(
+                "Optimize VM Hardware",
+                "Free Guest RAM (Balloon)",
+                "Look at My Screen"
+            )
+        } else {
+            listOf(
+                "Run 16-Point Checkup",
+                "Profile My App (30s)",
+                "Auto-Download Missing Files"
+            )
+        }
+
         return SnappyResponse(
             reply = reply,
             spokenSummary = reply.substringBefore('.').take(140) + ".",
@@ -544,6 +606,9 @@ object SnappyAiOrchestrator {
             confidence = 0.90f,
             playbookSteps = steps,
             requiredFiles = requiredFiles.distinct(),
+            verificationSteps = verificationSteps,
+            followUpQuestions = followUps,
+            modelUsed = "offline-deterministic",
             sourceMode = modeLabel,
             technicalProof = "Runtime=${telemetry.runtimeLabel} | GPU=${telemetry.gpuTier} | Exit=${telemetry.lastExitCode ?: "none"} | Hex=${hexCodes.joinToString(",")}"
         )

@@ -189,8 +189,8 @@ object SandboxContainerManager {
                     !sourceParent.name.equals("SnapVM_Apps", ignoreCase = true) &&
                     !sourceParent.name.equals("drive_c", ignoreCase = true)
 
-                if (shouldCopyFolder) {
-                    val destFolder = File(sandboxAppDir, sourceParent!!.name).apply { mkdirs() }
+                if (shouldCopyFolder && sourceParent != null) {
+                    val destFolder = File(sandboxAppDir, sourceParent.name).apply { mkdirs() }
                     copied += copyDirectoryNoFollow(sourceParent, destFolder)
                     resolvedGuestCmd = "\"C:\\SandboxApp\\${sourceParent.name}\\${targetHostExe.name}\""
                 } else {
@@ -289,14 +289,26 @@ object SandboxContainerManager {
                 env.remove(key)
             }
             val netDisable = "wininet,winhttp,dnsapi=d"
-            val existing = env["WINEDLLOVERRIDES"]?.trim().orEmpty()
-            env["WINEDLLOVERRIDES"] = when {
-                existing.isEmpty() -> netDisable
-                existing.contains("wininet", ignoreCase = true) -> existing
-                else -> "$existing;$netDisable"
-            }
+            val blockedDlls = setOf("wininet", "winhttp", "dnsapi")
+            val cleanedTokens = env["WINEDLLOVERRIDES"]?.trim().orEmpty()
+                .split(';')
+                .mapNotNull { token ->
+                    val trimmed = token.trim()
+                    if (trimmed.isEmpty()) return@mapNotNull null
+                    val eqIdx = trimmed.indexOf('=')
+                    if (eqIdx <= 0) return@mapNotNull trimmed
+                    val names = trimmed.substring(0, eqIdx)
+                        .split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it.lowercase(Locale.ROOT) !in blockedDlls }
+                    if (names.isEmpty()) null else "${names.joinToString(",")}${trimmed.substring(eqIdx)}"
+                }
+            env["WINEDLLOVERRIDES"] = (cleanedTokens + netDisable).joinToString(";")
         } else {
             env["SNAPVM_SANDBOX_OFFLINE"] = "0"
+            listOf("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY").forEach { key ->
+                if (env[key] == "http://127.0.0.1:1") env.remove(key)
+            }
         }
     }
 
@@ -379,47 +391,85 @@ object SandboxContainerManager {
 
         ContainerLockManager.withContainerLock(targetContainerId) {
             val permanentDir = File(filesDir, "wine_prefix_vm_$targetContainerId")
-            if (permanentDir.exists()) {
-                deleteDirectoryNoFollow(permanentDir)
-            }
-            permanentDir.mkdirs()
+            val stagingDir = File(filesDir, "wine_prefix_vm_${targetContainerId}_promoting_${session.sandboxId}")
+            val backupDir = File(filesDir, "wine_prefix_vm_${targetContainerId}_backup_${session.sandboxId}")
+            deleteDirectoryNoFollow(stagingDir)
+            deleteDirectoryNoFollow(backupDir)
+            stagingDir.mkdirs()
 
-            // Guard .reg copy when healthy
-            val regOk = WineEngineFutureGuard.hasHealthyWin64SystemReg(session.sandboxPrefixDir)
-            listOf("system.reg", "user.reg", "userdef.reg", ".update-timestamp", "dxvk.conf").forEach { name ->
-                val src = File(session.sandboxPrefixDir, name)
-                if (src.isFile && !Files.isSymbolicLink(src.toPath())) {
-                    ContainerLockManager.atomicCopy(src, File(permanentDir, name))
+            try {
+                // Guard .reg copy when healthy
+                val regOk = WineEngineFutureGuard.hasHealthyWin64SystemReg(session.sandboxPrefixDir)
+                listOf("system.reg", "user.reg", "userdef.reg", ".update-timestamp", "dxvk.conf").forEach { name ->
+                    val src = File(session.sandboxPrefixDir, name)
+                    if (src.isFile && !Files.isSymbolicLink(src.toPath())) {
+                        ContainerLockManager.atomicCopy(src, File(stagingDir, name))
+                    }
                 }
-            }
 
-            val srcDriveC = File(session.sandboxPrefixDir, "drive_c")
-            val dstDriveC = File(permanentDir, "drive_c").apply { mkdirs() }
-            if (srcDriveC.isDirectory) {
-                copyDirectoryNoFollow(srcDriveC, dstDriveC)
-            }
+                val srcDriveC = File(session.sandboxPrefixDir, "drive_c")
+                val dstDriveC = File(stagingDir, "drive_c").apply { mkdirs() }
+                if (srcDriveC.isDirectory) {
+                    copyDirectoryNoFollow(srcDriveC, dstDriveC)
+                }
 
-            // Re-establish standard permanent container relative links (c: and e:)
-            val dosDevices = File(permanentDir, "dosdevices").apply { mkdirs() }
-            File(dstDriveC, "SnapVM_Apps").mkdirs()
-            FastCloneContainerEngine.createRelativeSymlink(File(dosDevices, "c:"), "../drive_c")
-            FastCloneContainerEngine.createRelativeSymlink(File(dosDevices, "e:"), "../drive_c/SnapVM_Apps")
+                // Re-establish standard permanent container relative links (c: and e:)
+                val dosDevices = File(stagingDir, "dosdevices").apply { mkdirs() }
+                File(dstDriveC, "SnapVM_Apps").mkdirs()
+                FastCloneContainerEngine.createRelativeSymlink(File(dosDevices, "c:"), "../drive_c")
+                FastCloneContainerEngine.createRelativeSymlink(File(dosDevices, "e:"), "../drive_c/SnapVM_Apps")
 
-            // Cleanly wipe temporary sandbox directory
-            if (_activeSandboxSession.value?.sandboxId == session.sandboxId) {
-                _activeSandboxSession.value = null
-            }
-            if (_pendingExitSandbox.value?.sandboxId == session.sandboxId) {
-                _pendingExitSandbox.value = null
-            }
-            deleteDirectoryNoFollow(session.sandboxPrefixDir)
+                // Atomic swap with backup rollback so existing permanent data is never lost on partial copy failure
+                val hadExisting = permanentDir.exists()
+                if (hadExisting && !permanentDir.renameTo(backupDir)) {
+                    deleteDirectoryNoFollow(stagingDir)
+                    return@withContainerLock SandboxPromoteResult(
+                        success = false,
+                        promotedPrefixDir = null,
+                        message = "Could not safely back up Container #$targetContainerId before promotion."
+                    )
+                }
+                if (!stagingDir.renameTo(permanentDir)) {
+                    if (hadExisting && backupDir.exists()) {
+                        backupDir.renameTo(permanentDir)
+                    }
+                    deleteDirectoryNoFollow(stagingDir)
+                    return@withContainerLock SandboxPromoteResult(
+                        success = false,
+                        promotedPrefixDir = null,
+                        message = "Atomic swap failed while promoting sandbox to Container #$targetContainerId."
+                    )
+                }
+                if (backupDir.exists()) {
+                    deleteDirectoryNoFollow(backupDir)
+                }
 
-            val note = if (regOk) "with verified win64 registry" else "with sandbox files"
-            SandboxPromoteResult(
-                success = true,
-                promotedPrefixDir = permanentDir,
-                message = "Promoted '${session.targetDisplayName}' sandbox to permanent Container #$targetContainerId ($note)."
-            )
+                // Cleanly wipe temporary sandbox directory
+                if (_activeSandboxSession.value?.sandboxId == session.sandboxId) {
+                    _activeSandboxSession.value = null
+                }
+                if (_pendingExitSandbox.value?.sandboxId == session.sandboxId) {
+                    _pendingExitSandbox.value = null
+                }
+                deleteDirectoryNoFollow(session.sandboxPrefixDir)
+
+                val note = if (regOk) "with verified win64 registry" else "with sandbox files"
+                SandboxPromoteResult(
+                    success = true,
+                    promotedPrefixDir = permanentDir,
+                    message = "Promoted '${session.targetDisplayName}' sandbox to permanent Container #$targetContainerId ($note)."
+                )
+            } catch (t: Throwable) {
+                deleteDirectoryNoFollow(stagingDir)
+                if (!permanentDir.exists() && backupDir.exists()) {
+                    backupDir.renameTo(permanentDir)
+                }
+                SandboxPromoteResult(
+                    success = false,
+                    promotedPrefixDir = null,
+                    message = "Sandbox promotion failed safely (original container preserved): ${t.message}"
+                )
+            }
         }
     }
 

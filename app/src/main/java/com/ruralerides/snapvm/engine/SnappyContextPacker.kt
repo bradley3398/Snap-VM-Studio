@@ -51,6 +51,8 @@ object SnappyContextPacker {
         val explanationStyle: ExplanationStyle = ExplanationStyle.AUTO,
         val userApiKeyOverride: String = "",
         val preferredModel: String = "auto",
+        val reasoningDepth: SnappyCloudClient.ReasoningDepth = SnappyCloudClient.ReasoningDepth.BALANCED,
+        val deepMemoryContextEnabled: Boolean = true,
         val autoCheckApiOnOpen: Boolean = true,
         val startupAutoCheckupEnabled: Boolean = false,
         val quickPillDockEnabled: Boolean = true,
@@ -180,6 +182,11 @@ object SnappyContextPacker {
 
     fun loadSettings(context: Context): SnappySettings {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawModel = prefs.getString("preferred_model", "auto").orEmpty().ifBlank { "auto" }
+        val normalizedModel = SnappyCloudClient.normalizePreferredModel(rawModel)
+        if (!rawModel.equals(normalizedModel, ignoreCase = true)) {
+            prefs.edit().putString("preferred_model", normalizedModel).apply()
+        }
         val loaded = SnappySettings(
             onlineModeEnabled = prefs.getBoolean("online_mode", true),
             visionEnabled = prefs.getBoolean("vision_enabled", true),
@@ -189,7 +196,9 @@ object SnappyContextPacker {
             crashLoopBreakerEnabled = prefs.getBoolean("crash_loop_breaker", true),
             explanationStyle = ExplanationStyle.fromId(prefs.getString("explanation_style", "auto")),
             userApiKeyOverride = prefs.getString("user_api_key_override", "").orEmpty().trim(),
-            preferredModel = prefs.getString("preferred_model", "auto").orEmpty().ifBlank { "auto" },
+            preferredModel = normalizedModel,
+            reasoningDepth = SnappyCloudClient.ReasoningDepth.fromId(prefs.getString("reasoning_depth", "balanced")),
+            deepMemoryContextEnabled = prefs.getBoolean("deep_memory_context", true),
             autoCheckApiOnOpen = prefs.getBoolean("auto_check_api_on_open", true),
             startupAutoCheckupEnabled = prefs.getBoolean("startup_auto_checkup", false),
             quickPillDockEnabled = prefs.getBoolean("quick_pill_dock_enabled", true),
@@ -201,7 +210,10 @@ object SnappyContextPacker {
 
     fun updateSettings(context: Context, transform: (SnappySettings) -> SnappySettings): SnappySettings {
         val current = loadSettings(context)
-        val updated = transform(current)
+        val rawUpdated = transform(current)
+        val updated = rawUpdated.copy(
+            preferredModel = SnappyCloudClient.normalizePreferredModel(rawUpdated.preferredModel)
+        )
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("online_mode", updated.onlineModeEnabled)
             .putBoolean("vision_enabled", updated.visionEnabled)
@@ -212,6 +224,8 @@ object SnappyContextPacker {
             .putString("explanation_style", updated.explanationStyle.id)
             .putString("user_api_key_override", updated.userApiKeyOverride.trim())
             .putString("preferred_model", updated.preferredModel)
+            .putString("reasoning_depth", updated.reasoningDepth.id)
+            .putBoolean("deep_memory_context", updated.deepMemoryContextEnabled)
             .putBoolean("auto_check_api_on_open", updated.autoCheckApiOnOpen)
             .putBoolean("startup_auto_checkup", updated.startupAutoCheckupEnabled)
             .putBoolean("quick_pill_dock_enabled", updated.quickPillDockEnabled)

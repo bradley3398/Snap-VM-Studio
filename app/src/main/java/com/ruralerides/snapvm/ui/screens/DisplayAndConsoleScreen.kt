@@ -1267,6 +1267,13 @@ private fun DisplayConsoleBody(
                     it.copy(quickPillDockEnabled = false)
                 }
             },
+            onShowDock = if (!kioskModeLocked) {
+                {
+                    com.ruralerides.snapvm.engine.SnappyContextPacker.updateSettings(dockContext) {
+                        it.copy(quickPillDockEnabled = true)
+                    }
+                }
+            } else null,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = if (isImmersiveFullscreen) 8.dp else 4.dp)

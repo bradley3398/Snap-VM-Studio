@@ -76,6 +76,7 @@ import com.ruralerides.snapvm.engine.CustomSoFileEntry
 import com.ruralerides.snapvm.engine.SoDependencyScanReport
 import com.ruralerides.snapvm.engine.SoInstallResult
 import com.ruralerides.snapvm.engine.TermuxAptPackageEntry
+import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.ui.SnapVmUiCopy
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
@@ -136,6 +137,7 @@ fun WineSoLibrariesLinkerSheet(
     // Dependency scan & installed files
     var scanReport by remember { mutableStateOf<SoDependencyScanReport?>(null) }
     var installedFiles by remember { mutableStateOf<List<CustomSoFileEntry>>(emptyList()) }
+    var bundledNativeSoFiles by remember { mutableStateOf<List<CustomSoFileEntry>>(emptyList()) }
 
     // URL & custom GitHub state
     var directUrlDraft by remember { mutableStateOf("") }
@@ -171,8 +173,12 @@ fun WineSoLibrariesLinkerSheet(
             val files = withContext(Dispatchers.IO) {
                 BionicSoRepositoryManager.listInstalledCustomSoFiles(filesDir, inspectElfs = false)
             }
+            val bundled = withContext(Dispatchers.IO) {
+                BionicSoRepositoryManager.listBundledNativeSoFiles(nativeLibraryDir)
+            }
             scanReport = report
             installedFiles = files
+            bundledNativeSoFiles = bundled
         }
     }
 
@@ -1080,6 +1086,63 @@ fun WineSoLibrariesLinkerSheet(
                 }
 
                 SoLinkerInitialTab.INSTALLED -> {
+                    Surface(
+                        shape = tokens.nestedPanelShape(),
+                        color = tokens.cardContainerColor,
+                        border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "BUNDLED APK NATIVE ARM64 .SO LIBRARIES (${bundledNativeSoFiles.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.primaryAccent
+                            )
+                            Text(
+                                text = "Pre-bundled 16KB-aligned X11, SDL2, GStreamer, OpenSSL, GnuTLS, GTK3, Cairo, Pango, PulseAudio, ALSA, AV1/JXL/WebP, and DRM shared libraries inside this APK.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        progressLabel = "Bridging bundled ARM64 .so SONAME aliases..."
+                                        progressFraction = 0.5f
+                                        val repaired = withContext(Dispatchers.IO) {
+                                            val linked = WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
+                                                filesDir = filesDir,
+                                                nativeLibraryDir = nativeLibraryDir
+                                            )
+                                            val healed = BionicSoRepositoryManager.healSoSymlinks(filesDir)
+                                            linked to healed
+                                        }
+                                        isBusy = false
+                                        progressFraction = 0f
+                                        statusMessage = "Bridged ${bundledNativeSoFiles.size} bundled ARM64 .so libraries" +
+                                            (if (repaired.second > 0) " • ${repaired.second} SONAME symlink(s) healed" else " • All SONAME links verified.")
+                                        refreshTick++
+                                    }
+                                },
+                                enabled = !isBusy && bundledNativeSoFiles.isNotEmpty(),
+                                colors = snapVmTonalButtonColors(tokens),
+                                shape = tokens.buttonShape(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("so_linker_bridge_bundled_btn")
+                            ) {
+                                Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Link All ${bundledNativeSoFiles.size} Bundled Native .so Aliases", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
                     if (installedFiles.isEmpty()) {
                         Surface(
                             shape = tokens.nestedPanelShape(),
@@ -1088,7 +1151,7 @@ fun WineSoLibrariesLinkerSheet(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "No custom .so libraries installed yet. Install curated packs or import files to populate arm64_bionic / x86_64 / x86_32.",
+                                text = "No extra custom .so libraries installed yet. Install curated Termux packs or import local files to populate arm64_bionic / x86_64 / x86_32.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.textSecondary,
                                 modifier = Modifier.padding(12.dp)
@@ -1151,6 +1214,44 @@ fun WineSoLibrariesLinkerSheet(
                                             tint = MaterialTheme.colorScheme.error
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (bundledNativeSoFiles.isNotEmpty()) {
+                        Text(
+                            text = "PRE-BUNDLED APK LIBRARIES (${bundledNativeSoFiles.size} FILES)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textSecondary
+                        )
+                        bundledNativeSoFiles.forEach { entry ->
+                            Surface(
+                                shape = tokens.nestedPanelShape(),
+                                color = tokens.cardContainerColor.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = entry.fileName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = tokens.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "APK ARM64 • ${(entry.sizeBytes / 1024L).coerceAtLeast(1L)} KB",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
                                 }
                             }
                         }

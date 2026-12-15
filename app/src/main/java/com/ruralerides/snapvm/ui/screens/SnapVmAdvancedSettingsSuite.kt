@@ -1,5 +1,8 @@
 package com.ruralerides.snapvm.ui.screens
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +61,7 @@ import com.ruralerides.snapvm.engine.SnapVmDeltaJournal
 import com.ruralerides.snapvm.engine.SnapVmWindowDecorator
 import com.ruralerides.snapvm.engine.VulkanCapabilityProber
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import java.security.MessageDigest
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.engine.WineProcessHibernator
 import com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine
@@ -511,9 +515,11 @@ fun SnapVmAdvancedSettingsSuite(
                     color = tokens.textPrimary
                 )
             }
+            val liveSigningSummary = remember(context) { readLiveApkSigningStatus(context) }
             Text(
                 text = "App Version: ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})\n" +
-                    "Permanent Signing Token: ${BuildConfig.SIGNING_TOKEN_SHORT}\n" +
+                    "Pinned Permanent Signing Token: ${BuildConfig.SIGNING_TOKEN_SHORT}\n" +
+                    "Live APK Certificate: $liveSigningSummary\n" +
                     "Crash Shield Reports Saved: $crashReportsCount",
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textSecondary
@@ -533,4 +539,39 @@ fun SnapVmAdvancedSettingsSuite(
             }
         }
     }
+}
+
+private fun readLiveApkSigningStatus(context: Context): String {
+    return runCatching {
+        val pm = context.packageManager
+        val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo?.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                .signatures?.firstOrNull()?.toByteArray()
+        }
+        if (certBytes == null) {
+            "Not available in preview/test harness"
+        } else {
+            val shaHex = MessageDigest.getInstance("SHA-256").digest(certBytes)
+                .joinToString("") { "%02X".format(it) }
+            val liveToken = shaHex.take(12)
+            val pinned = BuildConfig.SIGNING_TOKEN_SHORT.trim().uppercase()
+            if (pinned == "UNPINNED" || pinned.isBlank()) {
+                "$liveToken (Unpinned)"
+            } else if (liveToken == pinned) {
+                "$liveToken (Matched — Install-over-old verified)"
+            } else {
+                "$liveToken (Mismatch vs pinned $pinned — re-sign with permanent key)"
+            }
+        }
+    }.getOrElse { "Unavailable (${it.javaClass.simpleName})" }
 }

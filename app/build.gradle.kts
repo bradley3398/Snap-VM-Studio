@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.snapvmstudio.kxmpzq"
     minSdk = 24
     targetSdk = 28
-    versionCode = 77
-    versionName = "77.0"
+    versionCode = 78
+    versionName = "78.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk { abiFilters += "arm64-v8a" }
@@ -245,6 +245,7 @@ tasks.register("verifyPermanentSigningKey") {
   description = "Verifies that the persistent signing keystore matches app/signing-fingerprint.txt."
   val snapVmKs = layout.projectDirectory.file("snapvm-dev.jks").asFile
   val snapVmKsB64 = layout.projectDirectory.file("snapvm-dev.jks.b64").asFile
+  val appDebugKsB64 = layout.projectDirectory.file("debug.keystore.base64").asFile
   val debugKs = rootProject.layout.projectDirectory.file("debug.keystore").asFile
   val debugKsB64 = rootProject.layout.projectDirectory.file("debug.keystore.base64").asFile
   val fingerprintFile = layout.projectDirectory.file("signing-fingerprint.txt").asFile
@@ -262,18 +263,20 @@ tasks.register("verifyPermanentSigningKey") {
     }
 
     val expected = if (fingerprintFile.isFile) fingerprintFile.readText().trim().uppercase() else ""
-    val hasPinnedSource = (debugKsB64.isFile && debugKsB64.length() > 500L) ||
-      (snapVmKsB64.isFile && snapVmKsB64.length() > 500L) ||
-      (snapVmKs.isFile && snapVmKs.length() > 500L)
+    val pinnedDebugB64Source = when {
+      debugKsB64.isFile && debugKsB64.length() > 500L -> debugKsB64
+      appDebugKsB64.isFile && appDebugKsB64.length() > 500L -> appDebugKsB64
+      else -> null
+    }
 
-    if (debugKsB64.isFile && debugKsB64.length() > 500L) {
-      val decoded = Base64.getMimeDecoder().decode(debugKsB64.readText().trim())
+    if (pinnedDebugB64Source != null) {
+      val decoded = Base64.getMimeDecoder().decode(pinnedDebugB64Source.readText().trim())
       val diskSha: String? = if (debugKs.isFile && debugKs.length() > 500L) {
         runCatching { readSha256(debugKs.readBytes(), "android", "androiddebugkey", "debug.keystore") }.getOrNull()
       } else null
       if (diskSha == null || (expected.isNotEmpty() && diskSha.uppercase() != expected)) {
         debugKs.writeBytes(decoded)
-        logger.lifecycle("[SNAPVM-SIGNING] Restored permanent debug.keystore from debug.keystore.base64")
+        logger.lifecycle("[SNAPVM-SIGNING] Restored permanent debug.keystore from ${pinnedDebugB64Source.name}")
       }
     }
     if (snapVmKsB64.isFile && (!snapVmKs.isFile || snapVmKs.length() < 500L)) {
@@ -286,17 +289,18 @@ tasks.register("verifyPermanentSigningKey") {
       runCatching { readSha256(debugKs.readBytes(), "android", "androiddebugkey", "${debugKs.name} (alias=androiddebugkey)") }
         .onSuccess { sha -> foundFingerprints += "${debugKs.name} (alias=androiddebugkey)" to sha }
     }
-    if (debugKsB64.isFile && debugKsB64.length() > 500L) {
+    if (pinnedDebugB64Source != null) {
       runCatching {
-        val decoded = Base64.getMimeDecoder().decode(debugKsB64.readText().trim())
-        readSha256(decoded, "android", "androiddebugkey", "debug.keystore.base64 (alias=androiddebugkey)")
-      }.onSuccess { sha -> foundFingerprints += "debug.keystore.base64 (alias=androiddebugkey)" to sha }
+        val decoded = Base64.getMimeDecoder().decode(pinnedDebugB64Source.readText().trim())
+        readSha256(decoded, "android", "androiddebugkey", "${pinnedDebugB64Source.name} (alias=androiddebugkey)")
+      }.onSuccess { sha -> foundFingerprints += "${pinnedDebugB64Source.name} (alias=androiddebugkey)" to sha }
     }
     if (snapVmKs.isFile && snapVmKs.length() > 500L) {
       runCatching { readSha256(snapVmKs.readBytes(), "snapvm123", "snapvm", "${snapVmKs.name} (alias=snapvm)") }
         .onSuccess { sha -> foundFingerprints += "${snapVmKs.name} (alias=snapvm)" to sha }
     }
-    if (ciKeystorePath.isNotEmpty() && ciStorePassword.isNotEmpty()) {
+    val hasExplicitCiUploadKeystore = isCiEnv && ciKeystorePath.isNotEmpty() && ciStorePassword.isNotEmpty()
+    if (hasExplicitCiUploadKeystore) {
       val uploadKs = File(ciKeystorePath)
       if (uploadKs.isFile && uploadKs.length() > 500L) {
         runCatching { readSha256(uploadKs.readBytes(), ciStorePassword, "upload", "${uploadKs.name} (alias=upload)") }
@@ -305,22 +309,25 @@ tasks.register("verifyPermanentSigningKey") {
     }
 
     if (foundFingerprints.isEmpty()) {
-      throw GradleException("Persistent signing keystore not found (expected debug.keystore, debug.keystore.base64, or app/snapvm-dev.jks).")
+      throw GradleException("Persistent signing keystore not found (expected debug.keystore, debug.keystore.base64, app/debug.keystore.base64, or app/snapvm-dev.jks).")
     }
 
     if (expected.isNotEmpty()) {
       val exactMatch = foundFingerprints.firstOrNull { (_, sha) -> sha.uppercase() == expected }
+      val uploadOverride = if (hasExplicitCiUploadKeystore) {
+        foundFingerprints.firstOrNull { (lbl, _) -> lbl.contains("alias=upload") }
+      } else null
       if (exactMatch != null) {
         logger.lifecycle("[SNAPVM-SIGNING] Verified permanent signing key ${exactMatch.first} SHA-256: ${exactMatch.second}")
-      } else if (isCiEnv) {
-        val ciActive = foundFingerprints.first()
-        logger.warn(
-          "[SNAPVM-SIGNING] CI fallback active: Found keystore ${ciActive.first} (SHA-256: ${ciActive.second}) does not match pinned $expected. " +
-            "Continuing build under CI fallback mode."
+      } else if (uploadOverride != null) {
+        logger.lifecycle(
+          "[SNAPVM-SIGNING] CI Play upload keystore active (${uploadOverride.first} SHA-256: ${uploadOverride.second}). " +
+            "Debug permanent fingerprint remains $expected."
         )
       } else {
         throw GradleException(
-          "Signing certificate mismatch! Expected pinned fingerprint $expected (app/signing-fingerprint.txt) but found: " +
+          "Signing certificate mismatch! Expected pinned permanent fingerprint $expected (app/signing-fingerprint.txt) " +
+            "for seamless install-over-old upgrades, but found: " +
             foundFingerprints.joinToString("; ") { (lbl, sha) -> "$lbl -> $sha" }
         )
       }

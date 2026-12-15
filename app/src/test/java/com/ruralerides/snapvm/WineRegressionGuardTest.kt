@@ -2374,6 +2374,118 @@ class WineRegressionGuardTest {
                 com.ruralerides.snapvm.ui.SnapVmUiCopy.wineToolsLabel(true) == "Wine Tools"
         )
     }
+
+    @Test
+    fun `Phase 10 - App-private p_advp32 and chrome_pwa_launcher exit 53 resolution, reg dedup, PE arch routing & expanded catalogs`() {
+        val tempRoot = tempFolder.newFolder("phase10_guard")
+        val prefixDir = File(tempRoot, "prefix").apply { mkdirs() }
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + ";pad\n".repeat(12_000))
+        val userReg = File(prefixDir, "user.reg").apply {
+            writeText(
+                """
+                WINE REGISTRY Version 2
+                #arch=win64
+
+                [Software\\Wine\\DllOverrides] 1700000000
+                "d3d9"="builtin"
+                "vcruntime140"="native"
+                """.trimIndent() + "\n"
+            )
+        }
+
+        // 1. chrome_pwa_launcher.exe + p_advp32.dll preflight & exit 53 diagnosis
+        assertTrue(com.ruralerides.snapvm.engine.ExePreflightAutoDetector.isAppPrivateOrWildcardDll("p_advp32.dll"))
+        assertTrue(com.ruralerides.snapvm.engine.ExePreflightAutoDetector.isAppPrivateOrWildcardDll("p_krn32.dll"))
+        assertTrue(com.ruralerides.snapvm.engine.ExePreflightAutoDetector.isAppPrivateOrWildcardDll("qt6core.dll"))
+        assertTrue(com.ruralerides.snapvm.engine.ExePreflightAutoDetector.isChromiumBrowserLaunch("chrome_pwa_launcher.exe"))
+
+        val appRoot = File(prefixDir, "drive_c/Program Files/Supermium/Application").apply { mkdirs() }
+        val pwaExe = File(appRoot, "chrome_pwa_launcher.exe").apply { writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte())) }
+        val versionDir = File(appRoot, "126.0.6478.250").apply { mkdirs() }
+        File(versionDir, "p_advp32.dll").writeBytes(ByteArray(2048))
+
+        val subDirs = com.ruralerides.snapvm.engine.ExePreflightAutoDetector.discoverDllBearingSubdirectories(appRoot)
+        assertTrue("Nested version folder with p_advp32.dll must be discovered for WINEPATH", subDirs.any { it.name == "126.0.6478.250" })
+        assertTrue(pwaExe.isFile)
+
+        val pAdvpDiag = com.ruralerides.snapvm.engine.WineEngineFutureGuard.diagnoseAppExit(
+            exeName = "chrome_pwa_launcher.exe",
+            exitCode = 53,
+            missingDllName = "p_advp32.dll"
+        )
+        assertEquals(com.ruralerides.snapvm.engine.WineEngineFutureGuard.CrashDiagnosisCategory.MISSING_DLL, pAdvpDiag.category)
+        assertTrue(pAdvpDiag.title.contains("App-Private Library Missing"))
+        assertEquals("Import .dll", pAdvpDiag.primaryActionLabel)
+        assertFalse(pAdvpDiag.primaryActionLabel == "Install VC++ x64")
+
+        val d3d11Diag = com.ruralerides.snapvm.engine.WineEngineFutureGuard.diagnoseAppExit(
+            exeName = "game.exe",
+            exitCode = 53,
+            missingDllName = "d3d11.dll"
+        )
+        assertEquals("Install DXVK DLL Pack", d3d11Diag.primaryActionLabel)
+
+        // 2. Registry DllOverrides in-place update avoids duplicate keys
+        assertTrue(
+            com.ruralerides.snapvm.engine.WineOnlineDllResolver.appendNativeBuiltinOverridesToUserReg(
+                prefixDir,
+                listOf("d3d9.dll", "vcruntime140.dll", "p_advp32.dll")
+            )
+        )
+        val regText = userReg.readText()
+        assertEquals(1, Regex("""(?im)^"d3d9"=""").findAll(regText).count())
+        assertEquals(1, Regex("""(?im)^"vcruntime140"=""").findAll(regText).count())
+        assertTrue(regText.contains("\"d3d9\"=\"native,builtin\""))
+        assertTrue(regText.contains("\"p_advp32\"=\"native,builtin\""))
+
+        // 3. PE Machine routing: reject ARM64 (0xAA64), route x64 -> system32, x86 -> syswow64
+        fun writeFakePe(file: File, machine: Int) {
+            val buf = ByteArray(256)
+            buf[0] = 'M'.code.toByte()
+            buf[1] = 'Z'.code.toByte()
+            buf[0x3C] = 0x80.toByte()
+            buf[0x80] = 'P'.code.toByte()
+            buf[0x81] = 'E'.code.toByte()
+            buf[0x84] = (machine and 0xFF).toByte()
+            buf[0x85] = ((machine ushr 8) and 0xFF).toByte()
+            file.parentFile?.mkdirs()
+            file.writeBytes(buf + ByteArray(1500))
+        }
+
+        val packDir = File(tempRoot, "pack_mixed").apply { mkdirs() }
+        writeFakePe(File(packDir, "arm64_bad.dll"), com.ruralerides.snapvm.engine.WineEngineFutureGuard.PE_MACHINE_ARM64)
+        writeFakePe(File(packDir, "good_x64.dll"), com.ruralerides.snapvm.engine.WineEngineFutureGuard.PE_MACHINE_AMD64)
+        writeFakePe(File(packDir, "good_x86.dll"), com.ruralerides.snapvm.engine.WineEngineFutureGuard.PE_MACHINE_I386)
+
+        val deployedCount = com.ruralerides.snapvm.engine.WineFixesAndDxToolkit.deployPackDllsIntoPrefix(packDir, prefixDir)
+        assertEquals(2, deployedCount)
+        assertFalse(File(prefixDir, "drive_c/windows/system32/arm64_bad.dll").exists())
+        assertFalse(File(prefixDir, "drive_c/windows/syswow64/arm64_bad.dll").exists())
+        assertTrue(File(prefixDir, "drive_c/windows/system32/good_x64.dll").isFile)
+        assertTrue(File(prefixDir, "drive_c/windows/syswow64/good_x86.dll").isFile)
+
+        // 4. Expanded WineDllCatalog, WineBuiltinExeCatalog, and BionicSoRepositoryManager SONAME mapping
+        val dllNames = com.ruralerides.snapvm.engine.WineDllCatalog.ALL_DLLS.map { it.fileName }.toSet()
+        assertTrue(dllNames.containsAll(setOf("win32u.dll", "combase.dll", "vcruntime140_threads.dll", "d3d9on12.dll", "vk_swiftshader.dll", "winewayland.drv")))
+        val builtinCommands = com.ruralerides.snapvm.engine.WineBuiltinExeCatalog.ALL_EXES.map { it.command }
+        assertTrue(builtinCommands.any { it.contains("wordpad.exe") })
+        assertTrue(builtinCommands.any { it.contains("wmplayer.exe") })
+        assertTrue(builtinCommands.any { it.contains("dxdiag.exe /whql:off") })
+        assertTrue(builtinCommands.any { it.contains("oleview.exe") })
+
+        assertEquals(
+            "gst-plugins-base",
+            com.ruralerides.snapvm.engine.BionicSoRepositoryManager.mapSonameToTermuxPackage("libgstaudio-1.0.so.0")
+        )
+        assertEquals(
+            "libunwind",
+            com.ruralerides.snapvm.engine.BionicSoRepositoryManager.mapSonameToTermuxPackage("libunwind.so.1")
+        )
+        assertEquals(
+            "qt6-qtbase",
+            com.ruralerides.snapvm.engine.BionicSoRepositoryManager.mapSonameToTermuxPackage("libQt6Core.so.6")
+        )
+    }
 }
 
 

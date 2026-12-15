@@ -74,16 +74,8 @@ jobs:
             elif [ -n "${DEBUG_KEYSTORE_BASE64:-}" ] && decode_b64_var "$DEBUG_KEYSTORE_BASE64" debug.keystore; then
               echo "Restored debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
             else
-              echo "Notice: Generating fallback CI debug.keystore..."
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
+              echo "ERROR: Permanent debug.keystore missing and could not be restored from debug.keystore.base64, app/debug.keystore.base64, or DEBUG_KEYSTORE_BASE64."
+              exit 1
             fi
           fi
           if [ ! -f app/snapvm-dev.jks ]; then
@@ -145,8 +137,12 @@ jobs:
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
         run: "$GRADLE_CMD" :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
 
-      - name: Verify 16 KB ELF Segment Alignment (0x4000) in Built APK
+      - name: Verify 16 KB ELF Segment Alignment (0x4000) & Permanent Cert in Built APK
         run: |
           APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
           echo "Inspecting APK: $APK_PATH"
           bash scripts/check_16kb_alignment.sh "$APK_PATH"
+          EXPECTED_SHA=$(tr -d '[:space:]' < app/signing-fingerprint.txt | tr '[:lower:]' '[:upper:]')
+          ACTUAL_SHA=$(keytool -printcert -jarfile "$APK_PATH" | grep -m1 'SHA256:' | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
+          echo "Verified output APK SHA-256: $ACTUAL_SHA"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"

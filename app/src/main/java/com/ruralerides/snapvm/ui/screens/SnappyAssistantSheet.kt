@@ -16,6 +16,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -256,6 +259,7 @@ fun SnappyAssistantPanel(
     var guideFilter by remember { mutableStateOf("") }
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+    var showModelQuickPicker by remember { mutableStateOf(false) }
     var activeDownload by remember { mutableStateOf<SnappyAutoDownloader.DownloadProgress?>(null) }
     var executionBanner by remember { mutableStateOf<String?>(null) }
     var privacyPreviewJson by remember { mutableStateOf<String?>(null) }
@@ -470,21 +474,72 @@ fun SnappyAssistantPanel(
             }
         }
 
-        // Chat / Offline Cheat-Sheet Switcher
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Chat / Offline Cheat-Sheet / Model Selector Switcher
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             FilterChip(
                 selected = activeTab == "chat",
                 onClick = { activeTab = "chat" },
                 label = { Text("Co-Pilot Chat") },
-                modifier = Modifier.testTag("snappy_tab_chat")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_tab_chat")
             )
             FilterChip(
                 selected = activeTab == "guide",
                 onClick = { activeTab = "guide" },
                 leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Offline Cheat-Sheet") },
-                modifier = Modifier.testTag("snappy_tab_cheatsheet")
+                label = { Text("Cheat-Sheet") },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_tab_cheatsheet")
             )
+            val activeModelShort = SnappyCloudClient.SELECTABLE_MODEL_PROFILES
+                .firstOrNull { it.id.equals(settings.preferredModel, true) }?.shortLabel ?: "Auto Smart"
+            FilterChip(
+                selected = showModelQuickPicker,
+                onClick = { showModelQuickPicker = !showModelQuickPicker },
+                leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("$activeModelShort • ${settings.reasoningDepth.label}") },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_quick_model_toggle")
+            )
+        }
+
+        AnimatedVisibility(visible = showModelQuickPicker) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = tealSurface,
+                border = BorderStroke(1.dp, tealAccent.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                @OptIn(ExperimentalLayoutApi::class)
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Gemini 4 / 3.x • Spark Free Tier", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tealAccent)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SnappyCloudClient.SELECTABLE_MODEL_PROFILES.forEach { profile ->
+                            FilterChip(
+                                selected = settings.preferredModel.equals(profile.id, true),
+                                onClick = { SnappyContextPacker.updateSettings(context) { it.copy(preferredModel = profile.id) } },
+                                label = { Text(profile.shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_sheet_model_${profile.id}")
+                            )
+                        }
+                    }
+                    Text("Reasoning Depth", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = tealAccent)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SnappyCloudClient.ReasoningDepth.entries.forEach { depth ->
+                            FilterChip(
+                                selected = settings.reasoningDepth == depth,
+                                onClick = { SnappyContextPacker.updateSettings(context) { it.copy(reasoningDepth = depth) } },
+                                label = { Text(depth.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("snappy_sheet_depth_${depth.id}")
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (activeTab == "guide") {
@@ -598,6 +653,7 @@ fun SnappyAssistantPanel(
                     SnappyMessageBubble(
                         entry = entry,
                         onPreviewDryRun = { steps -> dryRunPreviewText = SnappyActionExecutor.previewPlaybook(steps) },
+                        onSelectFollowUp = { followUp -> sendPrompt(followUp) },
                         onExecutePlaybook = { resp ->
                             scope.launch {
                                 val cid = selectedVm?.id ?: 1
@@ -738,10 +794,12 @@ fun SnappyAssistantPanel(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SnappyMessageBubble(
     entry: SnappyChatEntry,
     onPreviewDryRun: (List<SnappyAiOrchestrator.PlaybookStep>) -> Unit,
+    onSelectFollowUp: (String) -> Unit,
     onExecutePlaybook: (SnappyAiOrchestrator.SnappyResponse) -> Unit,
     onDownloadBundle: (List<String>) -> Unit
 ) {
@@ -827,6 +885,53 @@ private fun SnappyMessageBubble(
                                 modifier = Modifier.height(48.dp)
                             ) {
                                 Text("Dry-Run")
+                            }
+                        }
+                    }
+                }
+
+                if (resp.verificationSteps.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF0B252E),
+                        border = BorderStroke(1.dp, tealAccent.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Post-Fix Verification", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tealAccent)
+                            resp.verificationSteps.forEach { check ->
+                                Text("• $check", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+                            }
+                        }
+                    }
+                }
+
+                if (resp.followUpQuestions.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        resp.followUpQuestions.forEach { followUp ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF133443),
+                                border = BorderStroke(1.dp, tealAccent.copy(alpha = 0.42f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clickable { onSelectFollowUp(followUp) }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = followUp,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tealAccent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
