@@ -107,10 +107,7 @@ jobs:
         run: |
           "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:testDebugUnitTest :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
           APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          EXPECTED_SHA=$(tr -d '[:space:]' < app/signing-fingerprint.txt | tr '[:lower:]' '[:upper:]')
-          ACTUAL_SHA=$(keytool -printcert -jarfile "$APK_PATH" | grep -m1 'SHA256:' | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
-          echo "Verified output APK SHA-256: $ACTUAL_SHA"
-          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+          bash scripts/verify_apk_fingerprint.sh "$APK_PATH" app/signing-fingerprint.txt
 
       - name: Print JUnit Test Failure Details
         if: failure()

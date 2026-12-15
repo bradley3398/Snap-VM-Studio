@@ -144,9 +144,17 @@ class RegressionContractTest {
             val wfText = wfFile.readText(Charsets.UTF_8)
             assertFalse("$wfRel must NEVER generate an ephemeral keytool debug key", wfText.contains("keytool -genkeypair"))
             if (wfRel != ".github/workflows/play-publish.yml") {
-                assertTrue("$wfRel must verify built APK SHA-256 via keytool -printcert -jarfile", wfText.contains("keytool -printcert -jarfile"))
+                assertTrue(
+                    "$wfRel must verify built APK SHA-256 via verify_apk_fingerprint.sh",
+                    wfText.contains("verify_apk_fingerprint.sh")
+                )
             }
         }
+        val fpScript = File(repoRoot, "scripts/verify_apk_fingerprint.sh")
+        assertTrue("scripts/verify_apk_fingerprint.sh must exist", fpScript.isFile)
+        val fpScriptText = fpScript.readText(Charsets.UTF_8)
+        assertTrue("verify_apk_fingerprint.sh must inspect v2/v3 certs via apksigner", fpScriptText.contains("apksigner"))
+        assertTrue("verify_apk_fingerprint.sh must retain keytool fallback", fpScriptText.contains("keytool -printcert -jarfile"))
 
         val manifestText = File(repoRoot, "app/src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
         assertTrue(manifestText.contains("android.intent.action.VIEW"))

@@ -228,13 +228,7 @@ jobs:
         run: |
           "$GRADLE_CMD" :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
           bash scripts/check_16kb_alignment.sh app/build/outputs/apk/debug/app-debug.apk
-          EXPECTED_SHA=$(tr -d '[:space:]' < app/signing-fingerprint.txt | tr '[:lower:]' '[:upper:]')
-          ACTUAL_SHA=$(keytool -printcert -jarfile app/build/outputs/apk/debug/app-debug.apk | grep -m1 'SHA256:' | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')
-          echo "Verified output APK SHA-256: $ACTUAL_SHA"
-          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-            echo "ERROR: Built APK certificate ($ACTUAL_SHA) does not match pinned app/signing-fingerprint.txt ($EXPECTED_SHA)"
-            exit 1
-          fi
+          bash scripts/verify_apk_fingerprint.sh app/build/outputs/apk/debug/app-debug.apk app/signing-fingerprint.txt
 
       - name: Clean up decoded keystore
         if: always()
