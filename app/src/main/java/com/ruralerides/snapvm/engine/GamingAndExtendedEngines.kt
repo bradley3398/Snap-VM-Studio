@@ -1097,12 +1097,18 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
             env["PATH"] = "${wineBinDir.absolutePath}:${env["PATH"].orEmpty()}"
         }
 
-        val args = mutableListOf(activeTranslator.absolutePath, wineBin.absolutePath)
+        val isWineBinArm64 = WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        val planBinary = if (isWineBinArm64) wineBin.absolutePath else activeTranslator.absolutePath
+        val args = if (isWineBinArm64) {
+            mutableListOf(wineBin.absolutePath)
+        } else {
+            mutableListOf(activeTranslator.absolutePath, wineBin.absolutePath)
+        }
         args.addAll(guestWineArgs)
 
         return EngineLaunchPlan(
             engineId = engineId,
-            binaryPath = activeTranslator.absolutePath,
+            binaryPath = planBinary,
             commandArgs = args,
             environmentVars = env
         )

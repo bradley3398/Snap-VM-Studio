@@ -76,22 +76,21 @@ class VmAiAndFeaturePackTest {
     }
 
     @Test
-    fun `SnappyCloudClient checkApiOnlineStatus enforces Spark-plan Gemini Developer API and rejects AQ keys`() = runBlocking {
+    fun `SnappyCloudClient checkApiOnlineStatus supports both AIza and AQ Google AI Studio keys on Spark Free Tier`() = runBlocking {
         // 1. NoKeyConfigured when keyChain is explicitly empty
         val noKey = SnappyCloudClient.checkApiOnlineStatus(explicitKeyChain = emptyList())
         assertTrue(noKey is SnappyCloudClient.ApiOnlineStatus.NoKeyConfigured)
         assertFalse(noKey.isOnline)
 
-        // 2. AQ.* Vertex AI Express keys are blocked by Spark Plan policy with AuthError(403)
+        // 2. AQ.* Google AI Studio keys are accepted natively on Spark Free Tier
         SnappyCloudClient.transportOverride = { _, _, _ ->
             SnappyCloudClient.HttpAttemptResult(200, """{"candidates":[]}""", gatewayUsed = "Gemini Developer API (Spark Free Tier)")
         }
-        val aqBlocked = SnappyCloudClient.checkApiOnlineStatus(
-            explicitKeyChain = listOf("user_override" to "AQ.FakeVertexExpressTestKey123456")
+        val aqOnline = SnappyCloudClient.checkApiOnlineStatus(
+            explicitKeyChain = listOf("user_override" to "AQ.FakeStudioKeyForUnitTest123456")
         )
-        assertTrue("AQ.* Blaze keys must be blocked under Spark Plan policy", aqBlocked is SnappyCloudClient.ApiOnlineStatus.AuthError)
-        assertEquals(403, (aqBlocked as SnappyCloudClient.ApiOnlineStatus.AuthError).httpCode)
-        assertFalse(aqBlocked.isOnline)
+        assertTrue("AQ.* Google AI Studio keys must connect cleanly", aqOnline is SnappyCloudClient.ApiOnlineStatus.Online)
+        assertTrue(aqOnline.isOnline)
 
         // 3. HTTP 200 with AIza* key -> Online + Gemini Developer API (Spark Free Tier)
         val geminiOnline = SnappyCloudClient.checkApiOnlineStatus(

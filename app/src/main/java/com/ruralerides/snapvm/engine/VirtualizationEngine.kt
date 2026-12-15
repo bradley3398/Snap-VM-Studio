@@ -1436,7 +1436,13 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 )
             }
 
-            val args = mutableListOf(binaryPath, wineBin.absolutePath)
+            val isWineBinArm64 = WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+            val effectiveBinary = if (isWineBinArm64) wineBin.absolutePath else binaryPath
+            val args = if (isWineBinArm64) {
+                mutableListOf(wineBin.absolutePath)
+            } else {
+                mutableListOf(binaryPath, wineBin.absolutePath)
+            }
             args.addAll(guestArgs)
             val wineServerBin = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
                 ?: File(wineRootfs, "bin/wineserver")

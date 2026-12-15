@@ -1586,7 +1586,10 @@ object WinlatorSysrootProvisioner {
             File(wineRootfs, "lib/wine/x86_64-windows"),
             File(wineRootfs, "lib64/wine/x86_64-windows"),
             File(wineRootfs, "lib/wine/x86_64-pe"),
-            File(wineRootfs, "lib64/wine/x86_64-pe")
+            File(wineRootfs, "lib64/wine/x86_64-pe"),
+            File(wineRootfs, "lib/x86_64-windows"),
+            File(wineRootfs, "lib64/x86_64-windows"),
+            File(wineRootfs, "x86_64-windows")
         ).firstOrNull { it.isDirectory }
         val arm64EcWinSrc = listOf(
             File(wineRootfs, "lib/wine/aarch64-windows"),
@@ -1598,7 +1601,8 @@ object WinlatorSysrootProvisioner {
             File(wineRootfs, "lib/wine/i386-windows"),
             File(wineRootfs, "lib64/wine/i386-windows"),
             File(wineRootfs, "lib/wine/i386-pe"),
-            File(wineRootfs, "lib/i386-windows")
+            File(wineRootfs, "lib/i386-windows"),
+            File(wineRootfs, "i386-windows")
         ).firstOrNull { it.isDirectory } ?: x64WinSrc
 
         // Fast-path ONLY if version-matched stamp exists AND all critical EXEs/DLLs match this exact Wine build
@@ -1689,8 +1693,10 @@ object WinlatorSysrootProvisioner {
                 }
             }
         }
-        if (x64WinSrc != null) {
-            populateDir(x64WinSrc, sys32Dir, is64Bit = true)
+        val primarySys32Src = x64WinSrc ?: arm64EcWinSrc ?: i386WinSrc
+        if (primarySys32Src != null) {
+            val is64Bit = (primarySys32Src == x64WinSrc || primarySys32Src == arm64EcWinSrc)
+            populateDir(primarySys32Src, sys32Dir, is64Bit = is64Bit)
             // Also place core tools in C:\windows root directory
             for (topExe in listOf(
                 "explorer.exe", "regedit.exe", "notepad.exe", "write.exe", "wordpad.exe", "hh.exe",
@@ -1699,7 +1705,7 @@ object WinlatorSysrootProvisioner {
                 "winver.exe", "msiexec.exe", "wscript.exe", "cscript.exe", "mshta.exe",
                 "powershell.exe", "conhost.exe", "expand.exe", "regsvr32.exe", "rundll32.exe", "iexplore.exe"
             )) {
-                val src = File(x64WinSrc, topExe)
+                val src = File(primarySys32Src, topExe)
                 val dst = File(winDir, topExe)
                 if (src.isFile && (!dst.exists() || dst.length() == 0L || Files.isSymbolicLink(dst.toPath()))) {
                     ContainerLockManager.unlinkBeforeWrite(dst)
@@ -2990,7 +2996,7 @@ object WinlatorSysrootProvisioner {
         for (wineSo in listOf(
             "ntdll.so", "win32u.so", "winex11.so", "bcrypt.so", "secur32.so",
             "ws2_32.so", "crypt32.so", "dnsapi.so", "nsiproxy.so",
-            "winevulkan.so", "opengl32.so", "winebus.so", "winehid.so"
+            "winevulkan.so", "opengl32.so"
         )) {
             val found = unixDirs.any { d ->
                 val f = File(d, wineSo)
@@ -2999,6 +3005,14 @@ object WinlatorSysrootProvisioner {
             if (!found) {
                 missingSo += "unix/$wineSo"
             }
+        }
+        val hasHid = unixDirs.any { d ->
+            val b = File(d, "winebus.so")
+            val h = File(d, "winehid.so")
+            (b.isFile && b.length() > 0L) || (h.isFile && h.length() > 0L)
+        }
+        if (!hasHid) {
+            missingSo += "unix/winebus.so"
         }
 
         val missingDll = mutableListOf<String>()

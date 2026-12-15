@@ -39,6 +39,7 @@ object WindowsEraThemeEngine {
         applyRecommendedShader: Boolean = false
     ): EraApplyReport {
         SnapVmWindowDecorator.saveSelectedEra(context, era)
+        QemuProcessManager.setWineEraTheme(era)
         val shader = recommendedShaderFor(era)
         if (applyRecommendedShader) {
             X11PostProcessShader.saveSelected(context, shader)

@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.net.LocalServerSocket
 import android.net.LocalSocket
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -108,6 +109,43 @@ class WinlatorXServer(
     private val fbCanvas = Canvas(framebuffer)
     private var cachedWallpaperBitmap: Bitmap? = null
     private val frameListeners = CopyOnWriteArrayList<FrameListener>()
+
+    @Volatile
+    var activeEraTheme: SnapVmWindowDecorator.WindowsEraTheme = SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK
+        set(value) {
+            field = value
+            recompositeVisibleWindows()
+        }
+
+    fun getTitlebarHeight(): Int = when (activeEraTheme.eraGroup) {
+        "95" -> 22
+        "XP" -> 28
+        "Vista", "7" -> 30
+        "8.1" -> 30
+        "10" -> 32
+        "11" -> 34
+        else -> 28
+    }
+
+    fun getCaptionBtnWidth(): Int = when (activeEraTheme.eraGroup) {
+        "95" -> 16
+        "XP" -> 22
+        "Vista", "7" -> 28
+        "8.1" -> 36
+        "10" -> 46
+        "11" -> 38
+        else -> 26
+    }
+
+    fun getCloseBtnWidth(): Int = when (activeEraTheme.eraGroup) {
+        "95" -> 16
+        "XP" -> 24
+        "Vista", "7" -> 46
+        "8.1" -> 36
+        "10" -> 46
+        "11" -> 42
+        else -> 26
+    }
 
     private val nextClientId = AtomicInteger(0)
     private val clients = CopyOnWriteArrayList<X11ClientSession>()
@@ -527,16 +565,17 @@ class WinlatorXServer(
             if (!leftWasDown && leftIsDown) {
                 val titlebarHit = findTopLevelTitlebarAt(clampedX, clampedY)
                 if (titlebarHit != null) {
-                    val btnW = SNAPVM_CAPTION_BTN_WIDTH
+                    val btnW = getCaptionBtnWidth()
+                    val closeW = getCloseBtnWidth()
                     val rightEdge = titlebarHit.x + titlebarHit.width
-                    val closeBtnLeft = rightEdge - btnW
+                    val closeBtnLeft = rightEdge - closeW
                     val maxBtnLeft = closeBtnLeft - btnW
                     val minBtnLeft = maxBtnLeft - btnW
                     val snapBtnLeft = minBtnLeft - btnW
                     val pinBtnLeft = snapBtnLeft - btnW
-                    val hasMinMax = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 4
-                    val hasSnap = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 6
-                    val hasPin = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 7
+                    val hasMinMax = !titlebarHit.isDialogWindow && titlebarHit.width >= (closeW + btnW * 2)
+                    val hasSnap = !titlebarHit.isDialogWindow && activeEraTheme.supportsSnapLayouts && titlebarHit.width >= (closeW + btnW * 3)
+                    val hasPin = !titlebarHit.isDialogWindow && titlebarHit.width >= (closeW + btnW * 4)
                     when {
                         clampedX >= closeBtnLeft -> closeWindowGracefully(titlebarHit)
                         hasMinMax && clampedX >= maxBtnLeft -> toggleMaximizeWindowInternal(titlebarHit.id)
@@ -1041,28 +1080,33 @@ class WinlatorXServer(
     private fun toggleMaximizeWindowInternal(windowId: Int) {
         val win = windows[windowId] ?: return
         if (win.isDialogWindow || win.overrideRedirect) return
+        val barH = getTitlebarHeight()
         if (!win.isMaximized) {
             win.savedX = win.x
             win.savedY = win.y
             win.savedWidth = win.width
             win.savedHeight = win.height
             win.x = 0
-            win.y = SNAPVM_TITLEBAR_HEIGHT
+            win.y = barH
             win.width = framebuffer.width
-            win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+            win.height = (framebuffer.height - barH).coerceAtLeast(120)
             win.isMaximized = true
         } else {
             win.x = win.savedX.coerceIn(8, (framebuffer.width - 120).coerceAtLeast(8))
-            win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4))
+            win.y = win.savedY.coerceIn(barH + 4, (framebuffer.height - 80).coerceAtLeast(barH + 4))
             win.width = win.savedWidth.coerceIn(220, framebuffer.width)
-            win.height = win.savedHeight.coerceIn(120, (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120))
+            win.height = win.savedHeight.coerceIn(120, (framebuffer.height - barH).coerceAtLeast(120))
             win.isMaximized = false
         }
         applyFocusAndRaise(windowId)
     }
 
     internal fun shouldDrawSnapVmTitlebar(win: XWindow): Boolean {
-        if (win.id == ROOT_WINDOW_ID || win.parentId != ROOT_WINDOW_ID) return false
+        if (win.id == ROOT_WINDOW_ID) return false
+        val parent = windows[win.parentId]
+        val isTopLevel = win.parentId == ROOT_WINDOW_ID ||
+            (parent != null && (isDesktopShellWindowTitle(parent.title) || (parent.width >= framebuffer.width - 2 && parent.height >= framebuffer.height - 2)))
+        if (!isTopLevel) return false
         if (!win.mapped || win.minimized || win.inputOnly || win.overrideRedirect) return false
         if (win.isFullscreen || win.isPopupOrMenu) return false
         if (win.width < 100 || win.height < 40) return false
@@ -1070,12 +1114,27 @@ class WinlatorXServer(
         return true
     }
 
-    private fun findTopLevelTitlebarAt(x: Int, y: Int): XWindow? {
-        val root = windows[ROOT_WINDOW_ID] ?: return null
+    private fun getDecoratedWindowsTopToBottom(): List<XWindow> {
+        val result = ArrayList<XWindow>()
+        val root = windows[ROOT_WINDOW_ID] ?: return emptyList()
         for (i in root.children.size - 1 downTo 0) {
             val win = windows[root.children[i]] ?: continue
-            if (!shouldDrawSnapVmTitlebar(win)) continue
-            val barTop = win.y - SNAPVM_TITLEBAR_HEIGHT
+            if (isDesktopShellWindowTitle(win.title)) {
+                for (j in win.children.size - 1 downTo 0) {
+                    val sub = windows[win.children[j]] ?: continue
+                    if (shouldDrawSnapVmTitlebar(sub)) result.add(sub)
+                }
+            } else if (shouldDrawSnapVmTitlebar(win)) {
+                result.add(win)
+            }
+        }
+        return result
+    }
+
+    private fun findTopLevelTitlebarAt(x: Int, y: Int): XWindow? {
+        val barH = getTitlebarHeight()
+        for (win in getDecoratedWindowsTopToBottom()) {
+            val barTop = win.y - barH
             if (x >= win.x && x < win.x + win.width && y >= barTop && y < win.y) {
                 return win
             }
@@ -1084,11 +1143,9 @@ class WinlatorXServer(
     }
 
     private fun findTopLevelResizeGripAt(x: Int, y: Int): XWindow? {
-        val root = windows[ROOT_WINDOW_ID] ?: return null
         val gripSize = 18
-        for (i in root.children.size - 1 downTo 0) {
-            val win = windows[root.children[i]] ?: continue
-            if (!shouldDrawSnapVmTitlebar(win) || win.isDialogWindow || win.isMaximized) continue
+        for (win in getDecoratedWindowsTopToBottom()) {
+            if (win.isDialogWindow || win.isMaximized) continue
             val right = win.x + win.width
             val bottom = win.y + win.height
             if (x in (right - gripSize)..(right + 6) && y in (bottom - gripSize)..(bottom + 6)) {
@@ -1144,9 +1201,10 @@ class WinlatorXServer(
     private fun cascadeWindowPositionIfNeeded(win: XWindow) {
         if (!shouldDrawSnapVmTitlebar(win)) return
         val root = windows[ROOT_WINDOW_ID] ?: return
+        val barH = getTitlebarHeight()
         if (!win.isMaximized && !win.isFullscreen) {
             val maxAllowedW = (framebuffer.width - 16).coerceAtLeast(220)
-            val maxAllowedH = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT - 16).coerceAtLeast(140)
+            val maxAllowedH = (framebuffer.height - barH - 16).coerceAtLeast(140)
             if (win.width > maxAllowedW) win.width = maxAllowedW
             if (win.height > maxAllowedH) win.height = maxAllowedH
         }
@@ -1157,15 +1215,15 @@ class WinlatorXServer(
             kotlin.math.abs(other.x - win.x) <= 12 && kotlin.math.abs(other.y - win.y) <= 12
         }
         val offscreenLeftOrRight = win.x < 8 || (!win.isMaximized && (win.x + win.width) > framebuffer.width - 8)
-        val needsHeaderClearance = win.y < SNAPVM_TITLEBAR_HEIGHT + 4 || (!win.isMaximized && (win.y + win.height) > framebuffer.height - 8)
+        val needsHeaderClearance = win.y < barH + 4 || (!win.isMaximized && (win.y + win.height) > framebuffer.height - 8)
         if (offscreenLeftOrRight || needsHeaderClearance || collides) {
             val cascadeStep = 28 * ((otherDecorated.size + 1) % 6)
             val baseX = if (win.x < 8 || collides) 36 + cascadeStep else win.x
-            val baseY = if (win.y < SNAPVM_TITLEBAR_HEIGHT + 4 || collides) SNAPVM_TITLEBAR_HEIGHT + 16 + cascadeStep else win.y
+            val baseY = if (win.y < barH + 4 || collides) barH + 16 + cascadeStep else win.y
             val maxX = (framebuffer.width - win.width - 8).coerceAtLeast(8)
-            val maxY = (framebuffer.height - win.height - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4)
+            val maxY = (framebuffer.height - win.height - 8).coerceAtLeast(barH + 4)
             win.x = baseX.coerceIn(8, maxX)
-            win.y = baseY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, maxY)
+            win.y = baseY.coerceIn(barH + 4, maxY)
         }
     }
 
@@ -1415,7 +1473,8 @@ class WinlatorXServer(
             if (!win.mapped || win.minimized || win.inputOnly) continue
             val absX = parentAbsX + win.x
             val absY = parentAbsY + win.y
-            val drawTitlebar = parentId == ROOT_WINDOW_ID && shouldDrawSnapVmTitlebar(win)
+            val drawTitlebar = shouldDrawSnapVmTitlebar(win)
+            val barH = getTitlebarHeight()
             if (drawTitlebar) {
                 val shadowPaint = Paint().apply {
                     color = Color.argb(if (win.id == focusedWindowId) 95 else 55, 0, 0, 0)
@@ -1423,7 +1482,7 @@ class WinlatorXServer(
                 }
                 fbCanvas.drawRect(
                     (absX + 3).toFloat(),
-                    (absY - SNAPVM_TITLEBAR_HEIGHT + 4).toFloat(),
+                    (absY - barH + 4).toFloat(),
                     (absX + win.width + 5).toFloat(),
                     (absY + win.height + 5).toFloat(),
                     shadowPaint
@@ -1447,33 +1506,7 @@ class WinlatorXServer(
                 )
             }
             if (drawTitlebar) {
-                val isFocused = win.id == focusedWindowId
-                val frameBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = when {
-                        win.alwaysOnTop -> Color.rgb(0, 229, 255)
-                        isFocused -> Color.rgb(38, 166, 154)
-                        else -> Color.rgb(61, 78, 97)
-                    }
-                    style = Paint.Style.STROKE
-                    strokeWidth = if (isFocused) 1.5f else 1f
-                }
-                fbCanvas.drawRect(
-                    absX.toFloat(),
-                    (absY - SNAPVM_TITLEBAR_HEIGHT).toFloat(),
-                    (absX + win.width).toFloat(),
-                    (absY + win.height).toFloat(),
-                    frameBorderPaint
-                )
-                if (!win.isDialogWindow && !win.isMaximized) {
-                    val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = if (isFocused) Color.rgb(0, 229, 255) else Color.rgb(100, 116, 139)
-                        strokeWidth = 1.5f
-                    }
-                    val r = (absX + win.width - 3).toFloat()
-                    val b = (absY + win.height - 3).toFloat()
-                    fbCanvas.drawLine(r - 9f, b, r, b - 9f, gripPaint)
-                    fbCanvas.drawLine(r - 5f, b, r, b - 5f, gripPaint)
-                }
+                drawWindowOuterFrameBorder(win, absX, absY)
             }
             if (win.children.isNotEmpty()) {
                 compositeWindowTree(win.id, absX, absY)
@@ -1482,130 +1515,608 @@ class WinlatorXServer(
     }
 
     private fun drawSnapVmTitlebarDecoration(win: XWindow, absX: Int, absY: Int) {
-        val barTop = (absY - SNAPVM_TITLEBAR_HEIGHT).toFloat()
+        val barH = getTitlebarHeight()
+        val barTop = (absY - barH).toFloat()
         val barLeft = absX.toFloat()
         val barRight = (absX + win.width).toFloat()
         val barBottom = absY.toFloat()
         val isFocused = win.id == focusedWindowId
 
-        // Modern obsidian-teal gradient matching SnapVM Studio chrome
+        when (activeEraTheme) {
+            SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC,
+            SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC ->
+                drawClassic95Titlebar(win, barLeft, barTop, barRight, barBottom, isFocused)
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE,
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE,
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER ->
+                drawLunaTitlebar(win, barLeft, barTop, barRight, barBottom, isFocused, activeEraTheme)
+            SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO,
+            SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO ->
+                drawAeroTitlebar(win, barLeft, barTop, barRight, barBottom, isFocused, activeEraTheme)
+            SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO ->
+                drawMetro8Titlebar(win, barLeft, barTop, barRight, barBottom, isFocused)
+            SnapVmWindowDecorator.WindowsEraTheme.WIN10_DARK,
+            SnapVmWindowDecorator.WindowsEraTheme.WIN10_LIGHT ->
+                drawWindows10Titlebar(win, barLeft, barTop, barRight, barBottom, isFocused, activeEraTheme)
+            else ->
+                drawWindows11Titlebar(win, barLeft, barTop, barRight, barBottom, isFocused, activeEraTheme)
+        }
+    }
+
+    private fun drawClassic95Titlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean) {
+        val bgPaint = Paint().apply {
+            color = if (isFocused) Color.rgb(0, 0, 128) else Color.rgb(128, 128, 128)
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRect(left, top, right, bottom, bgPaint)
+
+        // Title text
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Application" }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.WHITE else Color.rgb(192, 192, 192)
+            textSize = 12f
+            isFakeBoldText = true
+        }
+        // Classic 14x14 3D window icon
+        val iconLeft = left + 4f
+        val iconTop = top + 4f
+        val iconPaint = Paint().apply { color = Color.rgb(0, 255, 255); style = Paint.Style.FILL }
+        fbCanvas.drawRect(iconLeft, iconTop, iconLeft + 12f, iconTop + 10f, iconPaint)
+        val iconBasePaint = Paint().apply { color = Color.rgb(192, 192, 192); style = Paint.Style.FILL }
+        fbCanvas.drawRect(iconLeft - 1f, iconTop + 10f, iconLeft + 13f, iconTop + 13f, iconBasePaint)
+
+        val btnW = 16f
+        val btnH = 14f
+        val btnTop = top + 2f
+        val closeLeft = right - btnW - 2f
+
+        fun draw3DBeveledButton(btnL: Float, glyphType: Int) {
+            val facePaint = Paint().apply { color = Color.rgb(192, 192, 192); style = Paint.Style.FILL }
+            fbCanvas.drawRect(btnL, btnTop, btnL + btnW, btnTop + btnH, facePaint)
+            val whitePaint = Paint().apply { color = Color.WHITE; strokeWidth = 1f }
+            fbCanvas.drawLine(btnL, btnTop, btnL + btnW - 1f, btnTop, whitePaint)
+            fbCanvas.drawLine(btnL, btnTop, btnL, btnTop + btnH - 1f, whitePaint)
+            val blackPaint = Paint().apply { color = Color.BLACK; strokeWidth = 1f }
+            fbCanvas.drawLine(btnL, btnTop + btnH - 1f, btnL + btnW, btnTop + btnH - 1f, blackPaint)
+            fbCanvas.drawLine(btnL + btnW - 1f, btnTop, btnL + btnW - 1f, btnTop + btnH, blackPaint)
+            val grayPaint = Paint().apply { color = Color.rgb(128, 128, 128); strokeWidth = 1f }
+            fbCanvas.drawLine(btnL + 1f, btnTop + btnH - 2f, btnL + btnW - 1f, btnTop + btnH - 2f, grayPaint)
+            fbCanvas.drawLine(btnL + btnW - 2f, btnTop + 1f, btnL + btnW - 2f, btnTop + btnH - 1f, grayPaint)
+
+            val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                strokeWidth = 1.5f
+            }
+            when (glyphType) {
+                0 -> { // Close 'X'
+                    val cx = btnL + btnW / 2f
+                    val cy = btnTop + btnH / 2f
+                    fbCanvas.drawLine(cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f, glyphPaint)
+                    fbCanvas.drawLine(cx + 3.5f, cy - 3.5f, cx - 3.5f, cy + 3.5f, glyphPaint)
+                }
+                1 -> { // Maximize
+                    val maxBox = Paint().apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 1f }
+                    fbCanvas.drawRect(btnL + 3f, btnTop + 3f, btnL + btnW - 3f, btnTop + btnH - 3f, maxBox)
+                    val maxHeader = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+                    fbCanvas.drawRect(btnL + 3f, btnTop + 3f, btnL + btnW - 3f, btnTop + 5f, maxHeader)
+                }
+                2 -> { // Minimize
+                    val minBar = Paint().apply { color = Color.BLACK; style = Paint.Style.FILL }
+                    fbCanvas.drawRect(btnL + 3f, btnTop + btnH - 5f, btnL + btnW - 3f, btnTop + btnH - 3f, minBar)
+                }
+            }
+        }
+
+        draw3DBeveledButton(closeLeft, 0)
+        var reservedRight = btnW + 4f
+        if (!win.isDialogWindow && win.width >= 120) {
+            val maxLeft = closeLeft - btnW - 2f
+            val minLeft = maxLeft - btnW
+            draw3DBeveledButton(maxLeft, 1)
+            draw3DBeveledButton(minLeft, 2)
+            reservedRight = btnW * 3f + 8f
+        }
+
+        val maxChars = ((win.width - reservedRight - 28) / 7.5f).toInt().coerceAtLeast(4)
+        val clipped = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        fbCanvas.drawText(clipped, iconLeft + 18f, top + 15f, titlePaint)
+    }
+
+    private fun drawLunaTitlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean, era: SnapVmWindowDecorator.WindowsEraTheme) {
+        val barH = bottom - top
+        val (cTop, cMid, cBot) = when (era) {
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE ->
+                if (isFocused) Triple(Color.rgb(107, 142, 35), Color.rgb(164, 186, 103), Color.rgb(85, 114, 28))
+                else Triple(Color.rgb(156, 175, 120), Color.rgb(156, 175, 120), Color.rgb(156, 175, 120))
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER ->
+                if (isFocused) Triple(Color.rgb(140, 146, 168), Color.rgb(197, 201, 216), Color.rgb(123, 129, 152))
+                else Triple(Color.rgb(184, 188, 203), Color.rgb(184, 188, 203), Color.rgb(184, 188, 203))
+            else -> // XP_LUNA_BLUE
+                if (isFocused) Triple(Color.rgb(0, 88, 230), Color.rgb(58, 147, 255), Color.rgb(0, 70, 213))
+                else Triple(Color.rgb(122, 150, 223), Color.rgb(122, 150, 223), Color.rgb(122, 150, 223))
+        }
+
         val bgPaint = Paint().apply {
             shader = android.graphics.LinearGradient(
-                barLeft, barTop, barRight, barTop,
-                if (isFocused) Color.rgb(11, 30, 40) else Color.rgb(22, 32, 42),
-                if (isFocused) Color.rgb(15, 41, 51) else Color.rgb(28, 40, 52),
+                left, top, left, bottom,
+                intArrayOf(cTop, cMid, cBot),
+                floatArrayOf(0f, 0.45f, 1f),
                 android.graphics.Shader.TileMode.CLAMP
             )
             style = Paint.Style.FILL
         }
-        fbCanvas.drawRect(barLeft, barTop, barRight, barBottom, bgPaint)
+        val barRect = RectF(left, top, right, bottom)
+        fbCanvas.drawRoundRect(barRect, 8f, 8f, bgPaint)
+        // Ensure bottom corners are sharp
+        fbCanvas.drawRect(left, top + 8f, right, bottom, bgPaint)
 
-        // Subtle glowing cyan top accent hairline on active window
+        // Top specular gloss line
         if (isFocused) {
-            val topGlow = Paint().apply {
-                color = if (win.alwaysOnTop) Color.rgb(0, 229, 255) else Color.rgb(38, 166, 154)
-                strokeWidth = 2f
+            val glossPaint = Paint().apply {
+                color = Color.argb(125, 255, 255, 255)
+                strokeWidth = 2.5f
             }
-            fbCanvas.drawLine(barLeft, barTop + 1f, barRight, barTop + 1f, topGlow)
+            fbCanvas.drawLine(left + 6f, top + 1.5f, right - 6f, top + 1.5f, glossPaint)
         }
 
-        val btnW = SNAPVM_CAPTION_BTN_WIDTH.toFloat()
-        val closeLeft = (barRight - btnW).coerceAtLeast(barLeft)
-        val closeBgPaint = Paint().apply {
-            color = if (isFocused) Color.rgb(196, 43, 28) else Color.rgb(92, 54, 54) // #C42B1C red X
+        // Title with shadow
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Windows App" }
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(190, 0, 24, 96)
+            textSize = 13f
+            isFakeBoldText = true
+        }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 13f
+            isFakeBoldText = true
+        }
+        val iconBadge = RectF(left + 6f, top + 5f, left + 24f, top + 23f)
+        val badgePaint = Paint().apply { color = Color.rgb(255, 215, 0); style = Paint.Style.FILL }
+        fbCanvas.drawRoundRect(iconBadge, 3f, 3f, badgePaint)
+
+        val btnW = 22f
+        val btnH = 21f
+        val btnTop = top + 3.5f
+        val closeLeft = right - 24f - 4f
+
+        fun drawLunaSquircle(btnL: Float, isClose: Boolean, glyph: String) {
+            val pillRect = RectF(btnL, btnTop, btnL + (if (isClose) 24f else 22f), btnTop + btnH)
+            val pillShader = if (isClose) {
+                android.graphics.LinearGradient(
+                    btnL, btnTop, btnL, btnTop + btnH,
+                    Color.rgb(244, 114, 83), Color.rgb(196, 48, 27),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            } else {
+                android.graphics.LinearGradient(
+                    btnL, btnTop, btnL, btnTop + btnH,
+                    Color.rgb(40, 116, 238), Color.rgb(18, 73, 184),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            }
+            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = pillShader
+                style = Paint.Style.FILL
+            }
+            fbCanvas.drawRoundRect(pillRect, 3f, 3f, pillPaint)
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isClose) Color.rgb(120, 26, 8) else Color.rgb(8, 36, 107)
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            fbCanvas.drawRoundRect(pillRect, 3f, 3f, strokePaint)
+            // Crescent specular gloss on top half
+            val glossPill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(135, 255, 255, 255)
+                strokeWidth = 1.5f
+            }
+            fbCanvas.drawLine(btnL + 2f, btnTop + 2.5f, btnL + (if (isClose) 22f else 20f), btnTop + 2.5f, glossPill)
+
+            val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 12f
+                textAlign = Paint.Align.CENTER
+                isFakeBoldText = true
+            }
+            val cy = btnTop + btnH * 0.72f
+            val cx = btnL + (if (isClose) 12f else 11f)
+            fbCanvas.drawText(glyph, cx, cy, glyphPaint)
+        }
+
+        drawLunaSquircle(closeLeft, true, "✕")
+        var reservedRight = 32f
+        if (!win.isDialogWindow && win.width >= 150) {
+            val maxLeft = closeLeft - btnW - 3f
+            val minLeft = maxLeft - btnW - 2f
+            drawLunaSquircle(maxLeft, false, if (win.isMaximized) "❐" else "□")
+            drawLunaSquircle(minLeft, false, "—")
+            reservedRight = btnW * 2f + 36f
+        }
+
+        val maxChars = ((win.width - reservedRight - 32) / 8f).toInt().coerceAtLeast(4)
+        val clipped = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        fbCanvas.drawText(clipped, left + 30f + 1f, top + 19f + 1f, shadowPaint)
+        fbCanvas.drawText(clipped, left + 30f, top + 19f, titlePaint)
+    }
+
+    private fun drawAeroTitlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean, era: SnapVmWindowDecorator.WindowsEraTheme) {
+        val barH = bottom - top
+        val (bgTop, bgMid, bgBot) = when (era) {
+            SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO ->
+                if (isFocused) Triple(Color.rgb(27, 43, 52), Color.rgb(47, 79, 90), Color.rgb(19, 32, 39))
+                else Triple(Color.rgb(53, 75, 86), Color.rgb(53, 75, 86), Color.rgb(53, 75, 86))
+            else -> // WIN7_AERO
+                if (isFocused) Triple(Color.rgb(59, 130, 216), Color.rgb(104, 174, 232), Color.rgb(46, 110, 190))
+                else Triple(Color.rgb(124, 169, 212), Color.rgb(124, 169, 212), Color.rgb(124, 169, 212))
+        }
+
+        val bgPaint = Paint().apply {
+            shader = android.graphics.LinearGradient(
+                left, top, left, bottom,
+                intArrayOf(bgTop, bgMid, bgBot),
+                floatArrayOf(0f, 0.5f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
             style = Paint.Style.FILL
         }
-        fbCanvas.drawRect(closeLeft, barTop + 1f, barRight - 1f, barBottom - 1f, closeBgPaint)
+        val barRect = RectF(left, top, right, bottom)
+        fbCanvas.drawRoundRect(barRect, 6f, 6f, bgPaint)
+        fbCanvas.drawRect(left, top + 6f, right, bottom, bgPaint)
 
-        val btnIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Top 50% specular glass reflection streak
+        if (isFocused) {
+            val glassStreak = Paint().apply {
+                shader = android.graphics.LinearGradient(
+                    left, top, left, top + barH * 0.5f,
+                    Color.argb(140, 255, 255, 255), Color.argb(25, 255, 255, 255),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                style = Paint.Style.FILL
+            }
+            fbCanvas.drawRect(left, top, right, top + barH * 0.5f, glassStreak)
+            val bottomReflect = Paint().apply {
+                color = Color.argb(65, 255, 255, 255)
+                strokeWidth = 1f
+            }
+            fbCanvas.drawLine(left, bottom - 1f, right, bottom - 1f, bottomReflect)
+        }
+
+        // Title with authentic white luminous glow halo
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Windows App" }
+        val titleHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(175, 255, 255, 255)
+            textSize = 13f
+            isFakeBoldText = true
+        }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.WHITE else Color.rgb(240, 244, 249)
+            textSize = 13f
+            isFakeBoldText = true
+        }
+
+        val closeW = 46f
+        val closeH = 20f
+        val closeLeft = right - closeW - 1f
+        val btnTop = top
+
+        // Aero Crimson Glass Close Button
+        val closeShader = android.graphics.LinearGradient(
+            closeLeft, btnTop, closeLeft, btnTop + closeH,
+            Color.rgb(232, 64, 38), Color.rgb(165, 25, 8),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+        val closePaint = Paint().apply { shader = closeShader; style = Paint.Style.FILL }
+        fbCanvas.drawRect(closeLeft, btnTop, closeLeft + closeW, btnTop + closeH, closePaint)
+        val closeAmberGlass = Paint().apply {
+            color = Color.argb(135, 255, 230, 200)
+            strokeWidth = 1.5f
+        }
+        fbCanvas.drawLine(closeLeft, btnTop + 1f, closeLeft + closeW, btnTop + 1f, closeAmberGlass)
+        val closeIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 12f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        fbCanvas.drawText("✕", closeLeft + closeW / 2f, btnTop + closeH * 0.72f, closeIconPaint)
+
+        var reservedRight = closeW + 6f
+        if (!win.isDialogWindow && win.width >= 170) {
+            val btnW = 28f
+            val maxLeft = closeLeft - btnW
+            val minLeft = maxLeft - btnW
+            val glassTabPaint = Paint().apply {
+                color = Color.argb(55, 255, 255, 255)
+                style = Paint.Style.FILL
+            }
+            val tabBorder = Paint().apply {
+                color = Color.argb(85, 255, 255, 255)
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            fbCanvas.drawRect(maxLeft, btnTop, closeLeft, btnTop + closeH, glassTabPaint)
+            fbCanvas.drawRect(maxLeft, btnTop, closeLeft, btnTop + closeH, tabBorder)
+            fbCanvas.drawRect(minLeft, btnTop, maxLeft, btnTop + closeH, glassTabPaint)
+            fbCanvas.drawRect(minLeft, btnTop, maxLeft, btnTop + closeH, tabBorder)
+            fbCanvas.drawText(if (win.isMaximized) "❐" else "□", (maxLeft + closeLeft) / 2f, btnTop + closeH * 0.72f, closeIconPaint)
+            fbCanvas.drawText("—", (minLeft + maxLeft) / 2f, btnTop + closeH * 0.72f, closeIconPaint)
+            reservedRight = closeW + btnW * 2f + 8f
+        }
+
+        val maxChars = ((win.width - reservedRight - 28) / 8f).toInt().coerceAtLeast(4)
+        val clipped = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        val textX = left + 12f
+        val textY = top + 20f
+        // Luminous glow halo in 4 directions
+        fbCanvas.drawText(clipped, textX - 1f, textY, titleHaloPaint)
+        fbCanvas.drawText(clipped, textX + 1f, textY, titleHaloPaint)
+        fbCanvas.drawText(clipped, textX, textY - 1f, titleHaloPaint)
+        fbCanvas.drawText(clipped, textX, textY + 1f, titleHaloPaint)
+        fbCanvas.drawText(clipped, textX, textY, titlePaint)
+    }
+
+    private fun drawMetro8Titlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean) {
+        val bgPaint = Paint().apply {
+            color = if (isFocused) Color.rgb(0, 120, 215) else Color.rgb(107, 119, 133)
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRect(left, top, right, bottom, bgPaint)
+
+        val btnW = 36f
+        val closeLeft = right - btnW
+        val closePaint = Paint().apply { color = Color.rgb(199, 80, 80); style = Paint.Style.FILL }
+        fbCanvas.drawRect(closeLeft, top, right, bottom, closePaint)
+
+        val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 12f
+            textAlign = Paint.Align.CENTER
+        }
+        fbCanvas.drawText("✕", (closeLeft + right) / 2f, top + (bottom - top) * 0.68f, iconPaint)
+
+        var reservedRight = btnW
+        if (!win.isDialogWindow && win.width >= 160) {
+            val maxLeft = closeLeft - btnW
+            val minLeft = maxLeft - btnW
+            val subBtn = Paint().apply { color = Color.rgb(0, 100, 181); style = Paint.Style.FILL }
+            fbCanvas.drawRect(maxLeft, top, closeLeft, bottom, subBtn)
+            fbCanvas.drawRect(minLeft, top, maxLeft, bottom, subBtn)
+            fbCanvas.drawText(if (win.isMaximized) "❐" else "□", (maxLeft + closeLeft) / 2f, top + (bottom - top) * 0.68f, iconPaint)
+            fbCanvas.drawText("—", (minLeft + maxLeft) / 2f, top + (bottom - top) * 0.68f, iconPaint)
+            reservedRight = btnW * 3f
+        }
+
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Windows App" }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 13f
             textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
-        fbCanvas.drawText("✕", (closeLeft + barRight) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, btnIconPaint)
+        fbCanvas.drawText(titleLabel, (left + right - reservedRight) / 2f, top + (bottom - top) * 0.68f, titlePaint)
+    }
 
-        var reservedRightPx = btnW
-        if (!win.isDialogWindow && win.width >= SNAPVM_CAPTION_BTN_WIDTH * 4) {
-            val maxLeft = (closeLeft - btnW).coerceAtLeast(barLeft)
-            val minLeft = (maxLeft - btnW).coerceAtLeast(barLeft)
-            val subtleBtnBg = Paint().apply {
-                color = if (isFocused) Color.rgb(20, 51, 63) else Color.rgb(34, 48, 60)
-                style = Paint.Style.FILL
+    private fun drawWindows10Titlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean, era: SnapVmWindowDecorator.WindowsEraTheme) {
+        val isDark = era == SnapVmWindowDecorator.WindowsEraTheme.WIN10_DARK
+        val bgPaint = Paint().apply {
+            color = if (isDark) {
+                if (isFocused) Color.rgb(31, 31, 31) else Color.rgb(43, 43, 43)
+            } else {
+                if (isFocused) Color.rgb(255, 255, 255) else Color.rgb(241, 245, 249)
             }
-            fbCanvas.drawRect(maxLeft + 1f, barTop + 1f, closeLeft - 1f, barBottom - 1f, subtleBtnBg)
-            fbCanvas.drawRect(minLeft + 1f, barTop + 1f, maxLeft - 1f, barBottom - 1f, subtleBtnBg)
-            fbCanvas.drawText(
-                if (win.isMaximized) "❐" else "□",
-                (maxLeft + closeLeft) / 2f,
-                barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
-                btnIconPaint
-            )
-            fbCanvas.drawText(
-                "—",
-                (minLeft + maxLeft) / 2f,
-                barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
-                btnIconPaint
-            )
-            reservedRightPx = btnW * 3f
-
-            if (win.width >= SNAPVM_CAPTION_BTN_WIDTH * 6) {
-                val snapLeft = (minLeft - btnW).coerceAtLeast(barLeft)
-                fbCanvas.drawRect(snapLeft + 1f, barTop + 1f, minLeft - 1f, barBottom - 1f, subtleBtnBg)
-                fbCanvas.drawText("◧", (snapLeft + minLeft) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, btnIconPaint)
-                reservedRightPx = btnW * 4f
-
-                if (win.width >= SNAPVM_CAPTION_BTN_WIDTH * 7) {
-                    val pinLeft = (snapLeft - btnW).coerceAtLeast(barLeft)
-                    val pinBg = Paint().apply {
-                        color = if (win.alwaysOnTop) Color.rgb(14, 116, 144) else if (isFocused) Color.rgb(20, 51, 63) else Color.rgb(34, 48, 60)
-                        style = Paint.Style.FILL
-                    }
-                    fbCanvas.drawRect(pinLeft + 1f, barTop + 1f, snapLeft - 1f, barBottom - 1f, pinBg)
-                    val pinPaint = Paint(btnIconPaint).apply {
-                        color = if (win.alwaysOnTop) Color.rgb(0, 229, 255) else Color.rgb(180, 198, 214)
-                    }
-                    fbCanvas.drawText(if (win.alwaysOnTop) "★" else "☆", (pinLeft + snapLeft) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, pinPaint)
-                    reservedRightPx = btnW * 5f
-                }
-            }
-        }
-
-        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Wine Dialog" else "Windows App" }
-        // Left monogram app badge pill
-        val badgeSize = 18f
-        val badgeLeft = barLeft + 8f
-        val badgeTop = barTop + (SNAPVM_TITLEBAR_HEIGHT - badgeSize) / 2f
-        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isFocused) Color.rgb(22, 78, 99) else Color.rgb(42, 56, 70)
             style = Paint.Style.FILL
         }
-        fbCanvas.drawRoundRect(
-            android.graphics.RectF(badgeLeft, badgeTop, badgeLeft + badgeSize, badgeTop + badgeSize),
-            4f, 4f, badgePaint
-        )
-        val monogram = titleLabel.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "W"
-        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isFocused) Color.rgb(0, 229, 255) else Color.rgb(148, 163, 184)
+        fbCanvas.drawRect(left, top, right, bottom, bgPaint)
+
+        val btnW = 46f
+        val closeLeft = right - btnW
+        val closePaint = Paint().apply { color = Color.rgb(232, 17, 35); style = Paint.Style.FILL }
+        fbCanvas.drawRect(closeLeft, top, right, bottom, closePaint)
+
+        val closeIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
             textSize = 11f
             textAlign = Paint.Align.CENTER
-            isFakeBoldText = true
         }
-        fbCanvas.drawText(monogram, badgeLeft + badgeSize / 2f, badgeTop + badgeSize * 0.76f, badgeTextPaint)
+        fbCanvas.drawText("✕", closeLeft + btnW / 2f, top + (bottom - top) * 0.64f, closeIconPaint)
 
-        val maxChars = ((win.width - reservedRightPx.toInt() - 38) / 7).coerceAtLeast(6)
-        val clippedTitle = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        var reservedRight = btnW
+        if (!win.isDialogWindow && win.width >= 180) {
+            val maxLeft = closeLeft - btnW
+            val minLeft = maxLeft - btnW
+            val subBtn = Paint().apply {
+                color = if (isDark) Color.rgb(45, 45, 45) else Color.rgb(226, 232, 240)
+                style = Paint.Style.FILL
+            }
+            fbCanvas.drawRect(maxLeft, top, closeLeft, bottom, subBtn)
+            fbCanvas.drawRect(minLeft, top, maxLeft, bottom, subBtn)
+            val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDark) Color.WHITE else Color.rgb(15, 23, 42)
+                textSize = 11f
+                textAlign = Paint.Align.CENTER
+            }
+            fbCanvas.drawText(if (win.isMaximized) "❐" else "□", (maxLeft + closeLeft) / 2f, top + (bottom - top) * 0.64f, iconPaint)
+            fbCanvas.drawText("—", (minLeft + maxLeft) / 2f, top + (bottom - top) * 0.64f, iconPaint)
+            reservedRight = btnW * 3f
+        }
+
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Windows App" }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isFocused) Color.WHITE else Color.rgb(203, 213, 225)
-            textSize = 13f
+            color = if (isDark) Color.rgb(248, 250, 252) else Color.rgb(15, 23, 42)
+            textSize = 12f
+        }
+        val maxChars = ((win.width - reservedRight - 20) / 7.5f).toInt().coerceAtLeast(4)
+        val clipped = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        fbCanvas.drawText(clipped, left + 10f, top + (bottom - top) * 0.64f, titlePaint)
+    }
+
+    private fun drawWindows11Titlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean, era: SnapVmWindowDecorator.WindowsEraTheme) {
+        val isDark = era != SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_LIGHT
+        val barH = bottom - top
+        val bgPaint = Paint().apply {
+            shader = android.graphics.LinearGradient(
+                left, top, left, bottom,
+                if (isDark) Color.rgb(32, 36, 42) else Color.rgb(243, 243, 243),
+                if (isDark) Color.rgb(26, 30, 36) else Color.rgb(234, 234, 234),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            style = Paint.Style.FILL
+        }
+        val barRect = RectF(left, top, right, bottom)
+        fbCanvas.drawRoundRect(barRect, 8f, 8f, bgPaint)
+        fbCanvas.drawRect(left, top + 8f, right, bottom, bgPaint)
+
+        if (isFocused) {
+            val topHairline = Paint().apply {
+                color = if (isDark) Color.rgb(56, 189, 248) else Color.rgb(0, 120, 212)
+                strokeWidth = 1f
+            }
+            fbCanvas.drawLine(left + 8f, top + 1f, right - 8f, top + 1f, topHairline)
+        }
+
+        val btnW = 38f
+        val btnH = 26f
+        val btnTop = top + 4f
+        val closeW = 42f
+        val closeLeft = right - closeW - 6f
+
+        val closeRect = RectF(closeLeft, btnTop, closeLeft + closeW, btnTop + btnH)
+        val closeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(196, 43, 28)
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRoundRect(closeRect, 4f, 4f, closeBg)
+        val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 12f
+            textAlign = Paint.Align.CENTER
+        }
+        fbCanvas.drawText("✕", closeLeft + closeW / 2f, btnTop + btnH * 0.68f, iconPaint)
+
+        var reservedRight = closeW + 10f
+        if (!win.isDialogWindow && win.width >= 190) {
+            val snapLeft = closeLeft - btnW - 4f
+            val maxLeft = snapLeft - btnW - 3f
+            val minLeft = maxLeft - btnW - 3f
+            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDark) Color.rgb(43, 49, 59) else Color.rgb(226, 232, 240)
+                style = Paint.Style.FILL
+            }
+            val pillBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDark) Color.rgb(60, 68, 80) else Color.rgb(203, 213, 225)
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            for (pL in listOf(snapLeft, maxLeft, minLeft)) {
+                val r = RectF(pL, btnTop, pL + btnW, btnTop + btnH)
+                fbCanvas.drawRoundRect(r, 4f, 4f, pillPaint)
+                fbCanvas.drawRoundRect(r, 4f, 4f, pillBorder)
+            }
+            val darkIcon = Paint(iconPaint).apply {
+                color = if (isDark) Color.rgb(248, 250, 252) else Color.rgb(15, 23, 42)
+            }
+            fbCanvas.drawText("◧", snapLeft + btnW / 2f, btnTop + btnH * 0.68f, darkIcon)
+            fbCanvas.drawText(if (win.isMaximized) "❐" else "□", maxLeft + btnW / 2f, btnTop + btnH * 0.68f, darkIcon)
+            fbCanvas.drawText("—", minLeft + btnW / 2f, btnTop + btnH * 0.68f, darkIcon)
+            reservedRight = closeW + btnW * 3f + 18f
+        }
+
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Windows App" }
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDark) Color.rgb(248, 250, 252) else Color.rgb(15, 23, 42)
+            textSize = 12.5f
             isFakeBoldText = isFocused
         }
-        fbCanvas.drawText(
-            clippedTitle,
-            badgeLeft + badgeSize + 8f,
-            barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
-            titlePaint
-        )
+        val maxChars = ((win.width - reservedRight - 20) / 7.5f).toInt().coerceAtLeast(4)
+        val clipped = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        fbCanvas.drawText(clipped, left + 12f, top + barH * 0.66f, titlePaint)
+    }
+
+    private fun drawWindowOuterFrameBorder(win: XWindow, absX: Int, absY: Int) {
+        val isFocused = win.id == focusedWindowId
+        val barH = getTitlebarHeight()
+        val frameTop = (absY - barH).toFloat()
+        val frameLeft = absX.toFloat()
+        val frameRight = (absX + win.width).toFloat()
+        val frameBottom = (absY + win.height).toFloat()
+
+        when (activeEraTheme.eraGroup) {
+            "95" -> {
+                // Classic 3D beveled 2px border
+                val outerWhite = Paint().apply { color = Color.WHITE; strokeWidth = 1f }
+                val outerBlack = Paint().apply { color = Color.BLACK; strokeWidth = 1f }
+                val innerGray = Paint().apply { color = Color.rgb(128, 128, 128); strokeWidth = 1f }
+                val innerLite = Paint().apply { color = Color.rgb(223, 223, 223); strokeWidth = 1f }
+                fbCanvas.drawLine(frameLeft, frameTop, frameRight, frameTop, outerWhite)
+                fbCanvas.drawLine(frameLeft, frameTop, frameLeft, frameBottom, outerWhite)
+                fbCanvas.drawLine(frameLeft, frameBottom - 1f, frameRight, frameBottom - 1f, outerBlack)
+                fbCanvas.drawLine(frameRight - 1f, frameTop, frameRight - 1f, frameBottom, outerBlack)
+                fbCanvas.drawLine(frameLeft + 1f, frameTop + 1f, frameRight - 1f, frameTop + 1f, innerLite)
+                fbCanvas.drawLine(frameLeft + 1f, frameTop + 1f, frameLeft + 1f, frameBottom - 1f, innerLite)
+                fbCanvas.drawLine(frameLeft + 1f, frameBottom - 2f, frameRight - 1f, frameBottom - 2f, innerGray)
+                fbCanvas.drawLine(frameRight - 2f, frameTop + 1f, frameRight - 2f, frameBottom - 1f, innerGray)
+            }
+            "XP" -> {
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = when (activeEraTheme) {
+                        SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE -> Color.rgb(79, 107, 28)
+                        SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER -> Color.rgb(108, 114, 136)
+                        else -> Color.rgb(8, 49, 217) // XP_LUNA_BLUE
+                    }
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2.5f
+                }
+                val rect = RectF(frameLeft, frameTop, frameRight, frameBottom)
+                fbCanvas.drawRoundRect(rect, 8f, 8f, borderPaint)
+            }
+            "Vista", "7" -> {
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (activeEraTheme == SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO) Color.argb(170, 111, 162, 184) else Color.argb(170, 158, 208, 250)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                val rect = RectF(frameLeft, frameTop, frameRight, frameBottom)
+                fbCanvas.drawRoundRect(rect, 6f, 6f, borderPaint)
+            }
+            "8.1" -> {
+                val borderPaint = Paint().apply {
+                    color = Color.rgb(0, 120, 215)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                fbCanvas.drawRect(frameLeft, frameTop, frameRight, frameBottom, borderPaint)
+            }
+            "10" -> {
+                val borderPaint = Paint().apply {
+                    color = Color.rgb(0, 120, 212)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1f
+                }
+                fbCanvas.drawRect(frameLeft, frameTop, frameRight, frameBottom, borderPaint)
+            }
+            else -> { // 11
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isFocused) Color.rgb(56, 189, 248) else Color.rgb(64, 70, 82)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1f
+                }
+                val rect = RectF(frameLeft, frameTop, frameRight, frameBottom)
+                fbCanvas.drawRoundRect(rect, 8f, 8f, borderPaint)
+            }
+        }
+
+        // Bottom-right resize grip
+        if (!win.isDialogWindow && !win.isMaximized) {
+            val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isFocused) Color.rgb(0, 229, 255) else Color.rgb(100, 116, 139)
+                strokeWidth = 1.5f
+            }
+            val r = (absX + win.width - 3).toFloat()
+            val b = (absY + win.height - 3).toFloat()
+            fbCanvas.drawLine(r - 9f, b, r, b - 9f, gripPaint)
+            fbCanvas.drawLine(r - 5f, b, r, b - 5f, gripPaint)
+        }
     }
 
     private fun findDeepestWindowAt(x: Int, y: Int): Triple<XWindow, Int, Int>? {
@@ -1951,7 +2462,7 @@ class WinlatorXServer(
                 }
                 if (win.mapped && dragWindowId != wid && !win.isMaximized && !win.isFullscreen && shouldDrawSnapVmTitlebar(win)) {
                     if (win.x < 8) win.x = 8
-                    if (win.y < SNAPVM_TITLEBAR_HEIGHT + 4) win.y = SNAPVM_TITLEBAR_HEIGHT + 4
+                    if (win.y < getTitlebarHeight() + 4) win.y = getTitlebarHeight() + 4
                 }
                 sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height))
                 if (win.mapped) {

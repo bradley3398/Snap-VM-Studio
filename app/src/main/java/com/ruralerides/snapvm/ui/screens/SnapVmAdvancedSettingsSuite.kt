@@ -3,6 +3,7 @@ package com.ruralerides.snapvm.ui.screens
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import com.ruralerides.snapvm.engine.QemuProcessManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -220,6 +221,7 @@ fun SnapVmAdvancedSettingsSuite(
                         onClick = {
                             selectedEra = era
                             SnapVmWindowDecorator.saveSelectedEra(context, era)
+                            QemuProcessManager.setWineEraTheme(era)
                             if (prefixDir != null) {
                                 scope.launch(Dispatchers.IO) {
                                     val synced = WineThemeRegistrySync.syncThemeToRegistry(prefixDir, era.id)

@@ -137,6 +137,10 @@ object WineEngineFutureGuard {
     // 1. Dynamic ELF Discovery (Wine 9.x / 10 / 11+ Unified WoW64 / Proton)
     // -------------------------------------------------------------------------
 
+    const val ELF_MACHINE_X86_64 = 62 // 0x3E
+    const val ELF_MACHINE_AARCH64 = 183 // 0xB7
+    const val ELF_MACHINE_386 = 3 // 0x03
+
     fun isValidElfMagic(file: File?): Boolean {
         if (file == null || !file.isFile || file.length() < 4L) return false
         return runCatching {
@@ -150,17 +154,48 @@ object WineEngineFutureGuard {
         }.getOrDefault(false)
     }
 
+    fun getElfMachine(file: File?): Int {
+        if (file == null || !file.isFile || file.length() < 20L) return -1
+        return runCatching {
+            file.inputStream().use { ins ->
+                val buf = ByteArray(20)
+                val read = ins.read(buf)
+                if (read < 20) return -1
+                if (buf[0] != 0x7F.toByte() || buf[1] != 'E'.code.toByte() ||
+                    buf[2] != 'L'.code.toByte() || buf[3] != 'F'.code.toByte()
+                ) {
+                    return -1
+                }
+                val b18 = buf[18].toInt() and 0xFF
+                val b19 = buf[19].toInt() and 0xFF
+                b18 or (b19 shl 8)
+            }
+        }.getOrDefault(-1)
+    }
+
     fun resolveWineBinary(wineRoot: File?): File? {
         if (wineRoot == null || !wineRoot.isDirectory) return null
         val candidates = listOf(
-            File(wineRoot, "bin/wine"),
-            File(wineRoot, "bin/wine64")
-        )
-        for (candidate in candidates) {
-            if (isValidElfMagic(candidate)) {
-                runCatching { candidate.setExecutable(true, false) }
-                return candidate
-            }
+            File(wineRoot, "bin/wine64"),
+            File(wineRoot, "bin/wine")
+        ).filter { it.isFile && isValidElfMagic(it) }
+
+        // Prefer x86_64 binary if present so Box64 / FEX x86_64 translation executes cleanly
+        val x64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_X86_64 }
+        if (x64 != null) {
+            runCatching { x64.setExecutable(true, false) }
+            return x64
+        }
+        // Then prefer native ARM64 binary (for native Android Bionic execution)
+        val arm64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_AARCH64 }
+        if (arm64 != null) {
+            runCatching { arm64.setExecutable(true, false) }
+            return arm64
+        }
+        val first = candidates.firstOrNull()
+        if (first != null) {
+            runCatching { first.setExecutable(true, false) }
+            return first
         }
         return null
     }
@@ -170,12 +205,22 @@ object WineEngineFutureGuard {
         val candidates = listOf(
             File(wineRoot, "bin/wineserver"),
             File(wineRoot, "bin/wineserver.elf")
-        )
-        for (candidate in candidates) {
-            if (isValidElfMagic(candidate)) {
-                runCatching { candidate.setExecutable(true, false) }
-                return candidate
-            }
+        ).filter { it.isFile && isValidElfMagic(it) }
+
+        val x64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_X86_64 }
+        if (x64 != null) {
+            runCatching { x64.setExecutable(true, false) }
+            return x64
+        }
+        val arm64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_AARCH64 }
+        if (arm64 != null) {
+            runCatching { arm64.setExecutable(true, false) }
+            return arm64
+        }
+        val first = candidates.firstOrNull()
+        if (first != null) {
+            runCatching { first.setExecutable(true, false) }
+            return first
         }
         return null
     }

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import com.ruralerides.snapvm.engine.QemuProcessManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -3600,6 +3601,17 @@ private fun WindowsAppsQuickLaunchSheet(
                                 modifier = Modifier
                                     .clickable {
                                         appliedThemeName = theme.name
+                                        val matchedEra = when (theme.id) {
+                                            "WIN_95", "WIN_98", "WIN_2000" -> SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC
+                                            "WIN_XP" -> SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE
+                                            "WIN_7" -> SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO
+                                            "WIN_8" -> SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO
+                                            "WIN_10" -> SnapVmWindowDecorator.WindowsEraTheme.WIN10_DARK
+                                            "WIN_11", "SNAPVM_CYBER", "SNAPVM_EMERALD_PRO", "SNAPVM_ARENA_GAMING" -> SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK
+                                            else -> SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK
+                                        }
+                                        SnapVmWindowDecorator.saveSelectedEra(context, matchedEra)
+                                        QemuProcessManager.setWineEraTheme(matchedEra)
                                         onLaunchApp("regedit.exe /S C:\\SnapVM_Software\\${theme.regFileName}")
                                     }
                                     .heightIn(min = 52.dp)

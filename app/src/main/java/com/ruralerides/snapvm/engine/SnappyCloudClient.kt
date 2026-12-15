@@ -285,14 +285,14 @@ object SnappyCloudClient {
         if (primary.isNotEmpty() && keys.none { it.second == primary }) keys += "primary" to primary
         if (backup.isNotEmpty() && keys.none { it.second == backup }) keys += "backup" to backup
         if (tertiary.isNotEmpty() && keys.none { it.second == tertiary }) keys += "tertiary" to tertiary
-        val sparkKeys = keys.filter { it.second.startsWith("AIza") }
-        val nonSparkKeys = keys.filterNot { it.second.startsWith("AIza") }
+        val sparkKeys = keys.filter { it.second.startsWith("AIza") || it.second.startsWith("AQ.") }
+        val nonSparkKeys = keys.filterNot { it.second.startsWith("AIza") || it.second.startsWith("AQ.") }
         return sparkKeys + nonSparkKeys
     }
 
     fun describeActiveKeySource(userOverrideKey: String): String {
         val first = resolveCandidateKeys(userOverrideKey).firstOrNull()
-            ?: return "No API key configured (add an AIza* key or use Offline Mode)"
+            ?: return "No API key configured (add an AIza* or AQ.* key from Google AI Studio / GCP)"
         val (tier, value) = first
         val tierLabel = when (tier) {
             "user_override" -> "Personal Override"
@@ -301,7 +301,7 @@ object SnappyCloudClient {
             else -> "Tertiary Secret"
         }
         val redactedPrefix = if (value.length >= 6) "${value.take(6)}…" else "***"
-        val sparkHint = if (value.startsWith("AQ.")) "Vertex AQ.* blocked on Spark" else "Spark AIza* ready"
+        val sparkHint = if (value.startsWith("AQ.") || value.startsWith("AIza")) "Gemini API ready" else "Custom Key"
         return "$tierLabel ($redactedPrefix • $sparkHint)"
     }
 
@@ -696,14 +696,6 @@ object SnappyCloudClient {
     private fun executeHttpAttempt(model: String, apiKey: String, payloadJson: String): HttpAttemptResult {
         val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_3_1_FLASH_LITE else it }
         val cleanKey = apiKey.trim().replace("\r", "").replace("\n", "")
-        if (cleanKey.startsWith("AQ.")) {
-            return HttpAttemptResult(
-                httpCode = 403,
-                bodyText = "",
-                errorMessage = "Spark Plan policy blocks paid Vertex AI Express (AQ.*) keys. Use a Gemini Developer API key (AIza*) on the Spark Free Tier.",
-                gatewayUsed = "Gemini Developer API (Spark Free Tier)"
-            )
-        }
         transportOverride?.let { return it(safeModel, apiKey, payloadJson) }
         return executeSingleAttempt(safeModel, cleanKey, payloadJson)
     }
@@ -715,31 +707,45 @@ object SnappyCloudClient {
     ): HttpAttemptResult {
         val gatewayLabel = "Gemini Developer API (Spark Free Tier)"
         return runCatching {
-            val url = "${resolveEndpointUrl(model, cleanKey)}?key=$cleanKey"
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("x-goog-api-key", cleanKey)
-                .header("Content-Type", "application/json; charset=utf-8")
-                .header("x-goog-api-client", "gl-kotlin/1.9 android/${Build.VERSION.SDK_INT}")
+            fun buildRequest(includeAndroidHeaders: Boolean): Request {
+                val url = "${resolveEndpointUrl(model, cleanKey)}?key=$cleanKey"
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", cleanKey)
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .header("x-goog-api-client", "gl-kotlin/1.9 android/${Build.VERSION.SDK_INT}")
 
-            cachedPackageName?.let { pkg ->
-                reqBuilder.header("X-Android-Package", pkg)
-            }
-            cachedCertSha1?.let { sha1 ->
-                val hexNoColons = sha1.replace(":", "").uppercase(Locale.US)
-                reqBuilder.header("X-Android-Cert", hexNoColons)
-            }
-            cachedCertSha256?.let { sha256 ->
-                val hexNoColons = sha256.replace(":", "").uppercase(Locale.US)
-                reqBuilder.header("X-Android-Cert-Sha256", hexNoColons)
+                if (includeAndroidHeaders) {
+                    cachedPackageName?.let { pkg ->
+                        reqBuilder.header("X-Android-Package", pkg)
+                    }
+                    cachedCertSha1?.let { sha1 ->
+                        val hexNoColons = sha1.replace(":", "").uppercase(Locale.US)
+                        reqBuilder.header("X-Android-Cert", hexNoColons)
+                    }
+                }
+                return reqBuilder
+                    .post(payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
             }
 
-            val req = reqBuilder
-                .post(payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
+            var resp = httpClient.newCall(buildRequest(includeAndroidHeaders = true)).execute()
+            var body = resp.body?.string().orEmpty()
 
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
+            // If 403 is returned, retry without Android app headers in case the user has an unrestricted Google AI Studio key
+            if (resp.code == 403 && (cachedPackageName != null || cachedCertSha1 != null)) {
+                resp.close()
+                val fallbackResp = httpClient.newCall(buildRequest(includeAndroidHeaders = false)).execute()
+                val fallbackBody = fallbackResp.body?.string().orEmpty()
+                if (fallbackResp.isSuccessful || fallbackResp.code != 403) {
+                    resp = fallbackResp
+                    body = fallbackBody
+                } else {
+                    fallbackResp.close()
+                }
+            }
+
+            resp.use {
                 val parsedError = if (!resp.isSuccessful) {
                     parseGoogleError(resp.code, body, resp.message, gatewayLabel)
                 } else null

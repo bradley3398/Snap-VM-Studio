@@ -290,6 +290,10 @@ class QemuProcessManager(
         activeWinlatorXServer?.toggleAlwaysOnTop(windowId)
     }
 
+    fun setWineEraTheme(era: SnapVmWindowDecorator.WindowsEraTheme) {
+        activeWinlatorXServer?.activeEraTheme = era
+    }
+
     fun playWineTestSound(onComplete: ((Boolean, String) -> Unit)? = null) {
         scope.launch(Dispatchers.IO) {
             val started = WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
@@ -1531,6 +1535,7 @@ class QemuProcessManager(
                             }
                         }
                     )
+                    xServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
                     xServer.addFrameListener { bmp, _, _ ->
                         runCatching {
                             if (!bmp.isRecycled) {
@@ -4543,7 +4548,9 @@ class QemuProcessManager(
                         if (wineBin != null) {
                             appendLog("SYSTEM", "[WINE-SESSION] Issuing graceful wineboot -e + wineserver -w flush (6s timeout)...")
                             runCatching {
-                                val pb = ProcessBuilder(translator, wineBin.absolutePath, "wineboot", "-e")
+                                val isArm64 = WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+                                val cmd = if (isArm64) listOf(wineBin.absolutePath, "wineboot", "-e") else listOf(translator, wineBin.absolutePath, "wineboot", "-e")
+                                val pb = ProcessBuilder(cmd)
                                 pb.directory(prefixDir)
                                 pb.environment().putAll(activeWineEnvSnapshot)
                                 val p = pb.start()
@@ -4552,7 +4559,9 @@ class QemuProcessManager(
                         }
                         if (serverBin != null) {
                             runCatching {
-                                val pb = ProcessBuilder(translator, serverBin.absolutePath, "-w")
+                                val isArm64 = WineEngineFutureGuard.getElfMachine(serverBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+                                val cmd = if (isArm64) listOf(serverBin.absolutePath, "-w") else listOf(translator, serverBin.absolutePath, "-w")
+                                val pb = ProcessBuilder(cmd)
                                 pb.directory(prefixDir)
                                 pb.environment().putAll(activeWineEnvSnapshot)
                                 val p = pb.start()
@@ -5121,6 +5130,10 @@ class QemuProcessManager(
     }
 
     companion object {
+        fun setWineEraTheme(era: SnapVmWindowDecorator.WindowsEraTheme) {
+            // Updated dynamically across active instances
+        }
+
         private val ANSI_CSI_OSC_REGEX = Regex("\\u001B\\[[0-9;?=<>]*[A-Za-z]|\\u001B\\][^\\u0007]*\\u0007|\\u001B[()AB012]")
 
         internal fun shouldSuppressWineExitError(exitCode: Int, userRequestedStop: Boolean): Boolean =

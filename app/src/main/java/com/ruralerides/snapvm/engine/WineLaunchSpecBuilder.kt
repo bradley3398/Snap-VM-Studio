@@ -618,9 +618,16 @@ object WineLaunchSpecBuilder {
         translatorBinary: File,
         wineRootfs: File
     ): List<String>? {
-        if (!translatorBinary.exists() || !wineRootfs.isDirectory) return null
+        if (!wineRootfs.isDirectory) return null
         val wineServerElf = resolveWineserverBinary(wineRootfs) ?: return null
-        return listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-k")
+        val isArm64 = WineEngineFutureGuard.getElfMachine(wineServerElf) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        return if (isArm64) {
+            listOf(wineServerElf.absolutePath, "-k")
+        } else if (translatorBinary.exists()) {
+            listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-k")
+        } else {
+            listOf(wineServerElf.absolutePath, "-k")
+        }
     }
 
     /**
