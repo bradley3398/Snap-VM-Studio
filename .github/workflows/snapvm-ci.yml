@@ -8,9 +8,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,6 +35,11 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           SNAPVM_KEYSTORE_BASE64: ${{ secrets.SNAPVM_KEYSTORE_BASE64 }}
         run: |
+          set +o pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -n "${SDK_ROOT}" ] && [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            (yes || true) | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
           decode_b64_file() {
             local src="$1"
             local dst="$2"
@@ -87,12 +96,43 @@ jobs:
             echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
           fi
 
+      - name: Ensure Android Bionic ARM64 libbox64.so is bundled in jniLibs
+        run: bash scripts/ensure_libbox64.sh
+
+      - name: Verify 16 KB ELF LOAD alignment on bundled arm64-v8a libraries
+        run: bash scripts/check_16kb_alignment.sh
+
       - name: Verify Signing Key, Run Unit Tests & Assemble Debug APK
         env:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
-        run: "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:testDebugUnitTest :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 --console=plain --stacktrace
+        run: "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:testDebugUnitTest :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+
+      - name: Print JUnit Test Failure Details
+        if: failure()
+        run: |
+          python3 - <<'PYEOF'
+          import glob, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          for path in files:
+              root = ET.parse(path).getroot()
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      node = tc.find(tag)
+                      if node is not None:
+                          print(f"=== FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')} ===")
+                          print((node.attrib.get("message") or "")[:400])
+                          print((node.text or "")[:1200])
+          PYEOF
+
+      - name: Upload JUnit Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-ci-junit-test-reports
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
