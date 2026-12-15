@@ -1,0 +1,3991 @@
+package com.ruralerides.snapvm.engine
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Authentic Winlator-method Embedded X11R6 Display Server (pure Kotlin, zero root).
+ *
+ * Implements the X11 Core Protocol (v11.0) over loopback TCP (`127.0.0.1:6000` -> `DISPLAY=127.0.0.1:0`)
+ * and Linux abstract Unix socket (`\0/tmp/.X11-unix/X0` -> `DISPLAY=:0`) so Wine's `winex11.drv`
+ * renders directly into SnapVM Studio's live Android framebuffer without VNC.
+ *
+ * Supports:
+ * - Root & child window tree, `PutImage` (ZPixmap 24/32-bit BGRA/ARGB), `CopyArea`, `PolyFillRectangle`,
+ *   `PolyRectangle`, `PolyLine`, `ClearArea`, Pixmaps, Graphics Contexts, Atoms, Properties, Selections,
+ *   Keyboard/Modifier mapping, and live X11 input events (`MotionNotify`, `ButtonPress`/`Release`, `KeyPress`/`Release`).
+ * - Instant Root Window compositing of the branded SnapVM Studio • Lord Bradley Callison wallpaper BMP.
+ * - Ultrawide & custom resolutions up to 3840x2160.
+ */
+data class WineWindowSummary(
+    val windowId: Int,
+    val title: String,
+    val isFocused: Boolean,
+    val isMinimized: Boolean,
+    val isMaximized: Boolean = false,
+    val isAlwaysOnTop: Boolean = false
+)
+
+data class WineLivePerfMetrics(
+    val fps: Float = 0f,
+    val frameTimeMs: Float = 0f,
+    val totalFrames: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val mappedWindows: Int = 0
+)
+
+class WinlatorXServer(
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val displayNumber: Int = 0,
+    val containerName: String = "Wine Environment",
+    private val wallpaperBmpFile: File? = null,
+    private val ownerName: String = "Lord Bradley Callison",
+    private val onLog: (String, String) -> Unit = { _, _ -> },
+    private val onClientConnected: ((Int) -> Unit)? = null,
+    private val onZeroMappedWindowsWarning: ((clientId: Int, elapsedSec: Int) -> Unit)? = null,
+    private val clipboardTextProvider: () -> String? = { null },
+    private val onClipboardTextCopied: (String) -> Unit = {}
+) {
+    fun interface FrameListener {
+        fun onFrameUpdated(bitmap: Bitmap, width: Int, height: Int)
+    }
+
+    val tcpPort: Int = 6000 + displayNumber
+    val displayEnvValue: String = "127.0.0.1:$displayNumber"
+
+    private val running = AtomicBoolean(false)
+    private var serverScope: CoroutineScope? = null
+    private var tcpServerSocket: ServerSocket? = null
+    private var abstractUnixSocket: LocalServerSocket? = null
+    private var tcpAcceptJob: Job? = null
+    private var unixAcceptJob: Job? = null
+    private var inputEventChannel: Channel<() -> Unit>? = null
+    private var inputDispatchJob: Job? = null
+
+    private val fbLock = Any()
+    private val framebuffer: Bitmap = Bitmap.createBitmap(
+        screenWidth.coerceIn(320, 3840),
+        screenHeight.coerceIn(240, 2160),
+        Bitmap.Config.ARGB_8888
+    )
+    private val fbCanvas = Canvas(framebuffer)
+    private var cachedWallpaperBitmap: Bitmap? = null
+    private val frameListeners = CopyOnWriteArrayList<FrameListener>()
+
+    private val nextClientId = AtomicInteger(0)
+    private val clients = CopyOnWriteArrayList<X11ClientSession>()
+
+    // Core X11 Resource Tables
+    private val windows = ConcurrentHashMap<Int, XWindow>()
+    private val pixmaps = ConcurrentHashMap<Int, XPixmap>()
+    private val gcs = ConcurrentHashMap<Int, XGraphicsContext>()
+    private val atomsByName = ConcurrentHashMap<String, Int>()
+    private val atomsById = ConcurrentHashMap<Int, String>()
+    private val nextAtomId = AtomicInteger(69)
+    private val selectionOwners = ConcurrentHashMap<Int, Int>()
+
+    @Volatile
+    private var focusedWindowId: Int = ROOT_WINDOW_ID
+
+    @Volatile
+    private var pointerX: Int = screenWidth / 2
+
+    @Volatile
+    private var pointerY: Int = screenHeight / 2
+
+    @Volatile
+    private var pointerButtonMask: Int = 0
+
+    @Volatile
+    private var dragWindowId: Int = 0
+
+    @Volatile
+    private var dragOffsetX: Int = 0
+
+    @Volatile
+    private var dragOffsetY: Int = 0
+
+    @Volatile
+    private var resizeWindowId: Int = 0
+
+    @Volatile
+    private var resizeStartX: Int = 0
+
+    @Volatile
+    private var resizeStartY: Int = 0
+
+    @Volatile
+    private var resizeOrigW: Int = 0
+
+    @Volatile
+    private var resizeOrigH: Int = 0
+
+    @Volatile
+    private var hostClipboardFallbackText: String = ""
+
+    fun setHostClipboardText(text: String) {
+        hostClipboardFallbackText = text
+    }
+
+    @Volatile
+    var connectedClientCount: Int = 0
+        private set
+
+    private val windowsCreatedLogged = AtomicInteger(0)
+    private val windowsMappedLogged = AtomicInteger(0)
+    private val firstPutImageLogged = AtomicBoolean(false)
+    private val firstCopyAreaLogged = AtomicBoolean(false)
+    private val firstPolyFillLogged = AtomicBoolean(false)
+    private val putImageMismatchLogged = AtomicBoolean(false)
+    private val loggedUnhandledOpcodes = ConcurrentHashMap.newKeySet<Int>()
+
+    enum class SnapZone { NONE, LEFT, RIGHT, MAXIMIZE }
+
+    @Volatile
+    private var activeSnapPreviewZone: SnapZone = SnapZone.NONE
+
+    @Volatile
+    private var lastTitlebarTapTimeMs: Long = 0L
+
+    @Volatile
+    private var lastTitlebarTapWindowId: Int = 0
+
+    data class XWindow(
+        val id: Int,
+        var parentId: Int,
+        var x: Int,
+        var y: Int,
+        var width: Int,
+        var height: Int,
+        var depth: Int = 24,
+        var visualId: Int = TRUE_COLOR_VISUAL_ID,
+        var inputOnly: Boolean = false,
+        var mapped: Boolean = false,
+        var minimized: Boolean = false,
+        var overrideRedirect: Boolean = false,
+        var transientFor: Int = 0,
+        var isDialogWindow: Boolean = false,
+        var isFullscreen: Boolean = false,
+        var isPopupOrMenu: Boolean = false,
+        var isMaximized: Boolean = false,
+        var alwaysOnTop: Boolean = false,
+        var savedX: Int = 0,
+        var savedY: Int = 0,
+        var savedWidth: Int = 0,
+        var savedHeight: Int = 0,
+        var wmName: String = "",
+        var netWmName: String = "",
+        var title: String = "",
+        var backgroundPixel: Int = Color.rgb(10, 20, 26),
+        var eventMask: Int = 0,
+        var ownerClient: X11ClientSession? = null,
+        val properties: ConcurrentHashMap<Int, XProperty> = ConcurrentHashMap(),
+        val children: CopyOnWriteArrayList<Int> = CopyOnWriteArrayList(),
+        var backingBitmap: Bitmap? = null
+    )
+
+    data class XProperty(
+        val typeAtom: Int,
+        val format: Int,
+        val data: ByteArray
+    )
+
+    data class XPixmap(
+        val id: Int,
+        val width: Int,
+        val height: Int,
+        val depth: Int,
+        val bitmap: Bitmap
+    )
+
+    data class XGraphicsContext(
+        val id: Int,
+        var foreground: Int = Color.WHITE,
+        var background: Int = Color.BLACK,
+        var lineWidth: Int = 1,
+        var function: Int = 3 // GXcopy
+    )
+
+    init {
+        seedPredefinedAtoms()
+        val root = XWindow(
+            id = ROOT_WINDOW_ID,
+            parentId = 0,
+            x = 0,
+            y = 0,
+            width = framebuffer.width,
+            height = framebuffer.height,
+            depth = 24,
+            mapped = true,
+            backgroundPixel = Color.rgb(10, 20, 26)
+        )
+        windows[ROOT_WINDOW_ID] = root
+        populateRootEwmhProperties(root)
+        renderInitialDesktopWallpaper()
+    }
+
+    fun isRunning(): Boolean = running.get()
+
+    fun isTcpListening(): Boolean =
+        running.get() && tcpServerSocket?.let { it.isBound && !it.isClosed } == true
+
+    private val _mappedWindowCount = MutableStateFlow(0)
+    val mappedWindowCountFlow: StateFlow<Int> = _mappedWindowCount.asStateFlow()
+
+    private val _mappedWindows = MutableStateFlow<List<WineWindowSummary>>(emptyList())
+    val mappedWindows: StateFlow<List<WineWindowSummary>> = _mappedWindows.asStateFlow()
+
+    private val _livePerfMetrics = MutableStateFlow(WineLivePerfMetrics(width = screenWidth, height = screenHeight))
+    val livePerfMetrics: StateFlow<WineLivePerfMetrics> = _livePerfMetrics.asStateFlow()
+    private val frameTimestampLock = Any()
+    private val recentFrameTimestampsNs = ArrayDeque<Long>()
+    private var totalPresentedFrames: Long = 0L
+    private var lastPerfPublishNs: Long = 0L
+
+    fun hasMappedWindow(): Boolean = windowsMappedLogged.get() > 0
+
+    fun addFrameListener(listener: FrameListener) {
+        frameListeners.addIfAbsent(listener)
+        synchronized(fbLock) {
+            listener.onFrameUpdated(framebuffer, framebuffer.width, framebuffer.height)
+        }
+    }
+
+    fun removeFrameListener(listener: FrameListener) {
+        frameListeners.remove(listener)
+    }
+
+    fun copyCurrentFramebuffer(): Bitmap = synchronized(fbLock) {
+        framebuffer.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    fun start(): Boolean {
+        if (!running.compareAndSet(false, true)) return true
+        val x11ExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+            onLog("STDERR", "[SNAPVM-X11] Caught X11 coroutine exception: ${throwable.message ?: throwable.javaClass.simpleName}")
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + x11ExceptionHandler)
+        serverScope = scope
+        val ch = Channel<() -> Unit>(Channel.UNLIMITED)
+        inputEventChannel = ch
+        inputDispatchJob = scope.launch(Dispatchers.IO) {
+            for (action in ch) {
+                if (!running.get()) break
+                runCatching { action() }
+            }
+        }
+
+        // 1. Bind Loopback TCP 127.0.0.1:(6000 + displayNumber) for DISPLAY=127.0.0.1:0
+        var tcpBound = false
+        try {
+            val srv = ServerSocket()
+            srv.reuseAddress = true
+            srv.bind(java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), tcpPort), 16)
+            tcpServerSocket = srv
+            tcpBound = true
+            onLog("SYSTEM", "[SNAPVM-X11] Embedded X11R6 Display Server listening on $displayEnvValue (TCP 127.0.0.1:$tcpPort, ${framebuffer.width}x${framebuffer.height})")
+            tcpAcceptJob = scope.launch {
+                while (running.get() && isActive) {
+                    try {
+                        val sock = srv.accept()
+                        sock.tcpNoDelay = true
+                        val client = X11ClientSession(
+                            clientId = nextClientId.getAndIncrement(),
+                            input = BufferedInputStream(sock.getInputStream(), 65536),
+                            output = BufferedOutputStream(sock.getOutputStream(), 65536),
+                            closeAction = { runCatching { sock.close() } },
+                            transportLabel = "TCP 127.0.0.1:$tcpPort"
+                        )
+                        launch { handleClient(client) }
+                    } catch (_: IOException) {
+                        if (!running.get()) break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            onLog("STDERR", "[SNAPVM-X11] TCP port $tcpPort bind warning: ${e.message}")
+        }
+
+        // 2. Bind Linux Abstract Unix Domain Socket "/tmp/.X11-unix/X0" for DISPLAY=:0 (exact Winlator XServer transport)
+        try {
+            val abstractName = "/tmp/.X11-unix/X$displayNumber"
+            val lss = LocalServerSocket(abstractName)
+            abstractUnixSocket = lss
+            onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix X11 socket bound: @$abstractName (DISPLAY=:$displayNumber)")
+            unixAcceptJob = scope.launch {
+                while (running.get() && isActive) {
+                    try {
+                        val localSock: LocalSocket = lss.accept()
+                        val client = X11ClientSession(
+                            clientId = nextClientId.getAndIncrement(),
+                            input = BufferedInputStream(localSock.inputStream, 65536),
+                            output = BufferedOutputStream(localSock.outputStream, 65536),
+                            closeAction = { runCatching { localSock.close() } },
+                            transportLabel = "Unix @$abstractName"
+                        )
+                        launch { handleClient(client) }
+                    } catch (_: IOException) {
+                        if (!running.get()) break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // Abstract Unix sockets may be unavailable on JVM unit tests; TCP 127.0.0.1:6000 remains active.
+            onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix socket skipped (${e.message}); using TCP $displayEnvValue")
+        }
+
+        notifyFrameListeners()
+        return tcpBound || abstractUnixSocket != null
+    }
+
+    fun stop() {
+        if (!running.compareAndSet(true, false)) return
+        inputEventChannel?.close()
+        inputEventChannel = null
+        inputDispatchJob?.cancel()
+        inputDispatchJob = null
+        tcpAcceptJob?.cancel()
+        unixAcceptJob?.cancel()
+        clients.forEach { it.close() }
+        clients.clear()
+        connectedClientCount = 0
+        windowsMappedLogged.set(0)
+        _mappedWindowCount.value = 0
+        _mappedWindows.value = emptyList()
+        runCatching { tcpServerSocket?.close() }
+        runCatching { abstractUnixSocket?.close() }
+        tcpServerSocket = null
+        abstractUnixSocket = null
+        serverScope?.cancel()
+        serverScope = null
+        synchronized(fbLock) {
+            cachedWallpaperBitmap?.let { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+            cachedWallpaperBitmap = null
+        }
+        onLog("SYSTEM", "[SNAPVM-X11] Embedded X11 Display Server stopped (port $tcpPort released).")
+    }
+
+    private fun enqueueInputEvent(block: () -> Unit) {
+        if (!running.get()) return
+        val ch = inputEventChannel
+        if (ch != null) {
+            ch.trySend(block)
+        } else {
+            // Fallback when invoked in unit tests before start(): execute off main thread if needed
+            serverScope?.launch(Dispatchers.IO) { runCatching { block() } }
+        }
+    }
+
+    /**
+     * Injects pointer movement and button press/release events from SnapVM Studio's touch/trackpad
+     * directly into Wine's active X11 window (`MotionNotify`, `ButtonPress`, `ButtonRelease`).
+     * Always dispatches socket I/O off the Android Main Thread in strict FIFO order.
+     */
+    fun injectPointerEvent(x: Int, y: Int, buttonMask: Int) {
+        val clampedX = x.coerceIn(0, framebuffer.width - 1)
+        val clampedY = y.coerceIn(0, framebuffer.height - 1)
+        val prevMask = pointerButtonMask
+        pointerX = clampedX
+        pointerY = clampedY
+        pointerButtonMask = buttonMask
+
+        enqueueInputEvent {
+            val leftWasDown = (prevMask and 1) != 0
+            val leftIsDown = (buttonMask and 1) != 0
+
+            // Handle active SnapVM bottom-right edge resize
+            val activeResizeId = resizeWindowId
+            if (activeResizeId != 0) {
+                if (leftIsDown) {
+                    val resized = windows[activeResizeId]
+                    if (resized != null && resized.mapped && !resized.minimized) {
+                        val newW = (resizeOrigW + (clampedX - resizeStartX)).coerceIn(220, framebuffer.width - resized.x)
+                        val newH = (resizeOrigH + (clampedY - resizeStartY)).coerceIn(120, framebuffer.height - resized.y)
+                        if (newW != resized.width || newH != resized.height) {
+                            resized.width = newW
+                            resized.height = newH
+                            resized.isMaximized = false
+                            sendEventToWindow(
+                                resized,
+                                buildConfigureNotifyEvent(
+                                    resized.id, resized.id, 0,
+                                    resized.x, resized.y, resized.width, resized.height,
+                                    resized.overrideRedirect
+                                )
+                            )
+                            sendEventToWindow(resized, buildExposeEvent(resized.id, 0, 0, resized.width, resized.height))
+                            recompositeVisibleWindows()
+                        }
+                    } else {
+                        resizeWindowId = 0
+                    }
+                    return@enqueueInputEvent
+                } else {
+                    resizeWindowId = 0
+                    return@enqueueInputEvent
+                }
+            }
+
+            // Handle active SnapVM dialog/window titlebar drag + live Aero Snap zone preview
+            val activeDragId = dragWindowId
+            if (activeDragId != 0) {
+                if (leftIsDown) {
+                    val dragged = windows[activeDragId]
+                    if (dragged != null && dragged.mapped && !dragged.minimized) {
+                        val maxX = (framebuffer.width - 48).coerceAtLeast(0)
+                        val maxY = (framebuffer.height - 32).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT)
+                        dragged.x = (clampedX - dragOffsetX).coerceIn(-dragged.width / 2, maxX)
+                        dragged.y = (clampedY - dragOffsetY).coerceIn(SNAPVM_TITLEBAR_HEIGHT, maxY)
+                        dragged.isMaximized = false
+                        activeSnapPreviewZone = if (!dragged.isDialogWindow) {
+                            when {
+                                clampedY <= SNAPVM_TITLEBAR_HEIGHT + 8 -> SnapZone.MAXIMIZE
+                                clampedX <= 24 -> SnapZone.LEFT
+                                clampedX >= framebuffer.width - 24 -> SnapZone.RIGHT
+                                else -> SnapZone.NONE
+                            }
+                        } else {
+                            SnapZone.NONE
+                        }
+                        sendEventToWindow(
+                            dragged,
+                            buildConfigureNotifyEvent(
+                                dragged.id,
+                                dragged.id,
+                                0,
+                                dragged.x,
+                                dragged.y,
+                                dragged.width,
+                                dragged.height,
+                                dragged.overrideRedirect
+                            )
+                        )
+                        recompositeVisibleWindows()
+                    } else {
+                        dragWindowId = 0
+                        activeSnapPreviewZone = SnapZone.NONE
+                    }
+                    return@enqueueInputEvent
+                } else {
+                    val pendingSnap = activeSnapPreviewZone
+                    dragWindowId = 0
+                    activeSnapPreviewZone = SnapZone.NONE
+                    if (pendingSnap != SnapZone.NONE) {
+                        when (pendingSnap) {
+                            SnapZone.LEFT -> snapWindowLeftInternal(activeDragId)
+                            SnapZone.RIGHT -> snapWindowRightInternal(activeDragId)
+                            SnapZone.MAXIMIZE -> toggleMaximizeWindowInternal(activeDragId)
+                            SnapZone.NONE -> Unit
+                        }
+                    } else {
+                        recompositeVisibleWindows()
+                    }
+                    return@enqueueInputEvent
+                }
+            }
+
+            // Hit-test SnapVM titlebars & caption buttons (Pin / Snap / Minimize / Maximize / Close) + bottom-right resize grip
+            if (!leftWasDown && leftIsDown) {
+                val titlebarHit = findTopLevelTitlebarAt(clampedX, clampedY)
+                if (titlebarHit != null) {
+                    val btnW = SNAPVM_CAPTION_BTN_WIDTH
+                    val rightEdge = titlebarHit.x + titlebarHit.width
+                    val closeBtnLeft = rightEdge - btnW
+                    val maxBtnLeft = closeBtnLeft - btnW
+                    val minBtnLeft = maxBtnLeft - btnW
+                    val snapBtnLeft = minBtnLeft - btnW
+                    val pinBtnLeft = snapBtnLeft - btnW
+                    val hasMinMax = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 4
+                    val hasSnap = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 6
+                    val hasPin = !titlebarHit.isDialogWindow && titlebarHit.width >= btnW * 7
+                    when {
+                        clampedX >= closeBtnLeft -> closeWindowGracefully(titlebarHit)
+                        hasMinMax && clampedX >= maxBtnLeft -> toggleMaximizeWindowInternal(titlebarHit.id)
+                        hasMinMax && clampedX >= minBtnLeft -> toggleMinimizeWindow(titlebarHit.id)
+                        hasSnap && clampedX >= snapBtnLeft -> cycleSnapWindowInternal(titlebarHit.id)
+                        hasPin && clampedX >= pinBtnLeft -> toggleAlwaysOnTopInternal(titlebarHit.id)
+                        else -> {
+                            val nowMs = System.currentTimeMillis()
+                            val isDoubleTap = !titlebarHit.isDialogWindow &&
+                                lastTitlebarTapWindowId == titlebarHit.id &&
+                                (nowMs - lastTitlebarTapTimeMs) in 1L..350L
+                            if (isDoubleTap) {
+                                lastTitlebarTapTimeMs = 0L
+                                lastTitlebarTapWindowId = 0
+                                dragWindowId = 0
+                                toggleMaximizeWindowInternal(titlebarHit.id)
+                            } else {
+                                lastTitlebarTapTimeMs = nowMs
+                                lastTitlebarTapWindowId = titlebarHit.id
+                                applyFocusAndRaise(titlebarHit.id)
+                                dragWindowId = titlebarHit.id
+                                dragOffsetX = clampedX - titlebarHit.x
+                                dragOffsetY = clampedY - titlebarHit.y
+                            }
+                        }
+                    }
+                    return@enqueueInputEvent
+                }
+                val resizeHit = findTopLevelResizeGripAt(clampedX, clampedY)
+                if (resizeHit != null) {
+                    applyFocusAndRaise(resizeHit.id)
+                    resizeWindowId = resizeHit.id
+                    resizeStartX = clampedX
+                    resizeStartY = clampedY
+                    resizeOrigW = resizeHit.width
+                    resizeOrigH = resizeHit.height
+                    return@enqueueInputEvent
+                }
+            }
+
+            val (target, absX, absY) = findDeepestWindowAt(clampedX, clampedY)
+                ?: (windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) } ?: return@enqueueInputEvent)
+            val xState = vncMaskToX11State(buttonMask)
+            val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+
+            // MotionNotify (opcode 6)
+            sendEventToWindow(target, buildPointerEvent(
+                code = 6,
+                detail = 0,
+                timestamp = ts,
+                root = ROOT_WINDOW_ID,
+                eventWin = target.id,
+                child = 0,
+                rootX = clampedX,
+                rootY = clampedY,
+                eventX = clampedX - absX,
+                eventY = clampedY - absY,
+                state = xState
+            ))
+
+            // Button transitions: VNC bits 0=Left(1), 1=Middle(2), 2=Right(3), 3=WheelUp(4), 4=WheelDown(5)
+            for (bit in 0..4) {
+                val wasDown = (prevMask and (1 shl bit)) != 0
+                val isDown = (buttonMask and (1 shl bit)) != 0
+                if (wasDown != isDown) {
+                    val xButton = bit + 1
+                    if (isDown && target.id != ROOT_WINDOW_ID && focusedWindowId != target.id) {
+                        val prevFocus = focusedWindowId
+                        if (prevFocus != ROOT_WINDOW_ID && prevFocus != target.id) {
+                            windows[prevFocus]?.let { prevWin ->
+                                sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+                            }
+                        }
+                        focusedWindowId = target.id
+                        updateRootActiveWindowProperty(target.id)
+                        publishMappedWindowsSnapshot()
+                    }
+                    sendEventToWindow(target, buildPointerEvent(
+                        code = if (isDown) 4 else 5, // ButtonPress = 4, ButtonRelease = 5
+                        detail = xButton,
+                        timestamp = ts,
+                        root = ROOT_WINDOW_ID,
+                        eventWin = target.id,
+                        child = 0,
+                        rootX = clampedX,
+                        rootY = clampedY,
+                        eventX = clampedX - absX,
+                        eventY = clampedY - absY,
+                        state = xState
+                    ))
+                }
+            }
+        }
+    }
+
+    /**
+     * Presses or releases a mouse button at the current pointer coordinates without warping the cursor.
+     */
+    fun injectPointerButtonState(buttonBit: Int, pressed: Boolean) {
+        val nextMask = if (pressed) {
+            pointerButtonMask or buttonBit
+        } else {
+            pointerButtonMask and buttonBit.inv()
+        }
+        injectPointerEvent(pointerX, pointerY, nextMask)
+    }
+
+    /**
+     * Injects an X11 KeySym key press/release event from SnapVM Studio's keyboard / macros / 6 game controllers
+     * directly into Wine (`KeyPress = 2`, `KeyRelease = 3`).
+     * Always dispatches socket I/O off the Android Main Thread in strict FIFO order.
+     */
+    fun injectKeyEvent(keySym: Int, down: Boolean) {
+        enqueueInputEvent {
+            val keycode = keySymToX11Keycode(keySym)
+            val target = windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID] ?: return@enqueueInputEvent
+            val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+            sendEventToWindow(target, buildPointerEvent(
+                code = if (down) 2 else 3,
+                detail = keycode,
+                timestamp = ts,
+                root = ROOT_WINDOW_ID,
+                eventWin = target.id,
+                child = 0,
+                rootX = pointerX,
+                rootY = pointerY,
+                eventX = pointerX - target.x,
+                eventY = pointerY - target.y,
+                state = vncMaskToX11State(pointerButtonMask)
+            ))
+        }
+    }
+
+    fun focusAndRaiseWindow(windowId: Int) {
+        val block = {
+            applyFocusAndRaise(windowId)
+        }
+        if (running.get()) {
+            enqueueInputEvent(block)
+        } else {
+            block()
+        }
+    }
+
+    fun closeWindowById(windowId: Int) {
+        val block: () -> Unit = {
+            windows[windowId]?.let { win -> closeWindowGracefully(win) }
+        }
+        if (running.get()) {
+            enqueueInputEvent(block)
+        } else {
+            block()
+        }
+    }
+
+    fun toggleMinimizeWindow(windowId: Int) {
+        val block = {
+            val win = windows[windowId]
+            if (win != null) {
+                if (win.minimized) {
+                    applyFocusAndRaise(windowId)
+                } else {
+                    win.minimized = true
+                    if (focusedWindowId == windowId) {
+                        val nextFocus = windows.values.firstOrNull {
+                            it.id != ROOT_WINDOW_ID && it.id != windowId &&
+                                it.mapped && !it.minimized && !it.inputOnly && !it.overrideRedirect
+                        }?.id ?: ROOT_WINDOW_ID
+                        focusedWindowId = nextFocus
+                        updateRootActiveWindowProperty(nextFocus)
+                    }
+                    recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
+                }
+            }
+        }
+        if (running.get()) {
+            enqueueInputEvent(block)
+        } else {
+            block()
+        }
+    }
+
+    private fun applyFocusAndRaise(windowId: Int) {
+        val win = windows[windowId] ?: return
+        val prevFocus = focusedWindowId
+        if (prevFocus != ROOT_WINDOW_ID && prevFocus != windowId) {
+            windows[prevFocus]?.let { prevWin ->
+                sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+            }
+        }
+        win.minimized = false
+        val parent = windows[win.parentId]
+        if (parent != null) {
+            parent.children.remove(windowId)
+            if (win.alwaysOnTop) {
+                parent.children.add(windowId)
+            } else {
+                val firstPinnedIdx = parent.children.indexOfFirst { cid -> windows[cid]?.alwaysOnTop == true }
+                if (firstPinnedIdx >= 0) {
+                    parent.children.add(firstPinnedIdx, windowId)
+                } else {
+                    parent.children.add(windowId)
+                }
+            }
+        }
+        focusedWindowId = windowId
+        updateRootActiveWindowProperty(windowId)
+        sendEventToWindow(
+            win,
+            buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect)
+        )
+        sendEventToWindow(win, buildFocusInEvent(win.id))
+        sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
+        recompositeVisibleWindows()
+        publishMappedWindowsSnapshot()
+    }
+
+    fun toggleMaximizeWindow(windowId: Int) {
+        val block = { toggleMaximizeWindowInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun snapWindowLeft(windowId: Int) {
+        val block = { snapWindowLeftInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun snapWindowRight(windowId: Int) {
+        val block = { snapWindowRightInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun toggleAlwaysOnTop(windowId: Int) {
+        val block = { toggleAlwaysOnTopInternal(windowId) }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun tileAllWindows() {
+        val block = { tileAllWindowsInternal() }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun cascadeAllWindows() {
+        val block = { cascadeAllWindowsInternal() }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    fun minimizeAllWindows() {
+        val block = { minimizeAllWindowsInternal() }
+        if (running.get()) enqueueInputEvent(block) else block()
+    }
+
+    private fun savePreSnapBoundsIfNeeded(win: XWindow) {
+        if (!win.isMaximized && win.savedWidth <= 0) {
+            win.savedX = win.x
+            win.savedY = win.y
+            win.savedWidth = win.width
+            win.savedHeight = win.height
+        }
+    }
+
+    private fun snapWindowLeftInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        if (win.isDialogWindow || win.overrideRedirect) return
+        savePreSnapBoundsIfNeeded(win)
+        win.x = 0
+        win.y = SNAPVM_TITLEBAR_HEIGHT
+        win.width = (framebuffer.width / 2).coerceAtLeast(220)
+        win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+        win.isMaximized = false
+        applyFocusAndRaise(windowId)
+    }
+
+    private fun snapWindowRightInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        if (win.isDialogWindow || win.overrideRedirect) return
+        savePreSnapBoundsIfNeeded(win)
+        val halfW = framebuffer.width / 2
+        win.x = halfW
+        win.y = SNAPVM_TITLEBAR_HEIGHT
+        win.width = (framebuffer.width - halfW).coerceAtLeast(220)
+        win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+        win.isMaximized = false
+        applyFocusAndRaise(windowId)
+    }
+
+    private fun cycleSnapWindowInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        val halfW = framebuffer.width / 2
+        val isLeftSnapped = win.x <= 4 && kotlin.math.abs(win.width - halfW) <= 16
+        val isRightSnapped = kotlin.math.abs(win.x - halfW) <= 16 && kotlin.math.abs(win.width - (framebuffer.width - halfW)) <= 16
+        when {
+            !isLeftSnapped && !isRightSnapped -> snapWindowLeftInternal(windowId)
+            isLeftSnapped -> snapWindowRightInternal(windowId)
+            else -> {
+                if (win.savedWidth >= 220 && win.savedHeight >= 120) {
+                    win.x = win.savedX.coerceIn(8, (framebuffer.width - 120).coerceAtLeast(8))
+                    win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4))
+                    win.width = win.savedWidth.coerceIn(220, framebuffer.width)
+                    win.height = win.savedHeight.coerceIn(120, framebuffer.height - SNAPVM_TITLEBAR_HEIGHT)
+                    win.isMaximized = false
+                    applyFocusAndRaise(windowId)
+                } else {
+                    toggleMaximizeWindowInternal(windowId)
+                }
+            }
+        }
+    }
+
+    private fun toggleAlwaysOnTopInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        win.alwaysOnTop = !win.alwaysOnTop
+        applyFocusAndRaise(windowId)
+    }
+
+    private fun tileAllWindowsInternal() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val visibleWins = root.children.mapNotNull { cid ->
+            windows[cid]?.takeIf {
+                shouldDrawSnapVmTitlebar(it) && !it.isDialogWindow
+            }
+        }
+        if (visibleWins.isEmpty()) return
+        val cols = when {
+            visibleWins.size == 1 -> 1
+            visibleWins.size <= 4 -> 2
+            else -> 3
+        }
+        val rows = ((visibleWins.size + cols - 1) / cols).coerceAtLeast(1)
+        val cellW = (framebuffer.width / cols).coerceAtLeast(220)
+        val cellH = ((framebuffer.height - SNAPVM_TITLEBAR_HEIGHT) / rows).coerceAtLeast(140)
+        visibleWins.forEachIndexed { idx, win ->
+            val col = idx % cols
+            val row = idx / cols
+            win.isMaximized = false
+            win.x = col * cellW
+            win.y = SNAPVM_TITLEBAR_HEIGHT + (row * (cellH))
+            win.width = (cellW - 4).coerceAtLeast(200)
+            win.height = (cellH - SNAPVM_TITLEBAR_HEIGHT - 2).coerceAtLeast(100)
+            sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
+            sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
+        }
+        recompositeVisibleWindows()
+        publishMappedWindowsSnapshot()
+    }
+
+    private fun cascadeAllWindowsInternal() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val visibleWins = root.children.mapNotNull { cid ->
+            windows[cid]?.takeIf { shouldDrawSnapVmTitlebar(it) }
+        }
+        if (visibleWins.isEmpty()) return
+        visibleWins.forEachIndexed { idx, win ->
+            val step = 32 * (idx % 7)
+            val targetW = win.width.coerceIn(280, (framebuffer.width - 96).coerceAtLeast(320))
+            val targetH = win.height.coerceIn(180, (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT - 80).coerceAtLeast(220))
+            win.isMaximized = false
+            win.x = (28 + step).coerceIn(8, (framebuffer.width - targetW - 8).coerceAtLeast(8))
+            win.y = (SNAPVM_TITLEBAR_HEIGHT + 16 + step).coerceIn(
+                SNAPVM_TITLEBAR_HEIGHT + 4,
+                (framebuffer.height - targetH - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4)
+            )
+            win.width = targetW
+            win.height = targetH
+            sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
+            sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
+        }
+        recompositeVisibleWindows()
+        publishMappedWindowsSnapshot()
+    }
+
+    private fun minimizeAllWindowsInternal() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        var anyChanged = false
+        root.children.forEach { cid ->
+            val win = windows[cid] ?: return@forEach
+            if (shouldDrawSnapVmTitlebar(win) && !win.minimized) {
+                win.minimized = true
+                anyChanged = true
+            }
+        }
+        if (anyChanged) {
+            focusedWindowId = ROOT_WINDOW_ID
+            updateRootActiveWindowProperty(ROOT_WINDOW_ID)
+            recompositeVisibleWindows()
+            publishMappedWindowsSnapshot()
+        }
+    }
+
+    private fun toggleMaximizeWindowInternal(windowId: Int) {
+        val win = windows[windowId] ?: return
+        if (win.isDialogWindow || win.overrideRedirect) return
+        if (!win.isMaximized) {
+            win.savedX = win.x
+            win.savedY = win.y
+            win.savedWidth = win.width
+            win.savedHeight = win.height
+            win.x = 0
+            win.y = SNAPVM_TITLEBAR_HEIGHT
+            win.width = framebuffer.width
+            win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+            win.isMaximized = true
+        } else {
+            win.x = win.savedX.coerceIn(8, (framebuffer.width - 120).coerceAtLeast(8))
+            win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4))
+            win.width = win.savedWidth.coerceIn(220, framebuffer.width)
+            win.height = win.savedHeight.coerceIn(120, (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120))
+            win.isMaximized = false
+        }
+        applyFocusAndRaise(windowId)
+    }
+
+    internal fun shouldDrawSnapVmTitlebar(win: XWindow): Boolean {
+        if (win.id == ROOT_WINDOW_ID || win.parentId != ROOT_WINDOW_ID) return false
+        if (!win.mapped || win.minimized || win.inputOnly || win.overrideRedirect) return false
+        if (win.isFullscreen || win.isPopupOrMenu) return false
+        if (win.width < 100 || win.height < 40) return false
+        if (isDesktopShellWindowTitle(win.title)) return false
+        return true
+    }
+
+    private fun findTopLevelTitlebarAt(x: Int, y: Int): XWindow? {
+        val root = windows[ROOT_WINDOW_ID] ?: return null
+        for (i in root.children.size - 1 downTo 0) {
+            val win = windows[root.children[i]] ?: continue
+            if (!shouldDrawSnapVmTitlebar(win)) continue
+            val barTop = win.y - SNAPVM_TITLEBAR_HEIGHT
+            if (x >= win.x && x < win.x + win.width && y >= barTop && y < win.y) {
+                return win
+            }
+        }
+        return null
+    }
+
+    private fun findTopLevelResizeGripAt(x: Int, y: Int): XWindow? {
+        val root = windows[ROOT_WINDOW_ID] ?: return null
+        val gripSize = 18
+        for (i in root.children.size - 1 downTo 0) {
+            val win = windows[root.children[i]] ?: continue
+            if (!shouldDrawSnapVmTitlebar(win) || win.isDialogWindow || win.isMaximized) continue
+            val right = win.x + win.width
+            val bottom = win.y + win.height
+            if (x in (right - gripSize)..(right + 6) && y in (bottom - gripSize)..(bottom + 6)) {
+                return win
+            }
+        }
+        return null
+    }
+
+    private fun closeWindowGracefully(win: XWindow) {
+        val wmProtocolsAtom = atomsByName["WM_PROTOCOLS"] ?: 0
+        val wmDeleteAtom = atomsByName["WM_DELETE_WINDOW"] ?: 0
+        val supportsDelete = if (wmProtocolsAtom > 0 && wmDeleteAtom > 0) {
+            val prop = win.properties[wmProtocolsAtom]
+            if (prop != null && prop.data.size >= 4) {
+                val pbb = ByteBuffer.wrap(prop.data).order(ByteOrder.LITTLE_ENDIAN)
+                var found = false
+                while (pbb.remaining() >= 4) {
+                    if (pbb.int == wmDeleteAtom) {
+                        found = true
+                        break
+                    }
+                }
+                found
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        if (wmProtocolsAtom > 0 && wmDeleteAtom > 0) {
+            val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+            sendEventToWindow(win, buildClientMessageEvent(win.id, wmProtocolsAtom, wmDeleteAtom, ts))
+        }
+        if (!supportsDelete) {
+            win.mapped = false
+            win.minimized = false
+            sendEventToWindow(win, buildUnmapNotifyEvent(win.id, win.id))
+            if (focusedWindowId == win.id) {
+                val nextFocus = windows.values.firstOrNull {
+                    it.id != ROOT_WINDOW_ID && it.id != win.id &&
+                        it.mapped && !it.minimized && !it.inputOnly && !it.overrideRedirect &&
+                        !isDesktopShellWindowTitle(it.title)
+                }?.id ?: ROOT_WINDOW_ID
+                focusedWindowId = nextFocus
+                updateRootActiveWindowProperty(nextFocus)
+            }
+            recompositeVisibleWindows()
+            publishMappedWindowsSnapshot()
+        }
+    }
+
+    private fun cascadeWindowPositionIfNeeded(win: XWindow) {
+        if (!shouldDrawSnapVmTitlebar(win)) return
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        if (!win.isMaximized && !win.isFullscreen) {
+            val maxAllowedW = (framebuffer.width - 16).coerceAtLeast(220)
+            val maxAllowedH = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT - 16).coerceAtLeast(140)
+            if (win.width > maxAllowedW) win.width = maxAllowedW
+            if (win.height > maxAllowedH) win.height = maxAllowedH
+        }
+        val otherDecorated = root.children.mapNotNull { cid ->
+            windows[cid]?.takeIf { it.id != win.id && shouldDrawSnapVmTitlebar(it) }
+        }
+        val collides = otherDecorated.any { other ->
+            kotlin.math.abs(other.x - win.x) <= 12 && kotlin.math.abs(other.y - win.y) <= 12
+        }
+        val offscreenLeftOrRight = win.x < 8 || (!win.isMaximized && (win.x + win.width) > framebuffer.width - 8)
+        val needsHeaderClearance = win.y < SNAPVM_TITLEBAR_HEIGHT + 4 || (!win.isMaximized && (win.y + win.height) > framebuffer.height - 8)
+        if (offscreenLeftOrRight || needsHeaderClearance || collides) {
+            val cascadeStep = 28 * ((otherDecorated.size + 1) % 6)
+            val baseX = if (win.x < 8 || collides) 36 + cascadeStep else win.x
+            val baseY = if (win.y < SNAPVM_TITLEBAR_HEIGHT + 4 || collides) SNAPVM_TITLEBAR_HEIGHT + 16 + cascadeStep else win.y
+            val maxX = (framebuffer.width - win.width - 8).coerceAtLeast(8)
+            val maxY = (framebuffer.height - win.height - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4)
+            win.x = baseX.coerceIn(8, maxX)
+            win.y = baseY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, maxY)
+        }
+    }
+
+    private fun publishMappedWindowsSnapshot() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val visited = HashSet<Int>()
+        val collected = ArrayList<WineWindowSummary>()
+        val currentFocus = focusedWindowId
+        fun walk(parent: XWindow, depth: Int) {
+            if (depth > 8) return
+            for (childId in parent.children) {
+                if (!visited.add(childId)) continue
+                val win = windows[childId] ?: continue
+                val eligible = !win.inputOnly &&
+                    !win.overrideRedirect &&
+                    (win.mapped || win.minimized) &&
+                    win.width >= 80 &&
+                    win.height >= 40
+                if (eligible) {
+                    val cleanTitle = win.title.trim().ifBlank {
+                        "Wine Window 0x${win.id.toString(16)}"
+                    }
+                    if (!isDesktopShellWindowTitle(cleanTitle)) {
+                        collected.add(
+                            WineWindowSummary(
+                                windowId = win.id,
+                                title = cleanTitle,
+                                isFocused = !win.minimized && win.id == currentFocus,
+                                isMinimized = win.minimized,
+                                isMaximized = win.isMaximized,
+                                isAlwaysOnTop = win.alwaysOnTop
+                            )
+                        )
+                    }
+                }
+                if (win.children.isNotEmpty()) {
+                    walk(win, depth + 1)
+                }
+            }
+        }
+        walk(root, 0)
+        _mappedWindows.value = collected
+    }
+
+    private fun renderInitialDesktopWallpaper() {
+        synchronized(fbLock) {
+            val existingCache = cachedWallpaperBitmap
+            if (existingCache != null && !existingCache.isRecycled) {
+                fbCanvas.drawBitmap(existingCache, 0f, 0f, null)
+                return
+            }
+            val w = framebuffer.width
+            val h = framebuffer.height
+            val cacheBmp = safeCreateBitmap(w, h)
+            val targetCanvas = if (cacheBmp != null) Canvas(cacheBmp) else fbCanvas
+            targetCanvas.drawColor(Color.rgb(10, 20, 26)) // #0A141A full-bleed base
+            val loadedBmp = wallpaperBmpFile?.takeIf { it.exists() && it.length() > 54L }?.let { file ->
+                runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+            }
+            if (loadedBmp != null) {
+                // Center-crop wallpaper across full viewport width/height to eliminate white sidebars & duplicate text
+                val srcW = loadedBmp.width.toFloat().coerceAtLeast(1f)
+                val srcH = loadedBmp.height.toFloat().coerceAtLeast(1f)
+                val scale = maxOf(w.toFloat() / srcW, h.toFloat() / srcH)
+                val scaledW = srcW * scale
+                val scaledH = srcH * scale
+                val left = ((w - scaledW) / 2f).toInt()
+                val top = ((h - scaledH) / 2f).toInt()
+                val dstRect = Rect(left, top, (left + scaledW).toInt(), (top + scaledH).toInt())
+                targetCanvas.drawBitmap(loadedBmp, null, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                loadedBmp.recycle()
+            } else {
+                targetCanvas.drawColor(Color.rgb(10, 20, 26))
+                val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(48, 34, 197, 94)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                val blueGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(48, 56, 189, 248)
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                }
+                val gridStep = (w / 16).coerceAtLeast(48)
+                var gx = 0
+                while (gx < w) {
+                    targetCanvas.drawLine(gx.toFloat(), 0f, gx.toFloat(), h.toFloat(), blueGridPaint)
+                    gx += gridStep
+                }
+                var gy = 0
+                while (gy < h) {
+                    targetCanvas.drawLine(0f, gy.toFloat(), w.toFloat(), gy.toFloat(), accentPaint)
+                    gy += gridStep
+                }
+                val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textAlign = Paint.Align.CENTER
+                    textSize = (h * 0.062f).coerceIn(24f, 62f)
+                    isFakeBoldText = true
+                }
+                val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(52, 211, 153)
+                    textAlign = Paint.Align.CENTER
+                    textSize = (h * 0.03f).coerceIn(14f, 32f)
+                }
+                val safeOwner = ownerName.trim().ifBlank { "Lord Bradley Callison" }
+                targetCanvas.drawText(safeOwner, w / 2f, h * 0.48f, titlePaint)
+                targetCanvas.drawText("SnapVM Studio • $containerName (${w}x${h})", w / 2f, h * 0.56f, subPaint)
+            }
+            if (cacheBmp != null) {
+                cachedWallpaperBitmap = cacheBmp
+                fbCanvas.drawBitmap(cacheBmp, 0f, 0f, null)
+            }
+        }
+    }
+
+    private fun safeCreateBitmap(width: Int, height: Int): Bitmap? {
+        val safeW = width.coerceIn(1, 4096)
+        val safeH = height.coerceIn(1, 4096)
+        return try {
+            Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            onLog("STDERR", "[SNAPVM-X11] Skipped ${safeW}x${safeH} bitmap allocation under memory pressure")
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun safeCreateBitmapFromPixels(pixels: IntArray, width: Int, height: Int): Bitmap? {
+        val safeW = width.coerceIn(1, 4096)
+        val safeH = height.coerceIn(1, 4096)
+        if (pixels.size < safeW * safeH) return null
+        return try {
+            Bitmap.createBitmap(pixels, safeW, safeH, Bitmap.Config.ARGB_8888)
+        } catch (_: OutOfMemoryError) {
+            onLog("STDERR", "[SNAPVM-X11] Skipped PutImage ${safeW}x${safeH} patch under memory pressure")
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    @Volatile
+    private var lastFrameTimeNs = 0L
+    private val MIN_FRAME_INTERVAL_NS = 15_000_000L // ~66 FPS max frame pacing
+    @Volatile
+    private var pendingFrameDispatch = false
+
+    private fun notifyFrameListeners(force: Boolean = false) {
+        val snapshotListeners = frameListeners.toList()
+        if (snapshotListeners.isEmpty()) return
+        val now = System.nanoTime()
+        if (!force && (now - lastFrameTimeNs) < MIN_FRAME_INTERVAL_NS) {
+            if (!pendingFrameDispatch) {
+                pendingFrameDispatch = true
+                serverScope?.launch {
+                    kotlinx.coroutines.delay(16L)
+                    pendingFrameDispatch = false
+                    notifyFrameListeners(force = true)
+                }
+            }
+            return
+        }
+        lastFrameTimeNs = now
+        val frameCopy = synchronized(fbLock) {
+            if (framebuffer.isRecycled) null
+            else runCatching { framebuffer.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        } ?: return
+        val w = frameCopy.width
+        val h = frameCopy.height
+        val prevFrameNs = lastFrameTimeNs
+        synchronized(frameTimestampLock) {
+            totalPresentedFrames++
+            recentFrameTimestampsNs.addLast(now)
+            val cutoff = now - 1_000_000_000L
+            while (recentFrameTimestampsNs.isNotEmpty() && recentFrameTimestampsNs.first() < cutoff) {
+                recentFrameTimestampsNs.removeFirst()
+            }
+            if ((now - lastPerfPublishNs) >= 250_000_000L || totalPresentedFrames <= 2L) {
+                lastPerfPublishNs = now
+                val fps = recentFrameTimestampsNs.size.toFloat()
+                val frameMs = if (fps > 0.1f) {
+                    1000f / fps
+                } else if (prevFrameNs > 0L) {
+                    ((now - prevFrameNs) / 1_000_000f).coerceIn(0f, 999f)
+                } else {
+                    0f
+                }
+                _livePerfMetrics.value = WineLivePerfMetrics(
+                    fps = fps,
+                    frameTimeMs = frameMs,
+                    totalFrames = totalPresentedFrames,
+                    width = w,
+                    height = h,
+                    mappedWindows = _mappedWindowCount.value
+                )
+            }
+        }
+        for (listener in snapshotListeners) {
+            runCatching { listener.onFrameUpdated(frameCopy, w, h) }
+        }
+    }
+
+    private fun recompositeVisibleWindows() {
+        synchronized(fbLock) {
+            renderInitialDesktopWallpaper()
+            compositeWindowTree(ROOT_WINDOW_ID, 0, 0)
+            drawAeroSnapPreviewOverlay()
+        }
+        notifyFrameListeners()
+    }
+
+    private fun drawAeroSnapPreviewOverlay() {
+        val zone = activeSnapPreviewZone
+        if (zone == SnapZone.NONE) return
+        val snapRect = when (zone) {
+            SnapZone.LEFT -> android.graphics.RectF(6f, 6f, framebuffer.width / 2f - 4f, framebuffer.height - 6f)
+            SnapZone.RIGHT -> android.graphics.RectF(framebuffer.width / 2f + 4f, 6f, framebuffer.width - 6f, framebuffer.height - 6f)
+            SnapZone.MAXIMIZE -> android.graphics.RectF(6f, 6f, framebuffer.width - 6f, framebuffer.height - 6f)
+            SnapZone.NONE -> return
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(64, 0, 229, 255)
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(220, 0, 229, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+        }
+        fbCanvas.drawRoundRect(snapRect, 10f, 10f, fillPaint)
+        fbCanvas.drawRoundRect(snapRect, 10f, 10f, strokePaint)
+    }
+
+    private fun compositeWindowTree(parentId: Int, parentAbsX: Int, parentAbsY: Int) {
+        val parent = windows[parentId] ?: return
+        val orderedChildren = if (parentId == ROOT_WINDOW_ID) {
+            val regular = parent.children.filter { cid -> windows[cid]?.alwaysOnTop != true }
+            val pinned = parent.children.filter { cid -> windows[cid]?.alwaysOnTop == true }
+            regular + pinned
+        } else {
+            parent.children.toList()
+        }
+        for (childId in orderedChildren) {
+            val win = windows[childId] ?: continue
+            if (!win.mapped || win.minimized || win.inputOnly) continue
+            val absX = parentAbsX + win.x
+            val absY = parentAbsY + win.y
+            val drawTitlebar = parentId == ROOT_WINDOW_ID && shouldDrawSnapVmTitlebar(win)
+            if (drawTitlebar) {
+                val shadowPaint = Paint().apply {
+                    color = Color.argb(if (win.id == focusedWindowId) 95 else 55, 0, 0, 0)
+                    style = Paint.Style.FILL
+                }
+                fbCanvas.drawRect(
+                    (absX + 3).toFloat(),
+                    (absY - SNAPVM_TITLEBAR_HEIGHT + 4).toFloat(),
+                    (absX + win.width + 5).toFloat(),
+                    (absY + win.height + 5).toFloat(),
+                    shadowPaint
+                )
+                drawSnapVmTitlebarDecoration(win, absX, absY)
+            }
+            val bmp = win.backingBitmap
+            if (bmp != null && !bmp.isRecycled) {
+                fbCanvas.drawBitmap(bmp, absX.toFloat(), absY.toFloat(), null)
+            } else if ((win.backgroundPixel and 0x00FFFFFF) != 0) {
+                val p = Paint().apply {
+                    color = win.backgroundPixel or (0xFF shl 24)
+                    style = Paint.Style.FILL
+                }
+                fbCanvas.drawRect(
+                    absX.toFloat(),
+                    absY.toFloat(),
+                    (absX + win.width).toFloat(),
+                    (absY + win.height).toFloat(),
+                    p
+                )
+            }
+            if (drawTitlebar) {
+                val isFocused = win.id == focusedWindowId
+                val frameBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = when {
+                        win.alwaysOnTop -> Color.rgb(0, 229, 255)
+                        isFocused -> Color.rgb(38, 166, 154)
+                        else -> Color.rgb(61, 78, 97)
+                    }
+                    style = Paint.Style.STROKE
+                    strokeWidth = if (isFocused) 1.5f else 1f
+                }
+                fbCanvas.drawRect(
+                    absX.toFloat(),
+                    (absY - SNAPVM_TITLEBAR_HEIGHT).toFloat(),
+                    (absX + win.width).toFloat(),
+                    (absY + win.height).toFloat(),
+                    frameBorderPaint
+                )
+                if (!win.isDialogWindow && !win.isMaximized) {
+                    val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (isFocused) Color.rgb(0, 229, 255) else Color.rgb(100, 116, 139)
+                        strokeWidth = 1.5f
+                    }
+                    val r = (absX + win.width - 3).toFloat()
+                    val b = (absY + win.height - 3).toFloat()
+                    fbCanvas.drawLine(r - 9f, b, r, b - 9f, gripPaint)
+                    fbCanvas.drawLine(r - 5f, b, r, b - 5f, gripPaint)
+                }
+            }
+            if (win.children.isNotEmpty()) {
+                compositeWindowTree(win.id, absX, absY)
+            }
+        }
+    }
+
+    private fun drawSnapVmTitlebarDecoration(win: XWindow, absX: Int, absY: Int) {
+        val barTop = (absY - SNAPVM_TITLEBAR_HEIGHT).toFloat()
+        val barLeft = absX.toFloat()
+        val barRight = (absX + win.width).toFloat()
+        val barBottom = absY.toFloat()
+        val isFocused = win.id == focusedWindowId
+
+        // Modern obsidian-teal gradient matching SnapVM Studio chrome
+        val bgPaint = Paint().apply {
+            shader = android.graphics.LinearGradient(
+                barLeft, barTop, barRight, barTop,
+                if (isFocused) Color.rgb(11, 30, 40) else Color.rgb(22, 32, 42),
+                if (isFocused) Color.rgb(15, 41, 51) else Color.rgb(28, 40, 52),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRect(barLeft, barTop, barRight, barBottom, bgPaint)
+
+        // Subtle glowing cyan top accent hairline on active window
+        if (isFocused) {
+            val topGlow = Paint().apply {
+                color = if (win.alwaysOnTop) Color.rgb(0, 229, 255) else Color.rgb(38, 166, 154)
+                strokeWidth = 2f
+            }
+            fbCanvas.drawLine(barLeft, barTop + 1f, barRight, barTop + 1f, topGlow)
+        }
+
+        val btnW = SNAPVM_CAPTION_BTN_WIDTH.toFloat()
+        val closeLeft = (barRight - btnW).coerceAtLeast(barLeft)
+        val closeBgPaint = Paint().apply {
+            color = if (isFocused) Color.rgb(196, 43, 28) else Color.rgb(92, 54, 54) // #C42B1C red X
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRect(closeLeft, barTop + 1f, barRight - 1f, barBottom - 1f, closeBgPaint)
+
+        val btnIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 13f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        fbCanvas.drawText("✕", (closeLeft + barRight) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, btnIconPaint)
+
+        var reservedRightPx = btnW
+        if (!win.isDialogWindow && win.width >= SNAPVM_CAPTION_BTN_WIDTH * 4) {
+            val maxLeft = (closeLeft - btnW).coerceAtLeast(barLeft)
+            val minLeft = (maxLeft - btnW).coerceAtLeast(barLeft)
+            val subtleBtnBg = Paint().apply {
+                color = if (isFocused) Color.rgb(20, 51, 63) else Color.rgb(34, 48, 60)
+                style = Paint.Style.FILL
+            }
+            fbCanvas.drawRect(maxLeft + 1f, barTop + 1f, closeLeft - 1f, barBottom - 1f, subtleBtnBg)
+            fbCanvas.drawRect(minLeft + 1f, barTop + 1f, maxLeft - 1f, barBottom - 1f, subtleBtnBg)
+            fbCanvas.drawText(
+                if (win.isMaximized) "❐" else "□",
+                (maxLeft + closeLeft) / 2f,
+                barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
+                btnIconPaint
+            )
+            fbCanvas.drawText(
+                "—",
+                (minLeft + maxLeft) / 2f,
+                barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
+                btnIconPaint
+            )
+            reservedRightPx = btnW * 3f
+
+            if (win.width >= SNAPVM_CAPTION_BTN_WIDTH * 6) {
+                val snapLeft = (minLeft - btnW).coerceAtLeast(barLeft)
+                fbCanvas.drawRect(snapLeft + 1f, barTop + 1f, minLeft - 1f, barBottom - 1f, subtleBtnBg)
+                fbCanvas.drawText("◧", (snapLeft + minLeft) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, btnIconPaint)
+                reservedRightPx = btnW * 4f
+
+                if (win.width >= SNAPVM_CAPTION_BTN_WIDTH * 7) {
+                    val pinLeft = (snapLeft - btnW).coerceAtLeast(barLeft)
+                    val pinBg = Paint().apply {
+                        color = if (win.alwaysOnTop) Color.rgb(14, 116, 144) else if (isFocused) Color.rgb(20, 51, 63) else Color.rgb(34, 48, 60)
+                        style = Paint.Style.FILL
+                    }
+                    fbCanvas.drawRect(pinLeft + 1f, barTop + 1f, snapLeft - 1f, barBottom - 1f, pinBg)
+                    val pinPaint = Paint(btnIconPaint).apply {
+                        color = if (win.alwaysOnTop) Color.rgb(0, 229, 255) else Color.rgb(180, 198, 214)
+                    }
+                    fbCanvas.drawText(if (win.alwaysOnTop) "★" else "☆", (pinLeft + snapLeft) / 2f, barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f, pinPaint)
+                    reservedRightPx = btnW * 5f
+                }
+            }
+        }
+
+        val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Wine Dialog" else "Windows App" }
+        // Left monogram app badge pill
+        val badgeSize = 18f
+        val badgeLeft = barLeft + 8f
+        val badgeTop = barTop + (SNAPVM_TITLEBAR_HEIGHT - badgeSize) / 2f
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.rgb(22, 78, 99) else Color.rgb(42, 56, 70)
+            style = Paint.Style.FILL
+        }
+        fbCanvas.drawRoundRect(
+            android.graphics.RectF(badgeLeft, badgeTop, badgeLeft + badgeSize, badgeTop + badgeSize),
+            4f, 4f, badgePaint
+        )
+        val monogram = titleLabel.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "W"
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.rgb(0, 229, 255) else Color.rgb(148, 163, 184)
+            textSize = 11f
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+        fbCanvas.drawText(monogram, badgeLeft + badgeSize / 2f, badgeTop + badgeSize * 0.76f, badgeTextPaint)
+
+        val maxChars = ((win.width - reservedRightPx.toInt() - 38) / 7).coerceAtLeast(6)
+        val clippedTitle = if (titleLabel.length > maxChars) titleLabel.take(maxChars - 1) + "…" else titleLabel
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isFocused) Color.WHITE else Color.rgb(203, 213, 225)
+            textSize = 13f
+            isFakeBoldText = isFocused
+        }
+        fbCanvas.drawText(
+            clippedTitle,
+            badgeLeft + badgeSize + 8f,
+            barTop + SNAPVM_TITLEBAR_HEIGHT * 0.68f,
+            titlePaint
+        )
+    }
+
+    private fun findDeepestWindowAt(x: Int, y: Int): Triple<XWindow, Int, Int>? {
+        val root = windows[ROOT_WINDOW_ID] ?: return null
+        fun walk(parent: XWindow, parentAbsX: Int, parentAbsY: Int, depth: Int): Triple<XWindow, Int, Int> {
+            if (depth < 12) {
+                for (i in parent.children.size - 1 downTo 0) {
+                    val child = windows[parent.children[i]] ?: continue
+                    if (!child.mapped || child.minimized || child.inputOnly) continue
+                    val absX = parentAbsX + child.x
+                    val absY = parentAbsY + child.y
+                    if (x >= absX && x < absX + child.width && y >= absY && y < absY + child.height) {
+                        return walk(child, absX, absY, depth + 1)
+                    }
+                }
+            }
+            return Triple(parent, parentAbsX, parentAbsY)
+        }
+        return walk(root, 0, 0, 0)
+    }
+
+    private fun handleClient(client: X11ClientSession) {
+        clients.add(client)
+        connectedClientCount = clients.size
+        try {
+            val dis = DataInputStream(client.input)
+            val byteOrderByte = client.input.read()
+            if (byteOrderByte < 0) {
+                // Pre-flight TCP reachability probe closed cleanly before sending X11 byte order
+                client.close()
+                return
+            }
+            val order = when (byteOrderByte) {
+                'l'.code -> ByteOrder.LITTLE_ENDIAN
+                'B'.code -> ByteOrder.BIG_ENDIAN
+                else -> {
+                    client.close()
+                    return
+                }
+            }
+            onLog("SYSTEM", "[SNAPVM-X11] Accepted X11 client #${client.clientId} via ${client.transportLabel}")
+            client.byteOrder = order
+            dis.readUnsignedByte() // unused pad
+            val major = readU16(dis, order)
+            val minor = readU16(dis, order)
+            val authNameLen = readU16(dis, order)
+            val authDataLen = readU16(dis, order)
+            readU16(dis, order) // unused
+            skipFully(dis, authNameLen + pad4(authNameLen))
+            skipFully(dis, authDataLen + pad4(authDataLen))
+
+            // Client #0 must NEVER get resourceIdBase=0 (0 collides with None, Colormap 0x20, Visual 0x21, RootWindow 0x40!)
+            val resourceIdBase = ((client.clientId + 1) and 0x1FF) shl 21
+            val resourceIdMask = 0x001FFFFF
+            writeSetupSuccessReply(client, resourceIdBase, resourceIdMask)
+            onLog("SYSTEM", "[SNAPVM-X11] Wine X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
+            onClientConnected?.invoke(client.clientId)
+
+            val traceJob = if (client.clientId <= 2) {
+                serverScope?.launch {
+                    kotlinx.coroutines.delay(3500L)
+                    if (!client.closed.get() && windowsMappedLogged.get() == 0) {
+                        val snap = client.snapshotRecentOps()
+                        val repSnap = client.snapshotRecentReplies(5)
+                        onLog(
+                            "SYSTEM",
+                            "[SNAPVM-X11] Client #${client.clientId} status @3.5s: reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, mapped=0, trace=[$snap], replies=[$repSnap]"
+                        )
+                    }
+                    kotlinx.coroutines.delay(6500L)
+                    if (!client.closed.get() && windowsMappedLogged.get() == 0) {
+                        val snap = client.snapshotRecentOps()
+                        val repSnap = client.snapshotRecentReplies(5)
+                        onLog(
+                            "STDERR",
+                            "[SNAPVM-X11-WARN] Client #${client.clientId} still has 0 mapped windows @10s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, last=[$snap], lastReplies=[$repSnap])"
+                        )
+                        onZeroMappedWindowsWarning?.invoke(client.clientId, 10)
+                    }
+                    kotlinx.coroutines.delay(15000L)
+                    if (!client.closed.get() && windowsMappedLogged.get() == 0) {
+                        val snap = client.snapshotRecentOps()
+                        val repSnap = client.snapshotRecentReplies(5)
+                        onLog(
+                            "STDERR",
+                            "[SNAPVM-X11-WARN] Client #${client.clientId} still has 0 mapped windows @25s (reqs=${client.lastSequence()}, created=${windowsCreatedLogged.get()}, clients=$connectedClientCount, last=[$snap], lastReplies=[$repSnap])"
+                        )
+                        onZeroMappedWindowsWarning?.invoke(client.clientId, 25)
+                    }
+                }
+            } else {
+                null
+            }
+
+            // Core X11 + BIG-REQUESTS Dispatch Loop
+            while (running.get() && !client.closed.get()) {
+                val opcode = client.input.read()
+                if (opcode < 0) break
+                val dataByte = dis.readUnsignedByte()
+                val lengthWords = readU16(dis, order)
+                val bodyLen = if (lengthWords == 0) {
+                    // BIG-REQUESTS extended length: next 4 bytes = total 32-bit words including header + extLen
+                    val extWords = readI32(dis, order)
+                    if (extWords < 2 || extWords > 8 * 1024 * 1024) {
+                        onLog("STDERR", "[SNAPVM-X11] Invalid BIG-REQUESTS length ($extWords words) on opcode $opcode")
+                        break
+                    }
+                    (extWords - 2) * 4
+                } else {
+                    ((lengthWords - 1).coerceAtLeast(0)) * 4
+                }
+                val body = if (bodyLen > 0) ByteArray(bodyLen).also { dis.readFully(it) } else ByteArray(0)
+                val seq = client.nextSequence()
+                client.recordOp(opcode, bodyLen)
+                dispatchRequest(client, opcode, dataByte, body, seq)
+            }
+            traceJob?.cancel()
+        } catch (_: IOException) {
+            onLog("SYSTEM", "[SNAPVM-X11] Client #${client.clientId} disconnected (requests=${client.lastSequence()}, last=[${client.snapshotRecentOps()}])")
+        } catch (e: Exception) {
+            onLog("SYSTEM", "[SNAPVM-X11] Client #${client.clientId} ended (requests=${client.lastSequence()}): ${e.message}")
+        } finally {
+            client.close()
+            clients.remove(client)
+            connectedClientCount = clients.size
+        }
+    }
+
+    private fun dispatchRequest(
+        client: X11ClientSession,
+        opcode: Int,
+        dataByte: Int,
+        body: ByteArray,
+        seq: Int
+    ) {
+        val bb = ByteBuffer.wrap(body).order(client.byteOrder)
+        when (opcode) {
+            1 -> { // CreateWindow
+                if (body.size < 28) return
+                val wid = bb.int
+                val parentId = bb.int
+                val x = bb.short.toInt()
+                val y = bb.short.toInt()
+                val w = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
+                val h = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
+                bb.short // borderWidth
+                val windowClass = bb.short.toInt() and 0xFFFF
+                val visual = bb.int
+                val valueMask = bb.int
+                val parentWin = windows[parentId]
+                val resolvedDepth = if (dataByte == 0) (parentWin?.depth ?: 24) else dataByte
+                val resolvedVisual = when {
+                    visual == 0 -> parentWin?.visualId ?: TRUE_COLOR_VISUAL_ID
+                    visual == ARGB_VISUAL_ID || resolvedDepth == 32 -> ARGB_VISUAL_ID
+                    else -> TRUE_COLOR_VISUAL_ID
+                }
+                val win = XWindow(
+                    id = wid,
+                    parentId = parentId,
+                    x = x,
+                    y = y,
+                    width = w,
+                    height = h,
+                    depth = resolvedDepth,
+                    visualId = resolvedVisual,
+                    inputOnly = (windowClass == 2),
+                    ownerClient = client
+                )
+                applyWindowValueMask(win, valueMask, bb)
+                windows[wid] = win
+                windows[parentId]?.children?.addIfAbsent(wid)
+                if (wid != ROOT_WINDOW_ID && windowsCreatedLogged.getAndIncrement() < 5) {
+                    val cls = if (win.inputOnly) "InputOnly" else "InputOutput"
+                    onLog("SYSTEM", "[SNAPVM-X11] Wine created $cls window 0x${wid.toString(16)} (${win.width}x${win.height} depth=${win.depth} parent=0x${parentId.toString(16)})")
+                }
+                client.annotateLastOp("op1(${win.width}x${win.height})")
+            }
+
+            2 -> { // ChangeWindowAttributes
+                if (body.size < 8) return
+                val wid = bb.int
+                val valueMask = bb.int
+                windows[wid]?.let { applyWindowValueMask(it, valueMask, bb) }
+            }
+
+            3 -> { // GetWindowAttributes
+                if (body.size < 4) return
+                val wid = bb.int
+                val win = windows[wid] ?: windows[ROOT_WINDOW_ID] ?: return
+                val reply = allocateReply(client.byteOrder, 44, seq, dataByte = 0)
+                reply.putInt(8, win.visualId)
+                reply.putShort(12, if (win.inputOnly) 2 else 1) // InputOnly / InputOutput
+                reply.put(14, 0) // bitGravity
+                reply.put(15, 0) // winGravity
+                reply.putInt(16, 0) // backingPlanes
+                reply.putInt(20, 0) // backingPixel
+                reply.put(24, 0) // saveUnder
+                reply.put(25, 1) // mapIsInstalled
+                reply.put(26, if (win.mapped) 2 else 0) // IsViewable / IsUnmapped
+                reply.put(27, if (win.overrideRedirect) 1 else 0) // overrideRedirect
+                reply.putInt(28, DEFAULT_COLORMAP_ID)
+                reply.putInt(32, win.eventMask)
+                reply.putInt(36, win.eventMask)
+                reply.putShort(40, 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            4 -> { // DestroyWindow
+                if (body.size < 4) return
+                val wid = bb.int
+                if (wid != ROOT_WINDOW_ID) {
+                    val removed = windows.remove(wid)
+                    removed?.backingBitmap?.recycle()
+                    windows[removed?.parentId ?: ROOT_WINDOW_ID]?.children?.remove(wid)
+                    recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
+                }
+            }
+
+            7 -> { // ReparentWindow
+                if (body.size < 12) return
+                val wid = bb.int
+                val newParentId = bb.int
+                val x = bb.short.toInt()
+                val y = bb.short.toInt()
+                val win = windows[wid] ?: return
+                windows[win.parentId]?.children?.remove(wid)
+                win.parentId = newParentId
+                win.x = x
+                win.y = y
+                windows[newParentId]?.children?.addIfAbsent(wid)
+                if (win.mapped) {
+                    recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
+                }
+            }
+
+            8 -> { // MapWindow
+                if (body.size < 4) return
+                val wid = bb.int
+                val win = windows[wid] ?: return
+                win.mapped = true
+                win.minimized = false
+                cascadeWindowPositionIfNeeded(win)
+                if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
+                    val parent = windows[win.parentId]
+                    if (parent != null) {
+                        parent.children.remove(wid)
+                        parent.children.add(wid)
+                    }
+                    val prevFocus = focusedWindowId
+                    if (prevFocus != ROOT_WINDOW_ID && prevFocus != wid) {
+                        windows[prevFocus]?.let { prevWin ->
+                            sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+                        }
+                    }
+                    focusedWindowId = wid
+                    updateRootActiveWindowProperty(wid)
+                    val mappedCount = windowsMappedLogged.incrementAndGet()
+                    _mappedWindowCount.value = mappedCount
+                    if (mappedCount <= 5) {
+                        onLog("SYSTEM", "[SNAPVM-X11] Wine mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y})")
+                    }
+                }
+                // Send ConfigureNotify (22), MapNotify (19), FocusIn (9), and Expose (12) so Wine immediately activates & paints!
+                sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
+                sendEventToWindow(win, buildMapNotifyEvent(win.id, win.id, win.overrideRedirect))
+                if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
+                    sendEventToWindow(win, buildFocusInEvent(win.id))
+                }
+                sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
+                recompositeVisibleWindows()
+                publishMappedWindowsSnapshot()
+            }
+
+            9 -> { // MapSubwindows
+                if (body.size < 4) return
+                val wid = bb.int
+                val parent = windows[wid] ?: return
+                parent.children.forEach { cid ->
+                    windows[cid]?.let { child ->
+                        child.mapped = true
+                        child.minimized = false
+                        sendEventToWindow(child, buildConfigureNotifyEvent(child.id, child.id, 0, child.x, child.y, child.width, child.height))
+                        sendEventToWindow(child, buildMapNotifyEvent(child.id, child.id))
+                        sendEventToWindow(child, buildExposeEvent(child.id, 0, 0, child.width, child.height))
+                    }
+                }
+                recompositeVisibleWindows()
+                publishMappedWindowsSnapshot()
+            }
+
+            10 -> { // UnmapWindow
+                if (body.size < 4) return
+                val wid = bb.int
+                windows[wid]?.let { win ->
+                    win.mapped = false
+                    win.minimized = false
+                    sendEventToWindow(win, buildUnmapNotifyEvent(win.id, win.id))
+                }
+                recompositeVisibleWindows()
+                publishMappedWindowsSnapshot()
+            }
+
+            12 -> { // ConfigureWindow
+                if (body.size < 8) return
+                val wid = bb.int
+                val mask = bb.short.toInt() and 0xFFFF
+                bb.short // pad
+                val win = windows[wid] ?: return
+                val oldW = win.width
+                val oldH = win.height
+                if ((mask and 0x01) != 0 && bb.remaining() >= 4) win.x = bb.int
+                if ((mask and 0x02) != 0 && bb.remaining() >= 4) win.y = bb.int
+                if ((mask and 0x04) != 0 && bb.remaining() >= 4) win.width = bb.int.coerceIn(1, 4096)
+                if ((mask and 0x08) != 0 && bb.remaining() >= 4) win.height = bb.int.coerceIn(1, 4096)
+                if ((mask and 0x10) != 0 && bb.remaining() >= 4) bb.int // borderWidth
+                if ((mask and 0x20) != 0 && bb.remaining() >= 4) bb.int // sibling
+                if ((mask and 0x40) != 0 && bb.remaining() >= 4) {
+                    val stackMode = bb.int
+                    val parent = windows[win.parentId]
+                    if (parent != null) {
+                        parent.children.remove(wid)
+                        if (stackMode == 1) { // Below
+                            parent.children.add(0, wid)
+                        } else { // Above / TopIf / Opposite
+                            parent.children.add(wid)
+                        }
+                    }
+                }
+                if (win.width != oldW || win.height != oldH) {
+                    synchronized(fbLock) {
+                        val oldBmp = win.backingBitmap
+                        if (oldBmp != null && !oldBmp.isRecycled) {
+                            val resized = safeCreateBitmap(win.width, win.height)
+                            if (resized != null) {
+                                Canvas(resized).drawBitmap(oldBmp, 0f, 0f, null)
+                                win.backingBitmap = resized
+                                oldBmp.recycle()
+                            }
+                        }
+                    }
+                }
+                if (win.mapped && dragWindowId != wid && !win.isMaximized && !win.isFullscreen && shouldDrawSnapVmTitlebar(win)) {
+                    if (win.x < 8) win.x = 8
+                    if (win.y < SNAPVM_TITLEBAR_HEIGHT + 4) win.y = SNAPVM_TITLEBAR_HEIGHT + 4
+                }
+                sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height))
+                if (win.mapped) {
+                    recompositeVisibleWindows()
+                    publishMappedWindowsSnapshot()
+                }
+            }
+
+            14 -> { // GetGeometry
+                if (body.size < 4) return
+                val drawableId = bb.int
+                val win = windows[drawableId]
+                val pix = pixmaps[drawableId]
+                val w = win?.width ?: pix?.width ?: framebuffer.width
+                val h = win?.height ?: pix?.height ?: framebuffer.height
+                val x = win?.x ?: 0
+                val y = win?.y ?: 0
+                val depth = win?.depth ?: pix?.depth ?: 24
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = depth)
+                reply.putInt(8, ROOT_WINDOW_ID)
+                reply.putShort(12, x.toShort())
+                reply.putShort(14, y.toShort())
+                reply.putShort(16, w.toShort())
+                reply.putShort(18, h.toShort())
+                reply.putShort(20, 0) // borderWidth
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            15 -> { // QueryTree
+                if (body.size < 4) return
+                val wid = bb.int
+                val win = windows[wid] ?: windows[ROOT_WINDOW_ID] ?: return
+                val childList = win.children.toList()
+                val reply = allocateReply(client.byteOrder, 32 + childList.size * 4, seq, dataByte = 0)
+                reply.putInt(8, ROOT_WINDOW_ID)
+                reply.putInt(12, win.parentId)
+                reply.putShort(16, childList.size.toShort())
+                childList.forEachIndexed { idx, cid ->
+                    reply.putInt(32 + idx * 4, cid)
+                }
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            16 -> { // InternAtom
+                if (body.size < 4) return
+                val nameLen = bb.short.toInt() and 0xFFFF
+                bb.short // pad
+                val name = if (nameLen > 0 && bb.remaining() >= nameLen) {
+                    val bytes = ByteArray(nameLen)
+                    bb.get(bytes)
+                    String(bytes, Charsets.ISO_8859_1)
+                } else {
+                    ""
+                }
+                val onlyIfExists = dataByte != 0
+                val atomId = atomsByName[name] ?: if (!onlyIfExists && name.isNotEmpty()) {
+                    val assigned = nextAtomId.getAndIncrement()
+                    atomsByName[name] = assigned
+                    atomsById[assigned] = name
+                    assigned
+                } else {
+                    0
+                }
+                if (name.isNotEmpty()) {
+                    client.annotateLastOp("op16($name)")
+                }
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putInt(8, atomId)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            17 -> { // GetAtomName
+                if (body.size < 4) return
+                val atomId = bb.int
+                val name = atomsById[atomId].orEmpty()
+                val nameBytes = name.toByteArray(Charsets.ISO_8859_1)
+                val padded = nameBytes.size + pad4(nameBytes.size)
+                val reply = allocateReply(client.byteOrder, 32 + padded, seq, dataByte = 0)
+                reply.putShort(8, nameBytes.size.toShort())
+                if (nameBytes.isNotEmpty()) {
+                    reply.position(32)
+                    reply.put(nameBytes)
+                }
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            18 -> { // ChangeProperty
+                if (body.size < 20) return
+                val wid = bb.int
+                val propertyAtom = bb.int
+                val typeAtom = bb.int
+                val format = bb.get().toInt() and 0xFF
+                bb.get(); bb.get(); bb.get()
+                val numItems = bb.int.coerceAtLeast(0)
+                val byteLen = (numItems * (format / 8)).coerceAtMost(bb.remaining())
+                val data = ByteArray(byteLen)
+                if (byteLen > 0) bb.get(data)
+                windows[wid]?.let { win ->
+                    val existing = win.properties[propertyAtom]
+                    val finalData = when (dataByte) {
+                        1 -> if (existing != null) data + existing.data else data // Prepend
+                        2 -> if (existing != null) existing.data + data else data // Append
+                        else -> data // Replace
+                    }
+                    win.properties[propertyAtom] = XProperty(typeAtom, format, finalData)
+                    val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
+                    val netWmTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE"] ?: -1
+                    val netWmStateAtom = atomsByName["_NET_WM_STATE"] ?: -1
+                    val fullscreenStateAtom = atomsByName["_NET_WM_STATE_FULLSCREEN"] ?: -1
+                    val dialogTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_DIALOG"] ?: -1
+                    val utilityTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_UTILITY"] ?: -1
+                    val popupTypeAtoms = listOfNotNull(
+                        atomsByName["_NET_WM_WINDOW_TYPE_POPUP_MENU"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_TOOLTIP"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_COMBO"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_MENU"],
+                        atomsByName["_NET_WM_WINDOW_TYPE_SPLASH"]
+                    )
+                    var needsRecomposite = false
+                    if (propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom)) {
+                        val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
+                        val decodedTitle = String(finalData, charset).trimEnd('\u0000').trim()
+                        if (propertyAtom == netWmNameAtom) {
+                            win.netWmName = decodedTitle
+                        } else {
+                            win.wmName = decodedTitle
+                        }
+                        win.title = win.netWmName.ifBlank { win.wmName }
+                        needsRecomposite = true
+                        publishMappedWindowsSnapshot()
+                    } else if (propertyAtom == 68 && finalData.size >= 4) { // WM_TRANSIENT_FOR
+                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
+                        win.transientFor = tbb.int
+                        win.isDialogWindow = win.transientFor != 0
+                        needsRecomposite = true
+                    } else if (netWmStateAtom > 0 && propertyAtom == netWmStateAtom && finalData.size >= 4) {
+                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
+                        var fs = false
+                        while (tbb.remaining() >= 4) {
+                            if (fullscreenStateAtom > 0 && tbb.int == fullscreenStateAtom) {
+                                fs = true
+                                break
+                            }
+                        }
+                        win.isFullscreen = fs
+                        needsRecomposite = true
+                    } else if (netWmTypeAtom > 0 && propertyAtom == netWmTypeAtom && finalData.size >= 4) {
+                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
+                        var isDlg = false
+                        var isPopup = false
+                        while (tbb.remaining() >= 4) {
+                            val a = tbb.int
+                            if ((dialogTypeAtom > 0 && a == dialogTypeAtom) ||
+                                (utilityTypeAtom > 0 && a == utilityTypeAtom)
+                            ) {
+                                isDlg = true
+                            }
+                            if (popupTypeAtoms.contains(a)) {
+                                isPopup = true
+                            }
+                        }
+                        win.isDialogWindow = isDlg || win.transientFor != 0
+                        win.isPopupOrMenu = isPopup
+                        needsRecomposite = true
+                    }
+                    // Forward Wine clipboard writes back to Android ClipboardManager when a Wine client owns CLIPBOARD
+                    val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
+                    val utf8Atom = atomsByName["UTF8_STRING"] ?: -1
+                    if ((typeAtom == utf8Atom || typeAtom == 31) &&
+                        finalData.isNotEmpty() &&
+                        clipboardAtom > 0 &&
+                        selectionOwners[clipboardAtom] == wid &&
+                        propertyAtom != 39 &&
+                        propertyAtom != netWmNameAtom
+                    ) {
+                        val copied = String(finalData, if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8)
+                            .trimEnd('\u0000')
+                        if (copied.isNotEmpty()) {
+                            hostClipboardFallbackText = copied
+                            runCatching { onClipboardTextCopied(copied) }
+                        }
+                    }
+                    if (needsRecomposite && win.mapped) {
+                        cascadeWindowPositionIfNeeded(win)
+                        recompositeVisibleWindows()
+                    }
+                    if ((win.eventMask and (1 shl 22)) != 0) { // PropertyChangeMask
+                        sendEventToWindow(win, buildPropertyNotifyEvent(win.id, propertyAtom, deleted = false))
+                    }
+                }
+            }
+
+            19 -> { // DeleteProperty
+                if (body.size < 8) return
+                val wid = bb.int
+                val prop = bb.int
+                windows[wid]?.let { win ->
+                    val removedProp = win.properties.remove(prop)
+                    val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
+                    if (prop == 39) {
+                        win.wmName = ""
+                        win.title = win.netWmName
+                        publishMappedWindowsSnapshot()
+                    } else if (netWmNameAtom > 0 && prop == netWmNameAtom) {
+                        win.netWmName = ""
+                        win.title = win.wmName
+                        publishMappedWindowsSnapshot()
+                    }
+                    if (removedProp != null && (win.eventMask and (1 shl 22)) != 0) {
+                        sendEventToWindow(win, buildPropertyNotifyEvent(win.id, prop, deleted = true))
+                    }
+                }
+            }
+
+            20 -> { // GetProperty
+                if (body.size < 20) {
+                    onLog("STDERR", "[SNAPVM-X11-WARN] Truncated op20 GetProperty (len=${body.size}, seq=$seq)")
+                    val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                    sendReply(client, 20, seq, reply.array())
+                    return
+                }
+                val deleteFlag = dataByte != 0
+                val wid = bb.int
+                val propAtom = bb.int
+                val propName = atomsById[propAtom] ?: "#$propAtom"
+                client.annotateLastOp("op20($propName)")
+                val requestedTypeAtom = bb.int
+                // X11 long_offset and long_length are unsigned CARD32 (~0L = 0xFFFFFFFF means "all bytes")
+                val longOffset = bb.int.toLong() and 0xFFFFFFFFL
+                val longLength = bb.int.toLong() and 0xFFFFFFFFL
+                val prop = windows[wid]?.properties?.get(propAtom)
+                if (prop == null) {
+                    val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                    reply.putInt(8, 0) // type = None
+                    reply.putInt(12, 0) // bytesAfter = 0
+                    reply.putInt(16, 0) // valueLen = 0
+                    sendReply(client, 20, seq, reply.array())
+                } else if (requestedTypeAtom != 0 && requestedTypeAtom != prop.typeAtom) {
+                    // X11 spec: mismatched requested type returns type/format/bytesAfter with 0 value length
+                    val reply = allocateReply(client.byteOrder, 32, seq, dataByte = prop.format)
+                    reply.putInt(8, prop.typeAtom)
+                    reply.putInt(12, prop.data.size)
+                    reply.putInt(16, 0)
+                    sendReply(client, 20, seq, reply.array())
+                } else {
+                    val totalBytes = prop.data.size
+                    val startByte = (longOffset * 4L).coerceAtMost(totalBytes.toLong()).toInt()
+                    val remainingBytes = (totalBytes - startByte).coerceAtLeast(0).toLong()
+                    val requestedBytes = if (longLength >= 0x1FFFFFFFL) remainingBytes else (longLength * 4L)
+                    val maxLenBytes = requestedBytes.coerceAtMost(remainingBytes).toInt().coerceAtLeast(0)
+                    val slice = if (maxLenBytes > 0) prop.data.copyOfRange(startByte, startByte + maxLenBytes) else ByteArray(0)
+                    val bytesAfter = (totalBytes - (startByte + slice.size)).coerceAtLeast(0)
+                    if (deleteFlag && bytesAfter == 0) {
+                        windows[wid]?.properties?.remove(propAtom)
+                    }
+                    val padded = slice.size + pad4(slice.size)
+                    val reply = allocateReply(client.byteOrder, 32 + padded, seq, dataByte = prop.format)
+                    reply.putInt(8, prop.typeAtom)
+                    reply.putInt(12, bytesAfter)
+                    val unitBytes = (prop.format / 8).coerceAtLeast(1)
+                    val units = slice.size / unitBytes
+                    reply.putInt(16, units)
+                    if (slice.isNotEmpty()) {
+                        reply.position(32)
+                        reply.put(slice)
+                    }
+                    sendReply(client, 20, seq, reply.array())
+                }
+            }
+
+            21 -> { // ListProperties
+                if (body.size < 4) return
+                val wid = bb.int
+                val atomList = windows[wid]?.properties?.keys?.toList().orEmpty()
+                val reply = allocateReply(client.byteOrder, 32 + atomList.size * 4, seq, dataByte = 0)
+                reply.putShort(8, atomList.size.toShort())
+                atomList.forEachIndexed { idx, atomId -> reply.putInt(32 + idx * 4, atomId) }
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            22 -> { // SetSelectionOwner
+                if (body.size < 12) return
+                val owner = bb.int
+                val selection = bb.int
+                selectionOwners[selection] = owner
+                // If Wine claimed CLIPBOARD and already populated a text property, sync to Android ClipboardManager
+                val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
+                if (owner != 0 && selection == clipboardAtom) {
+                    val utf8Atom = atomsByName["UTF8_STRING"] ?: -1
+                    windows[owner]?.properties?.values?.firstOrNull { prop ->
+                        (prop.typeAtom == utf8Atom || prop.typeAtom == 31) && prop.data.isNotEmpty()
+                    }?.let { prop ->
+                        val text = String(prop.data, if (prop.typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8)
+                            .trimEnd('\u0000')
+                        if (text.isNotEmpty()) {
+                            hostClipboardFallbackText = text
+                            runCatching { onClipboardTextCopied(text) }
+                        }
+                    }
+                }
+            }
+
+            23 -> { // GetSelectionOwner
+                if (body.size < 4) return
+                val selection = bb.int
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putInt(8, selectionOwners[selection] ?: 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            24 -> { // ConvertSelection -> ALWAYS emit immediate 32-byte SelectionNotify (type 31)
+                if (body.size < 20) return
+                val requestor = bb.int
+                val selection = bb.int
+                val target = bb.int
+                val property = bb.int
+                val time = bb.int
+
+                val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
+                val primaryAtom = atomsByName["PRIMARY"] ?: 1
+                val targetsAtom = atomsByName["TARGETS"] ?: -1
+                val utf8Atom = atomsByName["UTF8_STRING"] ?: -1
+                val stringAtom = atomsByName["STRING"] ?: 31
+                val textAtom = atomsByName["TEXT"] ?: -1
+                val atomType = atomsByName["ATOM"] ?: 4
+
+                val activeClipText = runCatching { clipboardTextProvider() }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: hostClipboardFallbackText.takeIf { it.isNotEmpty() }
+
+                val reqWin = windows[requestor]
+                val effectiveProp = if (property != 0) property else target
+                var replyProp = 0
+
+                if (reqWin != null &&
+                    !activeClipText.isNullOrEmpty() &&
+                    (selection == clipboardAtom || selection == primaryAtom)
+                ) {
+                    when {
+                        targetsAtom > 0 && target == targetsAtom -> {
+                            val supported = intArrayOf(targetsAtom, utf8Atom, stringAtom).filter { it > 0 }.toIntArray()
+                            reqWin.properties[effectiveProp] = XProperty(atomType, 32, packInt32ArrayLE(*supported))
+                            replyProp = effectiveProp
+                        }
+                        target == utf8Atom || target == stringAtom || (textAtom > 0 && target == textAtom) -> {
+                            val bytes = if (target == stringAtom) {
+                                activeClipText.toByteArray(Charsets.ISO_8859_1)
+                            } else {
+                                activeClipText.toByteArray(Charsets.UTF_8)
+                            }
+                            reqWin.properties[effectiveProp] = XProperty(target, 8, bytes)
+                            replyProp = effectiveProp
+                        }
+                    }
+                }
+
+                // Immediately send 32-byte SelectionNotify (type 31) so Wine NEVER times out waiting 5s
+                val notifyEvent = buildSelectionNotifyEvent(
+                    byteOrder = client.byteOrder,
+                    time = time,
+                    requestor = requestor,
+                    selection = selection,
+                    target = target,
+                    property = replyProp
+                )
+                client.sendEvent(notifyEvent)
+            }
+
+            25 -> { // SendEvent (forward ClientMessage / WM hints to target window)
+                if (body.size >= 40) {
+                    val destWinId = bb.int
+                    bb.int // eventMask
+                    val eventPayload = ByteArray(32)
+                    bb.get(eventPayload)
+                    // Set bit 7 on event code to mark SendEvent origin per X11 spec
+                    eventPayload[0] = (eventPayload[0].toInt() or 0x80).toByte()
+                    val target = when (destWinId) {
+                        0 -> windows[focusedWindowId]
+                        1 -> windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID]
+                        else -> windows[destWinId]
+                    }
+                    if (target != null && target.id != ROOT_WINDOW_ID) {
+                        sendEventToWindow(target, eventPayload)
+                    }
+                }
+            }
+
+            26, 31 -> { // GrabPointer / GrabKeyboard
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0) // GrabSuccess = 0
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            38 -> { // QueryPointer
+                if (body.size < 4) return
+                val wid = bb.int
+                val win = windows[wid] ?: windows[ROOT_WINDOW_ID] ?: return
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                reply.putInt(8, ROOT_WINDOW_ID)
+                reply.putInt(12, 0)
+                reply.putShort(16, pointerX.toShort())
+                reply.putShort(18, pointerY.toShort())
+                reply.putShort(20, (pointerX - win.x).toShort())
+                reply.putShort(22, (pointerY - win.y).toShort())
+                reply.putShort(24, vncMaskToX11State(pointerButtonMask).toShort())
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            39 -> { // GetMotionEvents
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putInt(8, 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            40 -> { // TranslateCoordinates
+                if (body.size < 12) return
+                val srcId = bb.int
+                val dstId = bb.int
+                val srcX = bb.short.toInt()
+                val srcY = bb.short.toInt()
+                val (srcAbsX, srcAbsY) = computeWindowAbsoluteOrigin(srcId)
+                val (dstAbsX, dstAbsY) = computeWindowAbsoluteOrigin(dstId)
+                val dstX = srcX + srcAbsX - dstAbsX
+                val dstY = srcY + srcAbsY - dstAbsY
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                reply.putInt(8, 0)
+                reply.putShort(12, dstX.toShort())
+                reply.putShort(14, dstY.toShort())
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            41 -> { // WarpPointer
+                if (body.size >= 20) {
+                    bb.int; bb.int; bb.short; bb.short; bb.short; bb.short
+                    val dx = bb.short.toInt()
+                    val dy = bb.short.toInt()
+                    pointerX = dx.coerceIn(0, framebuffer.width - 1)
+                    pointerY = dy.coerceIn(0, framebuffer.height - 1)
+                }
+            }
+
+            42 -> { // SetInputFocus
+                if (body.size >= 4) {
+                    val focus = bb.int
+                    val nextFocus = when {
+                        focus == 0 || focus == 1 -> ROOT_WINDOW_ID
+                        windows.containsKey(focus) -> focus
+                        else -> focusedWindowId
+                    }
+                    if (nextFocus != focusedWindowId) {
+                        focusedWindowId = nextFocus
+                        publishMappedWindowsSnapshot()
+                    }
+                }
+            }
+
+            43 -> { // GetInputFocus
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                reply.putInt(8, focusedWindowId)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            44 -> { // QueryKeymap
+                val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            47 -> { // QueryFont (minimal valid font metrics reply so legacy X11/Wine dialogs succeed)
+                val reply = allocateReply(client.byteOrder, 60, seq, dataByte = 0)
+                reply.putShort(8, 0) // minBounds leftSideBearing
+                reply.putShort(12, 8) // characterWidth
+                reply.putShort(14, 10) // ascent
+                reply.putShort(16, 3) // descent
+                reply.putShort(24, 0) // maxBounds
+                reply.putShort(28, 8)
+                reply.putShort(30, 10)
+                reply.putShort(32, 3)
+                reply.putShort(40, 32) // minCharOrByte2
+                reply.putShort(42, 126) // maxCharOrByte2
+                reply.putShort(44, 32) // defaultChar
+                reply.putShort(52, 10) // fontAscent
+                reply.putShort(54, 3) // fontDescent
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            48 -> { // QueryTextExtents
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, 10) // fontAscent
+                reply.putShort(10, 3) // fontDescent
+                reply.putShort(12, 10) // overallAscent
+                reply.putShort(14, 3) // overallDescent
+                reply.putInt(16, 8) // overallWidth
+                reply.putInt(20, 0) // overallLeft
+                reply.putInt(24, 8) // overallRight
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            49 -> { // ListFonts
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            50 -> { // ListFontsWithInfo (end marker)
+                val reply = allocateReply(client.byteOrder, 60, seq, dataByte = 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            52 -> { // GetFontPath
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            53 -> { // CreatePixmap
+                if (body.size < 12) return
+                val pid = bb.int
+                bb.int // drawable
+                val w = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
+                val h = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
+                val bmp = safeCreateBitmap(w, h) ?: return
+                pixmaps[pid] = XPixmap(pid, w, h, dataByte.coerceAtLeast(1), bmp)
+            }
+
+            54 -> { // FreePixmap
+                if (body.size < 4) return
+                pixmaps.remove(bb.int)?.bitmap?.recycle()
+            }
+
+            55 -> { // CreateGC
+                if (body.size < 12) return
+                val gcid = bb.int
+                bb.int // drawable
+                val mask = bb.int
+                val gc = XGraphicsContext(gcid)
+                applyGcMask(gc, mask, bb)
+                gcs[gcid] = gc
+            }
+
+            56 -> { // ChangeGC
+                if (body.size < 8) return
+                val gcid = bb.int
+                val mask = bb.int
+                gcs[gcid]?.let { applyGcMask(it, mask, bb) }
+            }
+
+            60 -> { // FreeGC
+                if (body.size >= 4) gcs.remove(bb.int)
+            }
+
+            61 -> { // ClearArea
+                if (body.size < 12) return
+                val wid = bb.int
+                val win = windows[wid] ?: return
+                val x = bb.short.toInt()
+                val y = bb.short.toInt()
+                val w = (bb.short.toInt() and 0xFFFF).let { if (it == 0) win.width - x else it }
+                val h = (bb.short.toInt() and 0xFFFF).let { if (it == 0) win.height - y else it }
+                drawToDrawable(wid) { canvas ->
+                    val p = Paint().apply { color = win.backgroundPixel or (0xFF shl 24) }
+                    canvas.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), p)
+                }
+            }
+
+            62 -> { // CopyArea
+                if (body.size < 24) return
+                val srcId = bb.int
+                val dstId = bb.int
+                bb.int // gcid
+                val srcX = bb.short.toInt()
+                val srcY = bb.short.toInt()
+                val dstX = bb.short.toInt()
+                val dstY = bb.short.toInt()
+                val w = bb.short.toInt() and 0xFFFF
+                val h = bb.short.toInt() and 0xFFFF
+                val srcBmp = resolveDrawableBitmap(srcId) ?: return
+                if (srcBmp.isRecycled) return
+                if (firstCopyAreaLogged.compareAndSet(false, true)) {
+                    onLog("SYSTEM", "[SNAPVM-X11] First CopyArea draw received (${w}x${h} -> 0x${dstId.toString(16)} @ ${dstX},${dstY})")
+                }
+                drawToDrawable(dstId) { canvas ->
+                    if (!srcBmp.isRecycled) {
+                        val srcRect = Rect(srcX, srcY, srcX + w, srcY + h)
+                        val dstRect = Rect(dstX, dstY, dstX + w, dstY + h)
+                        canvas.drawBitmap(srcBmp, srcRect, dstRect, null)
+                    }
+                }
+            }
+
+            65 -> { // PolyLine
+                if (body.size < 16) return
+                val drawableId = bb.int
+                val gcid = bb.int
+                val gc = gcs[gcid]
+                val paint = Paint().apply {
+                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                    style = Paint.Style.STROKE
+                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
+                }
+                val relativeMode = dataByte == 1
+                var prevX = bb.short.toInt()
+                var prevY = bb.short.toInt()
+                val segs = mutableListOf<Float>()
+                while (bb.remaining() >= 4) {
+                    val nx = bb.short.toInt()
+                    val ny = bb.short.toInt()
+                    val cx = if (relativeMode) prevX + nx else nx
+                    val cy = if (relativeMode) prevY + ny else ny
+                    segs.add(prevX.toFloat()); segs.add(prevY.toFloat())
+                    segs.add(cx.toFloat()); segs.add(cy.toFloat())
+                    prevX = cx; prevY = cy
+                }
+                if (segs.size >= 4) {
+                    drawToDrawable(drawableId) { canvas ->
+                        canvas.drawLines(segs.toFloatArray(), paint)
+                    }
+                }
+            }
+
+            66 -> { // PolySegment
+                if (body.size < 16) return
+                val drawableId = bb.int
+                val gcid = bb.int
+                val gc = gcs[gcid]
+                val paint = Paint().apply {
+                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                    style = Paint.Style.STROKE
+                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
+                }
+                val segs = mutableListOf<Float>()
+                while (bb.remaining() >= 8) {
+                    segs.add(bb.short.toInt().toFloat())
+                    segs.add(bb.short.toInt().toFloat())
+                    segs.add(bb.short.toInt().toFloat())
+                    segs.add(bb.short.toInt().toFloat())
+                }
+                if (segs.size >= 4) {
+                    drawToDrawable(drawableId) { canvas ->
+                        canvas.drawLines(segs.toFloatArray(), paint)
+                    }
+                }
+            }
+
+            67 -> { // PolyRectangle
+                if (body.size < 16) return
+                val drawableId = bb.int
+                val gcid = bb.int
+                val gc = gcs[gcid]
+                val paint = Paint().apply {
+                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                    style = Paint.Style.STROKE
+                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
+                }
+                drawToDrawable(drawableId) { canvas ->
+                    while (bb.remaining() >= 8) {
+                        val rx = bb.short.toInt()
+                        val ry = bb.short.toInt()
+                        val rw = bb.short.toInt() and 0xFFFF
+                        val rh = bb.short.toInt() and 0xFFFF
+                        canvas.drawRect(rx.toFloat(), ry.toFloat(), (rx + rw).toFloat(), (ry + rh).toFloat(), paint)
+                    }
+                }
+            }
+
+            70 -> { // PolyFillRectangle
+                if (body.size < 8) return
+                val drawableId = bb.int
+                val gcid = bb.int
+                val fg = (gcs[gcid]?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                val paint = Paint().apply { color = fg; style = Paint.Style.FILL }
+                if (firstPolyFillLogged.compareAndSet(false, true)) {
+                    onLog("SYSTEM", "[SNAPVM-X11] First PolyFillRectangle draw received (drawable=0x${drawableId.toString(16)})")
+                }
+                drawToDrawable(drawableId) { canvas ->
+                    while (bb.remaining() >= 8) {
+                        val rx = bb.short.toInt()
+                        val ry = bb.short.toInt()
+                        val rw = bb.short.toInt() and 0xFFFF
+                        val rh = bb.short.toInt() and 0xFFFF
+                        canvas.drawRect(rx.toFloat(), ry.toFloat(), (rx + rw).toFloat(), (ry + rh).toFloat(), paint)
+                    }
+                }
+            }
+
+            72 -> { // PutImage — primary pixel blit used by Wine winex11.drv!
+                if (body.size < 20) return
+                val format = dataByte // 0=XYBitmap, 1=XYPixmap, 2=ZPixmap
+                val drawableId = bb.int
+                bb.int // gcid
+                val w = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
+                val h = (bb.short.toInt() and 0xFFFF).coerceIn(1, 4096)
+                val dstX = bb.short.toInt()
+                val dstY = bb.short.toInt()
+                bb.get() // leftPad
+                val depth = bb.get().toInt() and 0xFF
+                bb.short // pad
+                if (format == 2 && (depth == 24 || depth == 32) && bb.remaining() >= w * h * 4) {
+                    val pixels = IntArray(w * h)
+                    val isLittle = client.byteOrder == ByteOrder.LITTLE_ENDIAN
+                    for (i in pixels.indices) {
+                        val b0 = bb.get().toInt() and 0xFF
+                        val b1 = bb.get().toInt() and 0xFF
+                        val b2 = bb.get().toInt() and 0xFF
+                        bb.get() // alpha / unused
+                        pixels[i] = if (isLittle) {
+                            (0xFF shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+                        } else {
+                            (0xFF shl 24) or (b0 shl 16) or (b1 shl 8) or b2
+                        }
+                    }
+                    val patch = safeCreateBitmapFromPixels(pixels, w, h) ?: return
+                    if (firstPutImageLogged.compareAndSet(false, true)) {
+                        onLog("SYSTEM", "[SNAPVM-X11] First live Wine GUI frame blit received (${w}x${h} @ ${dstX},${dstY})")
+                    }
+                    drawToDrawable(drawableId) { canvas ->
+                        if (!patch.isRecycled) {
+                            canvas.drawBitmap(patch, dstX.toFloat(), dstY.toFloat(), null)
+                        }
+                    }
+                    patch.recycle()
+                } else if (depth >= 16 && putImageMismatchLogged.compareAndSet(false, true)) {
+                    onLog(
+                        "STDERR",
+                        "[SNAPVM-X11-WARN] Unexpected PutImage format=$format depth=$depth size=${w}x${h} remaining=${bb.remaining()}B (expected ${w * h * 4}B)"
+                    )
+                }
+            }
+
+            73 -> { // GetImage
+                if (body.size < 16) return
+                val drawableId = bb.int
+                val x = bb.short.toInt()
+                val y = bb.short.toInt()
+                val w = (bb.short.toInt() and 0xFFFF).coerceIn(1, 2048)
+                val h = (bb.short.toInt() and 0xFFFF).coerceIn(1, 2048)
+                val src = resolveDrawableBitmap(drawableId)?.takeUnless { it.isRecycled } ?: framebuffer
+                val pixels = IntArray(w * h)
+                synchronized(fbLock) {
+                    if (!src.isRecycled) {
+                        val safeX = x.coerceIn(0, (src.width - 1).coerceAtLeast(0))
+                        val safeY = y.coerceIn(0, (src.height - 1).coerceAtLeast(0))
+                        val safeW = w.coerceAtMost(src.width - safeX).coerceAtLeast(1)
+                        val safeH = h.coerceAtMost(src.height - safeY).coerceAtLeast(1)
+                        src.getPixels(pixels, 0, w, safeX, safeY, safeW, safeH)
+                    }
+                }
+                val reply = allocateReply(client.byteOrder, 32 + pixels.size * 4, seq, dataByte = 24)
+                reply.putInt(8, TRUE_COLOR_VISUAL_ID)
+                reply.position(32)
+                for (px in pixels) {
+                    val r = (px ushr 16) and 0xFF
+                    val g = (px ushr 8) and 0xFF
+                    val b = px and 0xFF
+                    reply.put(b.toByte())
+                    reply.put(g.toByte())
+                    reply.put(r.toByte())
+                    reply.put(0xFF.toByte())
+                }
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            83 -> { // ListInstalledColormaps
+                val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
+                reply.putShort(8, 1)
+                reply.putInt(32, DEFAULT_COLORMAP_ID)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            84 -> { // AllocColor
+                if (body.size < 10) return
+                bb.int // cmap
+                val r = bb.short.toInt() and 0xFFFF
+                val g = bb.short.toInt() and 0xFFFF
+                val b = bb.short.toInt() and 0xFFFF
+                val pixel = ((r ushr 8) shl 16) or ((g ushr 8) shl 8) or (b ushr 8)
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, r.toShort())
+                reply.putShort(10, g.toShort())
+                reply.putShort(12, b.toShort())
+                reply.putInt(16, pixel)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            85, 92 -> { // AllocNamedColor / LookupColor
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putInt(8, 0x00FFFFFF)
+                reply.putShort(12, 0xFFFF.toShort())
+                reply.putShort(14, 0xFFFF.toShort())
+                reply.putShort(16, 0xFFFF.toShort())
+                reply.putShort(18, 0xFFFF.toShort())
+                reply.putShort(20, 0xFFFF.toShort())
+                reply.putShort(22, 0xFFFF.toShort())
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            86, 87 -> { // AllocColorCells / AllocColorPlanes
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            91 -> { // QueryColors
+                if (body.size < 4) return
+                bb.int // cmap
+                val count = (bb.remaining() / 4).coerceAtLeast(0)
+                val reply = allocateReply(client.byteOrder, 32 + count * 8, seq, dataByte = 0)
+                reply.putShort(8, count.toShort())
+                reply.position(32)
+                for (i in 0 until count) {
+                    val px = bb.int
+                    val r = ((px ushr 16) and 0xFF) * 257
+                    val g = ((px ushr 8) and 0xFF) * 257
+                    val b = (px and 0xFF) * 257
+                    reply.putShort(r.toShort())
+                    reply.putShort(g.toShort())
+                    reply.putShort(b.toShort())
+                    reply.putShort(0)
+                }
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            97 -> { // QueryBestSize
+                val reqW = if (body.size >= 8) (bb.getShort(4).toInt() and 0xFFFF).coerceIn(1, 256) else 32
+                val reqH = if (body.size >= 8) (bb.getShort(6).toInt() and 0xFFFF).coerceIn(1, 256) else 32
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, reqW.toShort())
+                reply.putShort(10, reqH.toShort())
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            98 -> { // QueryExtension
+                val nameLen = if (body.size >= 4) (bb.short.toInt() and 0xFFFF) else 0
+                if (body.size >= 4) bb.short // pad
+                val extName = if (nameLen > 0 && bb.remaining() >= nameLen) {
+                    val bytes = ByteArray(nameLen)
+                    bb.get(bytes)
+                    String(bytes, Charsets.ISO_8859_1)
+                } else {
+                    ""
+                }
+                if (extName.isNotEmpty()) {
+                    client.annotateLastOp("op98($extName)")
+                }
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                when (extName) {
+                    "BIG-REQUESTS" -> {
+                        reply.put(8, 1) // present = true
+                        reply.put(9, BIG_REQUESTS_OPCODE.toByte())
+                        reply.put(10, 0)
+                        reply.put(11, 0)
+                    }
+                    "XC-MISC" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XC_MISC_OPCODE.toByte())
+                        reply.put(10, 0)
+                        reply.put(11, 0)
+                    }
+                    "XINERAMA" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XINERAMA_OPCODE.toByte())
+                        reply.put(10, 0)
+                        reply.put(11, 0)
+                    }
+                    "RANDR" -> {
+                        reply.put(8, 1)
+                        reply.put(9, RANDR_OPCODE.toByte())
+                        reply.put(10, RANDR_EVENT_BASE.toByte())
+                        reply.put(11, RANDR_ERROR_BASE.toByte())
+                    }
+                    "XFIXES" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XFIXES_OPCODE.toByte())
+                        reply.put(10, XFIXES_EVENT_BASE.toByte())
+                        reply.put(11, XFIXES_ERROR_BASE.toByte())
+                    }
+                    "SYNC" -> {
+                        reply.put(8, 1)
+                        reply.put(9, SYNC_OPCODE.toByte())
+                        reply.put(10, SYNC_EVENT_BASE.toByte())
+                        reply.put(11, SYNC_ERROR_BASE.toByte())
+                    }
+                    else -> {
+                        reply.put(8, 0) // present = false
+                    }
+                }
+                sendReply(client, 98, seq, reply.array())
+            }
+
+            99 -> { // ListExtensions
+                val extNames = listOf("BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC")
+                val payload = ByteArrayOutputStream()
+                for (name in extNames) {
+                    val b = name.toByteArray(Charsets.ISO_8859_1)
+                    payload.write(b.size)
+                    payload.write(b)
+                }
+                val raw = payload.toByteArray()
+                val padded = raw.size + pad4(raw.size)
+                val reply = allocateReply(client.byteOrder, 32 + padded, seq, dataByte = extNames.size)
+                reply.position(32)
+                reply.put(raw)
+                sendReply(client, 99, seq, reply.array())
+            }
+
+            101 -> { // GetKeyboardMapping
+                val symsPerCode = 2
+                if (body.size < 2) {
+                    onLog("STDERR", "[SNAPVM-X11-WARN] Truncated op101 GetKeyboardMapping (len=${body.size}, seq=$seq)")
+                    val reply = allocateReply(client.byteOrder, 32, seq, dataByte = symsPerCode)
+                    sendReply(client, 101, seq, reply.array())
+                    return
+                }
+                val firstKeycode = bb.get().toInt() and 0xFF
+                val count = bb.get().toInt() and 0xFF
+                val reply = allocateReply(client.byteOrder, 32 + count * symsPerCode * 4, seq, dataByte = symsPerCode)
+                reply.position(32)
+                for (i in 0 until count) {
+                    val kc = firstKeycode + i
+                    val baseSym = x11KeycodeToKeySym(kc)
+                    val shiftedSym = if (baseSym in 'a'.code..'z'.code) baseSym - 32 else baseSym
+                    reply.putInt(baseSym)
+                    reply.putInt(shiftedSym)
+                }
+                sendReply(client, 101, seq, reply.array())
+            }
+
+            103 -> { // GetKeyboardControl
+                val reply = allocateReply(client.byteOrder, 52, seq, dataByte = 1)
+                sendReply(client, 103, seq, reply.array())
+            }
+
+            106 -> { // GetPointerControl
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, 1)
+                reply.putShort(10, 1)
+                reply.putShort(12, 0)
+                sendReply(client, 106, seq, reply.array())
+            }
+
+            108 -> { // GetScreenSaver
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                sendReply(client, 108, seq, reply.array())
+            }
+
+            110 -> { // ListHosts
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, 0)
+                sendReply(client, 110, seq, reply.array())
+            }
+
+            116 -> { // SetPointerMapping -> MappingSuccess (0)
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                sendReply(client, 116, seq, reply.array())
+            }
+
+            117 -> { // GetPointerMapping
+                val mapLen = 5
+                val replyLengthWords = (mapLen + 3) / 4
+                val padded = replyLengthWords * 4
+                val reply = allocateReply(client.byteOrder, 32 + padded, seq, dataByte = mapLen)
+                for (i in 0 until mapLen) {
+                    reply.put(32 + i, (i + 1).toByte())
+                }
+                sendReply(client, 117, seq, reply.array())
+            }
+
+            118 -> { // SetModifierMapping -> MappingSuccess (0)
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                sendReply(client, 118, seq, reply.array())
+            }
+
+            119 -> { // GetModifierMapping
+                val keycodesPerMod = 2
+                val reply = allocateReply(client.byteOrder, 32 + 8 * keycodesPerMod, seq, dataByte = keycodesPerMod)
+                reply.put(32, 50) // Shift_L
+                reply.put(33, 62) // Shift_R
+                reply.put(34, 66) // Caps_Lock
+                reply.put(36, 37) // Control_L
+                reply.put(37, 105) // Control_R
+                reply.put(38, 64) // Alt_L
+                reply.put(39, 108) // Alt_R
+                sendReply(client, 119, seq, reply.array())
+            }
+
+            BIG_REQUESTS_OPCODE -> { // BigReqEnable
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putInt(8, 0x003FFFFF) // maxRequestLength = ~16 MB in 4-byte words
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            XC_MISC_OPCODE -> { // XC-MISC (GetVersion / GetXIDRange / GetXIDList)
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                when (dataByte) {
+                    0 -> { // XCMiscGetVersion -> 1.1
+                        reply.putShort(8, 1)
+                        reply.putShort(10, 1)
+                    }
+                    1 -> { // XCMiscGetXIDRange
+                        val base = (((client.clientId + 1) and 0x1FF) shl 21) or 0x00010000
+                        reply.putInt(8, base)
+                        reply.putInt(12, 0x001E0000)
+                    }
+                    else -> { // XCMiscGetXIDList -> 0 ids
+                        reply.putInt(8, 0)
+                    }
+                }
+                sendReply(client, opcode, seq, reply.array())
+            }
+
+            XINERAMA_OPCODE -> { // XINERAMA 1.1
+                client.annotateLastOp("XINERAMA(min=$dataByte)")
+                when (dataByte) {
+                    0 -> { // PanoramiXQueryVersion -> 1.1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 1)
+                        reply.putShort(10, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    1 -> { // PanoramiXGetState -> active=1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                        reply.putInt(8, ROOT_WINDOW_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    2 -> { // PanoramiXGetScreenCount -> 1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                        reply.putInt(8, ROOT_WINDOW_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    3 -> { // PanoramiXGetScreenSize
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, framebuffer.width)
+                        reply.putInt(12, framebuffer.height)
+                        reply.putInt(16, ROOT_WINDOW_ID)
+                        reply.putInt(20, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    4 -> { // XineramaIsActive -> 1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    5 -> { // XineramaQueryScreens -> 1 screen (0, 0, W, H)
+                        val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
+                        reply.putInt(8, 1) // number of screens
+                        reply.putShort(32, 0) // x_org
+                        reply.putShort(34, 0) // y_org
+                        reply.putShort(36, framebuffer.width.toShort())
+                        reply.putShort(38, framebuffer.height.toShort())
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                }
+            }
+
+            RANDR_OPCODE -> { // RANDR 1.4 (Single CRTC + Single Connected Output + Active Mode)
+                client.annotateLastOp("RANDR(min=$dataByte)")
+                val w = framebuffer.width
+                val h = framebuffer.height
+                val wMm = (w * 254 / 960).coerceAtLeast(100)
+                val hMm = (h * 254 / 960).coerceAtLeast(80)
+                val ts = ((System.currentTimeMillis() and 0x7FFFFFFFL).toInt()).coerceAtLeast(1)
+                when (dataByte) {
+                    0 -> { // RRQueryVersion -> 1.4
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 1)
+                        reply.putInt(12, 4)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    2 -> { // RRSetScreenConfig -> Success
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putInt(12, RR_CONFIG_TIMESTAMP)
+                        reply.putInt(16, ROOT_WINDOW_ID)
+                        reply.putShort(20, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    4, 7, 12, 13, 14, 17, 18, 19, 24, 26, 30, 43, 44 -> {
+                        // Void RANDR requests (SelectInput, SetScreenSize, ChangeOutputProperty, SetCrtcGamma, SetOutputPrimary, etc.)
+                    }
+                    16 -> { // RRCreateMode -> return RR_MODE_ID
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, RR_MODE_ID)
+                        sendReply(client, RANDR_OPCODE, seq, reply.array())
+                    }
+                    5 -> { // RRGetScreenInfo
+                        val reply = allocateReply(client.byteOrder, 44, seq, dataByte = 1) // RR_Rotate_0
+                        reply.putInt(8, ROOT_WINDOW_ID)
+                        reply.putInt(12, ts)
+                        reply.putInt(16, RR_CONFIG_TIMESTAMP)
+                        reply.putShort(20, 1) // nSizes
+                        reply.putShort(22, 0) // sizeID
+                        reply.putShort(24, 1) // rotations (RR_Rotate_0)
+                        reply.putShort(26, 60) // rate
+                        reply.putShort(28, 2) // nrateEnts (count=1 + rate=60)
+                        reply.putShort(32, w.toShort())
+                        reply.putShort(34, h.toShort())
+                        reply.putShort(36, wMm.toShort())
+                        reply.putShort(38, hMm.toShort())
+                        reply.putShort(40, 1) // 1 refresh rate for size 0
+                        reply.putShort(42, 60) // 60 Hz
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    6 -> { // RRGetScreenSizeRange
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 320)
+                        reply.putShort(10, 240)
+                        reply.putShort(12, 4096)
+                        reply.putShort(14, 4096)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    8, 25 -> { // RRGetScreenResources / RRGetScreenResourcesCurrent
+                        val modeName = "${w}x${h}".toByteArray(Charsets.ISO_8859_1)
+                        val paddedNamesLen = modeName.size + pad4(modeName.size)
+                        val totalLen = 32 + 4 + 4 + 32 + paddedNamesLen
+                        val reply = allocateReply(client.byteOrder, totalLen, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putInt(12, RR_CONFIG_TIMESTAMP)
+                        reply.putShort(16, 1) // nCrtcs
+                        reply.putShort(18, 1) // nOutputs
+                        reply.putShort(20, 1) // nModes
+                        reply.putShort(22, modeName.size.toShort()) // nbytesNames
+                        reply.position(32)
+                        reply.putInt(RR_CRTC_ID)
+                        reply.putInt(RR_OUTPUT_ID)
+                        // xRRModeInfo (32 bytes)
+                        reply.putInt(RR_MODE_ID)
+                        reply.putShort(w.toShort())
+                        reply.putShort(h.toShort())
+                        reply.putInt(w * h * 60) // dotClock
+                        reply.putShort((w + 16).toShort()) // hSyncStart
+                        reply.putShort((w + 32).toShort()) // hSyncEnd
+                        reply.putShort((w + 64).toShort()) // hTotal
+                        reply.putShort(0) // hSkew
+                        reply.putShort((h + 4).toShort()) // vSyncStart
+                        reply.putShort((h + 8).toShort()) // vSyncEnd
+                        reply.putShort((h + 16).toShort()) // vTotal
+                        reply.putShort(modeName.size.toShort()) // nameLength
+                        reply.putInt(0) // modeFlags
+                        reply.put(modeName)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    9 -> { // RRGetOutputInfo (xRRGetOutputInfoReply header is 36 bytes + crtcs + modes + name)
+                        val outName = "SnapVM-0".toByteArray(Charsets.ISO_8859_1)
+                        val paddedNameLen = outName.size + pad4(outName.size)
+                        val totalLen = 36 + 4 + 4 + paddedNameLen
+                        val reply = allocateReply(client.byteOrder, totalLen, seq, dataByte = 0) // Success
+                        reply.putInt(8, ts)
+                        reply.putInt(12, RR_CRTC_ID)
+                        reply.putInt(16, wMm)
+                        reply.putInt(20, hMm)
+                        reply.put(24, 0) // RR_Connected
+                        reply.put(25, 0) // SubPixelUnknown
+                        reply.putShort(26, 1) // nCrtcs
+                        reply.putShort(28, 1) // nModes
+                        reply.putShort(30, 1) // nPreferred
+                        reply.putShort(32, 0) // nClones
+                        reply.putShort(34, outName.size.toShort()) // nameLength
+                        reply.position(36)
+                        reply.putInt(RR_CRTC_ID)
+                        reply.putInt(RR_MODE_ID)
+                        reply.put(outName)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    10 -> { // RRListOutputProperties -> 0 atoms
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    11 -> { // RRQueryOutputProperty
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    15 -> { // RRGetOutputProperty -> None
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    20 -> { // RRGetCrtcInfo (32 + 4 outputs + 4 possible = 40 bytes)
+                        val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putShort(12, 0) // x
+                        reply.putShort(14, 0) // y
+                        reply.putShort(16, w.toShort())
+                        reply.putShort(18, h.toShort())
+                        reply.putInt(20, RR_MODE_ID)
+                        reply.putShort(24, 1) // rotation (RR_Rotate_0)
+                        reply.putShort(26, 1) // rotations
+                        reply.putShort(28, 1) // nOutput
+                        reply.putShort(30, 1) // nPossibleOutput
+                        reply.putInt(32, RR_OUTPUT_ID)
+                        reply.putInt(36, RR_OUTPUT_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    21 -> { // RRSetCrtcConfig -> Success
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    22 -> { // RRGetCrtcGammaSize -> 256
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putShort(8, 256)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    23 -> { // RRGetCrtcGamma -> linear 256-entry RGB ramp
+                        val reply = allocateReply(client.byteOrder, 32 + 256 * 6, seq, dataByte = 0)
+                        reply.putShort(8, 256)
+                        reply.position(32)
+                        repeat(3) {
+                            for (i in 0 until 256) reply.putShort((i * 257).toShort())
+                        }
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    27 -> { // RRGetCrtcTransform -> 96-byte identity transform
+                        val reply = allocateReply(client.byteOrder, 96, seq, dataByte = 0)
+                        reply.putInt(8, 0x00010000)
+                        reply.putInt(24, 0x00010000)
+                        reply.putInt(40, 0x00010000)
+                        reply.put(44, 0) // hasTransforms = false
+                        reply.putInt(48, 0x00010000)
+                        reply.putInt(64, 0x00010000)
+                        reply.putInt(80, 0x00010000)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    28 -> { // RRGetPanning -> 36 bytes (no panning)
+                        val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    29 -> { // RRSetPanning -> Success
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    31 -> { // RRGetOutputPrimary -> RR_OUTPUT_ID
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, RR_OUTPUT_ID)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    32 -> { // RRGetProviders -> 0 providers
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putShort(12, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    42 -> { // RRGetMonitors (RandR 1.5)
+                        val monAtom = atomsByName.computeIfAbsent("SnapVM-0") { nextAtomId.getAndIncrement().also { atomsById[it] = "SnapVM-0" } }
+                        val reply = allocateReply(client.byteOrder, 60, seq, dataByte = 0)
+                        reply.putInt(8, ts)
+                        reply.putInt(12, 1) // nMonitors
+                        reply.putInt(16, 1) // nOutputs
+                        reply.position(32)
+                        reply.putInt(monAtom)
+                        reply.put(1) // primary
+                        reply.put(1) // automatic
+                        reply.putShort(1) // noutput
+                        reply.putShort(0) // x
+                        reply.putShort(0) // y
+                        reply.putShort(w.toShort())
+                        reply.putShort(h.toShort())
+                        reply.putInt(wMm)
+                        reply.putInt(hMm)
+                        reply.putInt(RR_OUTPUT_ID)
+                        sendReply(client, RANDR_OPCODE, seq, reply.array())
+                    }
+                    else -> {
+                        onLog("STDERR", "[SNAPVM-X11-WARN] Unhandled RANDR minor opcode $dataByte (seq=$seq, len=${body.size})")
+                    }
+                }
+            }
+
+            XFIXES_OPCODE -> { // XFIXES 5.0
+                client.annotateLastOp("XFIXES(min=$dataByte)")
+                when (dataByte) {
+                    0 -> { // XFixesQueryVersion -> 5.0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 5)
+                        reply.putInt(12, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    4 -> { // XFixesGetCursorImage -> 1x1 transparent cursor
+                        val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
+                        reply.putShort(8, pointerX.toShort())
+                        reply.putShort(10, pointerY.toShort())
+                        reply.putShort(12, 1)
+                        reply.putShort(14, 1)
+                        reply.putShort(16, 0)
+                        reply.putShort(18, 0)
+                        reply.putInt(20, 1)
+                        reply.putInt(32, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    8 -> { // XFixesGetCursorName
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    19 -> { // XFixesFetchRegion
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    25 -> { // XFixesGetCursorImageAndName
+                        val reply = allocateReply(client.byteOrder, 36, seq, dataByte = 0)
+                        reply.putShort(8, pointerX.toShort())
+                        reply.putShort(10, pointerY.toShort())
+                        reply.putShort(12, 1)
+                        reply.putShort(14, 1)
+                        reply.putShort(16, 0)
+                        reply.putShort(18, 0)
+                        reply.putInt(20, 1)
+                        reply.putInt(24, 0) // atom
+                        reply.putShort(28, 0) // nbytes
+                        reply.putInt(32, 0) // 1 pixel
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    // All other XFIXES opcodes (SelectSelectionInput, CreateRegion, DestroyRegion, HideCursor, ShowCursor, etc.) are void
+                }
+            }
+
+            SYNC_OPCODE -> { // SYNC 3.1
+                client.annotateLastOp("SYNC(min=$dataByte)")
+                when (dataByte) {
+                    0 -> { // SyncInitialize -> 3.1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.put(8, 3)
+                        reply.put(9, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    1 -> { // ListSystemCounters -> 0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.putInt(8, 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    5 -> { // QueryCounter -> 0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    10 -> { // QueryAlarm -> 40 bytes
+                        val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    13 -> { // GetPriority -> 0
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    18 -> { // QueryFence -> triggered = 1
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                        reply.put(8, 1)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    // All other SYNC opcodes (Create/Set/Change/DestroyCounter, Create/Trigger/Reset/DestroyFence, etc.) are void
+                }
+            }
+
+            else -> {
+                // Standard fire-and-forget core X11 opcodes need no reply; log any unexpected opcode once
+                val knownNoReply = opcode in setOf(
+                    5, 6, 11, 13, 24, 25, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37,
+                    45, 46, 51, 57, 58, 59, 63, 64, 65, 66, 67, 68, 69, 71, 74, 75,
+                    76, 77, 78, 79, 80, 81, 82, 88, 89, 90, 93, 94, 95, 96, 100, 102,
+                    104, 105, 107, 109, 111, 112, 113, 114, 115, 127
+                )
+                if (!knownNoReply && loggedUnhandledOpcodes.add(opcode)) {
+                    val stream = if (opcode >= 128) "STDERR" else "SYSTEM"
+                    val kind = if (opcode >= 128) "extension" else "core"
+                    onLog(stream, "[SNAPVM-X11-WARN] Unhandled $kind X11 opcode $opcode (len=${body.size})")
+                }
+            }
+        }
+    }
+
+    private fun resolveDrawableBitmap(drawableId: Int): Bitmap? {
+        if (drawableId == ROOT_WINDOW_ID) return framebuffer.takeUnless { it.isRecycled }
+        pixmaps[drawableId]?.let { return it.bitmap.takeUnless { bmp -> bmp.isRecycled } }
+        val win = windows[drawableId] ?: return null
+        synchronized(fbLock) {
+            if (win.backingBitmap == null || win.backingBitmap?.isRecycled == true) {
+                win.backingBitmap = safeCreateBitmap(win.width, win.height)
+            }
+            return win.backingBitmap?.takeUnless { it.isRecycled }
+        }
+    }
+
+    private fun drawToDrawable(drawableId: Int, block: (Canvas) -> Unit) {
+        var shouldNotifyRoot = false
+        var shouldRecomposite = false
+        synchronized(fbLock) {
+            if (drawableId == ROOT_WINDOW_ID) {
+                if (!framebuffer.isRecycled) {
+                    block(fbCanvas)
+                    shouldNotifyRoot = true
+                }
+            } else {
+                val pix = pixmaps[drawableId]
+                if (pix != null) {
+                    if (!pix.bitmap.isRecycled) {
+                        block(Canvas(pix.bitmap))
+                    }
+                } else {
+                    val win = windows[drawableId]
+                    val bmp = if (win != null) resolveDrawableBitmap(drawableId) else null
+                    if (win != null && bmp != null && !bmp.isRecycled) {
+                        block(Canvas(bmp))
+                        if (isWindowTreeMapped(win)) {
+                            shouldRecomposite = true
+                        }
+                    }
+                }
+            }
+        }
+        if (shouldNotifyRoot) {
+            notifyFrameListeners()
+        } else if (shouldRecomposite) {
+            recompositeVisibleWindows()
+        }
+    }
+
+    private fun computeWindowAbsoluteOrigin(windowId: Int): Pair<Int, Int> {
+        var cur = windows[windowId]
+        var ax = 0
+        var ay = 0
+        var depth = 0
+        while (cur != null && cur.id != ROOT_WINDOW_ID && depth < 16) {
+            ax += cur.x
+            ay += cur.y
+            cur = windows[cur.parentId]
+            depth++
+        }
+        return ax to ay
+    }
+
+    private fun isWindowTreeMapped(win: XWindow): Boolean {
+        var cur: XWindow? = win
+        var depth = 0
+        while (cur != null && depth < 16) {
+            if (!cur.mapped) return false
+            if (cur.id == ROOT_WINDOW_ID) return true
+            cur = windows[cur.parentId]
+            depth++
+        }
+        return false
+    }
+
+    private fun applyWindowValueMask(win: XWindow, mask: Int, bb: ByteBuffer) {
+        for (bit in 0..14) {
+            if ((mask and (1 shl bit)) == 0 || bb.remaining() < 4) continue
+            val value = bb.int
+            when (bit) {
+                1 -> {
+                    val isWhite = (value and 0x00FFFFFF) == 0x00FFFFFF
+                    win.backgroundPixel = if (isWhite && isDesktopShellWindowTitle(win.title)) {
+                        Color.rgb(10, 20, 26)
+                    } else {
+                        value
+                    }
+                }
+                9 -> win.overrideRedirect = (value != 0)
+                11 -> win.eventMask = value
+            }
+        }
+    }
+
+    private fun applyGcMask(gc: XGraphicsContext, mask: Int, bb: ByteBuffer) {
+        for (bit in 0..22) {
+            if ((mask and (1 shl bit)) == 0 || bb.remaining() < 4) continue
+            val value = bb.int
+            when (bit) {
+                0 -> gc.function = value
+                2 -> gc.foreground = value
+                3 -> gc.background = value
+                4 -> gc.lineWidth = value
+            }
+        }
+    }
+
+    private fun writeSetupSuccessReply(client: X11ClientSession, resourceIdBase: Int, resourceIdMask: Int) {
+        val vendor = "SnapVM Winlator XServer".toByteArray(Charsets.ISO_8859_1)
+        val vendorPad = pad4(vendor.size)
+        val numFormats = 3 // depth 1 + depth 24 + depth 32
+
+        val body = ByteArrayOutputStream()
+        val hdr = ByteBuffer.allocate(32).order(client.byteOrder)
+        hdr.putInt(11000000) // releaseNumber
+        hdr.putInt(resourceIdBase)
+        hdr.putInt(resourceIdMask)
+        hdr.putInt(256) // motionBufferSize
+        hdr.putShort(vendor.size.toShort())
+        hdr.putShort(65535.toShort()) // maxRequestLength
+        hdr.put(1) // numScreens
+        hdr.put(numFormats.toByte())
+        hdr.put(if (client.byteOrder == ByteOrder.LITTLE_ENDIAN) 0 else 1) // imageByteOrder
+        hdr.put(if (client.byteOrder == ByteOrder.LITTLE_ENDIAN) 0 else 1) // bitmapBitOrder
+        hdr.put(32) // bitmapScanlineUnit
+        hdr.put(32) // bitmapScanlinePad
+        hdr.put(8) // minKeycode
+        hdr.put(255.toByte()) // maxKeycode
+        hdr.putInt(0) // unused
+        body.write(hdr.array())
+        body.write(vendor)
+        repeat(vendorPad) { body.write(0) }
+
+        // PixmapFormat 1: depth=1, bpp=1, scanlinePad=32
+        body.write(byteArrayOf(1, 1, 32, 0, 0, 0, 0, 0))
+        // PixmapFormat 2: depth=24, bpp=32, scanlinePad=32
+        body.write(byteArrayOf(24, 32, 32, 0, 0, 0, 0, 0))
+        // PixmapFormat 3: depth=32, bpp=32, scanlinePad=32
+        body.write(byteArrayOf(32, 32, 32, 0, 0, 0, 0, 0))
+
+        // Screen structure (40 bytes) + Depth 1 (8 bytes) + Depth 24 (8 + 24) + Depth 32 (8 + 24) = 112 bytes
+        val scr = ByteBuffer.allocate(112).order(client.byteOrder)
+        scr.putInt(ROOT_WINDOW_ID)
+        scr.putInt(DEFAULT_COLORMAP_ID)
+        scr.putInt(0x00FFFFFF) // whitePixel
+        scr.putInt(0x00000000) // blackPixel
+        scr.putInt(0) // currentInputMasks
+        scr.putShort(framebuffer.width.toShort())
+        scr.putShort(framebuffer.height.toShort())
+        scr.putShort((framebuffer.width * 254 / 960).coerceAtLeast(100).toShort()) // widthMm
+        scr.putShort((framebuffer.height * 254 / 960).coerceAtLeast(80).toShort()) // heightMm
+        scr.putShort(1) // minInstalledMaps
+        scr.putShort(1) // maxInstalledMaps
+        scr.putInt(TRUE_COLOR_VISUAL_ID)
+        scr.put(0) // backingStores
+        scr.put(0) // saveUnders
+        scr.put(24) // rootDepth
+        scr.put(3) // allowedDepths count (1, 24, and 32)
+        // Depth 1 entry (8 bytes, 0 visuals — standard for monochrome pixmaps/cursors)
+        scr.put(1) // depth
+        scr.put(0) // unused
+        scr.putShort(0) // visualsCount
+        scr.putInt(0) // unused
+        // Depth 24 entry (8 bytes) + VisualType (24 bytes)
+        scr.put(24) // depth
+        scr.put(0) // unused
+        scr.putShort(1) // visualsCount
+        scr.putInt(0) // unused
+        scr.putInt(TRUE_COLOR_VISUAL_ID)
+        scr.put(4) // TrueColor class
+        scr.put(8) // bitsPerRgbValue
+        scr.putShort(256) // colormapEntries
+        scr.putInt(0x00FF0000) // redMask
+        scr.putInt(0x0000FF00) // greenMask
+        scr.putInt(0x000000FF) // blueMask
+        scr.putInt(0) // unused
+        // Depth 32 entry (8 bytes) + ARGB VisualType (24 bytes)
+        scr.put(32) // depth
+        scr.put(0) // unused
+        scr.putShort(1) // visualsCount
+        scr.putInt(0) // unused
+        scr.putInt(ARGB_VISUAL_ID)
+        scr.put(4) // TrueColor class
+        scr.put(8) // bitsPerRgbValue
+        scr.putShort(256) // colormapEntries
+        scr.putInt(0x00FF0000) // redMask
+        scr.putInt(0x0000FF00) // greenMask
+        scr.putInt(0x000000FF) // blueMask
+        scr.putInt(0) // unused
+        body.write(scr.array())
+
+        val bodyBytes = body.toByteArray()
+        val prefix = ByteBuffer.allocate(8).order(client.byteOrder)
+        prefix.put(1) // Success
+        prefix.put(0) // unused
+        prefix.putShort(11) // major
+        prefix.putShort(0) // minor
+        prefix.putShort((bodyBytes.size / 4).toShort())
+
+        val full = ByteArray(8 + bodyBytes.size)
+        System.arraycopy(prefix.array(), 0, full, 0, 8)
+        System.arraycopy(bodyBytes, 0, full, 8, bodyBytes.size)
+        client.send(full)
+    }
+
+    private fun sendEventToWindow(win: XWindow, event32: ByteArray) {
+        val owner = win.ownerClient
+        if (owner != null && !owner.closed.get()) {
+            val stamped = event32.copyOf()
+            val seq = owner.lastSequence()
+            stamped[2] = (seq and 0xFF).toByte()
+            stamped[3] = ((seq ushr 8) and 0xFF).toByte()
+            owner.send(stamped)
+        } else {
+            clients.forEach { c ->
+                if (!c.closed.get()) {
+                    val stamped = event32.copyOf()
+                    val seq = c.lastSequence()
+                    stamped[2] = (seq and 0xFF).toByte()
+                    stamped[3] = ((seq ushr 8) and 0xFF).toByte()
+                    c.send(stamped)
+                }
+            }
+        }
+    }
+
+    private fun buildPointerEvent(
+        code: Int,
+        detail: Int,
+        timestamp: Int,
+        root: Int,
+        eventWin: Int,
+        child: Int,
+        rootX: Int,
+        rootY: Int,
+        eventX: Int,
+        eventY: Int,
+        state: Int
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(code.toByte())
+        bb.put(detail.toByte())
+        bb.putShort(0) // sequence filled lazily
+        bb.putInt(timestamp)
+        bb.putInt(root)
+        bb.putInt(eventWin)
+        bb.putInt(child)
+        bb.putShort(rootX.toShort())
+        bb.putShort(rootY.toShort())
+        bb.putShort(eventX.toShort())
+        bb.putShort(eventY.toShort())
+        bb.putShort(state.toShort())
+        bb.put(1) // sameScreen = true
+        return bb.array()
+    }
+
+    private fun buildExposeEvent(windowId: Int, x: Int, y: Int, w: Int, h: Int): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(12) // Expose
+        bb.put(0)
+        bb.putShort(0)
+        bb.putInt(windowId)
+        bb.putShort(x.toShort())
+        bb.putShort(y.toShort())
+        bb.putShort(w.toShort())
+        bb.putShort(h.toShort())
+        bb.putShort(0) // count = 0
+        return bb.array()
+    }
+
+    private fun buildMapNotifyEvent(eventWin: Int, windowId: Int, overrideRedirect: Boolean = false): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(19) // MapNotify
+        bb.put(0)
+        bb.putShort(0)
+        bb.putInt(eventWin)
+        bb.putInt(windowId)
+        bb.put(if (overrideRedirect) 1 else 0)
+        return bb.array()
+    }
+
+    private fun buildFocusInEvent(windowId: Int): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(9) // FocusIn
+        bb.put(1) // NotifyNormal detail
+        bb.putShort(0)
+        bb.putInt(windowId)
+        bb.put(0) // NotifyNormal mode
+        return bb.array()
+    }
+
+    private fun buildFocusOutEvent(windowId: Int): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(10) // FocusOut
+        bb.put(1) // NotifyNormal detail
+        bb.putShort(0)
+        bb.putInt(windowId)
+        bb.put(0) // NotifyNormal mode
+        return bb.array()
+    }
+
+    private fun buildClientMessageEvent(
+        windowId: Int,
+        messageTypeAtom: Int,
+        data0: Int,
+        data1: Int = 0
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(33) // ClientMessage
+        bb.put(32) // format = 32-bit
+        bb.putShort(0) // sequence stamped by sendEventToWindow
+        bb.putInt(windowId)
+        bb.putInt(messageTypeAtom)
+        bb.putInt(data0)
+        bb.putInt(data1)
+        bb.putInt(0)
+        bb.putInt(0)
+        bb.putInt(0)
+        return bb.array()
+    }
+
+    private fun buildUnmapNotifyEvent(eventWin: Int, windowId: Int): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(18) // UnmapNotify
+        bb.put(0)
+        bb.putShort(0)
+        bb.putInt(eventWin)
+        bb.putInt(windowId)
+        bb.put(0) // fromConfigure
+        return bb.array()
+    }
+
+    private fun buildConfigureNotifyEvent(
+        eventWin: Int,
+        windowId: Int,
+        aboveSibling: Int,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        overrideRedirect: Boolean = false
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(22) // ConfigureNotify
+        bb.put(0)
+        bb.putShort(0)
+        bb.putInt(eventWin)
+        bb.putInt(windowId)
+        bb.putInt(aboveSibling)
+        bb.putShort(x.toShort())
+        bb.putShort(y.toShort())
+        bb.putShort(w.toShort())
+        bb.putShort(h.toShort())
+        bb.putShort(0) // borderWidth
+        bb.put(if (overrideRedirect) 1 else 0)
+        return bb.array()
+    }
+
+    private fun buildPropertyNotifyEvent(windowId: Int, atomId: Int, deleted: Boolean): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(28) // PropertyNotify
+        bb.put(0)
+        bb.putShort(0)
+        bb.putInt(windowId)
+        bb.putInt(atomId)
+        bb.putInt((System.currentTimeMillis() and 0xFFFFFFFFL).toInt())
+        bb.put(if (deleted) 1 else 0) // NewValue = 0, Deleted = 1
+        return bb.array()
+    }
+
+    private fun allocateReply(order: ByteOrder, totalBytes: Int, seq: Int, dataByte: Int): ByteBuffer {
+        val alignedTotal = ((totalBytes.coerceAtLeast(32) + 3) / 4) * 4
+        val bb = ByteBuffer.allocate(alignedTotal).order(order)
+        bb.put(0, 1) // Reply
+        bb.put(1, dataByte.toByte())
+        bb.putShort(2, (seq and 0xFFFF).toShort())
+        bb.putInt(4, (alignedTotal - 32) / 4)
+        return bb
+    }
+
+    private fun sendReply(client: X11ClientSession, opcode: Int, seq: Int, replyBytes: ByteArray) {
+        val replyLenWords = if (replyBytes.size >= 8) {
+            ByteBuffer.wrap(replyBytes, 4, 4).order(client.byteOrder).int
+        } else {
+            0
+        }
+        client.recordReply(opcode = opcode, seq = seq, replyLenWords = replyLenWords, bytesWritten = replyBytes.size)
+        client.send(replyBytes)
+    }
+
+    fun createdWindowCount(): Int = windowsCreatedLogged.get()
+
+    fun mappedWindowCount(): Int = windowsMappedLogged.get()
+
+    private fun seedPredefinedAtoms() {
+        val standard = listOf(
+            1 to "PRIMARY", 2 to "SECONDARY", 4 to "ATOM", 5 to "BITMAP", 6 to "CARDINAL",
+            7 to "COLORMAP", 8 to "CURSOR", 19 to "INTEGER", 20 to "PIXMAP", 31 to "STRING",
+            33 to "WINDOW", 35 to "WM_COMMAND", 36 to "WM_HINTS", 37 to "WM_CLIENT_MACHINE",
+            38 to "WM_ICON_NAME", 39 to "WM_NAME", 40 to "WM_NORMAL_HINTS",
+            67 to "WM_CLASS", 68 to "WM_TRANSIENT_FOR"
+        )
+        for ((id, name) in standard) {
+            atomsById[id] = name
+            atomsByName[name] = id
+        }
+        val ewmhNames = listOf(
+            "CLIPBOARD",
+            "TARGETS",
+            "UTF8_STRING",
+            "TEXT",
+            "TIMESTAMP",
+            "MULTIPLE",
+            "_NET_SUPPORTED",
+            "_NET_WORKAREA",
+            "_GTK_WORKAREAS_D0",
+            "_NET_DESKTOP_GEOMETRY",
+            "_NET_NUMBER_OF_DESKTOPS",
+            "_NET_CURRENT_DESKTOP",
+            "_NET_ACTIVE_WINDOW",
+            "_NET_CLIENT_LIST",
+            "_NET_SUPPORTING_WM_CHECK",
+            "_NET_WM_NAME",
+            "_NET_WM_STATE",
+            "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_WINDOW_TYPE_NORMAL",
+            "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "_NET_WM_WINDOW_TYPE_DIALOG",
+            "_NET_WM_WINDOW_TYPE_UTILITY",
+            "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+            "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
+            "_NET_WM_WINDOW_TYPE_TOOLTIP",
+            "_NET_WM_WINDOW_TYPE_COMBO",
+            "_NET_WM_WINDOW_TYPE_MENU",
+            "_NET_WM_WINDOW_TYPE_SPLASH",
+            "_MOTIF_WM_HINTS",
+            "WM_PROTOCOLS",
+            "WM_DELETE_WINDOW",
+            "WM_TAKE_FOCUS"
+        )
+        for (name in ewmhNames) {
+            if (!atomsByName.containsKey(name)) {
+                val id = nextAtomId.getAndIncrement()
+                atomsByName[name] = id
+                atomsById[id] = name
+            }
+        }
+    }
+
+    internal fun buildSelectionNotifyEvent(
+        byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN,
+        time: Int,
+        requestor: Int,
+        selection: Int,
+        target: Int,
+        property: Int
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(32).order(byteOrder)
+        bb.put(31.toByte()) // SelectionNotify = 31
+        bb.put(0.toByte())
+        bb.putShort(0) // sequence filled by client.sendEvent
+        bb.putInt(time)
+        bb.putInt(requestor)
+        bb.putInt(selection)
+        bb.putInt(target)
+        bb.putInt(property)
+        return bb.array()
+    }
+
+    private fun packInt32ArrayLE(vararg values: Int): ByteArray {
+        val bb = ByteBuffer.allocate(values.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (v in values) bb.putInt(v)
+        return bb.array()
+    }
+
+    private fun updateRootActiveWindowProperty(wid: Int) {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val windowType = atomsByName["WINDOW"] ?: 33
+        atomsByName["_NET_ACTIVE_WINDOW"]?.let { atom ->
+            root.properties[atom] = XProperty(windowType, 32, packInt32ArrayLE(wid))
+        }
+    }
+
+    private fun populateRootEwmhProperties(root: XWindow) {
+        val atomType = atomsByName["ATOM"] ?: 4
+        val cardinalType = atomsByName["CARDINAL"] ?: 6
+        val windowType = atomsByName["WINDOW"] ?: 33
+        val supportedAtoms = listOf(
+            "_NET_WORKAREA",
+            "_GTK_WORKAREAS_D0",
+            "_NET_DESKTOP_GEOMETRY",
+            "_NET_NUMBER_OF_DESKTOPS",
+            "_NET_CURRENT_DESKTOP",
+            "_NET_ACTIVE_WINDOW",
+            "_NET_CLIENT_LIST",
+            "_NET_WM_NAME",
+            "_NET_WM_STATE",
+            "_NET_WM_WINDOW_TYPE"
+        ).mapNotNull { atomsByName[it] }.toIntArray()
+        atomsByName["_NET_SUPPORTED"]?.let { atom ->
+            root.properties[atom] = XProperty(atomType, 32, packInt32ArrayLE(*supportedAtoms))
+        }
+        atomsByName["_NET_WORKAREA"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(0, 0, framebuffer.width, framebuffer.height))
+        }
+        atomsByName["_GTK_WORKAREAS_D0"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(0, 0, framebuffer.width, framebuffer.height))
+        }
+        atomsByName["_NET_DESKTOP_GEOMETRY"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(framebuffer.width, framebuffer.height))
+        }
+        atomsByName["_NET_NUMBER_OF_DESKTOPS"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(1))
+        }
+        atomsByName["_NET_CURRENT_DESKTOP"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(0))
+        }
+        atomsByName["_NET_ACTIVE_WINDOW"]?.let { atom ->
+            root.properties[atom] = XProperty(windowType, 32, packInt32ArrayLE(ROOT_WINDOW_ID))
+        }
+        atomsByName["_NET_CLIENT_LIST"]?.let { atom ->
+            root.properties[atom] = XProperty(windowType, 32, ByteArray(0))
+        }
+        // Intentionally omit _NET_SUPPORTING_WM_CHECK on root (matches Winlator XServer: no external reparenting WM)
+        val utf8Type = atomsByName["UTF8_STRING"] ?: 31
+        atomsByName["_NET_WM_NAME"]?.let { atom ->
+            root.properties[atom] = XProperty(utf8Type, 8, "SnapVM-XServer".toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    private fun vncMaskToX11State(vncMask: Int): Int {
+        var s = 0
+        if ((vncMask and 1) != 0) s = s or (1 shl 8) // Button1Mask
+        if ((vncMask and 2) != 0) s = s or (1 shl 9) // Button2Mask
+        if ((vncMask and 4) != 0) s = s or (1 shl 10) // Button3Mask
+        return s
+    }
+
+    private fun keySymToX11Keycode(keySym: Int): Int = when (keySym) {
+        0xFF1B -> 9   // Escape
+        0xFF08 -> 22  // BackSpace
+        0xFF09 -> 23  // Tab
+        0xFF0D -> 36  // Return
+        0xFFE3 -> 37  // Control_L
+        0xFFE1 -> 50  // Shift_L
+        0xFFE2 -> 62  // Shift_R
+        0xFFE9 -> 64  // Alt_L
+        0x0020 -> 65  // Space
+        0xFFE5 -> 66  // Caps_Lock
+        0xFFBE -> 67  // F1
+        0xFFBF -> 68  // F2
+        0xFFC0 -> 69  // F3
+        0xFFC1 -> 70  // F4
+        0xFFC2 -> 71  // F5
+        0xFFC3 -> 72  // F6
+        0xFFC4 -> 73  // F7
+        0xFFC5 -> 74  // F8
+        0xFFC6 -> 75  // F9
+        0xFFC7 -> 76  // F10
+        0xFFC8 -> 95  // F11
+        0xFFC9 -> 96  // F12
+        0xFFE4 -> 105 // Control_R
+        0xFFEA -> 108 // Alt_R
+        0xFF52 -> 111 // Up
+        0xFF51 -> 113 // Left
+        0xFF53 -> 114 // Right
+        0xFF54 -> 116 // Down
+        0xFFFF -> 119 // Delete
+        0xFFEB -> 133 // Super_L
+        else -> if (keySym in 0x21..0x7E) (140 + (keySym - 0x21)).coerceIn(140, 240) else 65
+    }
+
+    private fun x11KeycodeToKeySym(keycode: Int): Int = when (keycode) {
+        9 -> 0xFF1B   // Escape
+        22 -> 0xFF08  // BackSpace
+        23 -> 0xFF09  // Tab
+        36 -> 0xFF0D  // Return
+        37 -> 0xFFE3  // Control_L
+        50 -> 0xFFE1  // Shift_L
+        62 -> 0xFFE2  // Shift_R
+        64 -> 0xFFE9  // Alt_L
+        65 -> 0x0020  // Space
+        66 -> 0xFFE5  // Caps_Lock
+        67 -> 0xFFBE  // F1
+        68 -> 0xFFBF  // F2
+        69 -> 0xFFC0  // F3
+        70 -> 0xFFC1  // F4
+        71 -> 0xFFC2  // F5
+        72 -> 0xFFC3  // F6
+        73 -> 0xFFC4  // F7
+        74 -> 0xFFC5  // F8
+        75 -> 0xFFC6  // F9
+        76 -> 0xFFC7  // F10
+        95 -> 0xFFC8  // F11
+        96 -> 0xFFC9  // F12
+        105 -> 0xFFE4 // Control_R
+        108 -> 0xFFEA // Alt_R
+        111 -> 0xFF52 // Up
+        113 -> 0xFF51 // Left
+        114 -> 0xFF53 // Right
+        116 -> 0xFF54 // Down
+        119 -> 0xFFFF // Delete
+        133 -> 0xFFEB // Super_L
+        else -> if (keycode in 140..233) (0x21 + (keycode - 140)) else 0
+    }
+
+    private fun readU16(dis: DataInputStream, order: ByteOrder): Int {
+        val b0 = dis.readUnsignedByte()
+        val b1 = dis.readUnsignedByte()
+        return if (order == ByteOrder.LITTLE_ENDIAN) (b1 shl 8) or b0 else (b0 shl 8) or b1
+    }
+
+    private fun readI32(dis: DataInputStream, order: ByteOrder): Int {
+        val b0 = dis.readUnsignedByte()
+        val b1 = dis.readUnsignedByte()
+        val b2 = dis.readUnsignedByte()
+        val b3 = dis.readUnsignedByte()
+        return if (order == ByteOrder.LITTLE_ENDIAN) {
+            (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+        } else {
+            (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+        }
+    }
+
+    private fun skipFully(dis: DataInputStream, n: Int) {
+        var rem = n
+        while (rem > 0) {
+            val skipped = dis.skip(rem.toLong()).toInt()
+            if (skipped <= 0) {
+                if (dis.read() < 0) break
+                rem--
+            } else {
+                rem -= skipped
+            }
+        }
+    }
+
+    private fun pad4(len: Int): Int = (4 - (len and 3)) and 3
+
+    class X11ClientSession(
+        val clientId: Int,
+        val input: InputStream,
+        private val output: OutputStream,
+        private val closeAction: () -> Unit,
+        val transportLabel: String = "TCP"
+    ) {
+        var byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN
+        val closed = AtomicBoolean(false)
+        private val seqCounter = AtomicInteger(0)
+        private val writeLock = Any()
+        private val recentOps = ArrayDeque<String>(24)
+        private val recentReplies = ArrayDeque<String>(12)
+
+        fun nextSequence(): Int = seqCounter.incrementAndGet()
+        fun lastSequence(): Int = seqCounter.get()
+
+        fun recordOp(opcode: Int, bodyLen: Int) {
+            synchronized(recentOps) {
+                if (recentOps.size >= 20) recentOps.removeFirst()
+                recentOps.addLast("op$opcode(${bodyLen}B)")
+            }
+        }
+
+        fun annotateLastOp(label: String) {
+            synchronized(recentOps) {
+                if (recentOps.isNotEmpty()) {
+                    recentOps.removeLast()
+                    recentOps.addLast(label)
+                }
+            }
+        }
+
+        fun recordReply(opcode: Int, seq: Int, replyLenWords: Int, bytesWritten: Int) {
+            synchronized(recentReplies) {
+                if (recentReplies.size >= 8) recentReplies.removeFirst()
+                recentReplies.addLast("op$opcode(seq=$seq,len=${replyLenWords}w,${bytesWritten}B)")
+            }
+        }
+
+        fun snapshotRecentOps(): String = synchronized(recentOps) {
+            recentOps.joinToString(",")
+        }
+
+        fun snapshotRecentReplies(limit: Int = 5): String = synchronized(recentReplies) {
+            recentReplies.takeLast(limit).joinToString(",")
+        }
+
+        fun send(bytes: ByteArray) {
+            if (closed.get()) return
+            synchronized(writeLock) {
+                try {
+                    output.write(bytes)
+                    output.flush()
+                } catch (_: IOException) {
+                    close()
+                }
+            }
+        }
+
+        fun sendEvent(event32: ByteArray) {
+            if (closed.get() || event32.size < 32) return
+            val copy = event32.copyOf(32)
+            val seq = lastSequence().toShort()
+            if (byteOrder == ByteOrder.LITTLE_ENDIAN) {
+                copy[2] = (seq.toInt() and 0xFF).toByte()
+                copy[3] = ((seq.toInt() ushr 8) and 0xFF).toByte()
+            } else {
+                copy[2] = ((seq.toInt() ushr 8) and 0xFF).toByte()
+                copy[3] = (seq.toInt() and 0xFF).toByte()
+            }
+            send(copy)
+        }
+
+        fun close() {
+            if (closed.compareAndSet(false, true)) {
+                runCatching { closeAction() }
+            }
+        }
+    }
+
+    companion object {
+        const val ROOT_WINDOW_ID = 0x00000040
+        const val RR_CRTC_ID = 0x00000041
+        const val RR_OUTPUT_ID = 0x00000042
+        const val RR_MODE_ID = 0x00000043
+        const val RR_CONFIG_TIMESTAMP = 1000
+        const val TRUE_COLOR_VISUAL_ID = 0x00000021
+        const val ARGB_VISUAL_ID = 0x00000022
+        const val DEFAULT_COLORMAP_ID = 0x00000020
+        const val BIG_REQUESTS_OPCODE = 133
+        const val XC_MISC_OPCODE = 134
+        const val XINERAMA_OPCODE = 135
+        const val RANDR_OPCODE = 136
+        const val RANDR_EVENT_BASE = 89
+        const val RANDR_ERROR_BASE = 147
+        const val XFIXES_OPCODE = 137
+        const val XFIXES_EVENT_BASE = 91
+        const val XFIXES_ERROR_BASE = 152
+        const val SYNC_OPCODE = 138
+        const val SYNC_EVENT_BASE = 93
+        const val SYNC_ERROR_BASE = 157
+
+        const val SNAPVM_TITLEBAR_HEIGHT = 28
+        const val SNAPVM_CAPTION_BTN_WIDTH = 34
+
+        /**
+         * Returns true when [title] identifies the Wine virtual desktop shell container
+         * (e.g. "SnapVM - Wine desktop") that should be hidden from the taskbar app-tab strip
+         * and excluded from floating dialog titlebar decorations.
+         */
+        fun isDesktopShellWindowTitle(title: String): Boolean {
+            val normalized = title.trim().lowercase(java.util.Locale.ROOT)
+            if (normalized.isEmpty()) return false
+            return normalized == "snapvm - wine desktop" ||
+                normalized == "wine desktop" ||
+                normalized.endsWith(" - wine desktop") ||
+                normalized.endsWith("- wine desktop")
+        }
+
+        /**
+         * Locates an extracted x86_64 glibc sysroot (containing `lib64/ld-linux-x86-64.so.2` or
+         * `lib/x86_64-linux-gnu/libc.so.6`) used by Winlator-method Wine launches (`qemu-x86_64 -L <sysroot>`).
+         */
+        fun findGlibcSysroot(filesDir: File): File? {
+            val candidates = listOf(
+                File(filesDir, "winlator_sysroot_amd64"),
+                File(filesDir, "rootfs/ubuntu_amd64"),
+                File(filesDir, "wine_rootfs")
+            )
+            return candidates.firstOrNull { dir ->
+                dir.isDirectory && (
+                    File(dir, "lib64/ld-linux-x86-64.so.2").exists() ||
+                        File(dir, "usr/lib64/ld-linux-x86-64.so.2").exists() ||
+                        File(dir, "lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").exists() ||
+                        File(dir, "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2").exists() ||
+                        File(dir, "lib/x86_64-linux-gnu/libc.so.6").exists() ||
+                        File(dir, "usr/lib/x86_64-linux-gnu/libc.so.6").exists()
+                    )
+            }
+        }
+    }
+}
