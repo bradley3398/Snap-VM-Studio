@@ -904,7 +904,33 @@ object WineFileExtensionRegistry {
             }
         }
 
-        val tokens = splitCommandLineTokens(trimmed).ifEmpty { listOf(trimmed) }
+        val rawTokens = splitCommandLineTokens(trimmed).ifEmpty { listOf(trimmed) }
+        val tokens = if (rawTokens.size > 1) {
+            val firstTok = rawTokens[0].lowercase(Locale.ROOT)
+            val supportedExts = setOf("exe", "com", "bat", "msi", "msp", "reg", "cpl", "vbs", "js", "wsf", "hta", "chm", "hlp", "inf", "dll", "lnk", "url", "scr")
+            if (firstTok.substringAfterLast('.', "").lowercase(Locale.ROOT) in supportedExts) {
+                rawTokens
+            } else {
+                var exeIdx = -1
+                for (idx in rawTokens.indices) {
+                    val tok = rawTokens[idx]
+                    if (tok.startsWith("-") || tok.startsWith("/")) break
+                    val ext = tok.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    if (ext in supportedExts) {
+                        exeIdx = idx
+                    }
+                }
+                if (exeIdx > 0) {
+                    val pathPart = rawTokens.subList(0, exeIdx + 1).joinToString(" ")
+                    val argsPart = rawTokens.subList(exeIdx + 1, rawTokens.size)
+                    listOf(pathPart) + argsPart
+                } else {
+                    rawTokens
+                }
+            }
+        } else {
+            rawTokens
+        }
         val firstLower = tokens.first().lowercase(Locale.ROOT)
 
         // Never pass a raw .zip archive directly to Wine

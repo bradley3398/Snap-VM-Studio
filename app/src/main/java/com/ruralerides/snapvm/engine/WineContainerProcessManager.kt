@@ -702,9 +702,16 @@ class WineContainerProcessManager(
             else -> null
         }
         val detectedWineArch = runtimeLoaderAudit.wineArch
-        val archMismatch = slotExpectedArch != null && detectedWineArch != null && !detectedWineArch.equals(slotExpectedArch, ignoreCase = true)
+        val isBionicProton = slotName.contains("proton") || slotName.contains("bionic")
+        val hasValidArm64EcBuild = isBionicProton &&
+            detectedWineArch.equals("ARM64", ignoreCase = true) &&
+            File(readyWineRootfs, "lib/wine/aarch64-unix/winex11.so").exists() &&
+            missingCoreFiles.isEmpty()
 
-        if (missingCoreFiles.isNotEmpty() || archMismatch) {
+        val archMismatch = !hasValidArm64EcBuild && slotExpectedArch != null && detectedWineArch != null && !detectedWineArch.equals(slotExpectedArch, ignoreCase = true)
+        val isBrokenBinary = (detectedWineArch == "UNKNOWN" || detectedWineArch == "SCRIPT") && !hasValidArm64EcBuild
+
+        if (missingCoreFiles.isNotEmpty() || archMismatch || isBrokenBinary) {
             val corruptMsg = "[WINE-RUNTIME-CORRUPT] Runtime slot '${readyWineRootfs?.name ?: "active"}' is corrupted: missingCoreFiles=$missingCoreFiles, slotExpected=$slotExpectedArch, detectedArch=$detectedWineArch. Aborting launch. Please use 'Wipe & Reinstall Runtime' in Binaries settings."
             appendLog("STDERR", corruptMsg)
             _wineErrorBanner.value = corruptMsg

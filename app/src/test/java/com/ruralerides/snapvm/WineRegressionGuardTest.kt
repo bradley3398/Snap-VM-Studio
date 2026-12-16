@@ -2505,6 +2505,38 @@ class WineRegressionGuardTest {
         val resPass = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.validateStagedWineRootfs(root, com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_X64)
         assertTrue(resPass.isSuccess)
     }
+
+    @Test
+    fun `buildLaunchTokensForTarget correctly preserves unquoted Windows paths with spaces`() {
+        val rawPath = "C:\\Program Files (x86)\\Mozilla Firefox\\private_browsing.exe"
+        val tokens = com.ruralerides.snapvm.engine.WineFileExtensionRegistry.buildLaunchTokensForTarget(rawPath)
+        assertEquals(1, tokens.size)
+        assertEquals(rawPath, tokens.first())
+
+        val rawPathWithArgs = "C:\\Program Files\\App\\app.exe --headless"
+        val tokensArgs = com.ruralerides.snapvm.engine.WineFileExtensionRegistry.buildLaunchTokensForTarget(rawPathWithArgs)
+        assertEquals(2, tokensArgs.size)
+        assertEquals("C:\\Program Files\\App\\app.exe", tokensArgs[0])
+        assertEquals("--headless", tokensArgs[1])
+    }
+
+    @Test
+    fun `auditWineLoader and runtime validation allows valid ARM64EC bionic proton build in x86_64 slot`() {
+        val root = tempFolder.newFolder("bionic_proton_11_x86_64")
+        writeSyntheticElf64(File(root, "bin/wine"), null)
+        val bin = File(root, "bin/wine")
+        val bytes = bin.readBytes()
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putShort(18, 183.toShort())
+        bin.writeBytes(bytes)
+        bin.setExecutable(true, false)
+
+        File(root, "lib/wine/aarch64-unix").mkdirs()
+        File(root, "lib/wine/aarch64-unix/winex11.so").writeBytes(byteArrayOf(0x7F, 0x45, 0x4C, 0x46))
+
+        val audit = com.ruralerides.snapvm.engine.WineEngineFutureGuard.auditWineLoader(root)
+        assertEquals("ARM64", audit.wineArch)
+        assertTrue(File(root, "lib/wine/aarch64-unix/winex11.so").isFile)
+    }
 }
 
 
