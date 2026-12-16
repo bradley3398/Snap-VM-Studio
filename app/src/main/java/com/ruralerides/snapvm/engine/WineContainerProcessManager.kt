@@ -695,7 +695,7 @@ class WineContainerProcessManager(
             !f.isFile || f.length() == 0L
         }
         val runtimeLoaderAudit = WineEngineFutureGuard.auditWineLoader(readyWineRootfs)
-        val slotName = readyWineRootfs?.name.orEmpty().lowercase()
+        val slotName = readyWineRootfs.name.lowercase()
         val slotExpectedArch = when {
             slotName.contains("x86_64") -> "x86_64"
             slotName.contains("arm64ec") || slotName.contains("aarch64") -> "ARM64"
@@ -708,11 +708,11 @@ class WineContainerProcessManager(
             File(readyWineRootfs, "lib/wine/aarch64-unix/winex11.so").exists() &&
             missingCoreFiles.isEmpty()
 
-        val archMismatch = !hasValidArm64EcBuild && slotExpectedArch != null && detectedWineArch != null && !detectedWineArch.equals(slotExpectedArch, ignoreCase = true)
+        val archMismatch = !hasValidArm64EcBuild && slotExpectedArch != null && !detectedWineArch.equals(slotExpectedArch, ignoreCase = true)
         val isBrokenBinary = (detectedWineArch == "UNKNOWN" || detectedWineArch == "SCRIPT") && !hasValidArm64EcBuild
 
         if (missingCoreFiles.isNotEmpty() || archMismatch || isBrokenBinary) {
-            val corruptMsg = "[WINE-RUNTIME-CORRUPT] Runtime slot '${readyWineRootfs?.name ?: "active"}' is corrupted: missingCoreFiles=$missingCoreFiles, slotExpected=$slotExpectedArch, detectedArch=$detectedWineArch. Aborting launch. Please use 'Wipe & Reinstall Runtime' in Binaries settings."
+            val corruptMsg = "[WINE-RUNTIME-CORRUPT] Runtime slot '${readyWineRootfs.name}' is corrupted: missingCoreFiles=$missingCoreFiles, slotExpected=$slotExpectedArch, detectedArch=$detectedWineArch. Aborting launch. Please use 'Wipe & Reinstall Runtime' in Binaries settings."
             appendLog("STDERR", corruptMsg)
             _wineErrorBanner.value = corruptMsg
             recordWineProcessExit(exitCode = -1, stderrLines = listOf(corruptMsg), userStopped = false)
@@ -1398,6 +1398,29 @@ class WineContainerProcessManager(
             appendLog("SYSTEM", archHealResult.logLine)
         }
         val runtimeChanged = previousRuntimeId.isNotBlank() && previousRuntimeId != currentRuntimeId
+        val familyOrArchChanged = runtimeChanged && (
+            (previousRuntimeId.contains("vanilla", ignoreCase = true) && currentRuntimeId.contains("proton", ignoreCase = true)) ||
+            (previousRuntimeId.contains("proton", ignoreCase = true) && currentRuntimeId.contains("vanilla", ignoreCase = true)) ||
+            (previousRuntimeId.contains("arm64ec", ignoreCase = true) && currentRuntimeId.contains("x86_64", ignoreCase = true)) ||
+            (previousRuntimeId.contains("x86_64", ignoreCase = true) && currentRuntimeId.contains("arm64ec", ignoreCase = true))
+        )
+        if (familyOrArchChanged) {
+            appendLog("SYSTEM", "[WINE-RUNTIME-SWITCH] Detected family/architecture runtime switch ($previousRuntimeId -> $currentRuntimeId) — clearing stale system32/syswow64 PE binaries")
+            val sys32 = File(prefixDir, "drive_c/windows/system32")
+            val syswow = File(prefixDir, "drive_c/windows/syswow64")
+            listOf(sys32, syswow).filter { it.isDirectory }.forEach { dir ->
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile) {
+                        val low = f.name.lowercase(Locale.ROOT)
+                        val isPe = low.endsWith(".dll") || low.endsWith(".exe") || low.endsWith(".drv") || low.endsWith(".sys")
+                        if (isPe) {
+                            runCatching { f.delete() }
+                        }
+                    }
+                }
+            }
+        }
+
         if ((runtimeChanged || archHealResult.needsWinebootUpdate) && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             appendLog(
                 "SYSTEM",
@@ -1406,6 +1429,18 @@ class WineContainerProcessManager(
             val targetWineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
             if (targetWineBin == null || WineEngineFutureGuard.getElfMachine(targetWineBin) != WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
                 WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, wineRootfs)
+            }
+            if (familyOrArchChanged) {
+                runCatching {
+                    val wireResult = WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                        filesDir = context.filesDir,
+                        nativeLibraryDir = nativeLibDir,
+                        prefixDir = prefixDir,
+                        config = wineCfg,
+                        resolvedRuntime = Box64WineRootfsHelper.resolveRuntimeForContainer(context, wineCfg)
+                    )
+                    appendLog("SYSTEM", "[WINE-AUTO-WIRE] " + wireResult.logSummary)
+                }
             }
             WineEngineFutureGuard.snapshotRegBackup(prefixDir)
             runCatching {
@@ -1418,9 +1453,15 @@ class WineContainerProcessManager(
                     prefixDir = prefixDir,
                     isWinebootInit = true
                 )
+                ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                    wineRoot = wineRootfs,
+                    env = updateEnv,
+                    filesDir = context.filesDir,
+                    nativeLibraryDir = nativeLibDir
+                )
                 updateEnv["WINEARCH"] = "win64"
                 updateEnv["WINEPREFIX"] = prefixDir.absolutePath
-                updateEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d"
+                updateEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val updateArgs = buildArchRoutedWineCommand(translatorBin, wineElf, listOf("wineboot", "-u"))
                 ProcessBuilder(updateArgs).apply {
                     directory(prefixDir)
@@ -1460,9 +1501,15 @@ class WineContainerProcessManager(
                     prefixDir = prefixDir,
                     isWinebootInit = true
                 )
+                ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                    wineRoot = wineRootfs,
+                    env = initEnv,
+                    filesDir = context.filesDir,
+                    nativeLibraryDir = nativeLibDir
+                )
                 initEnv["WINEARCH"] = "win64"
                 initEnv["WINEPREFIX"] = prefixDir.absolutePath
-                initEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d"
+                initEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot", "--init"))
                 appendLog("SYSTEM", "[WINE-INIT] Running wineboot --init...")
                 val proc = ProcessBuilder(bootArgs).apply {

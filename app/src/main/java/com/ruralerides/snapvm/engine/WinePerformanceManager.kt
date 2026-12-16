@@ -29,7 +29,7 @@ object WinePerformanceManager {
                 dynarecBigBlock = json.optInt("dynarecBigBlock", 2),
                 dynarecStrongMem = json.optInt("dynarecStrongMem", 1),
                 dynarecSafeFlags = json.optInt("dynarecSafeFlags", 1),
-                box64Log = json.optInt("box64Log", 1),
+                box64Log = if (json.has("box64Log")) json.optInt("box64Log", 1) else json.optInt("dynarecLog", 1),
                 dxvkHud = json.optString("dxvkHud", "fps,gpuload"),
                 cpuAffinityMask = json.optString("cpuAffinityMask", "0xf"),
                 gpuDriverPreset = json.optString("gpuDriverPreset", "turnip_adreno")
@@ -44,7 +44,7 @@ object WinePerformanceManager {
             put("dynarecBigBlock", config.dynarecBigBlock)
             put("dynarecStrongMem", config.dynarecStrongMem)
             put("dynarecSafeFlags", config.dynarecSafeFlags)
-            put("dynarecLog", config.box64Log)
+            put("box64Log", config.box64Log)
             put("dxvkHud", config.dxvkHud)
             put("cpuAffinityMask", config.cpuAffinityMask)
             put("gpuDriverPreset", config.gpuDriverPreset)

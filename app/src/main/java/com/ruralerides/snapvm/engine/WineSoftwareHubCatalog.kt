@@ -310,16 +310,7 @@ object WineSoftwareHubCatalog {
             isMsi = false,
             compatibilityBadge = "3D Cube / DX / GL Test"
         ),
-        CuratedSoftwareItem(
-            id = "gpu_caps_viewer",
-            name = "GPU Caps Viewer (OpenGL / Vulkan / DX)",
-            category = "DirectX & GPU Tools",
-            description = "Live GPU Vulkan, OpenGL, OpenCL extensions viewer & built-in 3D stress demos.",
-            downloadUrl = "https://www.geeks3d.com/dl/get/734",
-            fileName = "GPU_Caps_Viewer_Setup.exe",
-            isMsi = false,
-            compatibilityBadge = "Vulkan / GL Diagnostic"
-        ),
+
         CuratedSoftwareItem(
             id = "hwinfo_portable",
             name = "LibreHardwareMonitor / System Diagnostics (Portable)",

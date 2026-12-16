@@ -241,11 +241,11 @@ object WineLaunchSpecBuilder {
     fun buildActiveWineDllPath(wineRootfs: File): String {
         val libWine = File(wineRootfs, "lib/wine")
         val lib64Wine = File(wineRootfs, "lib64/wine")
-        return when {
-            libWine.isDirectory -> libWine.absolutePath
-            lib64Wine.isDirectory -> lib64Wine.absolutePath
-            else -> libWine.absolutePath
+        val dirs = buildList {
+            if (libWine.isDirectory) add(libWine.absolutePath)
+            if (lib64Wine.isDirectory) add(lib64Wine.absolutePath)
         }
+        return if (dirs.isNotEmpty()) dirs.joinToString(":") else libWine.absolutePath
     }
 
     fun sanitizeBox64LdLibraryPath(
@@ -972,8 +972,9 @@ object WineRuntimeDoctor {
         if (checkTcp && !tcpOk) {
             failures += "TCP 127.0.0.1:$tcpPort unreachable"
         }
-        if (env["DISPLAY"] != WineLaunchSpecBuilder.WINE_DISPLAY) {
-            failures += "DISPLAY=${env["DISPLAY"] ?: "unset"} (expected ${WineLaunchSpecBuilder.WINE_DISPLAY})"
+        val displayVal = env["DISPLAY"]
+        if (displayVal != WineLaunchSpecBuilder.WINE_DISPLAY && displayVal != ":0") {
+            failures += "DISPLAY=${displayVal ?: "unset"} (expected ${WineLaunchSpecBuilder.WINE_DISPLAY})"
         }
         if (env.containsKey("XAUTHORITY") || env.containsKey("WAYLAND_DISPLAY")) {
             failures += "XAUTHORITY/WAYLAND_DISPLAY leaked into env"

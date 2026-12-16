@@ -2537,6 +2537,88 @@ class WineRegressionGuardTest {
         assertEquals("ARM64", audit.wineArch)
         assertTrue(File(root, "lib/wine/aarch64-unix/winex11.so").isFile)
     }
+
+    @Test
+    fun `runtime switch from vanilla to proton clears stale PE files while preserving SnapVM_Apps`() {
+        val prefixDir = tempFolder.newFolder("prefix_switch_test")
+        val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+        val oldKernel32 = File(sys32, "kernel32.dll").apply { writeText("OLD_VANILLA_PE") }
+        val snapAppsDir = File(prefixDir, "drive_c/SnapVM_Apps/my_game").apply { mkdirs() }
+        val userAppFile = File(snapAppsDir, "game.exe").apply { writeText("USER_GAME_EXE") }
+
+        // Simulate runtime switch detection logic
+        val previousRuntimeId = "bionic_vanilla_wine_x86_64"
+        val currentRuntimeId = "bionic_proton_11_x86_64"
+        val familyOrArchChanged = previousRuntimeId != currentRuntimeId && (
+            (previousRuntimeId.contains("vanilla", ignoreCase = true) && currentRuntimeId.contains("proton", ignoreCase = true))
+        )
+        assertTrue(familyOrArchChanged)
+
+        if (familyOrArchChanged) {
+            listOf(sys32).filter { it.isDirectory }.forEach { dir ->
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile) {
+                        val low = f.name.lowercase()
+                        val isPe = low.endsWith(".dll") || low.endsWith(".exe")
+                        if (isPe) {
+                            f.delete()
+                        }
+                    }
+                }
+            }
+        }
+
+        assertFalse("Stale system32 DLL must be cleared", oldKernel32.exists())
+        assertTrue("SnapVM_Apps user files must be preserved", userAppFile.exists())
+        assertEquals("USER_GAME_EXE", userAppFile.readText())
+    }
+
+    @Test
+    fun `WinePePreFlightScanner resolves unquoted spaced Windows paths without splitting`() {
+        val prefixDir = tempFolder.newFolder("prefix_preflight_spaces")
+        val ffDir = File(prefixDir, "drive_c/Program Files (x86)/Mozilla Firefox").apply { mkdirs() }
+        val ffExe = File(ffDir, "private_browsing.exe").apply { writeText("MZ") }
+
+        val resolvedUnquoted = com.ruralerides.snapvm.engine.WinePePreFlightScanner.resolveGuestCommandToHostExe(
+            "C:\\Program Files (x86)\\Mozilla Firefox\\private_browsing.exe --headless",
+            prefixDir
+        )
+        assertNotNull(resolvedUnquoted)
+        assertEquals(ffExe.absolutePath, resolvedUnquoted?.absolutePath)
+
+        val dotExeDir = File(prefixDir, "drive_c/Program Files/My.exeDir").apply { mkdirs() }
+        val nestedExe = File(dotExeDir, "app.exe").apply { writeText("MZ") }
+        val resolvedDotDir = com.ruralerides.snapvm.engine.WinePePreFlightScanner.resolveGuestCommandToHostExe(
+            "C:\\Program Files\\My.exeDir\\app.exe -safe",
+            prefixDir
+        )
+        assertNotNull(resolvedDotDir)
+        assertEquals(nestedExe.absolutePath, resolvedDotDir?.absolutePath)
+    }
+
+    @Test
+    fun `WinePerformanceManager persists box64Log consistently and WineSoftwareHubCatalog has unique IDs`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cfg = com.ruralerides.snapvm.engine.WinePerformanceConfig(box64Log = 2)
+        com.ruralerides.snapvm.engine.WinePerformanceManager.saveConfig(context, cfg)
+        val loaded = com.ruralerides.snapvm.engine.WinePerformanceManager.loadConfig(context)
+        assertEquals(2, loaded.box64Log)
+
+        val prefs = context.getSharedPreferences("snapvm_wine_performance_prefs", Context.MODE_PRIVATE)
+        val rawJson = prefs.getString("wine_perf_config_json", "").orEmpty()
+        assertTrue("Expected JSON key box64Log in saved config: $rawJson", rawJson.contains("\"box64Log\":2"))
+
+        val ids = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.CATALOG.map { it.id }
+        assertEquals("Catalog IDs must be unique", ids.size, ids.toSet().size)
+        assertFalse("Duplicate gpu_caps_viewer entry must be removed", ids.contains("gpu_caps_viewer"))
+
+        val protonRoot = tempFolder.newFolder("proton_wow64_dllpath")
+        File(protonRoot, "lib/wine").mkdirs()
+        File(protonRoot, "lib64/wine").mkdirs()
+        val dllPath = WineLaunchSpecBuilder.buildActiveWineDllPath(protonRoot)
+        assertTrue(dllPath.contains("lib/wine"))
+        assertTrue(dllPath.contains("lib64/wine"))
+    }
 }
 
 

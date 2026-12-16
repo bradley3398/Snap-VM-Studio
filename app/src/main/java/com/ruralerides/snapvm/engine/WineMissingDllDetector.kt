@@ -101,12 +101,9 @@ object WinePePreFlightScanner {
         val firstToken = if (trimmed.startsWith("\"")) {
             trimmed.substring(1).substringBefore("\"").trim()
         } else {
-            val lower = trimmed.lowercase(Locale.ROOT)
-            val exeIdx = lower.indexOf(".exe")
-            val msiIdx = lower.indexOf(".msi")
-            val cutIdx = listOf(exeIdx, msiIdx).filter { it >= 0 }.minOrNull()
-            if (cutIdx != null) {
-                trimmed.substring(0, cutIdx + 4).trim()
+            val extMatch = Regex("""(?i)\.(exe|msi|com|bat|cmd)(?=$|\s)""").find(trimmed)
+            if (extMatch != null) {
+                trimmed.substring(0, extMatch.range.last + 1).trim()
             } else {
                 trimmed.substringBefore(' ').trim()
             }

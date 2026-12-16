@@ -244,8 +244,14 @@ class QemuForegroundService : Service() {
             }
         }
 
+        fun clearCallbacks() {
+            onPauseResumeCallback = null
+            onStopVmCallback = null
+        }
+
         fun stopService(context: Context) {
             try {
+                clearCallbacks()
                 val intent = Intent(context, QemuForegroundService::class.java).apply {
                     action = ACTION_SHUTDOWN_SERVICE
                 }

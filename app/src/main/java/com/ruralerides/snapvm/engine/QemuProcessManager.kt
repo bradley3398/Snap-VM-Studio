@@ -193,6 +193,10 @@ class QemuProcessManager(
             val status = runPreFlightCheck()
             logPreFlightSummary(status)
         }
+        bindForegroundCallbacks()
+    }
+
+    private fun bindForegroundCallbacks() {
         QemuForegroundService.onPauseResumeCallback = {
             if (_processState.value == QemuProcessState.RUNNING) {
                 pauseActiveVmViaQmp()
@@ -1249,6 +1253,7 @@ class QemuProcessManager(
                 }
                 _activeAccelStatus.value = baseAccelLabel
                 _processState.value = QemuProcessState.RUNNING
+                bindForegroundCallbacks()
                 QemuForegroundService.startOrUpdate(context, "${vm.name} (${engine.engineId})", pid, isPaused = false)
                 val startupChime = VmStartupChime.fromId(effectiveVm.startupChimeId)
                 if (startupChime != VmStartupChime.NONE) {

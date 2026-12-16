@@ -7464,12 +7464,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private var displayListener: DisplayManager.DisplayListener? = null
+
     private fun registerDisplayListener() {
-        displayManager?.registerDisplayListener(object : DisplayManager.DisplayListener {
+        displayListener?.let { old -> runCatching { displayManager?.unregisterDisplayListener(old) } }
+        val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = refreshExternalDisplays()
             override fun onDisplayRemoved(displayId: Int) = refreshExternalDisplays()
             override fun onDisplayChanged(displayId: Int) = refreshExternalDisplays()
-        }, Handler(Looper.getMainLooper()))
+        }
+        displayListener = listener
+        displayManager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
     }
 
     fun refreshExternalDisplays() {
@@ -9690,6 +9695,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        displayListener?.let { listener ->
+            runCatching { displayManager?.unregisterDisplayListener(listener) }
+        }
+        displayListener = null
         snapCoreVirtualNic.close()
         snapUefiController.stopAll()
         micBridge.stopCapture()
