@@ -2220,6 +2220,15 @@ class VmAssetDownloadManager(
 
             WineRuntimeElfValidator.inspectWinePackCompatibility(detectedRoot).getOrThrow()
 
+            val loaderAudit = WineEngineFutureGuard.auditWineLoader(detectedRoot)
+            val isX64Slot = runtimeOption == BionicWineRuntimeOption.VANILLA_WINE ||
+                runtimeOption == BionicWineRuntimeOption.PROTON_9_0 ||
+                runtimeOption == BionicWineRuntimeOption.PROTON_11_X64
+            if (isX64Slot && loaderAudit.wineArch == "ARM64") {
+                stageDir.deleteRecursively()
+                throw IOException("Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64)")
+            }
+
             if (!Box64WineRootfsHelper.hasRealWineElfBinaries(detectedRoot)) {
                 throw IOException("Archive ${archiveFile.name} did not contain valid Android Bionic wine/wine64 ELF binaries")
             }

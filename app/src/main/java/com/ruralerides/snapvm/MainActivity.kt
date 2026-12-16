@@ -3370,6 +3370,7 @@ private fun WineWorkspaceHost(
         onImportTranslatorBinary = onImportTranslatorBinary,
         selectedBionicRuntime = selectedBionicWineRuntime,
         onSelectBionicRuntime = { opt -> vmViewModel.selectBionicWineRuntime(opt) },
+        onWipeAndReinstallRuntime = { opt -> vmViewModel.wipeAndReinstallRuntime(opt) },
         onImportLocalWineWcp = onImportLocalWineWcp,
         onOpenSoftwareCatalog = onOpenSoftwareCatalog,
         onRefreshSoftwareForVm = { vmId -> vmViewModel.refreshSoftwareForVm(vmId) },

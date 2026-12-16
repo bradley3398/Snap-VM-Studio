@@ -9444,6 +9444,31 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun wipeAndReinstallRuntime(runtimeOption: BionicWineRuntimeOption) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            Box64WineRootfsHelper.deleteInstalledRuntime(app.filesDir, runtimeOption)
+            val assetId = when (runtimeOption) {
+                BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+                BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+                BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
+                BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
+            }
+            assetDownloadManager.deleteDownloadedAsset(assetId)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Wiped runtime slot ${runtimeOption.label}. Re-downloading & installing..."
+                assetDownloadManager.downloadAsset(assetId) { state ->
+                    if (state.phase == AssetDownloadPhase.VERIFIED_READY) {
+                        Box64WineRootfsHelper.setSelectedBionicRuntime(app, runtimeOption, explicitUserChoice = true)
+                        _selectedBionicWineRuntime.value = runtimeOption
+                        refreshPreFlight()
+                        _statusBanner.value = "Successfully re-installed ${runtimeOption.label}"
+                    }
+                }
+            }
+        }
+    }
+
     fun applyGuidedDeviceSetup(
         goal: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.GuidedWorkloadGoal,
         chosenRelease: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption? = null,

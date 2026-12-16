@@ -194,6 +194,7 @@ fun WineWorkspaceScreen(
     onImportTranslatorBinary: (String) -> Unit,
     selectedBionicRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.PROTON_9_0,
     onSelectBionicRuntime: (BionicWineRuntimeOption) -> Unit = {},
+    onWipeAndReinstallRuntime: (BionicWineRuntimeOption) -> Unit = {},
     onImportLocalWineWcp: (BionicWineRuntimeOption) -> Unit = {},
     onOpenSoftwareCatalog: (VirtualMachineEntity) -> Unit,
     onRefreshSoftwareForVm: (Int) -> Unit,
@@ -460,6 +461,7 @@ fun WineWorkspaceScreen(
                     managedAssets = managedAssets,
                     selectedBionicRuntime = selectedBionicRuntime,
                     onSelectBionicRuntime = onSelectBionicRuntime,
+                    onWipeAndReinstallRuntime = onWipeAndReinstallRuntime,
                     onDownloadAsset = onDownloadAsset,
                     onCancelAssetDownload = onCancelAssetDownload,
                     onDeleteAsset = onDeleteAsset,
@@ -1491,6 +1493,7 @@ private fun WineBinariesTab(
     managedAssets: Map<VmAssetId, ManagedVmAssetState>,
     selectedBionicRuntime: BionicWineRuntimeOption,
     onSelectBionicRuntime: (BionicWineRuntimeOption) -> Unit,
+    onWipeAndReinstallRuntime: (BionicWineRuntimeOption) -> Unit = {},
     onDownloadAsset: (VmAssetId) -> Unit,
     onCancelAssetDownload: (VmAssetId) -> Unit,
     onDeleteAsset: (VmAssetId) -> Unit,
@@ -1853,6 +1856,13 @@ private fun WineBinariesTab(
             }
         }
 
+        val activeRuntimeReady = when (selectedBionicRuntime) {
+            BionicWineRuntimeOption.VANILLA_WINE -> vanillaWineReady
+            BionicWineRuntimeOption.PROTON_9_0 -> protonReady
+            BionicWineRuntimeOption.PROTON_11_X64 -> proton11X64Ready
+            BionicWineRuntimeOption.PROTON_11_ARM64EC -> proton11Arm64EcReady
+        }
+
         // Active Bionic Wine Runtime Selector (All 4 Slots + Guided Setup + Live Version Picker)
         Column(
             modifier = Modifier
@@ -1954,6 +1964,21 @@ private fun WineBinariesTab(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Guided Device Setup")
                 }
+                if (activeRuntimeReady) {
+                    OutlinedButton(
+                        onClick = { onWipeAndReinstallRuntime(selectedBionicRuntime) },
+                        shape = tokens.buttonShape(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wipe_reinstall_runtime_btn")
+                    ) {
+                        Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Wipe & Reinstall Runtime")
+                    }
+                }
             }
         }
 
@@ -1962,12 +1987,6 @@ private fun WineBinariesTab(
             BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
             BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
             BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
-        }
-        val activeRuntimeReady = when (selectedBionicRuntime) {
-            BionicWineRuntimeOption.VANILLA_WINE -> vanillaWineReady
-            BionicWineRuntimeOption.PROTON_9_0 -> protonReady
-            BionicWineRuntimeOption.PROTON_11_X64 -> proton11X64Ready
-            BionicWineRuntimeOption.PROTON_11_ARM64EC -> proton11Arm64EcReady
         }
         val requiredMissingCount = listOfNotNull(
             activeRuntimeAssetId.takeIf { !activeRuntimeReady },

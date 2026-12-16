@@ -8,7 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -24,26 +23,61 @@ import com.ruralerides.snapvm.R
 class AssetDownloadForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
+    private fun ensureForegroundNotification(statusText: String = "Downloading packages...") {
+        createNotificationChannel()
+        val notification = buildNotification("SnapVM Background Download", statusText)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
+    }
 
     override fun onCreate() {
+        ensureForegroundNotification("Initializing download service...")
         super.onCreate()
-        createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForegroundNotification(
+            intent?.getStringExtra(EXTRA_STATUS) ?: "Processing download request..."
+        )
         when (intent?.action) {
             ACTION_START_OR_UPDATE -> {
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "SnapVM Background Download"
                 val status = intent.getStringExtra(EXTRA_STATUS) ?: "Downloading packages..."
                 acquireLocks()
-                createNotificationChannel()
                 val notification = buildNotification(title, status)
-                startForegroundSpecialUse(notification)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                }
             }
             ACTION_STOP -> {
                 releaseLocks()
-                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        stopForeground(true)
+                    }
+                }
                 runCatching { stopSelf() }
             }
         }
@@ -65,13 +99,13 @@ class AssetDownloadForegroundService : Service() {
             }
         }
         runCatching {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
             if (wm != null) {
                 @Suppress("DEPRECATION")
                 val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
                 } else {
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
                 }
                 val wLock = wifiLock ?: wm.createWifiLock(mode, "SnapVM:AssetDownloadWifiLock")
                     .apply { setReferenceCounted(false) }
@@ -92,20 +126,6 @@ class AssetDownloadForegroundService : Service() {
         runCatching {
             if (wifiLock?.isHeld == true) {
                 wifiLock?.release()
-            }
-        }
-    }
-
-    private fun startForegroundSpecialUse(notification: Notification) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
             }
         }
     }
@@ -148,7 +168,12 @@ class AssetDownloadForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         releaseLocks()
-        stopForeground(STOP_FOREGROUND_DETACH)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(false)
+        }
         stopSelf(startId)
     }
 

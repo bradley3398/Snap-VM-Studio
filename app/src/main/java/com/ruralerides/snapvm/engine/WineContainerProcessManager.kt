@@ -689,6 +689,31 @@ class WineContainerProcessManager(
             "SYSTEM",
             "[WINE-FILES-AUDIT] .so: ${fileAudit.bionicSoCount} Bionic ARM64 + ${fileAudit.wineUnixSoCount} Wine Unix | .dll/.drv: ${fileAudit.sys32DllCount} (x64) + ${fileAudit.syswow64DllCount} (x86) | .exe: ${fileAudit.sys32ExeCount} | missing=${fileAudit.totalMissing} | registry=$regState"
         )
+        val requiredCoreFiles = listOf("ntdll.dll", "kernel32.dll", "wineboot.exe", "explorer.exe")
+        val missingCoreFiles = requiredCoreFiles.filter { coreFile ->
+            val f = File(prefixDir, "drive_c/windows/system32/$coreFile")
+            !f.isFile || f.length() == 0L
+        }
+        val runtimeLoaderAudit = WineEngineFutureGuard.auditWineLoader(readyWineRootfs)
+        val slotName = readyWineRootfs?.name.orEmpty().lowercase()
+        val slotExpectedArch = when {
+            slotName.contains("x86_64") -> "x86_64"
+            slotName.contains("arm64ec") || slotName.contains("aarch64") -> "ARM64"
+            else -> null
+        }
+        val detectedWineArch = runtimeLoaderAudit.wineArch
+        val archMismatch = slotExpectedArch != null && detectedWineArch != null && !detectedWineArch.equals(slotExpectedArch, ignoreCase = true)
+
+        if (missingCoreFiles.isNotEmpty() || archMismatch) {
+            val corruptMsg = "[WINE-RUNTIME-CORRUPT] Runtime slot '${readyWineRootfs?.name ?: "active"}' is corrupted: missingCoreFiles=$missingCoreFiles, slotExpected=$slotExpectedArch, detectedArch=$detectedWineArch. Aborting launch. Please use 'Wipe & Reinstall Runtime' in Binaries settings."
+            appendLog("STDERR", corruptMsg)
+            _wineErrorBanner.value = corruptMsg
+            recordWineProcessExit(exitCode = -1, stderrLines = listOf(corruptMsg), userStopped = false)
+            cleanupAfterExit()
+            return
+        }
+
+
         if (fileAudit.totalMissing > 0) {
             val parts = buildList {
                 if (fileAudit.missingSo.isNotEmpty()) add(".so(${fileAudit.missingSo.joinToString(", ")})")
