@@ -17,6 +17,7 @@ object EngineBuildKitManager {
     const val SCRIPT_86BOX_BUILD = "build_86box_arm64.sh"
     const val SCRIPT_DOSBOX_X_BUILD = "build_dosbox_x_arm64.sh"
     const val SCRIPT_QEMU_BUILD = "build_qemu_arm64.sh"
+    const val SCRIPT_X86_QEMU_BUILD = "build_x86_qemu_16kb.sh"
     const val SCRIPT_WINE_ROOTFS_SETUP = "setup_wine_rootfs.sh"
 
     /**
@@ -99,6 +100,48 @@ object EngineBuildKitManager {
                 StandardCharsets.UTF_8
             )
             scriptQemu.setExecutable(true)
+        }
+
+        // 2b. x86_64 & i386 QEMU 11.1.4 16KB Page-Size Cross-Compilation Generator Script
+        val scriptX86Qemu = File(kitsDir, SCRIPT_X86_QEMU_BUILD)
+        if (!scriptX86Qemu.exists()) {
+            scriptX86Qemu.writeText(
+                """
+                #!/bin/bash
+                set -e
+                echo "=========================================================="
+                echo " SnapVM Studio • x86_64 & i386 QEMU 11.1.4 16KB Build Generator"
+                echo " Enforces -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
+                echo "=========================================================="
+
+                if [ -z "${'$'}ANDROID_NDK_HOME" ]; then
+                    echo "ERROR: ANDROID_NDK_HOME is not set. Please export ANDROID_NDK_HOME."
+                    exit 1
+                fi
+
+                git clone --branch v11.1.4 --depth 1 https://gitlab.com/qemu-project/qemu.git
+                cd qemu
+                mkdir -p build-x86
+                cd build-x86
+
+                ../configure \
+                  --target-list=x86_64-softmmu,i386-softmmu \
+                  --cc=${'$'}ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang \
+                  --cxx=${'$'}ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++ \
+                  --extra-cflags="-O3 -fPIC -D_FILE_OFFSET_BITS=64" \
+                  --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+                  --enable-tcg --enable-slirp --disable-werror
+
+                ninja -j$(nproc) qemu-system-x86_64 qemu-system-i386
+                mkdir -p ../../output_x86_16kb
+                cp qemu-system-x86_64 ../../output_x86_16kb/libqemu-system-x86_64.so
+                cp qemu-system-i386 ../../output_x86_16kb/libqemu-system-i386.so
+                echo "SUCCESS: 16KB-aligned x86_64 and i386 QEMU binaries generated at output_x86_16kb/"
+                echo "NOTE: To deploy locally without touching jniLibs/, copy them into filesDir/engines/ or staging."
+                """.trimIndent() + "\n",
+                StandardCharsets.UTF_8
+            )
+            scriptX86Qemu.setExecutable(true)
         }
 
         // 3. DOSBox-X Termux / NDK build & install recipe (16 KB page-size safe)

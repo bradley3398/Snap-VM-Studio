@@ -3374,6 +3374,11 @@ class EngineAndAssistantLogicTest {
             "QEMU build script must enforce 16KB page size",
             qemuScript.contains("-Wl,-z,max-page-size=16384") && qemuScript.contains("-Wl,-z,common-page-size=16384")
         )
+        val x86QemuScript = File(kitsDir, EngineBuildKitManager.SCRIPT_X86_QEMU_BUILD).readText()
+        assertTrue(
+            "x86 QEMU build generator script must enforce 16KB page size and x86 targets",
+            x86QemuScript.contains("-Wl,-z,max-page-size=16384") && x86QemuScript.contains("x86_64-softmmu,i386-softmmu")
+        )
         val dosboxScript = File(kitsDir, EngineBuildKitManager.SCRIPT_DOSBOX_X_BUILD).readText()
         assertTrue(
             "DOSBox-X build script must enforce 16KB page size",
