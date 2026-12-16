@@ -179,7 +179,8 @@ class Pass12HudInputSnapshotTest {
             assertEquals("SNAPVM_CYBER_GRID", runtimeEnv["SNAPVM_WINE_BG_STYLE"])
             assertEquals(WineDesktopThemeOption.SNAPVM_EMERALD_PRO.id, runtimeEnv["SNAPVM_WINE_THEME"])
 
-            val prefixDir = File(tempRoot, "wine_prefix_vm_42")
+            val prefixDir = File(tempRoot, "wine_prefix_vm_42").apply { mkdirs() }
+            File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "A".repeat(55_000))
             WineContainerConfigStore.applyConfigToPrefix(
                 filesDir = tempRoot,
                 prefixDir = prefixDir,

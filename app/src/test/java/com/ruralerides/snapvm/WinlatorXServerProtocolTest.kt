@@ -304,8 +304,8 @@ class WinlatorXServerProtocolTest {
         val filesDir = java.nio.file.Files.createTempDirectory("winlator_cfg_test").toFile()
         try {
             val prefixDir = File(filesDir, "wine_prefix_test").apply { mkdirs() }
-            // Simulate initialized system.reg (>= 100 KB)
-            File(prefixDir, "system.reg").writeBytes(ByteArray(120_000) { 'X'.code.toByte() })
+            // Simulate initialized #arch=win64 system.reg (>= 50 KB)
+            File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "X".repeat(120_000))
 
             val cfg = WineContainerConfig(
                 containerId = 12,

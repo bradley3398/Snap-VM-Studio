@@ -133,6 +133,7 @@ import com.ruralerides.snapvm.ui.theme.snapVmFilterChipBorder
 import com.ruralerides.snapvm.ui.theme.snapVmFilterChipColors
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1692,6 +1693,7 @@ fun WineContainerViewerScreen(
                                 ownerName = readiness.config?.wallpaperOwnerName?.ifBlank { "Lord Bradley Callison" }
                                     ?: "Lord Bradley Callison",
                                 isAdvancedMode = isAdvancedMode,
+                                eraTheme = selectedEra,
                                 pinnedShortcuts = pinnedShortcuts,
                                 downloadedInstallers = downloadedInstallers,
                                 installedApps = discoveredStartMenuApps,
@@ -4496,12 +4498,186 @@ private fun TaskbarTrayIconButton(
     }
 }
 
+private data class StartMenuEraStyle(
+    val cornerRadius: androidx.compose.ui.unit.Dp,
+    val panelBg: Color,
+    val panelBorder: Color,
+    val headerBrush: Brush,
+    val headerAccentLine: Color?,
+    val headerTitleColor: Color,
+    val headerSubColor: Color,
+    val headerBadgeBg: Color,
+    val headerBadgeText: Color,
+    val dividerColor: Color,
+    val cardBg: Color,
+    val cardBorder: Color,
+    val secondaryCardBg: Color,
+    val secondaryCardBorder: Color,
+    val primaryInk: Color,
+    val secondaryInk: Color,
+    val accentColor: Color,
+    val greenAccent: Color,
+    val warnAccent: Color,
+    val powerAccent: Color,
+    val footerBg: Color,
+    val footerActionBg: Color,
+    val footerActionInk: Color
+)
+
+private fun resolveStartMenuEraStyle(era: SnapVmWindowDecorator.WindowsEraTheme): StartMenuEraStyle =
+    when (era) {
+        SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC,
+        SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC -> StartMenuEraStyle(
+            cornerRadius = 0.dp,
+            panelBg = Color(0xFFD4D0C8),
+            panelBorder = Color(0xFF404040),
+            headerBrush = Brush.horizontalGradient(listOf(Color(0xFF0A246A), Color(0xFFA6CAF0))),
+            headerAccentLine = Color(0xFFFFFFFF),
+            headerTitleColor = Color.White,
+            headerSubColor = Color(0xFFE5EEF8),
+            headerBadgeBg = Color(0xFF0A246A),
+            headerBadgeText = Color.White,
+            dividerColor = Color(0xFF808080),
+            cardBg = Color(0xFFF0EFEA),
+            cardBorder = Color(0xFF808080),
+            secondaryCardBg = Color(0xFFE6ECF5),
+            secondaryCardBorder = Color(0xFF0A246A),
+            primaryInk = Color(0xFF111111),
+            secondaryInk = Color(0xFF404040),
+            accentColor = Color(0xFF0A246A),
+            greenAccent = Color(0xFF0B6E3B),
+            warnAccent = Color(0xFFB45309),
+            powerAccent = Color(0xFFB91C1C),
+            footerBg = Color(0xFFD4D0C8),
+            footerActionBg = Color(0xFFEAE6DE),
+            footerActionInk = Color(0xFF111111)
+        )
+        SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE,
+        SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE,
+        SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER -> {
+            val isOlive = era == SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE
+            val isSilver = era == SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER
+            val hdr = when {
+                isOlive -> Brush.verticalGradient(listOf(Color(0xFFA8BC7A), Color(0xFF728D40)))
+                isSilver -> Brush.verticalGradient(listOf(Color(0xFFD7DCEB), Color(0xFF8A91AB)))
+                else -> Brush.verticalGradient(listOf(Color(0xFF4A97F5), Color(0xFF1868CE), Color(0xFF0054E3)))
+            }
+            val barColor = when {
+                isOlive -> Color(0xFF728D40)
+                isSilver -> Color(0xFF7D839B)
+                else -> Color(0xFF1C6AE0)
+            }
+            StartMenuEraStyle(
+                cornerRadius = 10.dp,
+                panelBg = Color(0xFFFFFFFF),
+                panelBorder = barColor,
+                headerBrush = hdr,
+                headerAccentLine = Color(0xFFE59700),
+                headerTitleColor = if (isSilver) Color(0xFF1F2430) else Color.White,
+                headerSubColor = if (isSilver) Color(0xFF333B4D) else Color(0xFFD9ECFF),
+                headerBadgeBg = Color(0xFF1556B8),
+                headerBadgeText = Color.White,
+                dividerColor = Color(0xFF95BDEE),
+                cardBg = Color(0xFFFFFFFF),
+                cardBorder = Color(0xFFC8DCF4),
+                secondaryCardBg = Color(0xFFD3E5FA),
+                secondaryCardBorder = Color(0xFF5A97E6),
+                primaryInk = Color(0xFF0F172A),
+                secondaryInk = Color(0xFF1E3A8A),
+                accentColor = Color(0xFF0054E3),
+                greenAccent = Color(0xFF21A121),
+                warnAccent = Color(0xFFE59700),
+                powerAccent = Color(0xFFD63820),
+                footerBg = barColor,
+                footerActionBg = Color(0xFF2B79EB),
+                footerActionInk = Color.White
+            )
+        }
+        SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO,
+        SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO -> StartMenuEraStyle(
+            cornerRadius = 10.dp,
+            panelBg = Color(0xF2E8F3FC),
+            panelBorder = Color(0xFF3E6F9E),
+            headerBrush = Brush.verticalGradient(listOf(Color(0xFF9BC4EA), Color(0xFF3A6FA3))),
+            headerAccentLine = Color(0xFFDCECFB),
+            headerTitleColor = Color.White,
+            headerSubColor = Color(0xFFE0F2FE),
+            headerBadgeBg = Color(0xFF25588E),
+            headerBadgeText = Color.White,
+            dividerColor = Color(0xFF8FB4D8),
+            cardBg = Color(0xFFF8FBFF),
+            cardBorder = Color(0xFFB5CEE6),
+            secondaryCardBg = Color(0xFFDCECFB),
+            secondaryCardBorder = Color(0xFF4F7DA8),
+            primaryInk = Color(0xFF0F2537),
+            secondaryInk = Color(0xFF365573),
+            accentColor = Color(0xFF25588E),
+            greenAccent = Color(0xFF15803D),
+            warnAccent = Color(0xFFD97706),
+            powerAccent = Color(0xFFE04338),
+            footerBg = Color(0xFF25588E),
+            footerActionBg = Color(0xFF346CA4),
+            footerActionInk = Color.White
+        )
+        SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO -> StartMenuEraStyle(
+            cornerRadius = 0.dp,
+            panelBg = Color(0xFFFDF8EC),
+            panelBorder = Color(0xFFB38838),
+            headerBrush = Brush.horizontalGradient(listOf(Color(0xFFDFAC4C), Color(0xFFD4972B))),
+            headerAccentLine = Color(0xFFB38838),
+            headerTitleColor = Color(0xFF1F1606),
+            headerSubColor = Color(0xFF4A3610),
+            headerBadgeBg = Color(0xFF987840),
+            headerBadgeText = Color.White,
+            dividerColor = Color(0xFFE0C896),
+            cardBg = Color(0xFFFFFFFF),
+            cardBorder = Color(0xFFE5D2A7),
+            secondaryCardBg = Color(0xFFF6E7C3),
+            secondaryCardBorder = Color(0xFFDFAC4C),
+            primaryInk = Color(0xFF1C1917),
+            secondaryInk = Color(0xFF6B5324),
+            accentColor = Color(0xFFB37918),
+            greenAccent = Color(0xFF15803D),
+            warnAccent = Color(0xFFB45309),
+            powerAccent = Color(0xFFC75050),
+            footerBg = Color(0xFF987840),
+            footerActionBg = Color(0xFFA9884E),
+            footerActionInk = Color.White
+        )
+        else -> StartMenuEraStyle(
+            cornerRadius = 14.dp,
+            panelBg = Color(0xF50B1220),
+            panelBorder = Color(0xFF00B4D8).copy(alpha = 0.55f),
+            headerBrush = Brush.horizontalGradient(listOf(Color(0xFF111C2E), Color(0xFF111C2E))),
+            headerAccentLine = null,
+            headerTitleColor = Color.White,
+            headerSubColor = Color(0xFF10B981),
+            headerBadgeBg = Color(0xFF0E7490).copy(alpha = 0.25f),
+            headerBadgeText = Color(0xFF38BDF8),
+            dividerColor = Color(0xFF1E293B),
+            cardBg = Color(0xFF131E30),
+            cardBorder = Color(0xFF1E293B),
+            secondaryCardBg = Color(0xFF102438),
+            secondaryCardBorder = Color(0xFF38BDF8).copy(alpha = 0.45f),
+            primaryInk = Color(0xFFF1F5F9),
+            secondaryInk = Color(0xFF94A3B8),
+            accentColor = Color(0xFF38BDF8),
+            greenAccent = Color(0xFF34D399),
+            warnAccent = Color(0xFFFBBF24),
+            powerAccent = Color(0xFFF87171),
+            footerBg = Color(0xFF0E1626),
+            footerActionBg = Color(0xFF152033),
+            footerActionInk = Color(0xFFE2E8F0)
+        )
+    }
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun WineDesktopStartMenuPopup(
     containerName: String,
     ownerName: String,
     isAdvancedMode: Boolean,
+    eraTheme: SnapVmWindowDecorator.WindowsEraTheme = SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK,
     pinnedShortcuts: List<WineShortcutPin>,
     downloadedInstallers: List<StartMenuDiscoveredApp>,
     installedApps: List<StartMenuDiscoveredApp>,
@@ -4525,6 +4701,8 @@ private fun WineDesktopStartMenuPopup(
     modifier: Modifier = Modifier
 ) {
     val menuContext = LocalContext.current
+    val style = remember(eraTheme) { resolveStartMenuEraStyle(eraTheme) }
+    val itemRadius = if (style.cornerRadius == 0.dp) 0.dp else 8.dp
     var runCommandDraft by remember { mutableStateOf("") }
     val visibleBuiltinApps = remember(prefixDir) {
         val wineRoot = Box64WineRootfsHelper.findReadyWineRootfs(menuContext)
@@ -4546,9 +4724,9 @@ private fun WineDesktopStartMenuPopup(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xF50B1220),
-        border = BorderStroke(1.dp, Color(0xFF00B4D8).copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(style.cornerRadius),
+        color = style.panelBg,
+        border = BorderStroke(1.5.dp, style.panelBorder),
         shadowElevation = 12.dp,
         modifier = modifier
             .widthIn(min = 280.dp, max = 360.dp)
@@ -4564,7 +4742,7 @@ private fun WineDesktopStartMenuPopup(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF111C2E))
+                    .background(style.headerBrush)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -4574,42 +4752,46 @@ private fun WineDesktopStartMenuPopup(
                     contentDescription = "SnapVM Owner Avatar",
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, Color(0xFF00B4D8), RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(if (style.cornerRadius == 0.dp) 0.dp else 6.dp))
+                        .border(1.5.dp, Color.White, RoundedCornerShape(if (style.cornerRadius == 0.dp) 0.dp else 6.dp))
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = containerName,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = style.headerTitleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = ownerName,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF10B981),
+                        color = style.headerSubColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF0E7490).copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, Color(0xFF00B4D8).copy(alpha = 0.5f))
+                    shape = RoundedCornerShape(if (style.cornerRadius == 0.dp) 0.dp else 6.dp),
+                    color = style.headerBadgeBg,
+                    border = BorderStroke(1.dp, style.headerBadgeText.copy(alpha = 0.5f))
                 ) {
                     Text(
                         text = "Wine X11",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF38BDF8),
+                        color = style.headerBadgeText,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
 
-            HorizontalDivider(color = Color(0xFF1E293B))
+            if (style.headerAccentLine != null) {
+                HorizontalDivider(thickness = 2.dp, color = style.headerAccentLine)
+            } else {
+                HorizontalDivider(color = style.dividerColor)
+            }
 
             // Scrollable Apps & Run Section
             Column(
@@ -4628,10 +4810,12 @@ private fun WineDesktopStartMenuPopup(
                     OutlinedTextField(
                         value = runCommandDraft,
                         onValueChange = { runCommandDraft = it },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = style.primaryInk),
                         placeholder = {
                             Text(
                                 text = "Run .exe / .msi / .bat / .cpl / .reg",
                                 style = MaterialTheme.typography.labelSmall,
+                                color = style.secondaryInk,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -4659,7 +4843,7 @@ private fun WineDesktopStartMenuPopup(
                                 onLaunchApp(cmd)
                             }
                         },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(itemRadius),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -4680,7 +4864,7 @@ private fun WineDesktopStartMenuPopup(
                         Icon(
                             imageVector = Icons.Default.Security,
                             contentDescription = "Run in Disposable Sandbox",
-                            tint = Color(0xFFF59E0B)
+                            tint = style.warnAccent
                         )
                     }
                     IconButton(
@@ -4701,7 +4885,7 @@ private fun WineDesktopStartMenuPopup(
                         Icon(
                             imageVector = Icons.Default.PushPin,
                             contentDescription = "Pin Custom .exe to Start Menu",
-                            tint = Color(0xFF38BDF8)
+                            tint = style.accentColor
                         )
                     }
                 }
@@ -4714,53 +4898,71 @@ private fun WineDesktopStartMenuPopup(
                     StartMenuPowerAction(
                         label = SnapVmUiCopy.wineToolsLabel(isAdvancedMode),
                         icon = Icons.Default.Build,
-                        tint = Color(0xFF38BDF8),
+                        tint = style.accentColor,
+                        cardBg = style.secondaryCardBg,
+                        textColor = style.primaryInk,
+                        cornerRadius = itemRadius,
                         testTag = "wine_start_tool_wine_tools",
                         onClick = onOpenWineTools
                     )
                     StartMenuPowerAction(
                         label = "Task Mgr",
                         icon = Icons.Default.Memory,
-                        tint = Color(0xFF38BDF8),
+                        tint = style.accentColor,
+                        cardBg = style.secondaryCardBg,
+                        textColor = style.primaryInk,
+                        cornerRadius = itemRadius,
                         testTag = "wine_start_tool_taskmgr",
                         onClick = onOpenTaskManager
                     )
                     StartMenuPowerAction(
                         label = "Files",
                         icon = Icons.Default.FolderOpen,
-                        tint = Color(0xFF34D399),
+                        tint = style.greenAccent,
+                        cardBg = style.secondaryCardBg,
+                        textColor = style.primaryInk,
+                        cornerRadius = itemRadius,
                         testTag = "wine_start_tool_files",
                         onClick = onOpenFileBrowser
                     )
                     StartMenuPowerAction(
                         label = "Audio",
                         icon = Icons.AutoMirrored.Filled.VolumeUp,
-                        tint = Color(0xFFA78BFA),
+                        tint = style.accentColor,
+                        cardBg = style.secondaryCardBg,
+                        textColor = style.primaryInk,
+                        cornerRadius = itemRadius,
                         testTag = "wine_start_tool_audio",
                         onClick = onOpenAudioSwitcher
                     )
                     StartMenuPowerAction(
                         label = "Repair Registry",
                         icon = Icons.Default.Build,
-                        tint = Color(0xFF34D399),
+                        tint = style.greenAccent,
+                        cardBg = style.secondaryCardBg,
+                        textColor = style.primaryInk,
+                        cornerRadius = itemRadius,
                         testTag = "wine_start_tool_repair_registry",
                         onClick = onRepairRegistry
                     )
                     StartMenuPowerAction(
                         label = "Pin Home",
                         icon = Icons.Default.PushPin,
-                        tint = Color(0xFFFBBF24),
+                        tint = style.warnAccent,
+                        cardBg = style.secondaryCardBg,
+                        textColor = style.primaryInk,
+                        cornerRadius = itemRadius,
                         testTag = "wine_start_tool_pin_home",
                         onClick = onPinHomeShortcut
                     )
                 }
 
-                // Web Apps Section (1-tap YouTube, YouTube Music, Google, GitHub, Twitch, Wikipedia)
+                // Web Apps Section
                 Text(
                     text = "WEB APPS (YOUTUBE & BROWSER)",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF22D3EE)
+                    color = style.accentColor
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -4780,13 +4982,16 @@ private fun WineDesktopStartMenuPopup(
                             "youtube" -> Color(0xFFEF4444)
                             "youtube_music" -> Color(0xFFF97316)
                             "twitch" -> Color(0xFFA855F7)
-                            "github" -> Color(0xFFE2E8F0)
-                            else -> Color(0xFF38BDF8)
+                            "github" -> style.primaryInk
+                            else -> style.accentColor
                         }
                         StartMenuPowerAction(
                             label = shortcut.title,
                             icon = icon,
                             tint = tint,
+                            cardBg = style.cardBg,
+                            textColor = style.primaryInk,
+                            cornerRadius = itemRadius,
                             testTag = "wine_webapp_${shortcut.id}",
                             onClick = { onLaunchWebApp(shortcut) }
                         )
@@ -4799,7 +5004,7 @@ private fun WineDesktopStartMenuPopup(
                         text = "PINNED SHORTCUTS (${pinnedShortcuts.size})",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF38BDF8)
+                        color = style.accentColor
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -4807,9 +5012,9 @@ private fun WineDesktopStartMenuPopup(
                     ) {
                         pinnedShortcuts.forEach { pin ->
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF102438),
-                                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(itemRadius),
+                                color = style.secondaryCardBg,
+                                border = BorderStroke(1.dp, style.secondaryCardBorder),
                                 modifier = Modifier
                                     .clickable { onLaunchApp(pin.guestCommand) }
                                     .testTag("wine_start_pinned_${pin.id}")
@@ -4822,14 +5027,14 @@ private fun WineDesktopStartMenuPopup(
                                     Icon(
                                         imageVector = Icons.Default.PushPin,
                                         contentDescription = null,
-                                        tint = Color(0xFF38BDF8),
+                                        tint = style.accentColor,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
                                         text = pin.title,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
+                                        color = style.primaryInk,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.widthIn(max = 120.dp)
@@ -4837,7 +5042,7 @@ private fun WineDesktopStartMenuPopup(
                                     Icon(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Unpin ${pin.title}",
-                                        tint = Color(0xFF94A3B8),
+                                        tint = style.secondaryInk,
                                         modifier = Modifier
                                             .size(16.dp)
                                             .clickable { onUnpinShortcut(pin.id) }
@@ -4853,14 +5058,14 @@ private fun WineDesktopStartMenuPopup(
                     text = "BUILT-IN WINDOWS APPS",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF94A3B8)
+                    color = style.secondaryInk
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     visibleBuiltinApps.forEach { app ->
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF131E30),
-                            border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                            shape = RoundedCornerShape(itemRadius),
+                            color = style.cardBg,
+                            border = BorderStroke(1.dp, style.cardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onLaunchApp(app.command) }
@@ -4876,7 +5081,7 @@ private fun WineDesktopStartMenuPopup(
                                     text = app.title,
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFF1F5F9),
+                                    color = style.primaryInk,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -4885,7 +5090,7 @@ private fun WineDesktopStartMenuPopup(
                                     text = app.command,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
-                                    color = Color(0xFF64748B)
+                                    color = style.secondaryInk
                                 )
                             }
                         }
@@ -4897,20 +5102,20 @@ private fun WineDesktopStartMenuPopup(
                     text = "DOWNLOADED INSTALLERS (E:\\)",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF34D399),
+                    color = style.greenAccent,
                     modifier = Modifier.padding(top = 4.dp)
                 )
                 if (downloadedInstallers.isEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFF0F172A),
-                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                        shape = RoundedCornerShape(itemRadius),
+                        color = style.cardBg,
+                        border = BorderStroke(1.dp, style.cardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = "No .exe or .msi installers in E:\\ (drive_c/SnapVM_Apps) yet. Download or tap Sync All to Wine in Software Catalog.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF94A3B8),
+                            color = style.secondaryInk,
                             modifier = Modifier.padding(10.dp)
                         )
                     }
@@ -4918,9 +5123,9 @@ private fun WineDesktopStartMenuPopup(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         downloadedInstallers.forEach { installer ->
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF0F2520),
-                                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(itemRadius),
+                                color = style.secondaryCardBg,
+                                border = BorderStroke(1.dp, style.greenAccent.copy(alpha = 0.55f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onLaunchApp(installer.guestCommand) }
@@ -4934,7 +5139,7 @@ private fun WineDesktopStartMenuPopup(
                                     Icon(
                                         imageVector = Icons.Default.Download,
                                         contentDescription = null,
-                                        tint = Color(0xFF34D399),
+                                        tint = style.greenAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
@@ -4942,14 +5147,14 @@ private fun WineDesktopStartMenuPopup(
                                             text = installer.title,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color.White,
+                                            color = style.primaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = installer.sourceLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF6EE7B7),
+                                            color = style.greenAccent,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -4963,7 +5168,7 @@ private fun WineDesktopStartMenuPopup(
                                         Icon(
                                             imageVector = Icons.Default.Security,
                                             contentDescription = "Run ${installer.title} in Disposable Sandbox",
-                                            tint = Color(0xFFF59E0B),
+                                            tint = style.warnAccent,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
@@ -4974,14 +5179,14 @@ private fun WineDesktopStartMenuPopup(
                                         Icon(
                                             imageVector = Icons.Default.PushPin,
                                             contentDescription = "Pin ${installer.title}",
-                                            tint = Color(0xFF38BDF8),
+                                            tint = style.accentColor,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
                                     Icon(
                                         imageVector = Icons.Default.PlayArrow,
                                         contentDescription = "Run installer in Wine",
-                                        tint = Color(0xFF34D399),
+                                        tint = style.greenAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -5002,12 +5207,12 @@ private fun WineDesktopStartMenuPopup(
                         text = "INSTALLED APPS (${installedApps.size})",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF38BDF8)
+                        color = style.accentColor
                     )
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0xFF102438),
-                        border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(itemRadius),
+                        color = style.secondaryCardBg,
+                        border = BorderStroke(1.dp, style.secondaryCardBorder),
                         modifier = Modifier
                             .clickable(onClick = onRefreshApps)
                             .testTag("wine_start_menu_refresh_apps_btn")
@@ -5020,28 +5225,28 @@ private fun WineDesktopStartMenuPopup(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = "Refresh Apps",
-                                tint = Color(0xFF38BDF8),
+                                tint = style.accentColor,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = "Refresh Apps",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF38BDF8)
+                                color = style.accentColor
                             )
                         }
                     }
                 }
                 if (installedApps.isEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFF0F172A),
-                        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                        shape = RoundedCornerShape(itemRadius),
+                        color = style.cardBg,
+                        border = BorderStroke(1.dp, style.cardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = "No installed Windows apps detected yet. Install an app from E:\\ or tap Refresh Apps / Pin Custom .exe.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF94A3B8),
+                            color = style.secondaryInk,
                             modifier = Modifier.padding(10.dp)
                         )
                     }
@@ -5049,9 +5254,9 @@ private fun WineDesktopStartMenuPopup(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         installedApps.forEach { app ->
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF111D2E),
-                                border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(itemRadius),
+                                color = style.cardBg,
+                                border = BorderStroke(1.dp, style.cardBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .combinedClickable(
@@ -5067,7 +5272,7 @@ private fun WineDesktopStartMenuPopup(
                                     Icon(
                                         imageVector = Icons.Default.FolderOpen,
                                         contentDescription = null,
-                                        tint = Color(0xFF10B981),
+                                        tint = style.greenAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
@@ -5075,14 +5280,14 @@ private fun WineDesktopStartMenuPopup(
                                             text = app.title,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color.White,
+                                            color = style.primaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = app.sourceLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF94A3B8),
+                                            color = style.secondaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -5094,7 +5299,7 @@ private fun WineDesktopStartMenuPopup(
                                         Icon(
                                             imageVector = Icons.Default.PushPin,
                                             contentDescription = "Pin ${app.title}",
-                                            tint = Color(0xFF38BDF8),
+                                            tint = style.accentColor,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     }
@@ -5105,13 +5310,13 @@ private fun WineDesktopStartMenuPopup(
                 }
             }
 
-            HorizontalDivider(color = Color(0xFF1E293B))
+            HorizontalDivider(color = style.dividerColor)
 
             // Footer Power Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF0E1626))
+                    .background(style.footerBg)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -5119,7 +5324,10 @@ private fun WineDesktopStartMenuPopup(
                 StartMenuPowerAction(
                     label = "Logs",
                     icon = Icons.Default.Terminal,
-                    tint = Color(0xFF38BDF8),
+                    tint = style.accentColor,
+                    cardBg = style.footerActionBg,
+                    textColor = style.footerActionInk,
+                    cornerRadius = itemRadius,
                     testTag = "wine_start_menu_logs_btn",
                     modifier = Modifier.weight(1f),
                     onClick = onOpenLogs
@@ -5127,7 +5335,10 @@ private fun WineDesktopStartMenuPopup(
                 StartMenuPowerAction(
                     label = "Restart Prefix",
                     icon = Icons.Default.Refresh,
-                    tint = Color(0xFFFBBF24),
+                    tint = style.warnAccent,
+                    cardBg = style.footerActionBg,
+                    textColor = style.footerActionInk,
+                    cornerRadius = itemRadius,
                     testTag = "wine_start_menu_restart_btn",
                     modifier = Modifier.weight(1.25f),
                     onClick = onRestartPrefix
@@ -5135,7 +5346,10 @@ private fun WineDesktopStartMenuPopup(
                 StartMenuPowerAction(
                     label = "Shut Down",
                     icon = Icons.Default.PowerSettingsNew,
-                    tint = Color(0xFFF87171),
+                    tint = style.powerAccent,
+                    cardBg = style.footerActionBg,
+                    textColor = style.footerActionInk,
+                    cornerRadius = itemRadius,
                     testTag = "wine_start_menu_shutdown_btn",
                     modifier = Modifier.weight(1.1f),
                     onClick = onShutDown
@@ -5150,14 +5364,17 @@ private fun StartMenuPowerAction(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     tint: Color,
+    cardBg: Color = Color(0xFF152033),
+    textColor: Color = Color(0xFFE2E8F0),
+    cornerRadius: androidx.compose.ui.unit.Dp = 8.dp,
     testTag: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = Color(0xFF152033),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(cornerRadius),
+        color = cardBg,
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.45f)),
         modifier = modifier
             .heightIn(min = 38.dp)
             .clickable(onClick = onClick)
@@ -5179,13 +5396,14 @@ private fun StartMenuPowerAction(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFFE2E8F0),
+                color = textColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
+
 
 
 

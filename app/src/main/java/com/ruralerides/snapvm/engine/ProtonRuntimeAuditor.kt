@@ -303,6 +303,13 @@ object ProtonRuntimeAuditor {
             lib64Wine
         ).filter { it.isDirectory }.map { it.absolutePath }.distinct()
 
+        env["WINEVERPATH"] = wineRoot.absolutePath
+        WineEngineFutureGuard.resolveWineBinary(wineRoot)?.let {
+            env["WINELOADER"] = it.absolutePath
+        }
+        WineEngineFutureGuard.resolveWineserverBinary(wineRoot)?.let {
+            env["WINESERVER"] = it.absolutePath
+        }
         env["WINEDLLPATH"] = dllPaths.joinToString(":")
 
         // Strip foreign wine/proton directories from LD_LIBRARY_PATH before prepending active runtime lib dirs

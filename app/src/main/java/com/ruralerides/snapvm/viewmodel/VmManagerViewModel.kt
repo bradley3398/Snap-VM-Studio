@@ -6119,10 +6119,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * 1-Tap "Download Wine 9.0 & Auto-Configure Env":
-     * Downloads the official Kron4ek Wine 9.0 `.tar.xz` pack if not already installed, extracts
+     * 1-Tap "Download Wine / Proton & Auto-Configure Env":
+     * Downloads the selected Android Bionic Wine/Proton `.wcp` pack if not already installed, extracts
      * ELF binaries into `filesDir/wine_rootfs/`, provisions isolated Software/Gaming Wine prefixes
-     * with `C:\SnapVM_Software` and SnapVM Cyber theme, and creates or updates a ready-to-boot Wine VM.
+     * with `C:\SnapVM_Software` and SnapVM theme, and creates or updates a ready-to-boot Wine VM.
      */
     fun downloadAndAutoConfigureWine(
         environmentType: WineEnvironmentType = WineEnvironmentType.SOFTWARE,
@@ -6780,12 +6780,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     val envType = com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.entries
                         .firstOrNull { it.id.equals(rec.wineEnvironmentType, ignoreCase = true) }
                         ?: com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
+                    val selectedRuntime = Box64WineRootfsHelper.getSelectedBionicRuntime(app)
+                    val runtimeLabel = Box64WineRootfsHelper.getInstalledVersionLabel(app, selectedRuntime)
+                        ?: selectedRuntime.label
                     val cfg = com.ruralerides.snapvm.engine.WineContainerConfig(
                         containerId = 0,
                         name = rec.title,
                         environmentType = envType,
                         dxWrapper = rec.wineDxWrapper,
-                        screenSize = "1280x720"
+                        screenSize = "1280x720",
+                        preferredBionicRuntime = selectedRuntime.id,
+                        preferredRuntimeVersionLabel = runtimeLabel
                     )
                     val entity = VirtualMachineEntity(
                         name = rec.title,
@@ -6795,7 +6800,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                         cpuCores = rec.cpuCores,
                         ramLimitMb = rec.ramMb,
                         primaryImageUri = "",
-                        primaryImageName = "Wine 9.21 WoW64 Environment",
+                        primaryImageName = runtimeLabel,
                         primaryImageFormat = "ROOTFS",
                         primaryImageSizeBytes = 0L,
                         bootloaderMode = "WINE_USER_SPACE",

@@ -304,6 +304,28 @@ object WineThemeRegistrySync {
             else -> "C:\\windows\\resources\\themes\\light\\light.msstyles"
         }
 
+        fun extractDesktopKeyValue(keyName: String): String? {
+            val sectionMatch = Regex("""\[Control Panel\\\\Desktop\][^\[]*""", RegexOption.IGNORE_CASE)
+                .find(existing)
+                ?.value
+                ?: return null
+            val kvMatch = Regex("""(?im)^\s*"${Regex.escape(keyName)}"\s*=\s*(.+)$""")
+                .find(sectionMatch)
+                ?: return null
+            return kvMatch.groupValues[1].trim()
+        }
+        val rawWallpaper = extractDesktopKeyValue("Wallpaper")?.trim()
+        val preservedWallpaper = if (rawWallpaper != null &&
+            rawWallpaper.trim('"').endsWith(".bmp", ignoreCase = true)
+        ) {
+            rawWallpaper
+        } else {
+            "\"${MicrodroidEl2RootfsBridge.WALLPAPER_WIN_PATH}\""
+        }
+        val preservedWallpaperStyle = extractDesktopKeyValue("WallpaperStyle") ?: "\"2\""
+        val preservedTileWallpaper = extractDesktopKeyValue("TileWallpaper") ?: "\"0\""
+        val preservedLogPixels = extractDesktopKeyValue("LogPixels")
+
         val block = buildString {
             appendLine()
             appendLine("[Control Panel\\\\Colors] 1700000000")
@@ -327,6 +349,12 @@ object WineThemeRegistrySync {
             appendLine("\"MenuText\"=\"${p.menuText}\"")
             appendLine()
             appendLine("[Control Panel\\\\Desktop] 1700000000")
+            appendLine("\"Wallpaper\"=$preservedWallpaper")
+            appendLine("\"WallpaperStyle\"=$preservedWallpaperStyle")
+            appendLine("\"TileWallpaper\"=$preservedTileWallpaper")
+            if (preservedLogPixels != null) {
+                appendLine("\"LogPixels\"=$preservedLogPixels")
+            }
             appendLine("\"FontSmoothing\"=\"${if (clearTypeEnabled) "2" else "0"}\"")
             appendLine("\"FontSmoothingType\"=dword:${if (clearTypeEnabled) "00000002" else "00000000"}")
             appendLine("\"FontSmoothingOrientation\"=dword:00000001")

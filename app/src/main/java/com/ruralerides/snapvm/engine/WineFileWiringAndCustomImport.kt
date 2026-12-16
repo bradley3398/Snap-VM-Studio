@@ -494,11 +494,22 @@ object WineFileWiringAndCustomImport {
             stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_faudio_openal"), prefixDir)
         }
 
-        // 2. Stage FEXCore ARM64EC / WoW64 PE DLLs + companion ARM64 .so libraries
+        // 2. Stage FEXCore ARM64EC / WoW64 PE DLLs + companion ARM64 .so libraries ONLY when ARM64EC/FEX is active;
+        //    when switching back to Box64 or Vanilla Wine (x86_64 ELF 0x3E), clear stale FEX unixlibs/DLLs cleanly.
         var stagedFex = 0
         val fexPackDir = File(filesDir, "wine_fexcore_dlls")
         val sysLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
-        if (fexPackDir.isDirectory) {
+        val runtimeRoot = resolvedRuntime?.rootfsDir
+        val runtimeWineBin = runtimeRoot?.let { WineEngineFutureGuard.resolveWineBinary(it) }
+        val runtimeMachine = runtimeWineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+        val wantsFexArm64Ec = when {
+            config.translatorEngine == WineTranslatorOption.FEX_EMU -> runtimeMachine != WineEngineFutureGuard.ELF_MACHINE_X86_64
+            config.translatorEngine == WineTranslatorOption.BOX64 -> false
+            runtimeMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64 -> true
+            runtimeMachine == WineEngineFutureGuard.ELF_MACHINE_X86_64 -> false
+            else -> resolvedRuntime?.slot == BionicWineRuntimeOption.PROTON_11_ARM64EC
+        }
+        if (wantsFexArm64Ec && fexPackDir.isDirectory) {
             fexPackDir.walkTopDown().filter { it.isFile }.forEach { f ->
                 val fn = f.name.lowercase(Locale.ROOT)
                 when {
@@ -524,6 +535,12 @@ object WineFileWiringAndCustomImport {
                     }
                 }
             }
+        } else if (!wantsFexArm64Ec) {
+            WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(
+                filesDir = filesDir,
+                prefixDir = prefixDir,
+                wineRoot = runtimeRoot
+            )
         }
 
         // 3. Wire Core Windows Fonts into prefix drive_c/windows/Fonts & sysroot

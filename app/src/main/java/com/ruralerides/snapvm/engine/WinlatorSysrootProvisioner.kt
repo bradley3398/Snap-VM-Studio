@@ -3026,7 +3026,7 @@ object WinlatorSysrootProvisioner {
             }
         }
         for (wineSo in listOf(
-            "ntdll.so", "win32u.so", "winex11.so", "bcrypt.so", "secur32.so",
+            "ntdll.so", "win32u.so", "bcrypt.so", "secur32.so",
             "ws2_32.so", "crypt32.so", "dnsapi.so", "nsiproxy.so",
             "winevulkan.so", "opengl32.so"
         )) {
@@ -3037,6 +3037,15 @@ object WinlatorSysrootProvisioner {
             if (!found) {
                 missingSo += "unix/$wineSo"
             }
+        }
+        val hasWinex11 = unixDirs.any { d ->
+            listOf("winex11.so", "winex11.drv.so").any { name ->
+                val f = File(d, name)
+                f.isFile && f.length() > 0L
+            }
+        }
+        if (!hasWinex11) {
+            missingSo += "unix/winex11.so"
         }
         val hasHid = unixDirs.any { d ->
             val b = File(d, "winebus.so")

@@ -404,6 +404,16 @@ class ExampleRobolectricTest {
                 config = roundTrip,
                 context = context
             )
+            // Zero pre-boot .reg writes: user.reg must NOT exist before system.reg is healthy win64 >= 50 KB
+            org.junit.Assert.assertFalse(java.io.File(prefixDir, "user.reg").exists())
+
+            java.io.File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "A".repeat(55_000))
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.applyConfigToPrefix(
+                filesDir = context.filesDir,
+                prefixDir = prefixDir,
+                config = roundTrip,
+                context = context
+            )
             // Verify live user.reg was auto-generated with wallpaper, emerald theme, DualSense VID:PID, PDF printer, ClearType, and Steam keys
             val userReg = java.io.File(prefixDir, "user.reg").readText()
             org.junit.Assert.assertTrue(userReg.contains("snapvm_cyber_wallpaper.bmp"))

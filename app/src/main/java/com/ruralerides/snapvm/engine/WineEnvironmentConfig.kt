@@ -1557,18 +1557,34 @@ data class WineContainerConfig(
         }
 
         // 4b. Vulkan ICD & Driver Routing from TurnipDriverManager
+        val isNonTurnipDriver = graphicsDriver in setOf(
+            WineGraphicsDriverOption.MALI_PANVK_ZINK,
+            WineGraphicsDriverOption.VORTEK_UNIVERSAL,
+            WineGraphicsDriverOption.LLVMPIPE_CPU,
+            WineGraphicsDriverOption.VIRGL_OPENGL,
+            WineGraphicsDriverOption.ADRENO_PROPRIETARY_VK,
+            WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN
+        )
         val resolvedGpuSpec = TurnipDriverManager.resolveVulkanIcdAndLdPaths(
             filesDir = cacheDir.parentFile ?: cacheDir,
             nativeLibraryDir = nativeLibraryDir,
             config = this
         )
         env["SNAPVM_GPU_DRIVER_NAME"] = resolvedGpuSpec.driverDisplayName
-        if (resolvedGpuSpec.icdJsonPath != null) {
-            env["VK_ICD_FILENAMES"] = resolvedGpuSpec.icdJsonPath
-            env["VK_DRIVER_FILES"] = resolvedGpuSpec.icdJsonPath
-        }
-        if (resolvedGpuSpec.extraLdLibraryPath != null) {
-            env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"] = resolvedGpuSpec.extraLdLibraryPath
+        if (isNonTurnipDriver) {
+            env.remove("VK_ICD_FILENAMES")
+            env.remove("VK_DRIVER_FILES")
+            env.remove("SNAPVM_TURNIP_ICD_LIB")
+            env.remove("SNAPVM_GPU_DRIVER_EXTRA_LD_PATH")
+            env.remove("TU_DEBUG")
+        } else {
+            if (resolvedGpuSpec.icdJsonPath != null) {
+                env["VK_ICD_FILENAMES"] = resolvedGpuSpec.icdJsonPath
+                env["VK_DRIVER_FILES"] = resolvedGpuSpec.icdJsonPath
+            }
+            if (resolvedGpuSpec.extraLdLibraryPath != null) {
+                env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"] = resolvedGpuSpec.extraLdLibraryPath
+            }
         }
         if (dxvkAsyncEnabled) {
             env["DXVK_ASYNC"] = "1"
@@ -2148,8 +2164,11 @@ object WineContainerConfigStore {
         config: WineContainerConfig,
         filesDir: File? = null
     ): File {
-        prefixDir.mkdirs()
         val sysReg = File(prefixDir, "system.reg")
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            return sysReg
+        }
+        prefixDir.mkdirs()
         val spec = resolveWindowsNtVersionSpec(config.windowsVersion)
         val epochSec = System.currentTimeMillis() / 1000L
 
@@ -2735,7 +2754,7 @@ object WineContainerConfigStore {
 
         // 3b. Automatically write/merge Branded Wallpaper, Theme, Dark Mode, Controller & Workstation keys
         //     directly into Wine's live native `user.reg` when allowed (skipped prior to first-boot wineboot --init).
-        if (writeUserReg) {
+        if (writeUserReg && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled, context = context)
             WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
             WineAudioBridgeServer.syncWineAudioDriverRegistry(prefixDir, config)
@@ -2757,8 +2776,11 @@ object WineContainerConfigStore {
         virtualDesktopEnabled: Boolean = true,
         context: Context? = null
     ): File {
-        prefixDir.mkdirs()
         val userRegFile = File(prefixDir, "user.reg")
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            return userRegFile
+        }
+        prefixDir.mkdirs()
         val normalizedTheme = config.wineDesktopTheme.uppercase()
         val palette = WineDesktopThemeOption.resolvePalette(config.wineDesktopTheme)
         val lightThemeDword = if (palette.isLight) "dword:00000001" else "dword:00000000"
@@ -2768,13 +2790,9 @@ object WineContainerConfigStore {
             palette.spoofVersion
         }
 
-        val hasInitializedSystemReg = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir) || isSystemRegHealthy(prefixDir)
-        val writeVirtualDesktopKeys = virtualDesktopEnabled && hasInitializedSystemReg
-        val effectiveDpi = if (hasInitializedSystemReg) {
-            config.resolveEffectiveDpiScale(context)
-        } else {
-            config.dpiScale.coerceIn(96, 240)
-        }
+        val hasInitializedSystemReg = true
+        val writeVirtualDesktopKeys = virtualDesktopEnabled
+        val effectiveDpi = config.resolveEffectiveDpiScale(context)
 
         val card = config.gpuSpoofCard()
         val ctrl = config.gameControllerProfile
@@ -3243,11 +3261,7 @@ object WineContainerConfigStore {
             turnipZinkEnabled = config.graphicsDriver in setOf(
                 WineGraphicsDriverOption.TURNIP_ADRENO,
                 WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN,
-                WineGraphicsDriverOption.ZINK_VULKAN_GL,
-                WineGraphicsDriverOption.VORTEK_UNIVERSAL,
-                WineGraphicsDriverOption.ADRENO_PROPRIETARY_VK,
-                WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN,
-                WineGraphicsDriverOption.MALI_PANVK_ZINK
+                WineGraphicsDriverOption.ZINK_VULKAN_GL
             ),
             primaryImageUri = config.launchExecutablePath.trim().ifBlank { vm.primaryImageUri },
             primaryImageName = config.launchExecutablePath.trim().ifBlank {

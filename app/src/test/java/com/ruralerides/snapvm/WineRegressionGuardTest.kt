@@ -238,19 +238,17 @@ class WineRegressionGuardTest {
         val prefixDir = tempFolder.newFolder("prefix_desktop_gate")
         val cfg = WineContainerConfig(containerId = 88, name = "Desktop Gate Test", screenSize = "1280x720")
 
-        // 1. Fresh prefix (no system.reg) -> must NOT write Software\Wine\Explorer
+        // 1. Fresh prefix (no system.reg) -> must NOT create or write user.reg pre-boot
         val regBefore = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
-        val beforeText = regBefore.readText()
-        assertFalse(beforeText.contains("Software\\\\Wine\\\\Explorer"))
-        assertFalse(beforeText.contains("\"Desktop\"=\"SnapVM\""))
+        assertFalse(regBefore.exists())
 
-        // 2. Small/incomplete system.reg (< 100 KB, e.g. broken 16 KB prefix) -> still deferred & strips any stale section
-        File(prefixDir, "system.reg").writeBytes(ByteArray(16_384) { 'A'.code.toByte() })
+        // 2. Small/incomplete system.reg (< 50 KB, e.g. broken 16 KB prefix) -> still deferred & does not write user.reg
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "A".repeat(16_384))
         val regSmall = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
-        assertFalse(regSmall.readText().contains("Software\\\\Wine\\\\Explorer"))
+        assertFalse(regSmall.exists())
 
-        // 3. Initialized system.reg (>= 100 KB) -> virtual desktop enabled immediately
-        File(prefixDir, "system.reg").writeBytes(ByteArray(120_000) { 'B'.code.toByte() })
+        // 3. Initialized #arch=win64 system.reg (>= 50 KB) -> virtual desktop enabled immediately
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "B".repeat(120_000))
         val regAfter = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true)
         val afterText = regAfter.readText()
         assertTrue(afterText.contains("[Software\\\\Wine\\\\Explorer]"))
@@ -2082,7 +2080,7 @@ class WineRegressionGuardTest {
     @Test
     fun `Phase 5 - X11 Driver uses Managed Y, Decorated Y, UseTakeFocus Y and titlebar filter skips popups and fullscreen`() {
         val prefixDir = tempFolder.newFolder("prefix_phase5")
-        File(prefixDir, "system.reg").writeBytes(ByteArray(120_000) { 'A'.code.toByte() })
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "A".repeat(120_000))
         val cfg = WineContainerConfig(containerId = 55, name = "Titlebar Guard")
         val regText = WineContainerConfigStore.upsertWineUserReg(prefixDir, cfg, virtualDesktopEnabled = true).readText()
         assertTrue(regText.contains("\"Managed\"=\"Y\""))

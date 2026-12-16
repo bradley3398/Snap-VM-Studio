@@ -2594,6 +2594,14 @@ class EngineAndAssistantLogicTest {
                 java.io.File(fontDir, fontName).writeBytes(ByteArray(2048) { 0x01 })
             }
 
+            val arm64Root = java.io.File(tempFilesDir, "wine_rootfs/bionic_proton_11_arm64ec").apply {
+                java.io.File(this, "bin").mkdirs()
+                java.io.File(this, "bin/wine").writeBytes(arm64Bytes)
+            }
+            val vanillaX64Root = java.io.File(tempFilesDir, "wine_rootfs/bionic_vanilla_wine_x86_64").apply {
+                java.io.File(this, "bin").mkdirs()
+                java.io.File(this, "bin/wine").writeBytes(x64Bytes)
+            }
             val prefixDir = java.io.File(tempFilesDir, "wine_prefix_vm_99").apply {
                 java.io.File(this, "drive_c").mkdirs()
                 val dos = java.io.File(this, "dosdevices").apply { mkdirs() }
@@ -2605,14 +2613,19 @@ class EngineAndAssistantLogicTest {
             val cfg = WineContainerConfig(
                 containerId = 99,
                 name = "Sarek Wiring Check",
-                dxWrapper = WineDxWrapperOption.DXVK_SAREK
+                dxWrapper = WineDxWrapperOption.DXVK_SAREK,
+                preferredBionicRuntime = BionicWineRuntimeOption.PROTON_11_ARM64EC.id
+            )
+            val resolvedArm64 = Box64WineRootfsHelper.ResolvedContainerRuntime(
+                slot = BionicWineRuntimeOption.PROTON_11_ARM64EC,
+                rootfsDir = arm64Root
             )
             val wireRes = WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
                 filesDir = tempFilesDir,
                 nativeLibraryDir = "",
                 prefixDir = prefixDir,
                 config = cfg,
-                resolvedRuntime = null
+                resolvedRuntime = resolvedArm64
             )
             assertTrue("Expected DXVK-Sarek + D7VK DLLs wired", wireRes.stagedDxDllCount >= 2)
             assertEquals(1, wireRes.stagedFexDllCount)
@@ -2621,6 +2634,20 @@ class EngineAndAssistantLogicTest {
             assertTrue(java.io.File(prefixDir, "drive_c/windows/syswow64/ddraw.dll").exists())
             assertTrue(java.io.File(prefixDir, "drive_c/windows/system32/libarm64ecfex.dll").exists())
             assertTrue(java.io.File(prefixDir, "drive_c/windows/Fonts/LiberationSans-Regular.ttf").exists())
+
+            // Switching container to Vanilla x86_64 (0x3E) Box64 clears stale FEXCore DLLs cleanly
+            val box64SwitchRes = WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                filesDir = tempFilesDir,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                config = cfg.copy(preferredBionicRuntime = BionicWineRuntimeOption.VANILLA_WINE.id),
+                resolvedRuntime = Box64WineRootfsHelper.ResolvedContainerRuntime(
+                    slot = BionicWineRuntimeOption.VANILLA_WINE,
+                    rootfsDir = vanillaX64Root
+                )
+            )
+            assertEquals(0, box64SwitchRes.stagedFexDllCount)
+            assertFalse(java.io.File(prefixDir, "drive_c/windows/system32/libarm64ecfex.dll").exists())
 
             // 4. Live 8-subsystem Wine File Wiring Inspector audit
             val report = WineFileWiringAndCustomImport.auditWineFileWiring(

@@ -313,21 +313,95 @@ object WineEngineFutureGuard {
         preferArm64Ec: Boolean = true,
         enableAvx: Boolean = true
     ): HodllProbeResult {
+        val wineBin = wineRoot?.let { resolveWineBinary(it) }
+        val wineMachine = wineBin?.let { getElfMachine(it) } ?: 0
+        val effectiveArm64Ec = preferArm64Ec && wineMachine != ELF_MACHINE_X86_64
         val probe = detectTranslatorModules(
             wineRoot = wineRoot,
             prefixDir = prefixDir,
-            selection = HodllSelection.AUTO,
-            preferArm64Ec = preferArm64Ec
+            selection = if (effectiveArm64Ec) HodllSelection.AUTO else HodllSelection.BOX64,
+            preferArm64Ec = effectiveArm64Ec
         )
-        probe.resolvedHodllEnv?.let { env["HODLL"] = it }
+        if (probe.resolvedHodllEnv != null) {
+            env["HODLL"] = probe.resolvedHodllEnv
+        } else {
+            env.remove("HODLL")
+        }
         if (probe.hasArm64EcFex || probe.hasWow64Fex || enableAvx) {
             env["WINE_ENABLE_ARM64_AVX_EMULATION"] = "1"
-            if (probe.hasArm64EcFex) {
+            if (effectiveArm64Ec && probe.hasArm64EcFex) {
                 env["SNAPVM_ARM64EC_ACTIVE"] = "1"
+            } else {
+                env.remove("SNAPVM_ARM64EC_ACTIVE")
             }
             env.putIfAbsent("BOX64_AVX", "1")
         }
         return probe
+    }
+
+    private val STALE_FEX_UNIX_SO_NAMES = setOf(
+        "libarm64ecfex.so",
+        "libarm64ecfex.dll.so",
+        "libwow64fex.so",
+        "libwow64fex.dll.so",
+        "libwofex.dll.so",
+        "libfex_arm64ec.so",
+        "libfexcore.so",
+        "fexcore.so"
+    )
+
+    private val STALE_FEX_PE_DLL_NAMES = setOf(
+        "libarm64ecfex.dll",
+        "libwow64fex.dll",
+        "libarm64ecfex.dll.so",
+        "libwow64fex.dll.so"
+    )
+
+    /**
+     * Removes stale FEXCore unixlib `.so` libraries and FEX PE DLLs from the Bionic sysroot,
+     * active Wine prefix `system32`/`syswow64`, and non-ARM64 Wine unixlib directories when
+     * switching back to Box64 or Vanilla Wine (preserving cached downloads in `wine_fexcore_dlls/`).
+     */
+    fun clearStaleFexUnixLibsAndDlls(
+        filesDir: File,
+        prefixDir: File,
+        wineRoot: File? = null
+    ): Int {
+        var removed = 0
+        val candidateDirs = mutableListOf(
+            File(filesDir, "bionic_arm64_sysroot/usr/lib"),
+            File(filesDir, "bionic_arm64_sysroot/lib")
+        )
+        val wineBin = wineRoot?.let { resolveWineBinary(it) }
+        val isArm64Wine = wineBin != null && getElfMachine(wineBin) == ELF_MACHINE_AARCH64
+        if (wineRoot != null && wineRoot.isDirectory && !isArm64Wine) {
+            listOf("lib/wine/x86_64-unix", "lib/wine/aarch64-unix", "lib64/wine/x86_64-unix", "lib64/wine/aarch64-unix")
+                .mapTo(candidateDirs) { File(wineRoot, it) }
+        }
+        candidateDirs.filter { it.isDirectory }.forEach { dir ->
+            dir.listFiles()?.forEach { f ->
+                val low = f.name.lowercase(Locale.ROOT)
+                if (low in STALE_FEX_UNIX_SO_NAMES) {
+                    if (runCatching { java.nio.file.Files.deleteIfExists(f.toPath()) }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+            }
+        }
+        listOf(
+            File(prefixDir, "drive_c/windows/system32"),
+            File(prefixDir, "drive_c/windows/syswow64")
+        ).filter { it.isDirectory }.forEach { dir ->
+            dir.listFiles()?.forEach { f ->
+                val low = f.name.lowercase(Locale.ROOT)
+                if (low in STALE_FEX_PE_DLL_NAMES) {
+                    if (runCatching { java.nio.file.Files.deleteIfExists(f.toPath()) }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+            }
+        }
+        return removed
     }
 
     suspend fun syncFexCoreWow64RegistryAndDllsLocked(

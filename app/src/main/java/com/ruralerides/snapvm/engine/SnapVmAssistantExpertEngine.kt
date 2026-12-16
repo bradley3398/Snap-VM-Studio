@@ -384,7 +384,8 @@ object SnapVmAssistantExpertEngine {
         activeGpuTier: WineEngineFutureGuard.VerifiedGpuTier? = null
     ): SixteenPointSmokeTestReport {
         val filesDir = context.filesDir
-        val wineRoot = Box64WineRootfsHelper.findWineRootfs(context)
+        val wineRoot = Box64WineRootfsHelper.resolveRuntimeForContainer(context, config)?.rootfsDir
+            ?: Box64WineRootfsHelper.findWineRootfs(context)
         val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRoot)
         val serverBin = WineEngineFutureGuard.resolveWineserverBinary(wineRoot)
         val rtAudit = wineRoot?.let { ProtonRuntimeAuditor.auditRuntime(it) }

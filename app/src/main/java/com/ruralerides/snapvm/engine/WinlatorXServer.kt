@@ -138,7 +138,14 @@ class WinlatorXServer(
     @Volatile
     var activeEraTheme: SnapVmWindowDecorator.WindowsEraTheme = SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK
         set(value) {
+            val changed = field != value
             field = value
+            if (changed) {
+                synchronized(fbLock) {
+                    cachedWallpaperBitmap?.recycle()
+                    cachedWallpaperBitmap = null
+                }
+            }
             recompositeVisibleWindows()
         }
 
@@ -1384,28 +1391,6 @@ class WinlatorXServer(
                 targetCanvas.drawBitmap(loadedBmp, null, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
                 loadedBmp.recycle()
             } else {
-                targetCanvas.drawColor(Color.rgb(10, 20, 26))
-                val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(48, 34, 197, 94)
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2f
-                }
-                val blueGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(48, 56, 189, 248)
-                    style = Paint.Style.STROKE
-                    strokeWidth = 2f
-                }
-                val gridStep = (w / 16).coerceAtLeast(48)
-                var gx = 0
-                while (gx < w) {
-                    targetCanvas.drawLine(gx.toFloat(), 0f, gx.toFloat(), h.toFloat(), blueGridPaint)
-                    gx += gridStep
-                }
-                var gy = 0
-                while (gy < h) {
-                    targetCanvas.drawLine(0f, gy.toFloat(), w.toFloat(), gy.toFloat(), accentPaint)
-                    gy += gridStep
-                }
                 val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.WHITE
                     textAlign = Paint.Align.CENTER
@@ -1413,9 +1398,113 @@ class WinlatorXServer(
                     isFakeBoldText = true
                 }
                 val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(52, 211, 153)
+                    color = Color.rgb(226, 232, 240)
                     textAlign = Paint.Align.CENTER
                     textSize = (h * 0.03f).coerceIn(14f, 32f)
+                }
+                when (activeEraTheme) {
+                    SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC,
+                    SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC -> {
+                        // Windows 2000 / Classic solid steel-blue #3A6EA5 matching reference screenshot
+                        targetCanvas.drawColor(Color.rgb(58, 110, 165))
+                        titlePaint.alpha = 230
+                        subPaint.color = Color.rgb(212, 208, 200)
+                    }
+                    SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO -> {
+                        // Windows 8.1 Amber Gold Metro matching reference screenshot
+                        targetCanvas.drawColor(Color.rgb(230, 162, 26))
+                        val foldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.FILL
+                            color = Color.rgb(212, 130, 12)
+                        }
+                        val foldPath = android.graphics.Path().apply {
+                            moveTo(0f, h * 0.42f)
+                            lineTo(w * 0.56f, h.toFloat())
+                            lineTo(0f, h.toFloat())
+                            close()
+                        }
+                        targetCanvas.drawPath(foldPath, foldPaint)
+                        val lightFoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.FILL
+                            color = Color.argb(95, 255, 246, 224)
+                        }
+                        val lightPath = android.graphics.Path().apply {
+                            moveTo(w * 0.42f, h * 0.35f)
+                            lineTo(w * 0.85f, h.toFloat())
+                            lineTo(w * 0.56f, h.toFloat())
+                            close()
+                        }
+                        targetCanvas.drawPath(lightPath, lightFoldPaint)
+                        titlePaint.color = Color.rgb(255, 251, 242)
+                        subPaint.color = Color.rgb(255, 248, 230)
+                    }
+                    SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO,
+                    SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO -> {
+                        // Windows 7 Harmony Deep Sky Aero matching reference screenshot
+                        val aeroShader = android.graphics.LinearGradient(
+                            0f, 0f, w.toFloat(), h.toFloat(),
+                            intArrayOf(
+                                Color.rgb(16, 58, 108),
+                                Color.rgb(31, 101, 172),
+                                Color.rgb(15, 50, 92)
+                            ),
+                            floatArrayOf(0f, 0.52f, 1f),
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
+                        targetCanvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { shader = aeroShader })
+                        val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = (h * 0.012f).coerceAtLeast(3f)
+                            color = Color.argb(65, 165, 220, 255)
+                        }
+                        targetCanvas.drawArc(
+                            -w * 0.25f, h * 0.38f, w * 0.72f, h * 1.15f,
+                            210f, 110f, false, auraPaint
+                        )
+                        subPaint.color = Color.rgb(174, 216, 250)
+                    }
+                    SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE,
+                    SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE,
+                    SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER -> {
+                        // Windows XP Luna sky-to-meadow backdrop
+                        val xpShader = android.graphics.LinearGradient(
+                            0f, 0f, 0f, h.toFloat(),
+                            intArrayOf(
+                                Color.rgb(36, 94, 220),
+                                Color.rgb(91, 162, 234),
+                                Color.rgb(63, 141, 41)
+                            ),
+                            floatArrayOf(0f, 0.58f, 1f),
+                            android.graphics.Shader.TileMode.CLAMP
+                        )
+                        targetCanvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { shader = xpShader })
+                        subPaint.color = Color.rgb(211, 229, 250)
+                    }
+                    else -> {
+                        targetCanvas.drawColor(Color.rgb(10, 20, 26))
+                        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(48, 34, 197, 94)
+                            style = Paint.Style.STROKE
+                            strokeWidth = 2f
+                        }
+                        val blueGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(48, 56, 189, 248)
+                            style = Paint.Style.STROKE
+                            strokeWidth = 2f
+                        }
+                        val gridStep = (w / 16).coerceAtLeast(48)
+                        var gx = 0
+                        while (gx < w) {
+                            targetCanvas.drawLine(gx.toFloat(), 0f, gx.toFloat(), h.toFloat(), blueGridPaint)
+                            gx += gridStep
+                        }
+                        var gy = 0
+                        while (gy < h) {
+                            targetCanvas.drawLine(0f, gy.toFloat(), w.toFloat(), gy.toFloat(), accentPaint)
+                            gy += gridStep
+                        }
+                        subPaint.color = Color.rgb(52, 211, 153)
+                    }
                 }
                 val safeOwner = ownerName.trim().ifBlank { "Lord Bradley Callison" }
                 targetCanvas.drawText(safeOwner, w / 2f, h * 0.48f, titlePaint)

@@ -197,7 +197,14 @@ fun CreateWineContainerWindow(
         }
     }
 
-    val isWineRuntimeInstalled = remember(wineDownloadState?.phase, managedAssets, chosenSlot, context) {
+    val chosenSlotAssetId = when (chosenSlot) {
+        BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+        BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+        BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
+        BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
+    }
+    val activeSlotDownloadState = managedAssets[chosenSlotAssetId] ?: wineDownloadState
+    val isWineRuntimeInstalled = remember(activeSlotDownloadState?.phase, managedAssets, chosenSlot, context) {
         Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, chosenSlot) ||
             Box64WineRootfsHelper.isWineRuntimeReady(context)
     }
@@ -735,7 +742,7 @@ fun CreateWineContainerWindow(
                                 vm = draftVm,
                                 config = config,
                                 isWineRuntimeInstalled = isWineRuntimeInstalled,
-                                wineDownloadState = wineDownloadState,
+                                wineDownloadState = activeSlotDownloadState,
                                 vmSoftwareStates = vmSoftwareStates,
                                 repairStatusMessage = repairStatusMessage,
                                 autoTuneStatusMessage = autoTuneStatusMessage,
@@ -748,11 +755,22 @@ fun CreateWineContainerWindow(
                                         envType = envType,
                                         profile = profile
                                     )
+                                    val mappedGoal = when (envType) {
+                                        WineEnvironmentType.GAMING -> GuidedWorkloadGoal.PC_GAMING_DX9_TO_DX12
+                                        WineEnvironmentType.SOFTWARE,
+                                        WineEnvironmentType.CREATIVE_STUDIO,
+                                        WineEnvironmentType.DEVELOPER_WORKSTATION -> GuidedWorkloadGoal.WINDOWS_APPS
+                                        WineEnvironmentType.RETRO_CLASSIC,
+                                        WineEnvironmentType.ULTRA_LITE_STABLE -> GuidedWorkloadGoal.BALANCED_ALL_ROUND
+                                    }
+                                    selectedGoal = mappedGoal
                                     config = preset.copy(
                                         wallpaperOwnerName = config.wallpaperOwnerName,
                                         customBackgroundStyle = config.customBackgroundStyle,
                                         launchExecutablePath = config.launchExecutablePath,
-                                        drives = config.drives
+                                        drives = config.drives,
+                                        preferredBionicRuntime = config.preferredBionicRuntime,
+                                        preferredRuntimeVersionLabel = config.preferredRuntimeVersionLabel
                                     )
                                     autoTuneStatusMessage = WineDeviceAutoDetector.detectOptimalProfile(profile, envType).rationale
                                 },
@@ -766,7 +784,7 @@ fun CreateWineContainerWindow(
                                     autoTuneStatusMessage = report.rationale
                                 },
                                 onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
-                                onCancelWineDownload = onCancelWineDownload,
+                                onCancelWineDownload = { onCancelAssetDownload(chosenSlotAssetId) },
                                 onDownloadWineSoftware = { pkg -> onDownloadWineSoftware(draftVm, pkg) },
                                 onDownloadWineStarterPack = { onDownloadWineStarterPack(draftVm, config.environmentType) },
                                 onRepairPrefix = {

@@ -896,18 +896,39 @@ class WineContainerProcessManager(
         env["DXVK_STATE_CACHE_PATH"] = shaderDir.absolutePath
         env["MESA_SHADER_CACHE_DIR"] = shaderDir.absolutePath
 
+        val readyWineBin = WineEngineFutureGuard.resolveWineBinary(readyWineRootfs)
+        val readyWineMachine = readyWineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+        val useFexArm64Ec = when {
+            wineCfg.translatorEngine == WineTranslatorOption.BOX64 -> false
+            readyWineMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64 -> true
+            readyWineMachine == WineEngineFutureGuard.ELF_MACHINE_X86_64 -> false
+            else -> resolvedContainerRuntime?.slot == BionicWineRuntimeOption.PROTON_11_ARM64EC ||
+                wineCfg.translatorEngine == WineTranslatorOption.FEX_EMU
+        }
         val hodllProbe = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
             wineRoot = readyWineRootfs,
             prefixDir = prefixDir,
             env = env,
-            preferArm64Ec = true,
+            preferArm64Ec = useFexArm64Ec,
             enableAvx = true
         )
-        val fexSync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
-            containerId = vm.id,
-            wineRoot = readyWineRootfs,
-            prefixDir = prefixDir
-        )
+        val fexSync = if (useFexArm64Ec) {
+            WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                containerId = vm.id,
+                wineRoot = readyWineRootfs,
+                prefixDir = prefixDir
+            )
+        } else {
+            val cleanedFex = WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(
+                filesDir = context.filesDir,
+                prefixDir = prefixDir,
+                wineRoot = readyWineRootfs
+            )
+            env.remove("HODLL")
+            env.remove("SNAPVM_ARM64EC_ACTIVE")
+            appendLog("SYSTEM", "[WINE-FEX] Box64/Vanilla active (e_machine=0x${readyWineMachine.toString(16)}) — cleared $cleanedFex stale FEX file(s)")
+            WineEngineFutureGuard.FexWow64SyncResult(emptyList(), false, false, false)
+        }
         appendLog(
             "SYSTEM",
             "[WINE-FEX] translator=${hodllProbe.activeTranslatorLabel} hodll=${env["HODLL"] ?: "none"} regUpdated=${fexSync.registryUpdated} amd64=${fexSync.amd64Registered} x86=${fexSync.x86Registered}"
@@ -1280,7 +1301,11 @@ class WineContainerProcessManager(
         val previousRuntimeId = existingMeta?.runtimeId
             ?: runCatching { legacyRuntimeIdFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
         if (previousRuntimeId.isNotBlank() && previousRuntimeId != currentRuntimeId) {
-            appendLog("SYSTEM", "[WINE-RUNTIME-SWITCH] Detected runtime switch ($previousRuntimeId -> $currentRuntimeId) — backing up registry & running wineboot -u")
+            appendLog("SYSTEM", "[WINE-RUNTIME-SWITCH] Detected runtime switch ($previousRuntimeId -> $currentRuntimeId) — backing up registry, cleaning stale FEX libs if Box64/Vanilla & running wineboot -u")
+            val targetWineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+            if (targetWineBin == null || WineEngineFutureGuard.getElfMachine(targetWineBin) != WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
+                WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, wineRootfs)
+            }
             WineEngineFutureGuard.snapshotRegBackup(prefixDir)
             runCatching {
                 val wineElf = WineEngineFutureGuard.resolveWineBinary(wineRootfs) ?: File(wineRootfs, "bin/wine")
@@ -1398,7 +1423,13 @@ class WineContainerProcessManager(
         }
 
         if (prefixHealthy) {
-            WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(vm.id, wineRootfs, prefixDir)
+            val activeWineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+            val isArm64Wine = activeWineBin != null && WineEngineFutureGuard.getElfMachine(activeWineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+            if (isArm64Wine) {
+                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(vm.id, wineRootfs, prefixDir)
+            } else {
+                WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, wineRootfs)
+            }
             WineEngineFutureGuard.writePrefixMeta(
                 prefixDir,
                 WineEngineFutureGuard.PrefixMeta(
@@ -1441,13 +1472,18 @@ class WineContainerProcessManager(
         val wineBin = WineEngineFutureGuard.resolveWineBinary(readyWineRootfs)
             ?: File(readyWineRootfs, "bin/wine").takeIf { it.exists() }
             ?: File(readyWineRootfs, "bin/wine64")
+        val wineBinMachine = WineEngineFutureGuard.getElfMachine(wineBin)
+        val isArm64WineBinary = wineBinMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        val isX86_64WineBinary = wineBinMachine == WineEngineFutureGuard.ELF_MACHINE_X86_64
         val nativeLibDir = context.applicationInfo.nativeLibraryDir ?: ""
-        val effectiveTranslatorPref = if (resolvedRuntime?.slot == BionicWineRuntimeOption.PROTON_11_ARM64EC &&
-            wineCfg.translatorEngine == WineTranslatorOption.AUTO
-        ) {
-            WineTranslatorOption.FEX_EMU
-        } else {
-            wineCfg.translatorEngine
+        val effectiveTranslatorPref = when {
+            isX86_64WineBinary && wineCfg.translatorEngine == WineTranslatorOption.AUTO -> WineTranslatorOption.BOX64
+            (isArm64WineBinary || (wineBinMachine == 0 && resolvedRuntime?.slot == BionicWineRuntimeOption.PROTON_11_ARM64EC)) &&
+                wineCfg.translatorEngine == WineTranslatorOption.AUTO -> WineTranslatorOption.FEX_EMU
+            else -> wineCfg.translatorEngine
+        }
+        if (!isArm64WineBinary && effectiveTranslatorPref != WineTranslatorOption.FEX_EMU) {
+            WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, readyWineRootfs)
         }
         val resolved = WineUserspaceTranslatorPipeline.resolveTranslator(
             nativeLibraryDir = nativeLibDir,
@@ -1638,6 +1674,18 @@ class WineContainerProcessManager(
                 nativeLibraryDir = nativeLibDir,
                 userProvidedNativeMf = userProvidedNativeMf
             )
+            if (isArm64WineBinary && effectiveTranslatorPref != WineTranslatorOption.BOX64) {
+                WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                    wineRoot = readyWineRootfs,
+                    prefixDir = prefixDir,
+                    env = builtEnv,
+                    preferArm64Ec = true,
+                    enableAvx = true
+                )
+            } else {
+                builtEnv.remove("HODLL")
+                builtEnv.remove("SNAPVM_ARM64EC_ACTIVE")
+            }
             VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(builtEnv, readyWineRootfs, isProtonExec)
             val geckoPreflight = ExePreflightAutoDetector.prepareForLaunch(
                 guestCommand = guestExecutable,

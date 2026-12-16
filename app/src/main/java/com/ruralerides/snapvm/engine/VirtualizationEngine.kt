@@ -1410,7 +1410,8 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         nativeLibraryDir: String,
         cacheDir: File,
         filesDir: File,
-        enableTurnipZink: Boolean
+        enableTurnipZink: Boolean,
+        graphicsDriver: WineGraphicsDriverOption = WineGraphicsDriverOption.TURNIP_ADRENO
     ): Map<String, String> {
         val env = NativeProcessEnvironment.buildBaseEnvironment(
             nativeLibraryDir = nativeLibraryDir,
@@ -1441,7 +1442,12 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         env["MESA_DISK_CACHE_SINGLE_FILE"] = "1"
         env["MESA_SHADER_CACHE_MAX_SIZE"] = "256M"
 
-        if (enableTurnipZink) {
+        val isTurnipEligibleDriver = graphicsDriver in setOf(
+            WineGraphicsDriverOption.TURNIP_ADRENO,
+            WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN,
+            WineGraphicsDriverOption.ZINK_VULKAN_GL
+        )
+        if (enableTurnipZink && isTurnipEligibleDriver) {
             env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
             env["GALLIUM_DRIVER"] = "zink"
             env["TU_DEBUG"] = "noconform"
@@ -1451,6 +1457,12 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             if (freedrenoIcd.exists()) {
                 env["VK_ICD_FILENAMES"] = freedrenoIcd.absolutePath
             }
+        } else {
+            env.remove("TU_DEBUG")
+            env.remove("VK_ICD_FILENAMES")
+            env.remove("VK_DRIVER_FILES")
+            env.remove("SNAPVM_TURNIP_ICD_LIB")
+            env.remove("SNAPVM_GPU_DRIVER_EXTRA_LD_PATH")
         }
         VirtualAddressSpaceProber.applyWine39BitEnvironment(env = env)
         return env
@@ -1481,11 +1493,20 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         val wineConfig = WineContainerConfigStore.loadOrCreate(context, vm)
         val resolvedRuntime = Box64WineRootfsHelper.resolveRuntimeForContainer(context, wineConfig)
         val wineRootfs = resolvedRuntime?.rootfsDir ?: Box64WineRootfsHelper.findReadyWineRootfs(context)
+        val preResolvedWineBin = wineRootfs?.let { root ->
+            WineEngineFutureGuard.resolveWineBinary(root)
+                ?: File(root, "bin/wine").takeIf { it.exists() }
+                ?: File(root, "bin/wine64").takeIf { it.exists() }
+        }
+        val wineBinMachine = preResolvedWineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+        val isArm64WineBinary = wineBinMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        val isX86_64WineBinary = wineBinMachine == WineEngineFutureGuard.ELF_MACHINE_X86_64
         val isArm64EcSlot = resolvedRuntime?.slot == BionicWineRuntimeOption.PROTON_11_ARM64EC
-        val effectiveTranslatorPref = if (isArm64EcSlot && wineConfig.translatorEngine == WineTranslatorOption.AUTO) {
-            WineTranslatorOption.FEX_EMU
-        } else {
-            wineConfig.translatorEngine
+        val effectiveTranslatorPref = when {
+            isX86_64WineBinary && wineConfig.translatorEngine == WineTranslatorOption.AUTO -> WineTranslatorOption.BOX64
+            (isArm64WineBinary || (wineBinMachine == 0 && isArm64EcSlot)) &&
+                wineConfig.translatorEngine == WineTranslatorOption.AUTO -> WineTranslatorOption.FEX_EMU
+            else -> wineConfig.translatorEngine
         }
         val forceBundledUserspace = vm.customCliFlags.contains("--snapvm-force-userspace-x86", ignoreCase = true)
         val resolved = WineUserspaceTranslatorPipeline.resolveTranslator(
@@ -1509,12 +1530,23 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         }
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
 
+        val allowTurnipZink = vm.turnipZinkEnabled && wineConfig.graphicsDriver in setOf(
+            WineGraphicsDriverOption.TURNIP_ADRENO,
+            WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN,
+            WineGraphicsDriverOption.ZINK_VULKAN_GL
+        )
         val env = buildTurnipZinkBox64Env(
             nativeLibraryDir = nativeLibraryDir,
             cacheDir = context.cacheDir,
             filesDir = context.filesDir,
-            enableTurnipZink = vm.turnipZinkEnabled
+            enableTurnipZink = allowTurnipZink,
+            graphicsDriver = wineConfig.graphicsDriver
         ).toMutableMap()
+        if (!isArm64WineBinary && effectiveTranslatorPref != WineTranslatorOption.FEX_EMU) {
+            WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, wineRootfs)
+            env.remove("HODLL")
+            env.remove("SNAPVM_ARM64EC_ACTIVE")
+        }
 
         if (isWineWorkload && wineRootfs != null) {
             if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
@@ -1580,8 +1612,24 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             args.addAll(guestArgs)
             val wineServerBin = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
                 ?: File(wineRootfs, "bin/wineserver")
+            env["WINEVERPATH"] = wineRootfs.absolutePath
+            env["WINELOADER"] = wineBin.absolutePath
             env["WINESERVER"] = wineServerBin.absolutePath
-            env["WINEDLLPATH"] = "${wineRootfs.absolutePath}/lib/wine:${wineRootfs.absolutePath}/lib64/wine"
+            val dllPaths = listOf(
+                File(wineRootfs, "lib/wine/aarch64-unix"),
+                File(wineRootfs, "lib/wine/aarch64-windows"),
+                File(wineRootfs, "lib/wine/arm64ec-windows"),
+                File(wineRootfs, "lib/wine/x86_64-windows"),
+                File(wineRootfs, "lib/wine/i386-windows"),
+                File(wineRootfs, "lib/wine/x86_64-unix"),
+                File(wineRootfs, "lib/wine"),
+                File(wineRootfs, "lib64/wine")
+            ).filter { it.isDirectory }.map { it.absolutePath }.distinct()
+            env["WINEDLLPATH"] = if (dllPaths.isNotEmpty()) {
+                dllPaths.joinToString(":")
+            } else {
+                "${wineRootfs.absolutePath}/lib/wine:${wineRootfs.absolutePath}/lib64/wine"
+            }
 
             // 1-line native dlopen pre-check
             val sysrootLibDir = File(context.filesDir, "bionic_arm64_sysroot/usr/lib")

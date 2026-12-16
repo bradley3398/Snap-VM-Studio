@@ -89,7 +89,12 @@ class WineEnvironmentExpansionTest {
         assertTrue(dllOverrides.contains("msvcp140=n,b"))
         assertTrue(dllOverrides.contains("nvapi64=d"))
 
-        // upsertWineUserReg writes Direct3D, DirectSound, X11 Driver, DllOverrides, and Software\Classes file associations
+        // Zero pre-boot .reg writes: upsertWineUserReg does not create user.reg until system.reg >= 50 KB #arch=win64
+        val preBootUserReg = WineContainerConfigStore.upsertWineUserReg(prefixDir, customCfg, virtualDesktopEnabled = false)
+        assertFalse(preBootUserReg.exists())
+
+        // upsertWineUserReg writes Direct3D, DirectSound, X11 Driver, DllOverrides, and Software\Classes file associations once system.reg is healthy
+        File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "A".repeat(55_000))
         val userReg = WineContainerConfigStore.upsertWineUserReg(prefixDir, customCfg, virtualDesktopEnabled = false)
         val regText = userReg.readText()
         assertTrue(regText.contains("[Software\\\\Wine\\\\DllOverrides]"))

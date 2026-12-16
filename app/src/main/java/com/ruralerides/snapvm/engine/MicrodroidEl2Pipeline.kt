@@ -844,16 +844,18 @@ object MicrodroidEl2RootfsBridge {
             }
         }
         runCatching {
-            val effectiveCfg = wineConfig ?: WineContainerConfig.presetFor(
-                containerId = vm.id,
-                name = vm.name,
-                envType = if (isGamingContainer) {
-                    SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
-                } else {
-                    SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
-                }
-            ).copy(wineDesktopTheme = themeId)
-            WineContainerConfigStore.upsertWineUserReg(winePrefixDir, effectiveCfg)
+            if (WineEngineFutureGuard.hasHealthyWin64SystemReg(winePrefixDir)) {
+                val effectiveCfg = wineConfig ?: WineContainerConfig.presetFor(
+                    containerId = vm.id,
+                    name = vm.name,
+                    envType = if (isGamingContainer) {
+                        SnapVmUserspaceContainerTuner.WineEnvironmentType.GAMING
+                    } else {
+                        SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
+                    }
+                ).copy(wineDesktopTheme = themeId)
+                WineContainerConfigStore.upsertWineUserReg(winePrefixDir, effectiveCfg)
+            }
         }
 
         // 3. Sync on-demand downloaded per-VM installers from all catalog caches

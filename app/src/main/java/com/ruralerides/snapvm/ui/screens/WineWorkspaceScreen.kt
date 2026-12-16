@@ -561,13 +561,19 @@ fun WineWorkspaceScreen(
         }
 
         editingWineContainer?.let { targetVm ->
+            val targetSlotAsset = when (selectedBionicRuntime) {
+                BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+                BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+                BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
+                BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
+            }
             WineEnvironmentConfigSheet(
                 vm = targetVm,
                 isCreatingNew = false,
                 hostSpecs = hostSpecs,
-                wineDownloadState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
+                wineDownloadState = managedAssets[targetSlotAsset] ?: managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS],
                 onDownloadAndAutoConfigureWine = onDownloadAndAutoConfigureWine,
-                onCancelWineDownload = { onCancelAssetDownload(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
+                onCancelWineDownload = { onCancelAssetDownload(targetSlotAsset) },
                 vmSoftwareStates = vmSoftwareStates,
                 onRefreshSoftwareForVm = onRefreshSoftwareForVm,
                 onDownloadWineSoftware = onDownloadWineSoftware,
@@ -579,10 +585,14 @@ fun WineWorkspaceScreen(
                     onSelectWineTab(WineWorkspaceTab.BINARIES)
                 },
                 onFixBrowsersForContainer = onRunBrowserFixAll,
+                managedAssets = managedAssets,
+                onDownloadAsset = onDownloadAsset,
+                onCancelAssetDownload = onCancelAssetDownload,
                 onDismiss = { editingWineContainer = null },
                 onSave = { cfg, updatedEntity, launchNow ->
                     runCatching { WineContainerConfigStore.save(context.filesDir, cfg) }
                     onUpdateWineEnvironment(updatedEntity)
+                    pinnedRefreshTick++
                     editingWineContainer = null
                     if (launchNow) {
                         onSelectWineContainer(updatedEntity.id)
@@ -1021,6 +1031,8 @@ private fun WineContainersListTab(
                     isRunning = isRunningThis,
                     isAdvancedMode = isAdvancedMode,
                     pinnedShortcuts = pinnedShortcuts,
+                    managedAssets = managedAssets,
+                    pinnedRefreshTick = pinnedRefreshTick,
                     onLaunch = { onLaunch(vm) },
                     onOpenViewer = { onOpenViewer(vm) },
                     onStop = onStop,
@@ -1050,6 +1062,8 @@ private fun WineContainerCard(
     isRunning: Boolean,
     isAdvancedMode: Boolean,
     pinnedShortcuts: List<WineShortcutPin>,
+    managedAssets: Map<VmAssetId, ManagedVmAssetState>,
+    pinnedRefreshTick: Int,
     onLaunch: () -> Unit,
     onOpenViewer: () -> Unit,
     onStop: () -> Unit,
@@ -1102,7 +1116,23 @@ private fun WineContainerCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     val cardCtx = LocalContext.current
-                    val resolvedRuntimeInfo = remember(cardCtx, vm.id, vm.primaryImageName, vm.displayResolution, vm.adrenoDriverMode) {
+                    val assetPhaseKey = remember(managedAssets) {
+                        listOf(
+                            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS,
+                            VmAssetId.WINE_BOX64_MINIMAL_ROOTFS,
+                            VmAssetId.PROTON_11_X86_64_ROOTFS,
+                            VmAssetId.PROTON_11_ARM64EC_ROOTFS
+                        ).map { managedAssets[it]?.phase }
+                    }
+                    val resolvedRuntimeInfo = remember(
+                        cardCtx,
+                        vm.id,
+                        vm.primaryImageName,
+                        vm.displayResolution,
+                        vm.adrenoDriverMode,
+                        pinnedRefreshTick,
+                        assetPhaseKey
+                    ) {
                         val cfg = WineContainerConfigStore.loadOrCreate(cardCtx, vm)
                         val resolved = Box64WineRootfsHelper.resolveRuntimeForContainer(cardCtx, cfg)
                         val pinnedSlot = cfg.resolvedPinnedRuntimeOption()
@@ -1925,6 +1955,57 @@ private fun WineBinariesTab(
             }
         }
 
+        val activeRuntimeAssetId = when (selectedBionicRuntime) {
+            BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+            BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+            BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
+            BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
+        }
+        val activeRuntimeReady = when (selectedBionicRuntime) {
+            BionicWineRuntimeOption.VANILLA_WINE -> vanillaWineReady
+            BionicWineRuntimeOption.PROTON_9_0 -> protonReady
+            BionicWineRuntimeOption.PROTON_11_X64 -> proton11X64Ready
+            BionicWineRuntimeOption.PROTON_11_ARM64EC -> proton11Arm64EcReady
+        }
+        val requiredMissingCount = listOfNotNull(
+            activeRuntimeAssetId.takeIf { !activeRuntimeReady },
+            VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64.takeIf { !sysrootReady },
+            VmAssetId.FEXCORE_ARM64EC_DLL_PACK.takeIf {
+                selectedBionicRuntime == BionicWineRuntimeOption.PROTON_11_ARM64EC && !fexcoreDllInstalled
+            }
+        ).size
+        val recommendedMissingAssets = listOfNotNull(
+            VmAssetId.DXVK_VULKAN_D3D_PACK.takeIf { !dxvkInstalled },
+            VmAssetId.DXVK_SAREK_PACK.takeIf { !dxvkSarekInstalled },
+            VmAssetId.TURNIP_MESA_VK_PACK.takeIf { !turnipVkInstalled },
+            VmAssetId.TURNIP_A8XX_ADRENO_PACK.takeIf { !turnipA8xxInstalled },
+            VmAssetId.WINE_MONO_PACKAGE.takeIf { !monoInstalled },
+            VmAssetId.WINE_GECKO_PACKAGE.takeIf { !geckoInstalled },
+            VmAssetId.WINE_GECKO_X86_PACKAGE.takeIf { !geckoX86Installed },
+            VmAssetId.WINE_CORE_FONTS_PACK.takeIf { !coreFontsInstalled }
+        )
+
+        // TIER 1: REQUIRED DOWNLOADS
+        WineBinariesTierHeader(
+            tierBadge = "REQUIRED",
+            title = "Required Downloads",
+            subtitle = "Core Android Bionic Wine/Proton runtime, Bionic ARM64 sysroot & FEXCore DLLs needed to boot Windows apps.",
+            badgeColor = Color(0xFFEF4444),
+            actionLabel = if (requiredMissingCount > 0) "Download All Required ($requiredMissingCount)" else null,
+            onActionClick = if (requiredMissingCount > 0) {
+                {
+                    if (!activeRuntimeReady) onDownloadAsset(activeRuntimeAssetId)
+                    if (!sysrootReady) onDownloadAsset(VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64)
+                    if (selectedBionicRuntime == BionicWineRuntimeOption.PROTON_11_ARM64EC && !fexcoreDllInstalled) {
+                        onDownloadAsset(VmAssetId.FEXCORE_ARM64EC_DLL_PACK)
+                    }
+                }
+            } else {
+                null
+            },
+            testTag = "wine_binaries_tier_required"
+        )
+
         // 1A. Full Android Bionic Vanilla Wine (x86_64 .wcp) — without Steam/Gamescope winex11 patches
         WineAssetDownloadCard(
             title = "Full Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
@@ -2013,6 +2094,192 @@ private fun WineBinariesTab(
             onDelete = { onDeleteAsset(VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64) }
         )
 
+        // 21. FEXCore ARM64EC / WoW64 PE DLL & .so Pack
+        WineAssetDownloadCard(
+            title = "FEXCore ARM64EC / WoW64 DLL Pack (libarm64ecfex.dll)",
+            subtitle = if (fexcoreDllInstalled) {
+                "Verified FEXCore ARM64EC / WoW64 DLLs & .so installed in wine_fexcore_dlls — auto-wired into system32"
+            } else {
+                "Required FEXCore translation DLLs & libraries for Proton 11 ARM64EC native ARM64 speed"
+            },
+            state = fexcoreDllState,
+            isInstalledOverride = fexcoreDllInstalled,
+            testTagPrefix = "wine_setup_fexcore_dlls",
+            onDownload = { onDownloadAsset(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) }
+        )
+
+        val activeTargetContainer = wineContainers.firstOrNull { it.id == selectedWineVmId } ?: wineContainers.firstOrNull()
+
+        // TIER 2: RECOMMENDED DOWNLOADS
+        WineBinariesTierHeader(
+            tierBadge = "RECOMMENDED",
+            title = "Recommended Downloads",
+            subtitle = "DXVK DirectX Vulkan translation, Turnip Adreno ICDs, .NET Mono, 64/32-bit Gecko & Core Windows Fonts.",
+            badgeColor = Color(0xFF10B981),
+            actionLabel = if (recommendedMissingAssets.isNotEmpty()) {
+                "Download Recommended (${recommendedMissingAssets.size})"
+            } else null,
+            onActionClick = if (recommendedMissingAssets.isNotEmpty()) {
+                {
+                    recommendedMissingAssets.forEach { assetId ->
+                        if (managedAssets[assetId]?.phase != AssetDownloadPhase.DOWNLOADING) {
+                            onDownloadAsset(assetId)
+                        }
+                    }
+                }
+            } else null,
+            testTag = "wine_binaries_tier_recommended"
+        )
+
+        // 9. DXVK 2.5.3 DirectX 8/9/10/11 to Vulkan Drivers
+        WineAssetDownloadCard(
+            title = "DXVK 2.5.3 DirectX 8/9/10/11 to Vulkan Drivers",
+            subtitle = if (dxvkInstalled) {
+                "Verified DXVK 2.5.3 DLLs (d3d8, d3d9, d3d10core, d3d11, dxgi) installed into Wine prefixes"
+            } else {
+                "Official doitsujin DXVK DirectX 8–11 to Vulkan graphics drivers for Windows games & 3D apps"
+            },
+            state = dxvkState,
+            isInstalledOverride = dxvkInstalled,
+            testTagPrefix = "wine_setup_dxvk",
+            onDownload = { onDownloadAsset(VmAssetId.DXVK_VULKAN_D3D_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_VULKAN_D3D_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.DXVK_VULKAN_D3D_PACK) }
+        )
+
+        // 18. DXVK-Sarek Async (Vulkan 1.1+ Adreno 6xx/Mali/Older GPUs)
+        WineAssetDownloadCard(
+            title = "DXVK-Sarek Async (Vulkan 1.1+ DirectX 8–11)",
+            subtitle = if (dxvkSarekInstalled) {
+                "Verified DXVK-Sarek DLLs installed in wine_dxvk_sarek — auto-wired on launch"
+            } else {
+                "Vulkan 1.1-friendly async DXVK build for Adreno 6xx, older Mali & budget GPUs"
+            },
+            state = dxvkSarekState,
+            isInstalledOverride = dxvkSarekInstalled,
+            testTagPrefix = "wine_setup_dxvk_sarek",
+            onDownload = { onDownloadAsset(VmAssetId.DXVK_SAREK_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_SAREK_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.DXVK_SAREK_PACK) }
+        )
+
+        // 16. Mesa Freedreno Turnip Vulkan ICD Pack
+        WineAssetDownloadCard(
+            title = "Mesa Freedreno Turnip Vulkan ICD Pack (Adreno)",
+            subtitle = if (turnipVkInstalled) {
+                "Verified Mesa Turnip Vulkan driver pack extracted in wine_turnip_vk"
+            } else {
+                "Open-source Mesa Turnip Vulkan 1.3 driver pack for Qualcomm Snapdragon Adreno GPUs"
+            },
+            state = turnipVkState,
+            isInstalledOverride = turnipVkInstalled,
+            testTagPrefix = "wine_setup_turnip_vk",
+            onDownload = { onDownloadAsset(VmAssetId.TURNIP_MESA_VK_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.TURNIP_MESA_VK_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.TURNIP_MESA_VK_PACK) }
+        )
+
+        // 20. Turnip Adreno A8xx / A7xx Driver Pack (.so)
+        WineAssetDownloadCard(
+            title = "Turnip Adreno A8xx / A7xx Driver Pack (8 Elite / 8 Gen 3)",
+            subtitle = if (turnipA8xxInstalled) {
+                "Verified Turnip A8xx/A7xx Vulkan driver .so & Freedreno ICD JSON wired in wine_turnip_a8xx"
+            } else {
+                "Latest AdrenoTools & Banners-Turnip Vulkan 1.3 .so drivers for Snapdragon 8 Elite (A8xx) & A7xx"
+            },
+            state = turnipA8xxState,
+            isInstalledOverride = turnipA8xxInstalled,
+            testTagPrefix = "wine_setup_turnip_a8xx",
+            onDownload = { onDownloadAsset(VmAssetId.TURNIP_A8XX_ADRENO_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.TURNIP_A8XX_ADRENO_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.TURNIP_A8XX_ADRENO_PACK) }
+        )
+
+        // 6. Wine Mono 11.3 (.NET Framework)
+        WineAssetDownloadCard(
+            title = "Wine Mono 11.3 (.NET Framework Runtime)",
+            subtitle = if (monoInstalled) {
+                "Verified Wine Mono .NET package installed in wine_rootfs/share/wine/mono"
+            } else {
+                "Recommended for .NET Framework 2.0–4.8, C# apps, and Windows game launchers"
+            },
+            state = monoState,
+            isInstalledOverride = monoInstalled,
+            testTagPrefix = "wine_setup_mono",
+            onDownload = { onDownloadAsset(VmAssetId.WINE_MONO_PACKAGE) },
+            onCancel = { onCancelAssetDownload(VmAssetId.WINE_MONO_PACKAGE) },
+            onDelete = { onDeleteAsset(VmAssetId.WINE_MONO_PACKAGE) },
+            onOpenInContainer = if (activeTargetContainer != null) {
+                { onInstallDotNetMono(activeTargetContainer) }
+            } else null,
+            openButtonLabel = "Open / Install in Wine"
+        )
+
+        // 7. Wine Gecko 2.47.4 (MSHTML Web Engine)
+        WineAssetDownloadCard(
+            title = "Wine Gecko 2.47.4 (HTML / Web Engine)",
+            subtitle = if (geckoInstalled) {
+                "Verified Wine Gecko package installed in wine_rootfs/share/wine/gecko"
+            } else {
+                "Recommended for HTML rendering, Internet Explorer controls, and web login dialogs"
+            },
+            state = geckoState,
+            isInstalledOverride = geckoInstalled,
+            testTagPrefix = "wine_setup_gecko",
+            onDownload = { onDownloadAsset(VmAssetId.WINE_GECKO_PACKAGE) },
+            onCancel = { onCancelAssetDownload(VmAssetId.WINE_GECKO_PACKAGE) },
+            onDelete = { onDeleteAsset(VmAssetId.WINE_GECKO_PACKAGE) },
+            onOpenInContainer = if (activeTargetContainer != null) {
+                { onInstallWineGecko(activeTargetContainer) }
+            } else null,
+            openButtonLabel = "Open / Install in Wine"
+        )
+
+        // 22. Wine Gecko 32-bit (x86) HTML Engine MSI
+        WineAssetDownloadCard(
+            title = "Wine Gecko 32-bit (x86) Web Engine MSI",
+            subtitle = if (geckoX86Installed) {
+                "Verified 32-bit Wine Gecko MSI wired into share/wine/gecko for WoW64 installers & launchers"
+            } else {
+                "Official WineHQ 32-bit x86 Gecko MSI — fixes blank embedded browser pages in 32-bit Windows apps"
+            },
+            state = geckoX86State,
+            isInstalledOverride = geckoX86Installed,
+            testTagPrefix = "wine_setup_gecko_x86",
+            onDownload = { onDownloadAsset(VmAssetId.WINE_GECKO_X86_PACKAGE) },
+            onCancel = { onCancelAssetDownload(VmAssetId.WINE_GECKO_X86_PACKAGE) },
+            onDelete = { onDeleteAsset(VmAssetId.WINE_GECKO_X86_PACKAGE) }
+        )
+
+        // 23. Core Windows Fonts Pack (Liberation / Carlito / Caladea)
+        WineAssetDownloadCard(
+            title = "Core Windows Fonts Pack (Arial / Times / Calibri Metrics)",
+            subtitle = if (coreFontsInstalled) {
+                "Verified Core Fonts installed in wine_core_fonts — auto-wired into drive_c/windows/Fonts & Fontconfig"
+            } else {
+                "Metric-compatible open-source Windows fonts preventing missing glyphs & clipped UI text"
+            },
+            state = coreFontsState,
+            isInstalledOverride = coreFontsInstalled,
+            testTagPrefix = "wine_setup_core_fonts",
+            onDownload = { onDownloadAsset(VmAssetId.WINE_CORE_FONTS_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.WINE_CORE_FONTS_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.WINE_CORE_FONTS_PACK) }
+        )
+
+        // TIER 3: OPTIONAL DOWNLOADS
+        WineBinariesTierHeader(
+            tierBadge = "OPTIONAL",
+            title = "Optional Downloads & Specialized Wrappers",
+            subtitle = "Standalone Box64/FEX/Box86 translators, DirectX 12/7/Draw wrappers, OpenAL 3D audio, Mesa Zink OpenGL & GStreamer.",
+            badgeColor = tokens.primaryAccent,
+            actionLabel = null,
+            onActionClick = null,
+            testTag = "wine_binaries_tier_optional"
+        )
+
         // 3. Optional Box64 ARM64 Direct Download + Import
         WineTranslatorDownloadCard(
             title = "Optional Box64 ARM64 Translator (libbox64.so)",
@@ -2070,48 +2337,6 @@ private fun WineBinariesTab(
             onImportFile = { onImportTranslatorBinary(VirtualizationEngineType.BOX64_FEX) }
         )
 
-        val activeTargetContainer = wineContainers.firstOrNull { it.id == selectedWineVmId } ?: wineContainers.firstOrNull()
-
-        // 6. Wine Mono 11.3 (.NET Framework)
-        WineAssetDownloadCard(
-            title = "Wine Mono 11.3 (.NET Framework Runtime)",
-            subtitle = if (monoInstalled) {
-                "Verified Wine Mono .NET package installed in wine_rootfs/share/wine/mono"
-            } else {
-                "Required for .NET Framework 2.0–4.8, C# apps, and Windows game launchers"
-            },
-            state = monoState,
-            isInstalledOverride = monoInstalled,
-            testTagPrefix = "wine_setup_mono",
-            onDownload = { onDownloadAsset(VmAssetId.WINE_MONO_PACKAGE) },
-            onCancel = { onCancelAssetDownload(VmAssetId.WINE_MONO_PACKAGE) },
-            onDelete = { onDeleteAsset(VmAssetId.WINE_MONO_PACKAGE) },
-            onOpenInContainer = if (activeTargetContainer != null) {
-                { onInstallDotNetMono(activeTargetContainer) }
-            } else null,
-            openButtonLabel = "Open / Install in Wine"
-        )
-
-        // 7. Wine Gecko 2.47.4 (MSHTML Web Engine)
-        WineAssetDownloadCard(
-            title = "Wine Gecko 2.47.4 (HTML / Web Engine)",
-            subtitle = if (geckoInstalled) {
-                "Verified Wine Gecko package installed in wine_rootfs/share/wine/gecko"
-            } else {
-                "Required for HTML rendering, Internet Explorer controls, and web login dialogs"
-            },
-            state = geckoState,
-            isInstalledOverride = geckoInstalled,
-            testTagPrefix = "wine_setup_gecko",
-            onDownload = { onDownloadAsset(VmAssetId.WINE_GECKO_PACKAGE) },
-            onCancel = { onCancelAssetDownload(VmAssetId.WINE_GECKO_PACKAGE) },
-            onDelete = { onDeleteAsset(VmAssetId.WINE_GECKO_PACKAGE) },
-            onOpenInContainer = if (activeTargetContainer != null) {
-                { onInstallWineGecko(activeTargetContainer) }
-            } else null,
-            openButtonLabel = "Open / Install in Wine"
-        )
-
         // 8. GStreamer, Mesa GL/EGL & Audio Codecs Pack
         WineAssetDownloadCard(
             title = "GStreamer, Mesa GL/EGL & Audio Codecs Pack",
@@ -2126,22 +2351,6 @@ private fun WineBinariesTab(
             onDownload = { onDownloadAsset(VmAssetId.GSTREAMER_CODECS_AMD64) },
             onCancel = { onCancelAssetDownload(VmAssetId.GSTREAMER_CODECS_AMD64) },
             onDelete = { onDeleteAsset(VmAssetId.GSTREAMER_CODECS_AMD64) }
-        )
-
-        // 9. DXVK 2.5.3 DirectX 8/9/10/11 to Vulkan Drivers
-        WineAssetDownloadCard(
-            title = "DXVK 2.5.3 DirectX 8/9/10/11 to Vulkan Drivers",
-            subtitle = if (dxvkInstalled) {
-                "Verified DXVK 2.5.3 DLLs (d3d8, d3d9, d3d10core, d3d11, dxgi) installed into Wine prefixes"
-            } else {
-                "Official doitsujin DXVK DirectX 8–11 to Vulkan graphics drivers for Windows games & 3D apps"
-            },
-            state = dxvkState,
-            isInstalledOverride = dxvkInstalled,
-            testTagPrefix = "wine_setup_dxvk",
-            onDownload = { onDownloadAsset(VmAssetId.DXVK_VULKAN_D3D_PACK) },
-            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_VULKAN_D3D_PACK) },
-            onDelete = { onDeleteAsset(VmAssetId.DXVK_VULKAN_D3D_PACK) }
         )
 
         // 10. VKD3D-Proton & WineHQ DirectX 12
@@ -2240,22 +2449,6 @@ private fun WineBinariesTab(
             onDelete = { onDeleteAsset(VmAssetId.FAUDIO_OPENAL_PACK) }
         )
 
-        // 16. Mesa Freedreno Turnip Vulkan ICD Pack
-        WineAssetDownloadCard(
-            title = "Mesa Freedreno Turnip Vulkan ICD Pack (Adreno)",
-            subtitle = if (turnipVkInstalled) {
-                "Verified Mesa Turnip Vulkan driver pack extracted in wine_turnip_vk"
-            } else {
-                "Open-source Mesa Turnip Vulkan 1.3 driver pack for Qualcomm Snapdragon Adreno GPUs"
-            },
-            state = turnipVkState,
-            isInstalledOverride = turnipVkInstalled,
-            testTagPrefix = "wine_setup_turnip_vk",
-            onDownload = { onDownloadAsset(VmAssetId.TURNIP_MESA_VK_PACK) },
-            onCancel = { onCancelAssetDownload(VmAssetId.TURNIP_MESA_VK_PACK) },
-            onDelete = { onDeleteAsset(VmAssetId.TURNIP_MESA_VK_PACK) }
-        )
-
         // 17. Mesa3D OpenGL / Zink & Software GL Pack
         WineAssetDownloadCard(
             title = "Mesa3D OpenGL / Zink Library Pack (opengl32.dll)",
@@ -2272,22 +2465,6 @@ private fun WineBinariesTab(
             onDelete = { onDeleteAsset(VmAssetId.ZINK_MESA_GL_PACK) }
         )
 
-        // 18. DXVK-Sarek Async (Vulkan 1.1+ Adreno 6xx/Mali/Older GPUs)
-        WineAssetDownloadCard(
-            title = "DXVK-Sarek Async (Vulkan 1.1+ DirectX 8–11)",
-            subtitle = if (dxvkSarekInstalled) {
-                "Verified DXVK-Sarek DLLs installed in wine_dxvk_sarek — auto-wired on launch"
-            } else {
-                "Vulkan 1.1-friendly async DXVK build for Adreno 6xx, older Mali & budget GPUs"
-            },
-            state = dxvkSarekState,
-            isInstalledOverride = dxvkSarekInstalled,
-            testTagPrefix = "wine_setup_dxvk_sarek",
-            onDownload = { onDownloadAsset(VmAssetId.DXVK_SAREK_PACK) },
-            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_SAREK_PACK) },
-            onDelete = { onDeleteAsset(VmAssetId.DXVK_SAREK_PACK) }
-        )
-
         // 19. D7VK DirectDraw / Direct3D 7 to Vulkan Wrapper
         WineAssetDownloadCard(
             title = "D7VK DirectDraw / Direct3D 7 to Vulkan",
@@ -2302,70 +2479,6 @@ private fun WineBinariesTab(
             onDownload = { onDownloadAsset(VmAssetId.D7VK_PACK) },
             onCancel = { onCancelAssetDownload(VmAssetId.D7VK_PACK) },
             onDelete = { onDeleteAsset(VmAssetId.D7VK_PACK) }
-        )
-
-        // 20. Turnip Adreno A8xx / A7xx Driver Pack (.so)
-        WineAssetDownloadCard(
-            title = "Turnip Adreno A8xx / A7xx Driver Pack (8 Elite / 8 Gen 3)",
-            subtitle = if (turnipA8xxInstalled) {
-                "Verified Turnip A8xx/A7xx Vulkan driver .so & Freedreno ICD JSON wired in wine_turnip_a8xx"
-            } else {
-                "Latest AdrenoTools & Banners-Turnip Vulkan 1.3 .so drivers for Snapdragon 8 Elite (A8xx) & A7xx"
-            },
-            state = turnipA8xxState,
-            isInstalledOverride = turnipA8xxInstalled,
-            testTagPrefix = "wine_setup_turnip_a8xx",
-            onDownload = { onDownloadAsset(VmAssetId.TURNIP_A8XX_ADRENO_PACK) },
-            onCancel = { onCancelAssetDownload(VmAssetId.TURNIP_A8XX_ADRENO_PACK) },
-            onDelete = { onDeleteAsset(VmAssetId.TURNIP_A8XX_ADRENO_PACK) }
-        )
-
-        // 21. FEXCore ARM64EC / WoW64 PE DLL & .so Pack
-        WineAssetDownloadCard(
-            title = "FEXCore ARM64EC / WoW64 DLL Pack (libarm64ecfex.dll)",
-            subtitle = if (fexcoreDllInstalled) {
-                "Verified FEXCore ARM64EC / WoW64 DLLs & .so installed in wine_fexcore_dlls — auto-wired into system32"
-            } else {
-                "Required FEXCore translation DLLs & libraries for Proton 11 ARM64EC native ARM64 speed"
-            },
-            state = fexcoreDllState,
-            isInstalledOverride = fexcoreDllInstalled,
-            testTagPrefix = "wine_setup_fexcore_dlls",
-            onDownload = { onDownloadAsset(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) },
-            onCancel = { onCancelAssetDownload(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) },
-            onDelete = { onDeleteAsset(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) }
-        )
-
-        // 22. Wine Gecko 32-bit (x86) HTML Engine MSI
-        WineAssetDownloadCard(
-            title = "Wine Gecko 32-bit (x86) Web Engine MSI",
-            subtitle = if (geckoX86Installed) {
-                "Verified 32-bit Wine Gecko MSI wired into share/wine/gecko for WoW64 installers & launchers"
-            } else {
-                "Official WineHQ 32-bit x86 Gecko MSI — fixes blank embedded browser pages in 32-bit Windows apps"
-            },
-            state = geckoX86State,
-            isInstalledOverride = geckoX86Installed,
-            testTagPrefix = "wine_setup_gecko_x86",
-            onDownload = { onDownloadAsset(VmAssetId.WINE_GECKO_X86_PACKAGE) },
-            onCancel = { onCancelAssetDownload(VmAssetId.WINE_GECKO_X86_PACKAGE) },
-            onDelete = { onDeleteAsset(VmAssetId.WINE_GECKO_X86_PACKAGE) }
-        )
-
-        // 23. Core Windows Fonts Pack (Liberation / Carlito / Caladea)
-        WineAssetDownloadCard(
-            title = "Core Windows Fonts Pack (Arial / Times / Calibri Metrics)",
-            subtitle = if (coreFontsInstalled) {
-                "Verified Core Fonts installed in wine_core_fonts — auto-wired into drive_c/windows/Fonts & Fontconfig"
-            } else {
-                "Metric-compatible open-source Windows fonts preventing missing glyphs & clipped UI text"
-            },
-            state = coreFontsState,
-            isInstalledOverride = coreFontsInstalled,
-            testTagPrefix = "wine_setup_core_fonts",
-            onDownload = { onDownloadAsset(VmAssetId.WINE_CORE_FONTS_PACK) },
-            onCancel = { onCancelAssetDownload(VmAssetId.WINE_CORE_FONTS_PACK) },
-            onDelete = { onDeleteAsset(VmAssetId.WINE_CORE_FONTS_PACK) }
         )
 
         // 5. Wine-Only Installed Binaries Inventory (Zero QEMU binaries)
@@ -2435,6 +2548,79 @@ private fun WineBinariesTab(
                             color = Color(0xFF34D399)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WineBinariesTierHeader(
+    tierBadge: String,
+    title: String,
+    subtitle: String,
+    badgeColor: Color,
+    actionLabel: String?,
+    onActionClick: (() -> Unit)?,
+    testTag: String
+) {
+    val tokens = LocalSnapVmThemeTokens.current
+    Surface(
+        shape = tokens.cardShape(),
+        color = badgeColor.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = badgeColor.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f))
+                ) {
+                    Text(
+                        text = tierBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary
+            )
+            if (!actionLabel.isNullOrBlank() && onActionClick != null) {
+                Button(
+                    onClick = onActionClick,
+                    colors = snapVmPrimaryButtonColors(tokens),
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("${testTag}_action_btn")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(actionLabel, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -2515,14 +2701,19 @@ private fun scanWineOnlyBinaryInventory(filesDir: File, nativeLibraryDir: String
     }
     listOf(
         "wine_dxvk" to "DXVK 2.5.3",
+        "wine_dxvk_sarek" to "DXVK-Sarek Async",
         "wine_dxvk_gplasync" to "DXVK-GPLAsync 2.5.3",
         "wine_dxvk_legacy" to "DXVK 1.10.3 Legacy",
         "wine_vkd3d" to "VKD3D-Proton DX12",
         "wine_dxvk_nvapi" to "DXVK-NVAPI",
+        "wine_d7vk" to "D7VK DirectDraw/D3D7",
         "wine_d8vk_ddraw" to "CNC-DDraw",
         "wine_faudio_openal" to "OpenAL Soft",
         "wine_turnip_vk" to "Turnip Vulkan ICD",
-        "wine_zink_mesa" to "Mesa3D OpenGL"
+        "wine_turnip_a8xx" to "Turnip A8xx/A7xx Adreno",
+        "wine_zink_mesa" to "Mesa3D OpenGL",
+        "wine_fexcore_dlls" to "FEXCore ARM64EC DLLs",
+        "wine_core_fonts" to "Core Windows Fonts"
     ).forEach { (dirName, label) ->
         val dir = File(filesDir, dirName)
         if (dir.isDirectory) {

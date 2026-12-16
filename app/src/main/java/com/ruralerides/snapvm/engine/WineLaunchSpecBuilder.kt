@@ -527,6 +527,7 @@ object WineLaunchSpecBuilder {
         if (wineRootfs != null) {
             val audit = WineEngineFutureGuard.auditWineLoader(wineRootfs)
             android.util.Log.i("SnapVM", audit.logLine)
+            env["WINEVERPATH"] = wineRootfs.absolutePath
 
             val wineBinDir = File(wineRootfs, "bin")
             if (wineBinDir.isDirectory) {
@@ -542,6 +543,8 @@ object WineLaunchSpecBuilder {
             if (wineServerBin != null) {
                 runCatching { wineServerBin.setExecutable(true, false) }
                 env["WINESERVER"] = wineServerBin.absolutePath
+            } else {
+                env.remove("WINESERVER")
             }
             val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
                 ?: File(wineRootfs, "bin/wine").takeIf { it.exists() }
@@ -552,31 +555,42 @@ object WineLaunchSpecBuilder {
                     File(wineRootfs, "bin/wine-preloader").takeIf { it.exists() }?.setExecutable(true, false)
                 }
                 env["WINELOADER"] = wineBin.absolutePath
+            } else {
+                env.remove("WINELOADER")
             }
 
             if (audit.wineArch == "ARM64") {
                 env.remove("BOX64_PATH")
                 val aarch64Unix = File(wineRootfs, "lib/wine/aarch64-unix").absolutePath
                 val aarch64Win = File(wineRootfs, "lib/wine/aarch64-windows").absolutePath
+                val arm64EcWin = File(wineRootfs, "lib/wine/arm64ec-windows").absolutePath
                 val x64Win = File(wineRootfs, "lib/wine/x86_64-windows").absolutePath
                 val x86Win = File(wineRootfs, "lib/wine/i386-windows").absolutePath
-                val dllPaths = listOf(aarch64Unix, aarch64Win, x64Win, x86Win).filter { File(it).exists() }
+                val libWine = File(wineRootfs, "lib/wine").absolutePath
+                val dllPaths = listOf(aarch64Unix, aarch64Win, arm64EcWin, x64Win, x86Win, libWine)
+                    .filter { File(it).isDirectory }
+                    .distinct()
                 if (dllPaths.isNotEmpty()) {
                     env["WINEDLLPATH"] = dllPaths.joinToString(":")
                 }
             } else {
+                env.remove("SNAPVM_ARM64EC_ACTIVE")
                 val binDir = File(wineRootfs, "bin")
                 if (binDir.exists()) {
                     env["BOX64_PATH"] = binDir.absolutePath
                 }
-                if (env["WINEDLLPATH"].isNullOrBlank()) {
-                    val dllPath = listOf(
-                        File(wineRootfs, "lib/wine"),
-                        File(wineRootfs, "lib64/wine")
-                    ).firstOrNull { it.isDirectory }?.absolutePath
-                    if (!dllPath.isNullOrBlank()) {
-                        env["WINEDLLPATH"] = dllPath
-                    }
+                val dllPaths = listOf(
+                    File(wineRootfs, "lib/wine/x86_64-windows"),
+                    File(wineRootfs, "lib/wine/i386-windows"),
+                    File(wineRootfs, "lib/wine/x86_64-unix"),
+                    File(wineRootfs, "lib/wine"),
+                    File(wineRootfs, "lib64/wine/x86_64-windows"),
+                    File(wineRootfs, "lib64/wine/i386-windows"),
+                    File(wineRootfs, "lib64/wine/x86_64-unix"),
+                    File(wineRootfs, "lib64/wine")
+                ).filter { it.isDirectory }.map { it.absolutePath }.distinct()
+                if (dllPaths.isNotEmpty()) {
+                    env["WINEDLLPATH"] = dllPaths.joinToString(":")
                 }
             }
         }
@@ -663,9 +677,16 @@ object WineLaunchSpecBuilder {
         translatorBinary: File,
         wineRootfs: File
     ): List<String>? {
-        if (!translatorBinary.exists() || !wineRootfs.isDirectory) return null
+        if (!wineRootfs.isDirectory) return null
         val wineServerElf = resolveWineserverBinary(wineRootfs) ?: return null
-        return listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-w")
+        val isArm64 = WineEngineFutureGuard.getElfMachine(wineServerElf) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        return if (isArm64) {
+            listOf(wineServerElf.absolutePath, "-w")
+        } else if (translatorBinary.exists()) {
+            listOf(translatorBinary.absolutePath, wineServerElf.absolutePath, "-w")
+        } else {
+            null
+        }
     }
 
     /**
