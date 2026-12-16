@@ -445,7 +445,7 @@ object WinlatorSysrootProvisioner {
                 stack = "WINE",
                 title = "Android Bionic Proton 11 / 10 (x86_64)",
                 detail = if (hasWineElf) {
-                    "Installed (${wineRootfs?.name ?: "bionic_proton_x86_64"}/bin/wine + x86_64-unix/winex11.so)"
+                    "Installed (${wineRootfs.name}/bin/wine + x86_64-unix/winex11.so)"
                 } else {
                     "Missing Android Bionic Proton 11 / 10 — install in Wine → Binaries"
                 },
@@ -630,6 +630,7 @@ object WinlatorSysrootProvisioner {
 
         // 3. Belt-and-suspenders: guarantee $SYSROOT/lib64/ld-linux-x86-64.so.2 + /tmp/.wine-<uid> + fonts.conf
         ensureQuickSysrootLoaderAndTmp(sysrootDir)
+        ensureBionicX11Aliases(filesDir, null)
         if (isGlibcLoaderReady(sysrootDir)) {
             runCatching { sysrootStamp.writeText("ok") }
             return true
@@ -3365,6 +3366,102 @@ object WinlatorSysrootProvisioner {
         }
         val cleanTrigger = triggerLine.replace("\n", " ").trim().take(72)
         return "[WINE-X11-DEBUG] trigger=\"$cleanTrigger\" | ${fmt("sys32_winex11.drv", sys32Drv)} | ${fmt("rt_winex11.drv", rtWinDrv)} | ${fmt("rt_winex11.so", rtUnixSo)} | ${fmt("libX11.so.6", sysLibX11)}"
+    }
+
+    fun ensureBionicX11Aliases(filesDir: File, wineRootfs: File?): Int {
+        val sysrootLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        sysrootLib.mkdirs()
+        val aliases = listOf(
+            "libX11.so.6", "libXext.so.6", "libXrandr.so.2", "libXrender.so.1",
+            "libXfixes.so.3", "libXcursor.so.1", "libXi.so.6", "libXcomposite.so.1",
+            "libXinerama.so.1", "libX11-xcb.so.1", "libxcb.so.1", "libXau.so.6", "libXdmcp.so.6"
+        )
+        var synced = 0
+        val searchDirs = buildList {
+            if (wineRootfs != null) {
+                add(File(wineRootfs, "lib"))
+                add(File(wineRootfs, "lib/wine/aarch64-unix"))
+                add(File(wineRootfs, "lib64/wine/aarch64-unix"))
+            }
+            add(sysrootLib)
+        }
+        for (alias in aliases) {
+            val target = File(sysrootLib, alias)
+            if (target.exists() && target.length() > 0L) continue
+            val src = searchDirs.asSequence().map { File(it, alias) }.firstOrNull { it.isFile && it.length() > 0L }
+            if (src != null) {
+                runCatching {
+                    ContainerLockManager.unlinkBeforeWrite(target)
+                    ContainerLockManager.atomicCopy(src, target)
+                    target.setReadable(true, false)
+                    target.setExecutable(true, false)
+                    synced++
+                }
+            }
+        }
+        return synced
+    }
+
+    fun auditWineX11DtNeededAndAlignment(filesDir: File, wineRootfs: File?): List<String> {
+        val issues = mutableListOf<String>()
+        val sysrootLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        ensureBionicX11Aliases(filesDir, wineRootfs)
+
+        val ldDirs = buildList {
+            add(sysrootLib)
+            if (wineRootfs != null) {
+                val protonLib = File(wineRootfs, "lib/wine/bionic_proton_11_arm64ec/lib")
+                if (protonLib.isDirectory) add(protonLib)
+                add(File(wineRootfs, "lib"))
+                add(File(wineRootfs, "lib/wine/aarch64-unix"))
+                add(File(wineRootfs, "lib64/wine/aarch64-unix"))
+            }
+        }
+
+        fun findSoFile(name: String): File? {
+            for (dir in ldDirs) {
+                val f = File(dir, name)
+                if (f.isFile && f.length() > 0L) return f
+            }
+            return null
+        }
+
+        val targetSOs = listOf("winex11.so", "winex11.drv.so", "libX11.so.6", "libxcb.so.1")
+        for (soName in targetSOs) {
+            val f = findSoFile(soName)
+            if (f == null) {
+                issues += "Missing $soName in LD_LIBRARY_PATH"
+                android.util.Log.w("SnapVM-X11", "[WINE-X11-AUDIT] Missing $soName in LD_LIBRARY_PATH")
+                continue
+            }
+            val alignment = QemuElf16KbInspector.inspectElfLoadAlignment(f)
+            if (!alignment.is16KbAligned) {
+                issues += "Non-16KB aligned $soName (${f.absolutePath}: ${alignment.diagnosticSummary})"
+                android.util.Log.w("SnapVM-X11", "[WINE-X11-AUDIT] NON-16KB ALIGNED: $soName (${f.absolutePath}: ${alignment.diagnosticSummary})")
+            } else {
+                android.util.Log.i("SnapVM-X11", "[WINE-X11-AUDIT] Verified 16KB-aligned: $soName (${f.absolutePath})")
+            }
+
+            val inspection = ElfSoInspector.inspect(f)
+            for (needed in inspection.neededLibs) {
+                val neededFile = findSoFile(needed)
+                if (neededFile == null) {
+                    val missMsg = "Missing DT_NEEDED dependency '$needed' for $soName in LD_LIBRARY_PATH"
+                    issues += missMsg
+                    android.util.Log.w("SnapVM-X11", "[WINE-X11-AUDIT] $missMsg")
+                } else {
+                    val neededAlign = QemuElf16KbInspector.inspectElfLoadAlignment(neededFile)
+                    if (!neededAlign.is16KbAligned) {
+                        val alignMsg = "Non-16KB aligned DT_NEEDED dependency '$needed' (${neededFile.absolutePath}) for $soName"
+                        issues += alignMsg
+                        android.util.Log.w("SnapVM-X11", "[WINE-X11-AUDIT] $alignMsg")
+                    } else {
+                        android.util.Log.i("SnapVM-X11", "[WINE-X11-AUDIT] Verified 16KB-aligned DT_NEEDED '$needed' (${neededFile.absolutePath}) for $soName")
+                    }
+                }
+            }
+        }
+        return issues
     }
 
     private fun createAbsoluteSymlinkOrCopy(linkFile: File, targetFile: File): Boolean {

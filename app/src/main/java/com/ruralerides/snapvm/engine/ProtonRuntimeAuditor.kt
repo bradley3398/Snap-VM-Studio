@@ -312,7 +312,13 @@ object ProtonRuntimeAuditor {
             }
 
         if (isArm64Wine) {
+            val sysrootLib = filesDir?.let { File(it, "bionic_arm64_sysroot/usr/lib") }
             val activeArm64LdDirs = buildList {
+                if (sysrootLib != null && sysrootLib.isDirectory) {
+                    add(sysrootLib.absolutePath)
+                }
+                val protonLib = File(wineRoot, "lib/wine/bionic_proton_11_arm64ec/lib")
+                if (protonLib.isDirectory) add(protonLib.absolutePath)
                 add(File(wineRoot, "lib").absolutePath)
                 add(File(libWine, "aarch64-unix").absolutePath)
                 val lib64 = File(wineRoot, "lib64")

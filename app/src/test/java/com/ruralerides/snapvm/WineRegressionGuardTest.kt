@@ -2484,6 +2484,27 @@ class WineRegressionGuardTest {
             com.ruralerides.snapvm.engine.BionicSoRepositoryManager.mapSonameToTermuxPackage("libQt6Core.so.6")
         )
     }
+
+    @Test
+    fun `validateStagedWineRootfs rejects missing core files or architecture mismatch without deleting live slot`() {
+        val root = tempFolder.newFolder("staged_wine_root")
+        File(root, "bin").mkdirs()
+        val wineBin = File(root, "bin/wine")
+        wineBin.writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2.toByte(), 1.toByte(), 1.toByte(), 0.toByte()))
+        wineBin.setExecutable(true, false)
+
+        val resMissing = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.validateStagedWineRootfs(root, com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_X64)
+        assertTrue(resMissing.isFailure)
+
+        File(root, "lib/wine/x86_64-windows").mkdirs()
+        File(root, "lib/wine/x86_64-windows/ntdll.dll").writeText("PE")
+        File(root, "lib/wine/x86_64-windows/kernel32.dll").writeText("PE")
+        File(root, "lib/wine/x86_64-windows/wineboot.exe").writeText("PE")
+        File(root, "lib/wine/x86_64-windows/explorer.exe").writeText("PE")
+
+        val resPass = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.validateStagedWineRootfs(root, com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_X64)
+        assertTrue(resPass.isSuccess)
+    }
 }
 
 

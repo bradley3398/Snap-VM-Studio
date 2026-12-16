@@ -134,6 +134,37 @@ object Box64WineRootfsHelper {
     fun runtimeDir(filesDir: File, option: BionicWineRuntimeOption): File =
         File(File(filesDir, "wine_rootfs"), option.dirName)
 
+    fun validateStagedWineRootfs(root: File, runtimeOption: BionicWineRuntimeOption): Result<Unit> {
+        val wineBin = File(root, "bin/wine")
+        val wine64Bin = File(root, "bin/wine64")
+        val activeWineBin = if (wineBin.isFile && wineBin.canExecute()) wineBin else if (wine64Bin.isFile && wine64Bin.canExecute()) wine64Bin else null
+        if (activeWineBin == null) {
+            return Result.failure(java.io.IOException("Staging validation failed: Missing executable bin/wine or bin/wine64 in runtime root"))
+        }
+
+        val requiredFiles = listOf("ntdll.dll", "kernel32.dll", "wineboot.exe", "explorer.exe")
+        for (fName in requiredFiles) {
+            val found = root.walkTopDown().maxDepth(6).any { it.isFile && it.name.equals(fName, ignoreCase = true) && it.length() > 0L }
+            if (!found) {
+                return Result.failure(java.io.IOException("Staging validation failed: Missing core PE file '$fName' in runtime root"))
+            }
+        }
+
+        val machine = WineEngineFutureGuard.getElfMachine(activeWineBin)
+        val isArm64Target = runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC
+        if (isArm64Target) {
+            if (machine != WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
+                return Result.failure(java.io.IOException("Staging validation failed: Architecture mismatch — target slot is ARM64EC, but binary machine is $machine"))
+            }
+        } else {
+            if (machine == WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
+                return Result.failure(java.io.IOException("Staging validation failed: Architecture mismatch — target slot is x86_64, but binary is ARM64"))
+            }
+        }
+
+        return Result.success(Unit)
+    }
+
     fun findExactRuntimeRootfs(filesDir: File, option: BionicWineRuntimeOption): File? {
         val dir = runtimeDir(filesDir, option)
         if (!dir.isDirectory) return null

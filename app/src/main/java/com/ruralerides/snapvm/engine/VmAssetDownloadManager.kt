@@ -2192,18 +2192,20 @@ class VmAssetDownloadManager(
         runtimeOption: BionicWineRuntimeOption,
         explicitUserChoice: Boolean = (runtimeOption == BionicWineRuntimeOption.VANILLA_WINE)
     ): File {
+        if (!activeExtractionSlots.add(runtimeOption)) {
+            throw IOException("Runtime slot ${runtimeOption.label} extraction is already active. Concurrent extractions blocked.")
+        }
         val wineBase = File(context.filesDir, "wine_rootfs").apply { mkdirs() }
-        // Clean any legacy glibc Kron4ek directory so it is never launched again
         runCatching { File(wineBase, "wine-9.21-amd64-wow64").deleteRecursively() }
 
-        val stageDir = File(wineBase, ".stage_${runtimeOption.dirName}").apply {
+        val stageDir = File(wineBase, "${runtimeOption.dirName}_staging_${System.currentTimeMillis()}").apply {
             if (exists()) runCatching { deleteRecursively() }
             mkdirs()
         }
+        val destDir = Box64WineRootfsHelper.runtimeDir(context.filesDir, runtimeOption)
         try {
             unpackArchiveToDirectory(archiveFile, stageDir)
 
-            // Locate root inside archive if packaged under a single top-level folder
             val detectedRoot = if (Box64WineRootfsHelper.isValidWineRootfs(stageDir)) {
                 stageDir
             } else {
@@ -2216,14 +2218,20 @@ class VmAssetDownloadManager(
                 ?: stageDir
             }
 
-            // Enforce PT_INTERP ELF guard so Linux glibc Wine packs (/lib64/ld-linux-x86-64.so.2) fail fast
             WineRuntimeElfValidator.inspectWinePackCompatibility(detectedRoot).getOrThrow()
 
             if (!Box64WineRootfsHelper.hasRealWineElfBinaries(detectedRoot)) {
                 throw IOException("Archive ${archiveFile.name} did not contain valid Android Bionic wine/wine64 ELF binaries")
             }
 
-            val destDir = Box64WineRootfsHelper.runtimeDir(context.filesDir, runtimeOption)
+            val validationRes = Box64WineRootfsHelper.validateStagedWineRootfs(detectedRoot, runtimeOption)
+            if (validationRes.isFailure) {
+                val err = validationRes.exceptionOrNull()?.message ?: "Staging validation failed"
+                android.util.Log.e("SnapVM", "[WINE-STAGING-ERROR] $err — preserving existing live slot at ${destDir.absolutePath}")
+                stageDir.deleteRecursively()
+                throw IOException(err)
+            }
+
             if (destDir.exists()) runCatching { destDir.deleteRecursively() }
             if (detectedRoot != stageDir) {
                 if (!detectedRoot.renameTo(destDir)) {
@@ -2237,12 +2245,10 @@ class VmAssetDownloadManager(
                 }
             }
 
-            // Quarantine/delete any x86_64-linux-gnu glibc library directories inside Wine runtime
             destDir.walkTopDown()
                 .filter { it.isDirectory && it.name == "x86_64-linux-gnu" }
                 .forEach { runCatching { it.deleteRecursively() } }
 
-            // Ensure wine/wineserver binaries are executable
             destDir.walkTopDown()
                 .filter { it.isFile && (it.parentFile?.name == "bin" || it.name.endsWith(".so")) }
                 .forEach { runCatching { it.setExecutable(true, false) } }
@@ -2263,6 +2269,7 @@ class VmAssetDownloadManager(
             WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
             return destDir
         } finally {
+            activeExtractionSlots.remove(runtimeOption)
             if (stageDir.exists()) {
                 runCatching { stageDir.deleteRecursively() }
             }
@@ -3546,6 +3553,8 @@ class VmAssetDownloadManager(
     }
 
     companion object {
+        val activeExtractionSlots = java.util.Collections.synchronizedSet(mutableSetOf<BionicWineRuntimeOption>())
+
         /**
          * Validates that a downloaded file is non-empty and not an HTML/JSON error page
          * masquerading as a binary/archive download. Returns null if valid, or a clear reason.

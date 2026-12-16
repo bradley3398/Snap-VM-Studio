@@ -418,8 +418,11 @@ object WineLaunchSpecBuilder {
     ): MutableMap<String, String> {
         STRIPPED_ENV_KEYS.forEach { env.remove(it) }
 
-        // Mandatory X11 TCP loopback + Wine server sync + Box64 defaults
-        env["DISPLAY"] = WINE_DISPLAY
+        val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
+        val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
+        val wrapped = wineLoaderAudit?.wrappedWithBox64 ?: true
+        val unixSocketBound = File("/tmp/.X11-unix/X0").exists() || File(File(filesDir, "tmp"), ".X11-unix/X0").exists()
+        env["DISPLAY"] = if (!wrapped && unixSocketBound) ":0" else WINE_DISPLAY
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
@@ -435,7 +438,12 @@ object WineLaunchSpecBuilder {
         env["PROTON_NO_ESYNC"] = "1"
         env["PROTON_NO_FSYNC"] = "1"
         env["PROTON_NO_NTSYNC"] = "1"
-        env["WINEDEBUG"] = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
+        val baseWineDebug = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
+        env["WINEDEBUG"] = if (!wrapped) {
+            if (baseWineDebug.contains("+x11drv")) baseWineDebug else "$baseWineDebug,+x11drv"
+        } else {
+            baseWineDebug
+        }
         env["WINE_ENABLE_HID"] = "1"
         env.putIfAbsent("SDL_JOYSTICK_HIDAPI", "1")
 
@@ -446,8 +454,6 @@ object WineLaunchSpecBuilder {
             env["WINE_GECKO_CACHE_DIR"] = it.absolutePath
         }
 
-        val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
-        val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
 
         env["BOX64_CPUNAME"] = BOX64_CPU_NAME
         env["BOX64_BOGOMIPS"] = "100"
@@ -487,6 +493,10 @@ object WineLaunchSpecBuilder {
         }
         val activeRuntimeLdDirs = if (wineRootfs != null && isArm64Wine) {
             buildList {
+                val sysrootLib = bionicArmLibDir(filesDir)
+                if (sysrootLib.isDirectory) add(sysrootLib.absolutePath)
+                val protonLib = File(wineRootfs, "lib/wine/bionic_proton_11_arm64ec/lib")
+                if (protonLib.isDirectory) add(protonLib.absolutePath)
                 add(File(wineRootfs, "lib").absolutePath)
                 add(File(wineRootfs, "lib/wine/aarch64-unix").absolutePath)
                 val lib64 = File(wineRootfs, "lib64")
@@ -508,7 +518,7 @@ object WineLaunchSpecBuilder {
                         (p.contains("vulkan_khronos") || p.contains("vulkan_system")) &&
                         !p.lowercase().contains("x86_64-unix")
                 }
-            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + activeRuntimeLdDirs + hostLdParts)
+            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + hostLdParts + activeRuntimeLdDirs)
                 .filter { p -> p.isNotBlank() && !p.lowercase().contains("x86_64-unix") }
                 .distinct()
                 .joinToString(":")
