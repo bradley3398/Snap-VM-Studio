@@ -64,32 +64,104 @@ object EngineModeRouter {
         "winlator_sysroot"
     )
 
+    private val DISK_IMAGE_FORMATS = setOf("QCOW2", "ISO", "IMG", "RAW", "VMDK", "VHDX")
+    private val DISK_IMAGE_EXTENSIONS = listOf(".qcow2", ".iso", ".img", ".raw", ".vmdk", ".vhdx")
+    private val QEMU_FIRMWARE_BOOTLOADERS = setOf(
+        "SNAPBIOS_LEGACY_REAL",
+        "SNAPUEFI_REAL",
+        "SNAPUEFI_SECURE_WIN11",
+        "SEABIOS_LEGACY",
+        "OPENCORE_EFI",
+        "SEABIOS",
+        "BIOS",
+        "EFI"
+    )
+
+    fun isQemuDiskOrFirmwareTarget(vm: VirtualMachineEntity): Boolean {
+        if (vm.primaryImageFormat.uppercase() in DISK_IMAGE_FORMATS) return true
+        val uriLow = vm.primaryImageUri.lowercase()
+        val nameLow = vm.primaryImageName.lowercase()
+        if (DISK_IMAGE_EXTENSIONS.any { uriLow.endsWith(it) || nameLow.endsWith(it) }) return true
+        if (vm.bootloaderMode.uppercase() in QEMU_FIRMWARE_BOOTLOADERS) return true
+        if (vm.engineType == VirtualizationEngineType.QEMU ||
+            vm.engineType == VirtualizationEngineType.UTM ||
+            vm.engineType == VirtualizationEngineType.SNAPCORE ||
+            vm.engineType == VirtualizationEngineType.SNAPCORE_X86
+        ) {
+            return true
+        }
+        return false
+    }
+
+    fun isMisclassifiedLegacyQemuVm(vm: VirtualMachineEntity): Boolean {
+        val hasQemuSignature = vm.primaryImageFormat.uppercase() in DISK_IMAGE_FORMATS ||
+            vm.primaryImageUri.lowercase().let { p -> DISK_IMAGE_EXTENSIONS.any { p.endsWith(it) } } ||
+            vm.primaryImageName.lowercase().let { p -> DISK_IMAGE_EXTENSIONS.any { p.endsWith(it) } } ||
+            vm.bootloaderMode.uppercase() in QEMU_FIRMWARE_BOOTLOADERS ||
+            vm.engineType.equals(VirtualizationEngineType.SNAPCORE_X86, ignoreCase = true)
+        if (!hasQemuSignature) return false
+        return vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            vm.engineType == VirtualizationEngineType.BOX64_FEX ||
+            vm.engineType.equals(VirtualizationEngineType.SNAPCORE_X86, ignoreCase = true) ||
+            vm.wineEnvironmentType.isNotBlank() ||
+            vm.bootloaderMode.equals("WINE_USER_SPACE", ignoreCase = true)
+    }
+
+    fun repairLegacyVmEntity(vm: VirtualMachineEntity): VirtualMachineEntity {
+        if (vm.engineType.equals(VirtualizationEngineType.SNAPCORE_X86, ignoreCase = true)) {
+            val defaultLoader = if (vm.architecture == QemuCommandBuilder.ARCH_I386) {
+                "SNAPBIOS_LEGACY_REAL"
+            } else {
+                "SNAPUEFI_REAL"
+            }
+            return vm.copy(
+                engineType = VirtualizationEngineType.QEMU,
+                wineEnvironmentType = "",
+                bootloaderMode = if (vm.bootloaderMode.equals("WINE_USER_SPACE", ignoreCase = true) || vm.bootloaderMode.isBlank()) {
+                    defaultLoader
+                } else {
+                    vm.bootloaderMode
+                }
+            )
+        }
+        if (isMisclassifiedLegacyQemuVm(vm)) {
+            val uriOrName = (vm.primaryImageUri.ifBlank { vm.primaryImageName }).lowercase()
+            val fixedFormat = when {
+                vm.primaryImageFormat.uppercase() in DISK_IMAGE_FORMATS -> vm.primaryImageFormat
+                uriOrName.endsWith(".iso") -> "ISO"
+                else -> "QCOW2"
+            }
+            val fixedBootloader = if (vm.bootloaderMode.equals("WINE_USER_SPACE", ignoreCase = true) || vm.bootloaderMode.isBlank()) {
+                if (vm.architecture == QemuCommandBuilder.ARCH_I386) "SNAPBIOS_LEGACY_REAL" else "SNAPUEFI_REAL"
+            } else {
+                vm.bootloaderMode
+            }
+            return vm.copy(
+                engineType = VirtualizationEngineType.QEMU,
+                wineEnvironmentType = "",
+                bootloaderMode = fixedBootloader,
+                primaryImageFormat = fixedFormat
+            )
+        }
+        return vm
+    }
+
     /**
      * Deterministically resolves whether an entity belongs to the isolated
      * [EngineMode.WINE_CONTAINER] pipeline or the isolated [EngineMode.QEMU_VM] pipeline.
      */
     fun resolve(vm: VirtualMachineEntity): EngineMode {
-        val isDiskOrIsoTarget = vm.primaryImageFormat.uppercase() in setOf(
-            "QCOW2", "ISO", "IMG", "RAW", "VMDK", "VHDX"
-        ) || vm.primaryImageUri.lowercase().let { p ->
-            p.endsWith(".qcow2") || p.endsWith(".iso") || p.endsWith(".img") ||
-                p.endsWith(".raw") || p.endsWith(".vmdk") || p.endsWith(".vhdx")
+        // Hard lock: QEMU disks, ISOs, SnapBIOS/SnapUEFI, or QEMU engines ALWAYS route to QEMU_VM
+        if (isQemuDiskOrFirmwareTarget(vm)) {
+            return EngineMode.QEMU_VM
         }
-
         if (WineContainerConfigStore.isWineEnvironment(vm)) {
             return EngineMode.WINE_CONTAINER
         }
-        if (vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK) {
-            return EngineMode.WINE_CONTAINER
-        }
-        if (vm.engineType == VirtualizationEngineType.BOX64_FEX) {
-            return if (isDiskOrIsoTarget && vm.wineEnvironmentType.isBlank()) {
-                EngineMode.QEMU_VM
-            } else {
-                EngineMode.WINE_CONTAINER
-            }
-        }
-        if (vm.wineEnvironmentType.isNotBlank()) {
+        if (vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            vm.engineType == VirtualizationEngineType.BOX64_FEX ||
+            vm.wineEnvironmentType.isNotBlank()
+        ) {
             return EngineMode.WINE_CONTAINER
         }
         if (vm.primaryImageFormat.equals("ROOTFS", ignoreCase = true) &&

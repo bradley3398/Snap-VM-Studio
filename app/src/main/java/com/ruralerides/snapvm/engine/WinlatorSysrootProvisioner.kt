@@ -1582,6 +1582,10 @@ object WinlatorSysrootProvisioner {
             }
         }
 
+        val activeWineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+        val isArm64WineRuntime = activeWineBin != null &&
+            WineEngineFutureGuard.getElfMachine(activeWineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+
         val x64WinSrc = listOf(
             File(wineRootfs, "lib/wine/x86_64-windows"),
             File(wineRootfs, "lib64/wine/x86_64-windows"),
@@ -1605,8 +1609,32 @@ object WinlatorSysrootProvisioner {
             File(wineRootfs, "i386-windows")
         ).firstOrNull { it.isDirectory } ?: x64WinSrc
 
-        // Fast-path ONLY if version-matched stamp exists AND all critical EXEs/DLLs match this exact Wine build
-        val allCriticalOk = stampFile.exists() &&
+        val primarySys32Src = if (isArm64WineRuntime) {
+            arm64EcWinSrc ?: x64WinSrc ?: i386WinSrc
+        } else {
+            x64WinSrc ?: i386WinSrc ?: arm64EcWinSrc
+        }
+        val expectedKernel32Machine = primarySys32Src?.let { src ->
+            WineEngineFutureGuard.inspectPeMachine(File(src, "kernel32.dll"))
+                ?: WineEngineFutureGuard.inspectPeMachine(File(src, "wineboot.exe"))
+        }
+        val existingKernel32Machine = WineEngineFutureGuard.inspectPeMachine(File(sys32Dir, "kernel32.dll"))
+        val existingWinebootMachine = WineEngineFutureGuard.inspectPeMachine(winebootInSys32)
+        val existingWinefileMachine = WineEngineFutureGuard.inspectPeMachine(File(sys32Dir, "winefile.exe"))
+        val hasCrossArchPoison = if (!isArm64WineRuntime) {
+            existingKernel32Machine == WineEngineFutureGuard.PE_MACHINE_ARM64 ||
+                existingWinebootMachine == WineEngineFutureGuard.PE_MACHINE_ARM64 ||
+                existingWinefileMachine == WineEngineFutureGuard.PE_MACHINE_ARM64
+        } else {
+            expectedKernel32Machine != null && (
+                existingKernel32Machine != expectedKernel32Machine ||
+                    (winebootInSys32.exists() && existingWinebootMachine != expectedKernel32Machine)
+                )
+        }
+
+        // Fast-path ONLY if version-matched stamp exists, all critical EXEs/DLLs match this exact Wine build, and PE arch matches
+        val allCriticalOk = !hasCrossArchPoison &&
+            stampFile.exists() &&
             explorerInSys32.isFile && explorerInSys32.length() > 0L && !Files.isSymbolicLink(explorerInSys32.toPath()) &&
             winebootInSys32.isFile && winebootInSys32.length() > 0L && !Files.isSymbolicLink(winebootInSys32.toPath()) &&
             ntdllInSys32.isFile && ntdllInSys32.length() > 0L && !Files.isSymbolicLink(ntdllInSys32.toPath()) &&
@@ -1622,18 +1650,6 @@ object WinlatorSysrootProvisioner {
         }
         runCatching { legacyStampV5.delete() }
         runCatching { legacyStampV6.delete() }
-
-        // Critical system & graphics DLLs that MUST be copied as real regular files (not symlinks)
-        // so QEMU user-mode (which can struggle with cross-directory symlink traversal) reads them natively!
-        val criticalDllsToCopyBytes = setOf(
-            "vulkan-1.dll", "winevulkan.dll", "opengl32.dll", "glu32.dll",
-            "d3d11.dll", "d3d10core.dll", "d3d10.dll", "d3d10_1.dll", "d3d9.dll", "d3d8.dll", "dxgi.dll", "ddraw.dll", "dsound.dll",
-            "ntdll.dll", "kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll", "win32u.dll", "advapi32.dll", "shell32.dll",
-            "shlwapi.dll", "ole32.dll", "oleaut32.dll", "rpcrt4.dll", "ws2_32.dll", "wsock32.dll", "comctl32.dll", "comdlg32.dll",
-            "msvcrt.dll", "ucrtbase.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "imm32.dll", "version.dll",
-            "uxtheme.dll", "setupapi.dll", "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll", "winex11.drv", "msacm32.dll",
-            "winmm.dll", "winspool.drv", "mpr.dll", "crypt32.dll", "bcrypt.dll", "secur32.dll", "netapi32.dll", "dnsapi.dll", "iphlpapi.dll"
-        )
 
         var linkedOrCopied = 0
         fun populateDir(srcDir: File, dstDir: File, is64Bit: Boolean) {
@@ -1652,36 +1668,45 @@ object WinlatorSysrootProvisioner {
                     }
                 }
 
-                // If already a valid regular file with matching length (not a placeholder or truncated copy), skip
-                if (dst.isFile && dst.length() == src.length() && !Files.isSymbolicLink(dst.toPath())) {
+                // Only skip if regular file has matching length AND matching PE machine header
+                val lowName = src.name.lowercase(java.util.Locale.ROOT)
+                val isPeFile = lowName.endsWith(".dll") || lowName.endsWith(".exe") || lowName.endsWith(".drv")
+                val sameLength = dst.isFile && dst.length() == src.length() && !Files.isSymbolicLink(dst.toPath())
+                val sameArch = !isPeFile || !sameLength || (
+                    WineEngineFutureGuard.inspectPeMachine(src)?.let { sm ->
+                        WineEngineFutureGuard.inspectPeMachine(dst) == sm
+                    } ?: true
+                )
+                if (sameLength && sameArch) {
                     continue
                 }
 
                 runCatching {
-                    if (Files.isSymbolicLink(dst.toPath())) {
-                        Files.deleteIfExists(dst.toPath())
+                    ContainerLockManager.unlinkBeforeWrite(dst)
+                    // ALWAYS copy as a real regular file so Wine PE loaders never hit cross-arch symlink/poison errors!
+                    if (ContainerLockManager.atomicCopy(src, dst)) {
+                        linkedOrCopied++
                     }
-                    // ALWAYS copy as a real regular file so QEMU user-mode and Wine PE loaders never hit symlink errors!
-                    src.copyTo(dst, overwrite = true)
-                    linkedOrCopied++
                 }
             }
 
-            // CRITICAL: Ensure vulkan-1.dll exists!
-            // Wine provides winevulkan.dll in x86_64-windows / i386-windows, but Windows apps and DXVK
-            // explicitly link to and dynamically load vulkan-1.dll!
+            // CRITICAL: Ensure vulkan-1.dll exists and matches winevulkan.dll arch!
             val dstWineVulkan = File(dstDir, "winevulkan.dll")
             val dstVulkan1 = File(dstDir, "vulkan-1.dll")
-            if (dstWineVulkan.exists() && (!dstVulkan1.exists() || dstVulkan1.length() == 0L || Files.isSymbolicLink(dstVulkan1.toPath()))) {
+            val needsVulkan1 = !dstVulkan1.exists() || dstVulkan1.length() == 0L ||
+                Files.isSymbolicLink(dstVulkan1.toPath()) ||
+                WineEngineFutureGuard.inspectPeMachine(dstVulkan1) != WineEngineFutureGuard.inspectPeMachine(dstWineVulkan)
+            if (dstWineVulkan.exists() && needsVulkan1) {
                 runCatching {
-                    if (Files.isSymbolicLink(dstVulkan1.toPath())) Files.deleteIfExists(dstVulkan1.toPath())
-                    dstWineVulkan.copyTo(dstVulkan1, overwrite = true)
-                    linkedOrCopied++
+                    ContainerLockManager.unlinkBeforeWrite(dstVulkan1)
+                    if (ContainerLockManager.atomicCopy(dstWineVulkan, dstVulkan1)) {
+                        linkedOrCopied++
+                    }
                 }
             }
         }
 
-        if (arm64EcWinSrc != null) {
+        if (isArm64WineRuntime && arm64EcWinSrc != null) {
             listOf("libarm64ecfex.dll", "libwow64fex.dll", "box64cpu.dll").forEach { fexDll ->
                 val src = File(arm64EcWinSrc, fexDll)
                 val dst = File(sys32Dir, fexDll)
@@ -1693,11 +1718,10 @@ object WinlatorSysrootProvisioner {
                 }
             }
         }
-        val primarySys32Src = x64WinSrc ?: arm64EcWinSrc ?: i386WinSrc
         if (primarySys32Src != null) {
             val is64Bit = (primarySys32Src == x64WinSrc || primarySys32Src == arm64EcWinSrc)
             populateDir(primarySys32Src, sys32Dir, is64Bit = is64Bit)
-            // Also place core tools in C:\windows root directory
+            // Also place core tools in C:\windows root directory (always matching active PE arch)
             for (topExe in listOf(
                 "explorer.exe", "regedit.exe", "notepad.exe", "write.exe", "wordpad.exe", "hh.exe",
                 "winhlp32.exe", "wineboot.exe", "cmd.exe", "taskmgr.exe", "taskkill.exe",
@@ -1707,7 +1731,11 @@ object WinlatorSysrootProvisioner {
             )) {
                 val src = File(primarySys32Src, topExe)
                 val dst = File(winDir, topExe)
-                if (src.isFile && (!dst.exists() || dst.length() == 0L || Files.isSymbolicLink(dst.toPath()))) {
+                val dstMismatch = src.isFile && (
+                    !dst.exists() || dst.length() == 0L || Files.isSymbolicLink(dst.toPath()) ||
+                        WineEngineFutureGuard.inspectPeMachine(dst) != WineEngineFutureGuard.inspectPeMachine(src)
+                    )
+                if (dstMismatch) {
                     ContainerLockManager.unlinkBeforeWrite(dst)
                     ContainerLockManager.atomicCopy(src, dst)
                 }

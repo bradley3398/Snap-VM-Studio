@@ -404,6 +404,238 @@ object WineEngineFutureGuard {
         return removed
     }
 
+    data class PrefixPeArchHealResult(
+        val healed: Boolean,
+        val detectedMismatch: Boolean,
+        val replacedCount: Int,
+        val needsWinebootUpdate: Boolean,
+        val logLine: String
+    )
+
+    private val CORE_WINE_PE_NAMES = setOf(
+        "ntdll.dll", "kernel32.dll", "kernelbase.dll", "user32.dll", "gdi32.dll", "win32u.dll",
+        "advapi32.dll", "shell32.dll", "shlwapi.dll", "ole32.dll", "oleaut32.dll", "rpcrt4.dll",
+        "ws2_32.dll", "wsock32.dll", "comctl32.dll", "comdlg32.dll", "msvcrt.dll", "ucrtbase.dll",
+        "sechost.dll", "ucrtbase.dll", "crypt32.dll", "bcrypt.dll", "secur32.dll", "winmm.dll",
+        "winex11.drv", "winevulkan.dll", "vulkan-1.dll", "opengl32.dll", "d3d9.dll", "d3d10core.dll",
+        "d3d11.dll", "dxgi.dll", "wineboot.exe", "winefile.exe", "explorer.exe", "services.exe",
+        "rpcss.exe", "cmd.exe", "notepad.exe", "taskmgr.exe", "regedit.exe", "winecfg.exe",
+        "control.exe", "start.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe", "conhost.exe"
+    )
+
+    private val BUILTIN_WINE_SYSTEM_EXES = setOf(
+        "wineboot.exe", "winefile.exe", "explorer.exe", "services.exe", "rpcss.exe",
+        "cmd.exe", "notepad.exe", "taskmgr.exe", "regedit.exe", "winecfg.exe",
+        "control.exe", "start.exe", "rundll32.exe", "regsvr32.exe", "msiexec.exe",
+        "conhost.exe", "winemenubuilder.exe", "iexplore.exe", "hh.exe", "reg.exe",
+        "taskkill.exe", "dxdiag.exe", "winver.exe", "wscript.exe", "cscript.exe",
+        "mshta.exe", "powershell.exe", "expand.exe", "write.exe", "wordpad.exe"
+    )
+
+    fun isBuiltInWineSystemBinary(
+        guestCommand: String,
+        hostTargetFile: File?,
+        prefixDir: File
+    ): Boolean {
+        val cleanCmd = guestCommand.trim().trim('"').replace('\\', '/')
+        val fileName = (hostTargetFile?.name ?: cleanCmd.substringAfterLast('/')).lowercase(Locale.ROOT)
+        if (fileName in BUILTIN_WINE_SYSTEM_EXES || fileName == "kernel32.dll") {
+            if (hostTargetFile == null) return true
+            val sys32Prefix = runCatching { File(prefixDir, "drive_c/windows").canonicalPath }.getOrNull()
+            val targetCanon = runCatching { hostTargetFile.canonicalPath }.getOrNull()
+            if (sys32Prefix != null && targetCanon != null && targetCanon.startsWith(sys32Prefix)) {
+                return true
+            }
+            if (!cleanCmd.contains('/') || cleanCmd.contains("/windows/", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun shouldBlockArm64PeLaunch(
+        guestCommand: String,
+        hostTargetFile: File?,
+        prefixDir: File,
+        isArm64WineRuntime: Boolean
+    ): Boolean {
+        val peMachine = inspectPeMachine(hostTargetFile) ?: return false
+        if (peMachine != PE_MACHINE_ARM64) return false
+        if (isArm64WineRuntime && isBuiltInWineSystemBinary(guestCommand, hostTargetFile, prefixDir)) {
+            return false
+        }
+        return true
+    }
+
+    fun healPrefixCrossArchPeMismatch(
+        filesDir: File,
+        wineRoot: File,
+        prefixDir: File,
+        onLog: ((String, String) -> Unit)? = null
+    ): PrefixPeArchHealResult {
+        if (!wineRoot.isDirectory) {
+            return PrefixPeArchHealResult(false, false, 0, false, "[WINE-ARCH-HEAL] Skipped (missing wineRoot)")
+        }
+        val wineBin = resolveWineBinary(wineRoot)
+        val wineMachine = wineBin?.let { getElfMachine(it) } ?: 0
+        val isArm64Wine = wineMachine == ELF_MACHINE_AARCH64
+
+        val driveC = File(prefixDir, "drive_c")
+        val winDir = File(driveC, "windows")
+        val sys32Dir = File(winDir, "system32")
+        val syswow64Dir = File(winDir, "syswow64")
+
+        val inspectedFiles = listOf(
+            File(sys32Dir, "kernel32.dll"),
+            File(sys32Dir, "wineboot.exe"),
+            File(sys32Dir, "winefile.exe")
+        )
+        val existingInspected = inspectedFiles.filter { it.exists() || java.nio.file.Files.isSymbolicLink(it.toPath()) }
+        if (existingInspected.isEmpty()) {
+            return PrefixPeArchHealResult(false, false, 0, false, "[WINE-ARCH-HEAL] Fresh prefix — no existing PEs to check")
+        }
+
+        val x64WinSrc = listOf(
+            File(wineRoot, "lib/wine/x86_64-windows"),
+            File(wineRoot, "lib64/wine/x86_64-windows")
+        ).firstOrNull { it.isDirectory }
+        val arm64WinSrc = listOf(
+            File(wineRoot, "lib/wine/aarch64-windows"),
+            File(wineRoot, "lib64/wine/aarch64-windows"),
+            File(wineRoot, "lib/wine/arm64ec-windows"),
+            File(wineRoot, "aarch64-windows")
+        ).firstOrNull { it.isDirectory }
+        val i386WinSrc = listOf(
+            File(wineRoot, "lib/wine/i386-windows"),
+            File(wineRoot, "lib64/wine/i386-windows")
+        ).firstOrNull { it.isDirectory }
+
+        var replacedCount = 0
+        fun copyCorePesFrom(srcDir: File, dstDir: File): Int {
+            var count = 0
+            dstDir.mkdirs()
+            srcDir.listFiles()?.forEach { src ->
+                if (!src.isFile || src.length() == 0L) return@forEach
+                val low = src.name.lowercase(Locale.ROOT)
+                val isPe = low.endsWith(".dll") || low.endsWith(".exe") || low.endsWith(".drv")
+                if (!isPe) return@forEach
+                val dst = File(dstDir, src.name)
+                val dstMachine = inspectPeMachine(dst)
+                val srcMachine = inspectPeMachine(src)
+                val needsReplace = low in CORE_WINE_PE_NAMES ||
+                    !dst.isFile ||
+                    dst.length() == 0L ||
+                    java.nio.file.Files.isSymbolicLink(dst.toPath()) ||
+                    (srcMachine != null && dstMachine != srcMachine)
+                if (needsReplace) {
+                    ContainerLockManager.unlinkBeforeWrite(dst)
+                    if (ContainerLockManager.atomicCopy(src, dst)) {
+                        count++
+                    }
+                }
+            }
+            val dstWineVulkan = File(dstDir, "winevulkan.dll")
+            val dstVulkan1 = File(dstDir, "vulkan-1.dll")
+            if (dstWineVulkan.isFile && (!dstVulkan1.isFile || inspectPeMachine(dstVulkan1) != inspectPeMachine(dstWineVulkan))) {
+                ContainerLockManager.unlinkBeforeWrite(dstVulkan1)
+                if (ContainerLockManager.atomicCopy(dstWineVulkan, dstVulkan1)) {
+                    count++
+                }
+            }
+            return count
+        }
+
+        if (!isArm64Wine) {
+            val hasPoisonedOrCorruptPe = existingInspected.any { f ->
+                val machine = inspectPeMachine(f)
+                machine == PE_MACHINE_ARM64 || machine == null
+            }
+            if (!hasPoisonedOrCorruptPe) {
+                return PrefixPeArchHealResult(false, false, 0, false, "[WINE-ARCH-HEAL] Prefix system32 matches x86_64 Wine")
+            }
+            val healMsg = "[WINE-ARCH-HEAL] Detected ARM64EC PE in x86_64 prefix — restoring x86_64-windows core DLLs/EXEs"
+            onLog?.invoke("SYSTEM", healMsg)
+            if (x64WinSrc != null) {
+                replacedCount += copyCorePesFrom(x64WinSrc, sys32Dir)
+                for (topExe in listOf("explorer.exe", "wineboot.exe", "winefile.exe", "cmd.exe", "notepad.exe", "regedit.exe", "winecfg.exe", "taskmgr.exe", "control.exe")) {
+                    val srcTop = File(x64WinSrc, topExe)
+                    val dstTop = File(winDir, topExe)
+                    if (srcTop.isFile && (dstTop.exists() || java.nio.file.Files.isSymbolicLink(dstTop.toPath()))) {
+                        val dstMachine = inspectPeMachine(dstTop)
+                        if (dstMachine == PE_MACHINE_ARM64 || dstMachine == null || dstMachine != inspectPeMachine(srcTop)) {
+                            ContainerLockManager.unlinkBeforeWrite(dstTop)
+                            if (ContainerLockManager.atomicCopy(srcTop, dstTop)) {
+                                replacedCount++
+                            }
+                        }
+                    }
+                }
+            }
+            if (i386WinSrc != null) {
+                replacedCount += copyCorePesFrom(i386WinSrc, syswow64Dir)
+            }
+            val cleanedFex = clearStaleFexUnixLibsAndDlls(filesDir, prefixDir, wineRoot)
+            replacedCount += cleanedFex
+            prefixDir.listFiles()?.forEach { f ->
+                if (f.name.startsWith(".snapvm_pe_links_v")) {
+                    runCatching { f.delete() }
+                }
+            }
+            return PrefixPeArchHealResult(
+                healed = replacedCount > 0,
+                detectedMismatch = true,
+                replacedCount = replacedCount,
+                needsWinebootUpdate = true,
+                logLine = healMsg
+            )
+        } else {
+            val expectedSrc = arm64WinSrc ?: x64WinSrc
+            val expectedMachine = expectedSrc?.let { src ->
+                inspectPeMachine(File(src, "kernel32.dll"))
+                    ?: inspectPeMachine(File(src, "wineboot.exe"))
+                    ?: inspectPeMachine(File(src, "ntdll.dll"))
+            }
+            val hasMismatchedPe = expectedMachine != null && existingInspected.any { f ->
+                val machine = inspectPeMachine(f)
+                machine == null || machine != expectedMachine
+            }
+            if (!hasMismatchedPe || expectedSrc == null) {
+                return PrefixPeArchHealResult(false, false, 0, false, "[WINE-ARCH-HEAL] Prefix system32 matches ARM64EC Wine")
+            }
+            val healMsg = "[WINE-ARCH-HEAL] Detected mismatched PE (e.g. x86_64/corrupt) in ARM64EC prefix — restoring ${expectedSrc.name} core DLLs/EXEs"
+            onLog?.invoke("SYSTEM", healMsg)
+            replacedCount += copyCorePesFrom(expectedSrc, sys32Dir)
+            for (topExe in listOf("explorer.exe", "wineboot.exe", "winefile.exe", "cmd.exe", "notepad.exe", "regedit.exe", "winecfg.exe", "taskmgr.exe", "control.exe")) {
+                val srcTop = File(expectedSrc, topExe)
+                val dstTop = File(winDir, topExe)
+                if (srcTop.isFile && (dstTop.exists() || java.nio.file.Files.isSymbolicLink(dstTop.toPath()))) {
+                    val dstMachine = inspectPeMachine(dstTop)
+                    if (dstMachine == null || dstMachine != inspectPeMachine(srcTop)) {
+                        ContainerLockManager.unlinkBeforeWrite(dstTop)
+                        if (ContainerLockManager.atomicCopy(srcTop, dstTop)) {
+                            replacedCount++
+                        }
+                    }
+                }
+            }
+            if (i386WinSrc != null) {
+                replacedCount += copyCorePesFrom(i386WinSrc, syswow64Dir)
+            }
+            prefixDir.listFiles()?.forEach { f ->
+                if (f.name.startsWith(".snapvm_pe_links_v")) {
+                    runCatching { f.delete() }
+                }
+            }
+            return PrefixPeArchHealResult(
+                healed = replacedCount > 0,
+                detectedMismatch = true,
+                replacedCount = replacedCount,
+                needsWinebootUpdate = true,
+                logLine = healMsg
+            )
+        }
+    }
+
     suspend fun syncFexCoreWow64RegistryAndDllsLocked(
         containerId: Int,
         wineRoot: File?,

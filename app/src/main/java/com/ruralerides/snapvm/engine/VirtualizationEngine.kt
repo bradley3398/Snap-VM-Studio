@@ -1615,21 +1615,7 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             env["WINEVERPATH"] = wineRootfs.absolutePath
             env["WINELOADER"] = wineBin.absolutePath
             env["WINESERVER"] = wineServerBin.absolutePath
-            val dllPaths = listOf(
-                File(wineRootfs, "lib/wine/aarch64-unix"),
-                File(wineRootfs, "lib/wine/aarch64-windows"),
-                File(wineRootfs, "lib/wine/arm64ec-windows"),
-                File(wineRootfs, "lib/wine/x86_64-windows"),
-                File(wineRootfs, "lib/wine/i386-windows"),
-                File(wineRootfs, "lib/wine/x86_64-unix"),
-                File(wineRootfs, "lib/wine"),
-                File(wineRootfs, "lib64/wine")
-            ).filter { it.isDirectory }.map { it.absolutePath }.distinct()
-            env["WINEDLLPATH"] = if (dllPaths.isNotEmpty()) {
-                dllPaths.joinToString(":")
-            } else {
-                "${wineRootfs.absolutePath}/lib/wine:${wineRootfs.absolutePath}/lib64/wine"
-            }
+            env["WINEDLLPATH"] = WineLaunchSpecBuilder.buildActiveWineDllPath(wineRootfs)
 
             // 1-line native dlopen pre-check
             val sysrootLibDir = File(context.filesDir, "bionic_arm64_sysroot/usr/lib")
@@ -1671,11 +1657,29 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 prefixDir = prefixDir,
                 isWinebootInit = false
             )
+            if (isWineBinArm64) {
+                WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                    wineRoot = wineRootfs,
+                    prefixDir = prefixDir,
+                    env = env,
+                    preferArm64Ec = true,
+                    enableAvx = true
+                )
+            } else {
+                env.remove("HODLL")
+                env.remove("SNAPVM_ARM64EC_ACTIVE")
+            }
             VulkanLoaderManager.wireVulkanEnvironment(
                 filesDir = context.filesDir,
                 nativeLibraryDir = nativeLibraryDir,
                 config = wineConfig,
                 env = env
+            )
+            ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                wineRoot = wineRootfs,
+                env = env,
+                filesDir = context.filesDir,
+                nativeLibraryDir = nativeLibraryDir
             )
             return EngineLaunchPlan(
                 engineId = engineId,

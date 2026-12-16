@@ -271,6 +271,7 @@ fun WineWorkspaceScreen(
     onOpenVersionPicker: () -> Unit = {},
     liveRuntimeVersions: List<com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption> = emptyList(),
     isLoadingRuntimeVersions: Boolean = false,
+    installingReleaseId: String? = null,
     onRefreshLiveRuntimeVersions: () -> Unit = {},
     onDownloadSpecificRuntimeVersion: (com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption) -> Unit = {},
     wineFileWiringReport: WineFileWiringAndCustomImport.WineFileWiringReport? = null,
@@ -552,6 +553,7 @@ fun WineWorkspaceScreen(
                 selectedBionicRuntime = selectedBionicRuntime,
                 liveVersions = liveRuntimeVersions,
                 isLoadingVersions = isLoadingRuntimeVersions,
+                installingReleaseId = installingReleaseId,
                 onRefreshVersions = onRefreshLiveRuntimeVersions,
                 onSelectBionicRuntime = onSelectBionicRuntime,
                 onDownloadSpecificVersion = onDownloadSpecificRuntimeVersion,
@@ -1411,7 +1413,7 @@ private fun WineContainerCard(
                             )
                             IconButton(
                                 onClick = { onUnpinShortcut(pin.id) },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -2530,7 +2532,7 @@ private fun WineBinariesTab(
                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                                 fontWeight = FontWeight.SemiBold,
                                 color = tokens.textPrimary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(

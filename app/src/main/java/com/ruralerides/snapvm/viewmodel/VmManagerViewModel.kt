@@ -552,6 +552,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val isLoadingRuntimeVersions: StateFlow<Boolean> = _isLoadingRuntimeVersions.asStateFlow()
     private val _runtimeVersionsStatus = MutableStateFlow<String?>(null)
     val runtimeVersionsStatus: StateFlow<String?> = _runtimeVersionsStatus.asStateFlow()
+    private val _installingReleaseId = MutableStateFlow<String?>(null)
+    val installingReleaseId: StateFlow<String?> = _installingReleaseId.asStateFlow()
 
     // Live Wine File Wiring Inspector & Custom .wcp / .so Importer state
     private val _wineFileWiringReport = MutableStateFlow<com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.WineFileWiringReport?>(null)
@@ -2388,17 +2390,19 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     _activeTurnipDriverId.value = VulkanDriverManager.getActiveDriverId(application)
                 }
             }
-            // Preserve user-selected live audio backends, normalize legacy Wine rows away from UEFI/VIRTIO_2D, and keep local disk list in sync
+            // Preserve user-selected live audio backends, repair legacy misclassified QEMU VMs first,
+            // normalize genuine Wine rows away from UEFI/VIRTIO_2D, and keep local disk list in sync
             repository.allVirtualMachines.collect { list ->
                 runCatching { refreshCreatedLocalDisks(list) }
                 for (existing in list) {
-                    var patched = existing
+                    var patched = com.ruralerides.snapvm.engine.EngineModeRouter.repairLegacyVmEntity(existing)
                     if (patched.audioDevice != "none" &&
                         patched.audioBackend.lowercase() !in setOf("android_live", "wav", "spice", "pa", "none")
                     ) {
                         patched = patched.copy(audioBackend = "android_live")
                     }
-                    if (com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(patched) &&
+                    if (!com.ruralerides.snapvm.engine.EngineModeRouter.isQemuDiskOrFirmwareTarget(patched) &&
+                        com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(patched) &&
                         (patched.bootloaderMode == "UEFI_EDK2" ||
                             patched.gpuAccelMode == "VIRTIO_2D" ||
                             patched.engineType != VirtualizationEngineType.FEX_WINE_DXVK)
@@ -3709,6 +3713,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun cancelVmAssetDownload(assetId: VmAssetId) {
         assetNotifJobs.remove(assetId)?.cancel()
         assetDownloadManager.cancelDownload(assetId)
+        val activeRelId = _installingReleaseId.value
+        if (activeRelId != null) {
+            val matched = _liveRuntimeVersions.value.firstOrNull { it.id == activeRelId }
+            if (matched == null || matched.assetId == assetId) {
+                _installingReleaseId.value = null
+            }
+        }
         _statusBanner.value = "Cancelled download for ${assetId.fileName}"
     }
 
@@ -4468,31 +4479,21 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         luksPassphrase: String? = null,
         skipAutoDownloadCheck: Boolean = false
     ) {
+        val repairedVm = com.ruralerides.snapvm.engine.EngineModeRouter.repairLegacyVmEntity(vm)
         val normalizedVm = when {
-            vm.engineType.equals(VirtualizationEngineType.SNAPCORE_X86, ignoreCase = true) -> {
-                vm.copy(
-                    engineType = VirtualizationEngineType.QEMU,
-                    bootloaderMode = if (vm.architecture == QemuCommandBuilder.ARCH_I386) {
-                        com.ruralerides.snapvm.engine.SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL
-                    } else {
-                        com.ruralerides.snapvm.engine.SnapRealFirmwareEngine.BOOTLOADER_SNAPUEFI_REAL
-                    }
-                )
+            repairedVm.engineType in setOf(VirtualizationEngineType.AVF_FERROCHROME, VirtualizationEngineType.AVF_CROSVM, VirtualizationEngineType.GUNYAH) &&
+                !repairedVm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true) -> {
+                repairedVm.copy(engineType = VirtualizationEngineType.QEMU)
             }
-            vm.engineType in setOf(VirtualizationEngineType.AVF_FERROCHROME, VirtualizationEngineType.AVF_CROSVM, VirtualizationEngineType.GUNYAH) &&
-                !vm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true) -> {
-                vm.copy(engineType = VirtualizationEngineType.QEMU)
-            }
-            else -> vm
+            else -> repairedVm
         }
-        if (normalizedVm.engineType != vm.engineType) {
+        if (normalizedVm != vm) {
             viewModelScope.launch(Dispatchers.IO) {
                 repository.updateVm(normalizedVm)
             }
         }
-        val isWineLaunchTarget = WineContainerConfigStore.isWineEnvironment(normalizedVm) ||
-            normalizedVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
-            normalizedVm.engineType == VirtualizationEngineType.BOX64_FEX
+        val preResolvedEngineMode = com.ruralerides.snapvm.engine.EngineModeRouter.resolve(normalizedVm)
+        val isWineLaunchTarget = preResolvedEngineMode == com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER
         if (isWineLaunchTarget) {
             val app = getApplication<Application>()
             val isBionicSysrootReady = WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(app.filesDir)
@@ -9407,11 +9408,14 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun downloadSpecificRuntimeVersion(
         release: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption
     ) {
-        val app = getApplication<Application>()
+        _installingReleaseId.value = release.id
         _statusBanner.value = "Downloading ${release.versionLabel} into ${release.targetSlot.label}..."
         wineProcessManager.appendLog("SYSTEM", "[RUNTIME-CATALOG] Starting live download: ${release.versionLabel} (${release.sourceRepo})")
         assetDownloadManager.downloadRuntimeReleaseVersion(release) { state ->
             viewModelScope.launch(Dispatchers.Main) {
+                if (state.phase != AssetDownloadPhase.DOWNLOADING && _installingReleaseId.value == release.id) {
+                    _installingReleaseId.value = null
+                }
                 if (state.phase == AssetDownloadPhase.VERIFIED_READY) {
                     _selectedBionicWineRuntime.value = release.targetSlot
                     refreshPreFlight()
@@ -9495,7 +9499,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             if (autoDownloadMissing) {
                 val managed = assetDownloadManager.assetsState.value
                 if (chosenRelease != null) {
-                    assetDownloadManager.downloadRuntimeReleaseVersion(chosenRelease)
+                    _installingReleaseId.value = chosenRelease.id
+                    assetDownloadManager.downloadRuntimeReleaseVersion(chosenRelease) { state ->
+                        if (state.phase != AssetDownloadPhase.DOWNLOADING && _installingReleaseId.value == chosenRelease.id) {
+                            _installingReleaseId.value = null
+                        }
+                    }
                     startedDownloads++
                 }
                 // Always download all REQUIRED files, plus any user-checked RECOMMENDED / OPTIONAL files

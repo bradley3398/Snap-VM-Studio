@@ -109,6 +109,8 @@ object WineSyncAndTopologyEngine {
         enableStagingWriteCopy: Boolean = true
     ) {
         env.remove("WINE_NTSYNC")
+        env.remove("WINENTSYNC")
+        env.remove("PROTON_NO_NTSYNC")
         env.remove("WINEFSYNC")
         env.remove("WINEESYNC")
         env.remove("PROTON_NO_FSYNC")
@@ -117,6 +119,7 @@ object WineSyncAndTopologyEngine {
         when (probe.activeMode) {
             ActiveSyncMode.NTSYNC -> {
                 env["WINE_NTSYNC"] = "1"
+                env["WINENTSYNC"] = "1"
                 env["WINEFSYNC"] = "0"
                 env["WINEESYNC"] = "0"
                 env["PROTON_NO_FSYNC"] = "1"
@@ -125,18 +128,32 @@ object WineSyncAndTopologyEngine {
             ActiveSyncMode.FSYNC -> {
                 env["WINEFSYNC"] = "1"
                 env["WINEESYNC"] = if (probe.rlimitNoFile >= MIN_ESYNC_NOFILE) "1" else "0"
+                env["WINE_NTSYNC"] = "0"
+                env["WINENTSYNC"] = "0"
+                env["PROTON_NO_NTSYNC"] = "1"
             }
             ActiveSyncMode.ESYNC -> {
                 env["PROTON_NO_FSYNC"] = "1"
+                env["PROTON_NO_NTSYNC"] = "1"
+                env["WINE_NTSYNC"] = "0"
+                env["WINENTSYNC"] = "0"
                 env["WINEFSYNC"] = "0"
                 env["WINEESYNC"] = "1"
             }
             ActiveSyncMode.SERVER -> {
                 env["PROTON_NO_FSYNC"] = "1"
                 env["PROTON_NO_ESYNC"] = "1"
+                env["PROTON_NO_NTSYNC"] = "1"
                 env["WINEFSYNC"] = "0"
                 env["WINEESYNC"] = "0"
+                env["WINE_NTSYNC"] = "0"
+                env["WINENTSYNC"] = "0"
             }
+        }
+        if (env["WINEESYNC"] == "0" && probe.activeMode != ActiveSyncMode.NTSYNC) {
+            env["WINENTSYNC"] = "0"
+            env["WINE_NTSYNC"] = "0"
+            env["PROTON_NO_NTSYNC"] = "1"
         }
 
         if (enableLargeAddressAware) {

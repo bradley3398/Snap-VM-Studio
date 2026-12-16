@@ -145,6 +145,14 @@ object WineProtonCatalogAndGuidedSetup {
         val errorMessage: String? = null
     )
 
+    data class GroupedReleaseSeries(
+        val seriesKey: String,
+        val latest: WineProtonReleaseOption,
+        val olderBuilds: List<WineProtonReleaseOption>
+    ) {
+        val totalCount: Int get() = 1 + olderBuilds.size
+    }
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -441,6 +449,50 @@ object WineProtonCatalogAndGuidedSetup {
         }
         val single = Regex("""\b(9|10|11|12)\b""").find(label)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         return single * 100
+    }
+
+    internal fun normalizeSeriesKey(release: WineProtonReleaseOption): String {
+        val stripped = release.versionLabel
+            .lowercase()
+            .replace(Regex("""[-_.\s]*(20\d{2}[-_.]?\d{2}[-_.]?\d{2})"""), "")
+            .replace(Regex("""[-_.\s]*(nightly|daily|snapshot|ci|git)[-_.\s]*[0-9a-f]*"""), "")
+            .replace(Regex("""[-_.]g?[0-9a-f]{7,10}\b"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '-', '_', '.')
+        return stripped.ifBlank { release.versionLabel.lowercase().trim() }
+    }
+
+    /**
+     * Groups repetitive daily/nightly snapshot builds under the latest build of each series
+     * so the Version Picker stays scannable while still letting users expand older snapshots.
+     */
+    fun groupTrackReleases(
+        releases: List<WineProtonReleaseOption>,
+        track: RuntimeTrack
+    ): List<GroupedReleaseSeries> {
+        val trackReleases = releases.filter { it.track == track }
+        if (trackReleases.isEmpty()) return emptyList()
+        val grouped = LinkedHashMap<String, MutableList<WineProtonReleaseOption>>()
+        for (rel in trackReleases) {
+            val key = "${rel.track.id}:${normalizeSeriesKey(rel)}"
+            grouped.getOrPut(key) { mutableListOf() }.add(rel)
+        }
+        return grouped.entries.map { (key, list) ->
+            val ordered = list.sortedWith(
+                compareByDescending<WineProtonReleaseOption> { it.isRecommended }
+                    .thenByDescending { extractMajorMinorSortKey(it.versionLabel) }
+                    .thenByDescending { it.publishedAt }
+            )
+            GroupedReleaseSeries(
+                seriesKey = key,
+                latest = ordered.first(),
+                olderBuilds = ordered.drop(1)
+            )
+        }.sortedWith(
+            compareByDescending<GroupedReleaseSeries> { it.latest.isRecommended }
+                .thenByDescending { extractMajorMinorSortKey(it.latest.versionLabel) }
+                .thenByDescending { it.latest.publishedAt }
+        )
     }
 
     /**

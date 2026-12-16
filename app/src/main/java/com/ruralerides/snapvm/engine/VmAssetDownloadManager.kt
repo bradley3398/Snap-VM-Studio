@@ -722,8 +722,8 @@ enum class VmAssetId(
         fileName = "Wine-Bionic-x86_64.wcp",
         title = "Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
         subtitle = "Latest live Android Bionic x86_64 Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope winex11 patches",
-        defaultUrl = "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
-        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Wine-9.2-x86_64.wcp",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/wine-10.0-x86_64.wcp.xz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~65 MB"
@@ -743,7 +743,7 @@ enum class VmAssetId(
         title = "Android Bionic Proton 11 (x86_64 Latest)",
         subtitle = "Dedicated side-by-side Proton 11 x86_64 .wcp auto-resolved live from GameNative/proton-wine",
         defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-x86_64.wcp.xz",
-        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~95 MB"
@@ -753,7 +753,7 @@ enum class VmAssetId(
         title = "Android Bionic Proton 11 ARM64EC (Native FEXCore)",
         subtitle = "Native ARM64EC Proton 11 .wcp running native ARM64 Wine + FEXCore for top speed & battery efficiency",
         defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-arm64ec.wcp.xz",
-        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/download/proton-10.0-4-arm64ec/proton-10.0-4-arm64ec.wcp.xz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~98 MB"
@@ -772,8 +772,8 @@ enum class VmAssetId(
         fileName = "box64-android-arm64.wcp",
         title = "Box64 ARM64 Dynarec Binary (Android Bionic)",
         subtitle = "Native Android Bionic ARM64 x86_64-to-ARM64 Dynarec translator (libbox64.so)",
-        defaultUrl = "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
-        fallbackUrl = "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/Box64/0.3.4.wcp",
+        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Box64-0.3.4.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~3 MB"
@@ -783,7 +783,7 @@ enum class VmAssetId(
         title = "FEX-Emu ARM64 Interpreter Binary",
         subtitle = "Optional ARM64 FEX x86_64 user-mode translator (libFEXInterpreter.so)",
         defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2612.wcp",
-        fallbackUrl = "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2508.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~6 MB"
@@ -813,6 +813,7 @@ enum class VmAssetId(
         title = "Wine Gecko 2.47.4 x86_64 (64-bit MSHTML Engine)",
         subtitle = "Official 64-bit Mozilla Gecko engine for Windows launchers & installers embedding MSHTML",
         defaultUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi",
+        fallbackUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.3/wine-gecko-2.47.3-x86_64.msi",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~53 MB"
@@ -822,6 +823,7 @@ enum class VmAssetId(
         title = "Wine Gecko 2.47.4 x86 (32-bit WoW64 MSHTML)",
         subtitle = "Official 32-bit Mozilla Gecko MSI required by 32-bit Windows installers, CHM help & older apps",
         defaultUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi",
+        fallbackUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.3/wine-gecko-2.47.3-x86.msi",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86",
         approximateSizeLabel = "~52 MB"
@@ -831,7 +833,7 @@ enum class VmAssetId(
         title = "FEXCore ARM64EC / WoW64 DLL Pack (.wcp)",
         subtitle = "Live-resolved libarm64ecfex.dll, libwow64fex.dll & companion .so for native ARM64EC Proton 11",
         defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2612.wcp",
-        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json",
+        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2508.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~8 MB"
@@ -847,19 +849,21 @@ enum class VmAssetId(
         approximateSizeLabel = "~5 MB"
     ),
     WINE_CORE_FONTS_PACK(
-        fileName = "liberation-fonts-ttf-2.1.5.tar.gz",
-        title = "Core Windows Fonts Pack (Liberation / Arial / Times / Courier)",
+        fileName = "core-windows-fonts-ttf.zip",
+        title = "Core Windows Fonts Pack (Liberation / DejaVu / Arial / Times / Courier)",
         subtitle = "Open-source metric-compatible TTF fonts wired into C:\\windows\\Fonts & Fontconfig for crisp UI text",
-        defaultUrl = "https://github.com/liberationfonts/liberation-fonts/releases/download/2.1.5/liberation-fonts-ttf-2.1.5.tar.gz",
+        defaultUrl = "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.zip",
+        fallbackUrl = "https://deb.debian.org/debian/dists/stable/main/binary-all/Packages.gz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
-        approximateSizeLabel = "~2 MB"
+        approximateSizeLabel = "~6 MB"
     ),
     GSTREAMER_CODECS_AMD64(
         fileName = "wine-codecs-drivers.pkg",
         title = "Wine Multimedia Codecs & Graphics Drivers",
         subtitle = "GStreamer audio/video codecs, OpenAL & WIC imaging runtime pack",
         defaultUrl = "https://deb.debian.org/debian/dists/bookworm/main/binary-amd64/Packages.gz",
+        fallbackUrl = "https://deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~14 MB"
@@ -869,6 +873,7 @@ enum class VmAssetId(
         title = "DXVK 2.5.3 (DirectX 9/10/11 to Vulkan)",
         subtitle = "Official DXVK DLLs for high-FPS Vulkan translation in Wine containers",
         defaultUrl = "https://github.com/doitsujin/dxvk/releases/download/v2.5.3/dxvk-2.5.3.tar.gz",
+        fallbackUrl = "https://github.com/doitsujin/dxvk/releases/download/v2.4.1/dxvk-2.4.1.tar.gz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~11 MB"
@@ -878,6 +883,7 @@ enum class VmAssetId(
         title = "VKD3D-Proton 2.14 (DirectX 12 to Vulkan)",
         subtitle = "DirectX 12 to Vulkan translation layer DLLs for modern Windows titles",
         defaultUrl = "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v2.14.1/vkd3d-proton-2.14.1.tar.zst",
+        fallbackUrl = "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v2.13/vkd3d-proton-2.13.tar.zst",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~4 MB"
@@ -897,6 +903,7 @@ enum class VmAssetId(
         title = "DXVK 1.10.3 Legacy (Vulkan 1.1 / Adreno 6xx & Mali)",
         subtitle = "Rock-solid DXVK 1.10.3 build requiring only Vulkan 1.1 for older Snapdragon & Mali GPUs",
         defaultUrl = "https://github.com/doitsujin/dxvk/releases/download/v1.10.3/dxvk-1.10.3.tar.gz",
+        fallbackUrl = "https://github.com/doitsujin/dxvk/releases/download/v1.10.1/dxvk-1.10.1.tar.gz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~9 MB"
@@ -916,6 +923,7 @@ enum class VmAssetId(
         title = "CNC-DDraw Classic DirectDraw 1–7 Wrapper (ddraw.dll)",
         subtitle = "Fixes black screens, palette glitches & scaling in 1995–2004 DirectDraw classics (StarCraft, Red Alert, Diablo II)",
         defaultUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest/download/cnc-ddraw.zip",
+        fallbackUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/download/v6.6.0.0/cnc-ddraw.zip",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~2 MB"
@@ -935,6 +943,7 @@ enum class VmAssetId(
         title = "Mesa Freedreno Turnip Vulkan ICD Pack (Adreno 6xx/7xx)",
         subtitle = "Open-source Mesa Turnip Vulkan 1.3 driver package resolved live from AdrenoTools GitHub releases",
         defaultUrl = "https://github.com/K11MCH1/AdrenoToolsDrivers/releases",
+        fallbackUrl = "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~4 MB"
@@ -964,6 +973,7 @@ enum class VmAssetId(
         title = "Mesa3D OpenGL / Zink & Software GL Pack (opengl32.dll)",
         subtitle = "Desktop OpenGL 4.6 Mesa3D library pack resolved live from mesa-dist-win for Blender, Krita & CAD",
         defaultUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/24.3.2/mesa3d-24.3.2-release-msvc.7z",
+        fallbackUrl = "https://github.com/pal1000/mesa-dist-win/releases/download/24.2.7/mesa3d-24.2.7-release-msvc.7z",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~44 MB"
@@ -1098,6 +1108,34 @@ class VmAssetDownloadManager(
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    /**
+     * Executes [initialRequest] while explicitly resolving 301/302/303/307/308 redirects
+     * across hosts/CDNs (including GitHub Release asset S3/Azure CDN redirects and Debian mirrors).
+     */
+    private fun executeWithManualRedirects(initialRequest: Request, maxHops: Int = 8): okhttp3.Response {
+        var currentReq = initialRequest
+        var hop = 0
+        while (true) {
+            val resp = httpClient.newCall(currentReq).execute()
+            val code = resp.code
+            if (code !in listOf(301, 302, 303, 307, 308) || hop >= maxHops) {
+                return resp
+            }
+            val location = resp.header("Location")?.trim()
+            val resolvedUrl = if (!location.isNullOrBlank()) currentReq.url.resolve(location) else null
+            resp.close()
+            if (resolvedUrl == null) {
+                throw IOException("HTTP $code redirect missing valid Location header")
+            }
+            val nextBuilder = currentReq.newBuilder().url(resolvedUrl)
+            if (code == 303 || resolvedUrl.host != currentReq.url.host) {
+                nextBuilder.removeHeader("Range")
+            }
+            currentReq = nextBuilder.build()
+            hop++
+        }
     }
 
     private val _assetsState = MutableStateFlow<Map<VmAssetId, ManagedVmAssetState>>(emptyMap())
@@ -1571,18 +1609,25 @@ class VmAssetDownloadManager(
                             current.copy(
                                 phase = AssetDownloadPhase.DOWNLOADING,
                                 errorMessage = null,
-                                statusMessage = "Querying live Liberation Core Fonts releases..."
+                                statusMessage = "Resolving Core Windows Fonts (Liberation / Debian / DejaVu)..."
                             )
                         )
-                        val live = resolveGitHubReleaseAssetUrls(
-                            repos = listOf("liberationfonts/liberation-fonts"),
-                            perPage = 6,
-                            maxResults = 4
+                        val liveLib = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("liberationfonts/liberation-fonts", "notofonts/latin-greek-cyrillic"),
+                            perPage = 8,
+                            maxResults = 6
                         ) { name ->
                             val low = name.lowercase()
-                            low.contains("liberation-fonts-ttf") && (low.endsWith(".tar.gz") || low.endsWith(".zip"))
+                            !low.contains("source") &&
+                                (low.contains("liberation") || low.contains("ttf") || low.contains("notosans")) &&
+                                (low.endsWith(".tar.gz") || low.endsWith(".tar.xz") || low.endsWith(".zip"))
                         }
-                        (live + listOfNotNull(assetId.defaultUrl)).distinct()
+                        val debLib = resolveDebianPoolDebUrls(
+                            packageNames = listOf("fonts-liberation2", "fonts-liberation", "fonts-dejavu-core")
+                        )
+                        (liveLib + debLib + listOfNotNull(assetId.defaultUrl))
+                            .filterNot { it.endsWith("Packages.gz", ignoreCase = true) || it.endsWith("/releases", ignoreCase = true) }
+                            .distinct()
                     }
                     VmAssetId.ZINK_MESA_GL_PACK -> {
                         updateState(
@@ -1670,7 +1715,7 @@ class VmAssetDownloadManager(
                             val low = name.lowercase()
                             low.contains("proton") && low.contains("x86_64") && (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
                         }
-                        (live + listOfNotNull(assetId.defaultUrl, VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.fallbackUrl))
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
                             .filterNot { it.endsWith(".json", ignoreCase = true) }
                             .distinct()
                     }
@@ -1689,7 +1734,7 @@ class VmAssetDownloadManager(
                             val low = name.lowercase()
                             low.contains("proton") && low.contains("arm64ec") && (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
                         }
-                        (live + listOfNotNull(assetId.defaultUrl))
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
                             .filterNot { it.endsWith(".json", ignoreCase = true) }
                             .distinct()
                     }
@@ -1735,7 +1780,7 @@ class VmAssetDownloadManager(
                             val low = name.lowercase()
                             low.startsWith("dxvk-") && low.endsWith(".tar.gz") && !low.contains("native")
                         }
-                        (live + listOfNotNull(assetId.defaultUrl)).distinct()
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
                     }
                     VmAssetId.VKD3D_PROTON_DX12 -> {
                         val live = resolveGitHubReleaseAssetUrls(
@@ -1746,10 +1791,29 @@ class VmAssetDownloadManager(
                             val low = name.lowercase()
                             low.startsWith("vkd3d-proton-") && low.endsWith(".tar.zst")
                         }
-                        (live + listOfNotNull(assetId.defaultUrl)).distinct()
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.DXVK_LEGACY_1103_PACK -> {
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("doitsujin/dxvk"),
+                            perPage = 12,
+                            maxResults = 3
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.startsWith("dxvk-1.") && low.endsWith(".tar.gz") && !low.contains("native")
+                        }
+                        (listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl) + live).distinct()
                     }
                     VmAssetId.WINE_MONO_PACKAGE -> {
                         val live = resolveWineMonoLiveUrls()
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.WINE_GECKO_PACKAGE -> {
+                        val live = resolveWineGeckoLiveUrls(isX64 = true)
+                        (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.WINE_GECKO_X86_PACKAGE -> {
+                        val live = resolveWineGeckoLiveUrls(isX64 = false)
                         (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
                     }
                     VmAssetId.UBUNTU_DESKTOP_ARM64_ISO -> {
@@ -1904,7 +1968,7 @@ class VmAssetDownloadManager(
                             reqBuilder.header("Range", "bytes=$existingBytes-")
                         }
 
-                        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        executeWithManualRedirects(reqBuilder.build()).use { resp ->
                             if (!resp.isSuccessful && resp.code != 206) {
                                 throw IOException("HTTP ${resp.code} downloading ${assetId.fileName}")
                             }
@@ -1956,6 +2020,11 @@ class VmAssetDownloadManager(
                                         }
                                     }
                                 }
+                            }
+
+                            validateDownloadedArchivePayload(partFile, assetId.fileName)?.let { badReason ->
+                                runCatching { partFile.delete() }
+                                throw IOException(badReason)
                             }
 
                             if (targetFile.exists()) targetFile.delete()
@@ -2059,7 +2128,7 @@ class VmAssetDownloadManager(
                 if (!downloadedOk) {
                     val fail = current.copy(
                         phase = AssetDownloadPhase.ERROR,
-                        errorMessage = lastError?.message ?: "Download failed for ${assetId.fileName}",
+                        errorMessage = formatUserFriendlyDownloadError(lastError, assetId),
                         statusMessage = null
                     )
                     updateState(assetId, fail)
@@ -2070,7 +2139,7 @@ class VmAssetDownloadManager(
             } catch (t: Throwable) {
                 val fail = current.copy(
                     phase = AssetDownloadPhase.ERROR,
-                    errorMessage = t.message ?: "Unexpected error downloading ${assetId.fileName}",
+                    errorMessage = formatUserFriendlyDownloadError(t, assetId),
                     statusMessage = null
                 )
                 updateState(assetId, fail)
@@ -2366,14 +2435,18 @@ class VmAssetDownloadManager(
                 val fontsDir = File(context.filesDir, "wine_core_fonts").apply { mkdirs() }
                 unpackArchiveToDirectory(targetFile, fontsDir)
                 val sysFonts = File(context.filesDir, "bionic_arm64_sysroot/usr/share/fonts").apply { mkdirs() }
-                fontsDir.walkTopDown()
+                val extractedFonts = fontsDir.walkTopDown()
                     .filter { it.isFile && (it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true)) && it.length() > 1024L }
-                    .forEach { font ->
-                        runCatching { font.copyTo(File(sysFonts, font.name), overwrite = true) }
-                        if (font.parentFile != fontsDir) {
-                            runCatching { font.copyTo(File(fontsDir, font.name), overwrite = true) }
-                        }
+                    .toList()
+                if (extractedFonts.isEmpty()) {
+                    throw IOException("Downloaded font pack did not contain valid .ttf/.otf font files")
+                }
+                extractedFonts.forEach { font ->
+                    runCatching { font.copyTo(File(sysFonts, font.name), overwrite = true) }
+                    if (font.parentFile != fontsDir) {
+                        runCatching { font.copyTo(File(fontsDir, font.name), overwrite = true) }
                     }
+                }
             }
 
             VmAssetId.DXVK_VULKAN_D3D_PACK -> {
@@ -2789,7 +2862,9 @@ class VmAssetDownloadManager(
 
     /**
      * Queries GitHub Releases API across [repos] in order and returns live `browser_download_url`
-     * candidates whose asset filename satisfies [assetMatcher]. Eliminates brittle hardcoded tags.
+     * candidates whose asset filename satisfies [assetMatcher]. If GitHub REST API is rate-limited
+     * (HTTP 403/429), automatically falls back to scraping the public GitHub HTML releases &
+     * expanded_assets pages so downloads keep working cleanly.
      */
     private fun resolveGitHubReleaseAssetUrls(
         repos: List<String>,
@@ -2800,6 +2875,7 @@ class VmAssetDownloadManager(
         val urls = LinkedHashSet<String>()
         for (repo in repos) {
             if (urls.size >= maxResults) break
+            var apiSucceeded = false
             runCatching {
                 val req = Request.Builder()
                     .url("https://api.github.com/repos/$repo/releases?per_page=$perPage")
@@ -2810,6 +2886,7 @@ class VmAssetDownloadManager(
                     if (!resp.isSuccessful) return@use
                     val text = resp.body?.string()?.trim().orEmpty()
                     if (!text.startsWith("[")) return@use
+                    apiSucceeded = true
                     val releases = JSONArray(text)
                     for (r in 0 until releases.length()) {
                         if (urls.size >= maxResults) break
@@ -2827,8 +2904,146 @@ class VmAssetDownloadManager(
                     }
                 }
             }
+            if (!apiSucceeded || urls.isEmpty()) {
+                resolveGitHubReleaseHtmlAssetUrls(repo, maxResults - urls.size, assetMatcher).forEach { dl ->
+                    if (urls.size < maxResults) urls.add(dl)
+                }
+            }
         }
         return urls.toList()
+    }
+
+    private fun resolveGitHubReleaseHtmlAssetUrls(
+        repo: String,
+        limit: Int,
+        assetMatcher: (String) -> Boolean
+    ): List<String> {
+        if (limit <= 0) return emptyList()
+        val found = LinkedHashSet<String>()
+        val pagesToScan = ArrayDeque<String>().apply {
+            add("https://github.com/$repo/releases")
+            add("https://github.com/$repo/releases/latest")
+        }
+        val scanned = HashSet<String>()
+        val downloadRegex = Regex(
+            """href=["']((?:https://github\.com)?/$repo/releases/download/[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        val expandedAssetsRegex = Regex(
+            """(?:src|href)=["']((?:https://github\.com)?/$repo/releases/expanded_assets/[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        while (pagesToScan.isNotEmpty() && found.size < limit && scanned.size < 6) {
+            val pageUrl = pagesToScan.removeFirst()
+            if (!scanned.add(pageUrl)) continue
+            runCatching {
+                val req = Request.Builder()
+                    .url(pageUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/134.0.0.0 Mobile Safari/537.36")
+                    .build()
+                executeWithManualRedirects(req).use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val finalUrl = resp.request.url.toString()
+                    if (finalUrl.contains("/releases/tag/")) {
+                        val tag = finalUrl.substringAfter("/releases/tag/").substringBefore('?').substringBefore('#')
+                        if (tag.isNotBlank()) {
+                            pagesToScan.add("https://github.com/$repo/releases/expanded_assets/$tag")
+                        }
+                    }
+                    val html = resp.body?.string().orEmpty()
+                    downloadRegex.findAll(html).forEach { m ->
+                        val raw = m.groupValues[1]
+                        val fullUrl = if (raw.startsWith("https://")) raw else "https://github.com$raw"
+                        val fileName = fullUrl.substringAfterLast('/').substringBefore('?')
+                        if (assetMatcher(fileName) && found.size < limit) {
+                            found.add(fullUrl)
+                        }
+                    }
+                    expandedAssetsRegex.findAll(html).take(2).forEach { m ->
+                        val raw = m.groupValues[1]
+                        val fullUrl = if (raw.startsWith("https://")) raw else "https://github.com$raw"
+                        if (fullUrl !in scanned) pagesToScan.add(fullUrl)
+                    }
+                }
+            }
+        }
+        return found.toList()
+    }
+
+    /**
+     * Resolves current `.deb` download URLs from Debian `stable/main/binary-all/Packages.gz`
+     * so packages like `fonts-liberation2` and `fonts-liberation` never break on version bumps.
+     */
+    private fun resolveDebianPoolDebUrls(packageNames: List<String>): List<String> {
+        if (packageNames.isEmpty()) return emptyList()
+        val wanted = packageNames.map { it.lowercase() }.toSet()
+        val byPkg = LinkedHashMap<String, String>()
+        val mirrorRoots = listOf(
+            "https://deb.debian.org/debian",
+            "https://ftp.debian.org/debian"
+        )
+        for (mirror in mirrorRoots) {
+            if (byPkg.size >= wanted.size) break
+            runCatching {
+                val req = Request.Builder()
+                    .url("$mirror/dists/stable/main/binary-all/Packages.gz")
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .build()
+                executeWithManualRedirects(req).use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body ?: return@use
+                    GZIPInputStream(BufferedInputStream(body.byteStream())).bufferedReader().use { reader ->
+                        var curPkg = ""
+                        var curFilename = ""
+                        reader.forEachLine { line ->
+                            if (line.isBlank()) {
+                                val key = curPkg.lowercase()
+                                if (key in wanted && curFilename.endsWith(".deb", ignoreCase = true) && !byPkg.containsKey(key)) {
+                                    byPkg[key] = "$mirror/${curFilename.trimStart('/')}"
+                                }
+                                curPkg = ""
+                                curFilename = ""
+                            } else if (line.startsWith("Package: ")) {
+                                curPkg = line.removePrefix("Package: ").trim()
+                            } else if (line.startsWith("Filename: ")) {
+                                curFilename = line.removePrefix("Filename: ").trim()
+                            }
+                        }
+                        val lastKey = curPkg.lowercase()
+                        if (lastKey in wanted && curFilename.endsWith(".deb", ignoreCase = true) && !byPkg.containsKey(lastKey)) {
+                            byPkg[lastKey] = "$mirror/${curFilename.trimStart('/')}"
+                        }
+                    }
+                }
+            }
+        }
+        return packageNames.mapNotNull { byPkg[it.lowercase()] }.distinct()
+    }
+
+    private fun resolveWineGeckoLiveUrls(isX64: Boolean): List<String> {
+        val base = "https://dl.winehq.org/wine/wine-gecko/"
+        val versions = mutableListOf<String>()
+        runCatching {
+            val req = Request.Builder()
+                .url(base)
+                .header("User-Agent", "SnapVM-Studio/1.0")
+                .build()
+            executeWithManualRedirects(req).use { resp ->
+                if (!resp.isSuccessful) return@use
+                val html = resp.body?.string().orEmpty()
+                Regex("""href=["']([0-9]+\.[0-9]+(?:\.[0-9]+)?)/["']""").findAll(html).forEach { m ->
+                    versions.add(m.groupValues[1])
+                }
+            }
+        }
+        val archSuffix = if (isX64) "x86_64" else "x86"
+        return versions.distinct()
+            .sortedWith(compareByDescending<String> { v ->
+                val parts = v.split('.').map { it.toIntOrNull() ?: 0 }
+                parts.getOrElse(0) { 0 } * 1_000_000 + parts.getOrElse(1) { 0 } * 1_000 + parts.getOrElse(2) { 0 }
+            })
+            .take(3)
+            .map { v -> "${base}${v}/wine-gecko-${v}-${archSuffix}.msi" }
     }
 
     /**
@@ -3268,6 +3483,54 @@ class VmAssetDownloadManager(
     }
 
     companion object {
+        /**
+         * Validates that a downloaded file is non-empty and not an HTML/JSON error page
+         * masquerading as a binary/archive download. Returns null if valid, or a clear reason.
+         */
+        fun validateDownloadedArchivePayload(file: File, expectedFileName: String): String? {
+            if (!file.exists() || file.length() < 64L) {
+                return "Mirror returned an empty or truncated file for $expectedFileName"
+            }
+            val headText = runCatching {
+                FileInputStream(file).use { fis ->
+                    val buf = ByteArray(minOf(512, file.length().toInt()))
+                    val read = fis.read(buf)
+                    if (read <= 0) "" else String(buf, 0, read, Charsets.UTF_8).trimStart().lowercase()
+                }
+            }.getOrDefault("")
+            val isHtml = headText.startsWith("<!doctype") ||
+                headText.startsWith("<html") ||
+                headText.startsWith("<head") ||
+                headText.startsWith("<body") ||
+                (headText.startsWith("<?xml") && !expectedFileName.endsWith(".xml", true) && !expectedFileName.endsWith(".svg", true))
+            if (isHtml) {
+                return "Mirror returned HTML webpage instead of $expectedFileName"
+            }
+            if ((headText.startsWith("{\"message\":") || headText.startsWith("{\"error\":")) &&
+                !expectedFileName.endsWith(".json", true)
+            ) {
+                return "Mirror returned JSON error response instead of $expectedFileName"
+            }
+            return null
+        }
+
+        fun formatUserFriendlyDownloadError(err: Throwable?, assetId: VmAssetId): String {
+            val raw = err?.message.orEmpty()
+            return when {
+                err is java.net.UnknownHostException ||
+                    err is java.net.ConnectException ||
+                    err is java.net.SocketTimeoutException ||
+                    err is javax.net.ssl.SSLException ->
+                    "Offline or mirror unreachable for ${assetId.title}. Check internet and tap Retry."
+                raw.contains("404") ->
+                    "Mirror returned HTTP 404 for ${assetId.fileName}. Tap Retry to try alternate mirrors."
+                raw.contains("403") || raw.contains("429") ->
+                    "Mirror rate-limited (${raw.take(40)}) — tap Retry in a moment."
+                raw.isNotBlank() -> raw
+                else -> "Download failed for ${assetId.fileName} — tap Retry."
+            }
+        }
+
         fun computeFileSha256(file: File): String {
             val md = MessageDigest.getInstance("SHA-256")
             FileInputStream(file).buffered(64 * 1024).use { input ->

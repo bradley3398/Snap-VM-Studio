@@ -47,6 +47,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -531,7 +532,7 @@ fun VmSoftwareBottomSheet(
                                 }
                                 IconButton(
                                     onClick = { onDeleteSoftware(vm.id, pkg) },
-                                    modifier = Modifier.size(32.dp).testTag("queue_delete_${pkg.name.lowercase()}")
+                                    modifier = Modifier.size(48.dp).testTag("queue_delete_${pkg.name.lowercase()}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DeleteOutline,
@@ -690,7 +691,10 @@ private fun PlayStoreAppRow(
                             )
                             IconButton(
                                 onClick = onCancelClick,
-                                modifier = Modifier.size(24.dp).testTag("cancel_${pkg.name.lowercase()}")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
+                                    .testTag("cancel_${pkg.name.lowercase()}")
                             ) {
                                 Icon(Icons.Default.Close, contentDescription = "Cancel", modifier = Modifier.size(15.dp))
                             }
@@ -700,7 +704,10 @@ private fun PlayStoreAppRow(
                         FilledTonalButton(
                             onClick = onOpenClick,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp).testTag("open_${pkg.name.lowercase()}")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(36.dp)
+                                .testTag("open_${pkg.name.lowercase()}")
                         ) {
                             Text("Open", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
@@ -709,7 +716,10 @@ private fun PlayStoreAppRow(
                         Button(
                             onClick = onOpenClick,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp).testTag("install_${pkg.name.lowercase()}")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(36.dp)
+                                .testTag("install_${pkg.name.lowercase()}")
                         ) {
                             Text("Install", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
@@ -718,7 +728,10 @@ private fun PlayStoreAppRow(
                         Button(
                             onClick = onGetClick,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp).testTag("get_${pkg.name.lowercase()}")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(36.dp)
+                                .testTag("get_${pkg.name.lowercase()}")
                         ) {
                             Text("Get", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }

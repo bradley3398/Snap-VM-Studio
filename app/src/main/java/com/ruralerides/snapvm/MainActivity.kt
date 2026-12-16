@@ -98,19 +98,25 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.util.Rational
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.sp
 import com.ruralerides.snapvm.engine.AppUpdateUiState
 import com.ruralerides.snapvm.engine.ExternalDisplayHelper
 import com.ruralerides.snapvm.engine.QemuProcessState
@@ -541,6 +547,23 @@ fun SnapVmStudioApp(
             WineContainerConfigStore.isWineEnvironment(vm) ||
                 vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
                 vm.engineType == VirtualizationEngineType.BOX64_FEX
+        }
+    }
+
+    LaunchedEffect(bannerMessage) {
+        val current = bannerMessage ?: return@LaunchedEffect
+        val low = current.lowercase()
+        val isErrorOrWarning = low.contains("fail") ||
+            low.contains("error") ||
+            low.contains("unable") ||
+            low.contains("offline") ||
+            low.contains("404") ||
+            low.contains("corrupt") ||
+            low.contains("missing") ||
+            low.contains("rejected")
+        if (!isErrorOrWarning) {
+            delay(4500L)
+            vmViewModel.clearBanner()
         }
     }
 
@@ -2593,88 +2616,100 @@ private fun SnapVmTopAppBar(
             )
 
             // Dedicated 2-Mode Switcher: Virtual Machines (QEMU/AVF) vs Wine (Standalone X11 Containers)
-            Surface(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.6f))
+                    .padding(top = 6.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                val compactModeLabels = maxWidth < 380.dp
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, tokens.borderColor.copy(alpha = 0.6f))
                 ) {
-                    val vmSelected = workspaceMode == SnapVmWorkspaceMode.VIRTUAL_MACHINES
-                    val wineSelected = workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS
-
-                    Surface(
-                        onClick = { onSelectWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES) },
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (vmSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        contentColor = if (vmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("mode_switch_vm")
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Computer,
-                                contentDescription = "Virtual Machines Mode",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (vmCount > 0) "Virtual Machines ($vmCount)" else "Virtual Machines",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (vmSelected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        val vmSelected = workspaceMode == SnapVmWorkspaceMode.VIRTUAL_MACHINES
+                        val wineSelected = workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS
+                        val vmLabel = when {
+                            compactModeLabels && vmCount > 0 -> "VMs ($vmCount)"
+                            compactModeLabels -> "VMs"
+                            vmCount > 0 -> "Virtual Machines ($vmCount)"
+                            else -> "Virtual Machines"
                         }
-                    }
+                        val wineLabel = if (wineCount > 0) "Wine ($wineCount)" else "Wine"
 
-                    Surface(
-                        onClick = { onSelectWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS) },
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (wineSelected) MaterialTheme.colorScheme.secondary else Color.Transparent,
-                        contentColor = if (wineSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("mode_switch_wine")
-                    ) {
-                        Row(
+                        Surface(
+                            onClick = { onSelectWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES) },
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (vmSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            contentColor = if (vmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("mode_switch_vm")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Apps,
-                                contentDescription = "Wine Containers Mode",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (wineCount > 0) "Wine ($wineCount)" else "Wine",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (wineSelected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Computer,
+                                    contentDescription = "Virtual Machines Mode",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = vmLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (vmSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { onSelectWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS) },
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (wineSelected) MaterialTheme.colorScheme.secondary else Color.Transparent,
+                            contentColor = if (wineSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("mode_switch_wine")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Apps,
+                                    contentDescription = "Wine Containers Mode",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = wineLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (wineSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -2682,30 +2717,68 @@ private fun SnapVmTopAppBar(
 
             AnimatedVisibility(visible = bannerMessage != null) {
                 bannerMessage?.let { msg ->
+                    val low = msg.lowercase()
+                    val isError = low.contains("fail") || low.contains("error") ||
+                        low.contains("unable") || low.contains("offline") ||
+                        low.contains("404") || low.contains("corrupt") ||
+                        low.contains("rejected") || low.contains("missing")
+                    val isSuccess = !isError && (low.contains("installed") || low.contains("verified") ||
+                        low.contains("ready") || low.contains("exported") ||
+                        low.contains("created") || low.contains("saved") ||
+                        low.contains("auto-wired") || low.contains("applied"))
+                    val bannerBg = when {
+                        isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f)
+                        isSuccess -> Color(0xFF10B981).copy(alpha = 0.16f)
+                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    }
+                    val bannerBorder = when {
+                        isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                        isSuccess -> Color(0xFF10B981).copy(alpha = 0.45f)
+                        else -> tokens.borderColor.copy(alpha = 0.45f)
+                    }
+                    val bannerIcon = when {
+                        isError -> Icons.Default.ErrorOutline
+                        isSuccess -> Icons.Default.CheckCircle
+                        else -> Icons.Default.Info
+                    }
+                    val bannerTint = when {
+                        isError -> MaterialTheme.colorScheme.error
+                        isSuccess -> Color(0xFF10B981)
+                        else -> tokens.primaryAccent
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 8.dp)
                             .clip(tokens.nestedPanelShape())
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .background(bannerBg)
+                            .border(1.dp, bannerBorder, tokens.nestedPanelShape())
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            imageVector = bannerIcon,
+                            contentDescription = null,
+                            tint = bannerTint,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
                             text = msg,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
                             onClick = onDismissBanner,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Dismiss notification",
-                                tint = MaterialTheme.colorScheme.onSurface,
+                                tint = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -2721,9 +2794,10 @@ private fun SnapVmTopAppBar(
                             .padding(top = 8.dp)
                             .clip(tokens.nestedPanelShape())
                             .background(Color(0xFF10B981).copy(alpha = 0.16f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.4f), tokens.nestedPanelShape())
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                             .testTag("top_bar_app_update_banner"),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -2743,13 +2817,15 @@ private fun SnapVmTopAppBar(
                         )
                         TextButton(
                             onClick = onOpenSettings,
-                            modifier = Modifier.testTag("top_bar_open_updates_panel_btn")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("top_bar_open_updates_panel_btn")
                         ) {
                             Text("Updates", maxLines = 1, softWrap = false)
                         }
                         IconButton(
                             onClick = onDismissUpdateBanner,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -2802,7 +2878,7 @@ private fun SnapVmBottomNavigation(
                 label = {
                     Text(
                         "Machines",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -2819,7 +2895,7 @@ private fun SnapVmBottomNavigation(
                 label = {
                     Text(
                         "Disks",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -2836,7 +2912,7 @@ private fun SnapVmBottomNavigation(
                 label = {
                     Text(
                         "Stats",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -2853,7 +2929,7 @@ private fun SnapVmBottomNavigation(
                 label = {
                     Text(
                         "Display",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -2870,7 +2946,7 @@ private fun SnapVmBottomNavigation(
                 label = {
                     Text(
                         "Assist",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -2887,7 +2963,7 @@ private fun SnapVmBottomNavigation(
                 label = {
                     Text(
                         "Tools",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3001,7 +3077,7 @@ private fun SnapVmWineBottomNavigation(
                 label = {
                     Text(
                         "Containers",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3018,7 +3094,7 @@ private fun SnapVmWineBottomNavigation(
                 label = {
                     Text(
                         "Viewer",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3035,7 +3111,7 @@ private fun SnapVmWineBottomNavigation(
                 label = {
                     Text(
                         "Binaries",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3052,7 +3128,7 @@ private fun SnapVmWineBottomNavigation(
                 label = {
                     Text(
                         "Assist",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3069,7 +3145,7 @@ private fun SnapVmWineBottomNavigation(
                 label = {
                     Text(
                         "Settings",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3185,6 +3261,7 @@ private fun WineWorkspaceHost(
     val liveRuntimeVersions by vmViewModel.liveRuntimeVersions.collectAsStateWithLifecycle()
     val isLoadingRuntimeVersions by vmViewModel.isLoadingRuntimeVersions.collectAsStateWithLifecycle()
     val runtimeVersionsStatus by vmViewModel.runtimeVersionsStatus.collectAsStateWithLifecycle()
+    val installingReleaseId by vmViewModel.installingReleaseId.collectAsStateWithLifecycle()
     var showWineProTools by remember { mutableStateOf(false) }
     var showGuidedDeviceSetup by remember { mutableStateOf(false) }
     var showVersionPicker by remember { mutableStateOf(false) }
@@ -3412,6 +3489,7 @@ private fun WineWorkspaceHost(
         },
         liveRuntimeVersions = liveRuntimeVersions,
         isLoadingRuntimeVersions = isLoadingRuntimeVersions,
+        installingReleaseId = installingReleaseId,
         onRefreshLiveRuntimeVersions = { vmViewModel.refreshLiveRuntimeVersions() },
         onDownloadSpecificRuntimeVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
         wineFileWiringReport = wineFileWiringReport,
@@ -3489,6 +3567,7 @@ private fun WineWorkspaceHost(
             liveVersions = liveRuntimeVersions,
             isLoadingVersions = isLoadingRuntimeVersions,
             versionsStatus = runtimeVersionsStatus,
+            installingReleaseId = installingReleaseId,
             onRefreshVersions = { vmViewModel.refreshLiveRuntimeVersions() },
             onSelectInstalledSlot = { opt -> vmViewModel.switchWineProtonRuntimeAndRefresh(opt, focusedWineVm) },
             onDownloadSpecificVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
@@ -3514,9 +3593,11 @@ private fun WineWorkspaceHost(
             liveVersions = liveRuntimeVersions,
             isLoadingVersions = isLoadingRuntimeVersions,
             versionsStatus = runtimeVersionsStatus,
+            installingReleaseId = installingReleaseId,
             onRefreshVersions = { vmViewModel.refreshLiveRuntimeVersions() },
             onSelectInstalledSlot = { opt -> vmViewModel.switchWineProtonRuntimeAndRefresh(opt, focusedWineVm) },
             onDownloadSpecificVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
+            onCancelAssetDownload = { id -> vmViewModel.cancelVmAssetDownload(id) },
             onDismiss = { showVersionPicker = false }
         )
     }

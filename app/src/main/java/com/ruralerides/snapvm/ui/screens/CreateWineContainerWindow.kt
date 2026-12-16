@@ -146,6 +146,7 @@ fun CreateWineContainerWindow(
     selectedBionicRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.VANILLA_WINE,
     liveVersions: List<WineProtonReleaseOption> = emptyList(),
     isLoadingVersions: Boolean = false,
+    installingReleaseId: String? = null,
     onRefreshVersions: () -> Unit = {},
     onSelectBionicRuntime: (BionicWineRuntimeOption) -> Unit = {},
     onDownloadSpecificVersion: (WineProtonReleaseOption) -> Unit = {},
@@ -343,7 +344,7 @@ fun CreateWineContainerWindow(
                             shape = tokens.buttonShape(),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("wine_create_window_header_create_btn")
                         ) {
                             Icon(
@@ -398,7 +399,7 @@ fun CreateWineContainerWindow(
                                 border = snapVmFilterChipBorder(tokens, selected),
                                 shape = tokens.buttonShape(),
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag(tab.tag)
                             )
                         }
@@ -593,20 +594,25 @@ fun CreateWineContainerWindow(
                                             )
                                         }
                                     } else {
-                                        val trackReleases = remember(liveVersions, selectedTrack) {
-                                            liveVersions.filter { it.track == selectedTrack }.take(6)
+                                        val groupedSeries = remember(liveVersions, selectedTrack) {
+                                            WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, selectedTrack)
                                         }
-                                        if (trackReleases.isNotEmpty()) {
+                                        if (groupedSeries.isNotEmpty()) {
                                             Text(
                                                 text = "Live ${selectedTrack.shortTitle} Releases",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
                                                 color = tokens.textPrimary
                                             )
-                                            trackReleases.forEach { rel ->
+                                            groupedSeries.take(6).forEach { series ->
+                                                val rel = series.latest
                                                 val isRelSelected = chosenRelease?.downloadUrl == rel.downloadUrl
                                                 val dlState = managedAssets[rel.assetId]
-                                                val isDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
+                                                val isTrackDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
+                                                val isThisInstalling = isTrackDownloading &&
+                                                    (installingReleaseId == null || installingReleaseId == rel.id)
+                                                val isOtherInstalling = isTrackDownloading ||
+                                                    (installingReleaseId != null && installingReleaseId != rel.id)
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
                                                     color = if (isRelSelected) tokens.primaryAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
@@ -623,38 +629,75 @@ fun CreateWineContainerWindow(
                                                         .heightIn(min = 48.dp)
                                                         .testTag("wine_create_rel_${rel.id}")
                                                 ) {
-                                                    Row(
+                                                    Column(
                                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = rel.versionLabel + if (rel.isRecommended && rel.track == guidedPlan.recommendedTrack) "  •  Recommended" else "",
-                                                                style = MaterialTheme.typography.bodySmall,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = tokens.textPrimary,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            Text(
-                                                                text = "${rel.sourceRepo} • ${rel.formattedSize}",
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = tokens.textSecondary
-                                                            )
-                                                        }
-                                                        FilledTonalButton(
-                                                            onClick = {
-                                                                chosenRelease = rel
-                                                                chosenSlot = rel.targetSlot
-                                                                onDownloadSpecificVersion(rel)
-                                                            },
-                                                            enabled = !isDownloading,
-                                                            modifier = Modifier
-                                                                .heightIn(min = 48.dp)
-                                                                .testTag("wine_create_install_rel_${rel.id}")
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                         ) {
-                                                            Text(if (isDownloading) "Installing..." else "Install")
+                                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = rel.versionLabel,
+                                                                        style = MaterialTheme.typography.bodySmall,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = tokens.textPrimary,
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.weight(1f, fill = false)
+                                                                    )
+                                                                    if (rel.isRecommended && rel.track == guidedPlan.recommendedTrack) {
+                                                                        Surface(
+                                                                            shape = RoundedCornerShape(6.dp),
+                                                                            color = Color(0xFF10B981).copy(alpha = 0.18f)
+                                                                        ) {
+                                                                            Text(
+                                                                                text = "Recommended",
+                                                                                style = MaterialTheme.typography.labelSmall,
+                                                                                fontWeight = FontWeight.Bold,
+                                                                                color = Color(0xFF10B981),
+                                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                                Text(
+                                                                    text = "${rel.sourceRepo} • ${rel.formattedSize}" +
+                                                                        if (series.olderBuilds.isNotEmpty()) " • +${series.olderBuilds.size} older" else "",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = tokens.textSecondary
+                                                                )
+                                                            }
+                                                            FilledTonalButton(
+                                                                onClick = {
+                                                                    chosenRelease = rel
+                                                                    chosenSlot = rel.targetSlot
+                                                                    onDownloadSpecificVersion(rel)
+                                                                },
+                                                                enabled = !isThisInstalling && !isOtherInstalling,
+                                                                modifier = Modifier
+                                                                    .heightIn(min = 48.dp)
+                                                                    .testTag("wine_create_install_rel_${rel.id}")
+                                                            ) {
+                                                                Text(if (isThisInstalling) "Installing..." else "Install")
+                                                            }
+                                                        }
+                                                        if (isThisInstalling) {
+                                                            val prog = dlState?.progressFraction ?: -1f
+                                                            if (prog in 0f..1f && (dlState?.totalBytes ?: 0L) > 0L) {
+                                                                LinearProgressIndicator(
+                                                                    progress = { prog },
+                                                                    modifier = Modifier.fillMaxWidth()
+                                                                )
+                                                            } else {
+                                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                                            }
                                                         }
                                                     }
                                                 }

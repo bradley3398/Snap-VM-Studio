@@ -504,28 +504,38 @@ class WineContainerProcessManager(
         val primaryPath = primaryTarget?.pathForQemu.orEmpty()
 
         val plan = try {
-            engine.prepareLaunchPlan(
-                context = context,
-                vm = vm,
-                nativeLibraryDir = nativeLibDir,
-                kvmAccessible = false,
-                primaryImagePath = primaryPath,
-                driverIsoPath = null,
-                uefiBiosPath = null,
-                qmpSocketPath = null,
-                sharedFolderHostPath = safHelper.resolveDirectoryPathForQemu(vm.sharedFolderUri),
-                kernelPath = null,
-                initrdPath = null,
-                dtbPath = null,
-                guestAgentSocketPath = null,
-                audioStreamWavPath = null,
-                qemuCapabilities = QemuCapabilities(),
-                vncUnixSocketPath = null,
-                loadVmTag = null,
-                sandboxSnapshotMode = false,
-                luksPassphrase = null,
-                lanVncBindAll = false
-            )
+            if (engine is FexWineDxvkGamingEngine) {
+                engine.prepareLaunchPlanForContainer(
+                    context = context,
+                    vm = vm,
+                    nativeLibraryDir = nativeLibDir,
+                    primaryImagePath = primaryPath,
+                    preResolvedRuntimeDir = readyWineRootfs
+                )
+            } else {
+                engine.prepareLaunchPlan(
+                    context = context,
+                    vm = vm,
+                    nativeLibraryDir = nativeLibDir,
+                    kvmAccessible = false,
+                    primaryImagePath = primaryPath,
+                    driverIsoPath = null,
+                    uefiBiosPath = null,
+                    qmpSocketPath = null,
+                    sharedFolderHostPath = safHelper.resolveDirectoryPathForQemu(vm.sharedFolderUri),
+                    kernelPath = null,
+                    initrdPath = null,
+                    dtbPath = null,
+                    guestAgentSocketPath = null,
+                    audioStreamWavPath = null,
+                    qemuCapabilities = QemuCapabilities(),
+                    vncUnixSocketPath = null,
+                    loadVmTag = null,
+                    sandboxSnapshotMode = false,
+                    luksPassphrase = null,
+                    lanVncBindAll = false
+                )
+            }
         } catch (e: Exception) {
             val err = e.message ?: "Failed to prepare Wine container launch plan"
             appendLog("STDERR", "[WINE-PLAN] $err")
@@ -616,6 +626,14 @@ class WineContainerProcessManager(
             appendLog("SYSTEM", "[WINE-BIONIC] Synced native 16KB Bionic .so aliases (libexpat, libfontconfig, X11 extensions, GnuTLS, Pulse/ALSA, DRM)")
         }
         WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(readyWineRootfs)
+        val prelaunchArchHeal = WineEngineFutureGuard.healPrefixCrossArchPeMismatch(
+            filesDir = context.filesDir,
+            wineRoot = readyWineRootfs,
+            prefixDir = prefixDir
+        ) { stream, msg -> appendLog(stream, msg) }
+        if (prelaunchArchHeal.healed) {
+            appendLog("SYSTEM", prelaunchArchHeal.logLine)
+        }
         WinlatorSysrootProvisioner.populatePrefixSystem32FromWineRootfs(readyWineRootfs, prefixDir)
         runCatching {
             val wireResult = WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
@@ -1030,8 +1048,9 @@ class WineContainerProcessManager(
         }
         _activeWineAccelStatus.value = "Wine WoW64 X11 • $translatorSummary"
         appendLog("CMD", "[WINE] $cmdString")
+        appendLog("CMD", "WINEVERPATH=${env["WINEVERPATH"]} | WINELOADER=${env["WINELOADER"]} | WINESERVER=${env["WINESERVER"]} | WINEDLLPATH=${env["WINEDLLPATH"]}")
         appendLog("CMD", "LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]}")
-        appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]}")
+        appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]} | BOX64_PATH=${env["BOX64_PATH"]} | HODLL=${env["HODLL"]}")
         appendLog("CMD", "DISPLAY=${env["DISPLAY"]}")
 
         // Hardware-level 16KB page-size / 39-bit VA / SIGBUS (135) guard before wineboot & process start
@@ -1300,8 +1319,20 @@ class WineContainerProcessManager(
         val legacyRuntimeIdFile = File(prefixDir, ".snapvm_runtime_id")
         val previousRuntimeId = existingMeta?.runtimeId
             ?: runCatching { legacyRuntimeIdFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
-        if (previousRuntimeId.isNotBlank() && previousRuntimeId != currentRuntimeId) {
-            appendLog("SYSTEM", "[WINE-RUNTIME-SWITCH] Detected runtime switch ($previousRuntimeId -> $currentRuntimeId) — backing up registry, cleaning stale FEX libs if Box64/Vanilla & running wineboot -u")
+        val archHealResult = WineEngineFutureGuard.healPrefixCrossArchPeMismatch(
+            filesDir = context.filesDir,
+            wineRoot = wineRootfs,
+            prefixDir = prefixDir
+        ) { stream, msg -> appendLog(stream, msg) }
+        if (archHealResult.healed) {
+            appendLog("SYSTEM", archHealResult.logLine)
+        }
+        val runtimeChanged = previousRuntimeId.isNotBlank() && previousRuntimeId != currentRuntimeId
+        if ((runtimeChanged || archHealResult.needsWinebootUpdate) && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            appendLog(
+                "SYSTEM",
+                "[WINE-RUNTIME-SWITCH] Refreshing prefix (${previousRuntimeId.ifBlank { "existing" }} -> $currentRuntimeId, archHealed=${archHealResult.healed}) — backing up registry & running wineboot -u"
+            )
             val targetWineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
             if (targetWineBin == null || WineEngineFutureGuard.getElfMachine(targetWineBin) != WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
                 WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, wineRootfs)
@@ -1509,7 +1540,13 @@ class WineContainerProcessManager(
         }
 
         val peMachine = WineEngineFutureGuard.inspectPeMachine(hostTargetFile)
-        if (peMachine == WineEngineFutureGuard.PE_MACHINE_ARM64) {
+        if (WineEngineFutureGuard.shouldBlockArm64PeLaunch(
+                guestCommand = guestExecutable,
+                hostTargetFile = hostTargetFile,
+                prefixDir = prefixDir,
+                isArm64WineRuntime = isArm64WineBinary
+            )
+        ) {
             val exeKey = WineAppProfileStore.normalizeExeKey(guestExecutable)
             val diag = WineEngineFutureGuard.diagnoseAppExit(
                 exeName = exeKey,
@@ -1517,7 +1554,7 @@ class WineContainerProcessManager(
                 peMachine = peMachine,
                 activeGpuTier = _verifiedGpuTier.value
             )
-            appendLog("STDERR", "[WINE-PE-GUARD] Blocked ARM64 PE (0xAA64): $guestExecutable — ${diag.message}")
+            appendLog("STDERR", "[WINE-PE-GUARD] Blocked third-party ARM64 PE (0xAA64): $guestExecutable — ${diag.message}")
             _safeModeCrashPrompt.value = SafeModeCrashPrompt(
                 containerId = vm.id,
                 guestCommand = guestExecutable,

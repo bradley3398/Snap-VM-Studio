@@ -1489,6 +1489,7 @@ data class WineContainerConfig(
         env["WINEESYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.ESYNC) "1" else "0"
         env["WINEFSYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.FSYNC) "1" else "0"
         env["WINENTSYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.NTSYNC) "1" else "0"
+        env["PROTON_NO_NTSYNC"] = if (syncPrimitive == WineSyncPrimitiveOption.NTSYNC) "0" else "1"
         env["WINE_CSMT"] = if (csmtEnabled) "1" else "0"
 
         // 4. Graphics Driver ICD & Shader Cache
@@ -1963,11 +1964,7 @@ object WineContainerConfigStore {
      * Environment / Container rather than a full-system QEMU/AVF virtual machine.
      */
     fun isWineEnvironment(vm: VirtualMachineEntity): Boolean {
-        val isDiskImage = vm.primaryImageName.lowercase().let { p ->
-            p.endsWith(".qcow2") || p.endsWith(".iso") || p.endsWith(".img") ||
-                p.endsWith(".raw") || p.endsWith(".vmdk") || p.endsWith(".vhdx")
-        }
-        if (isDiskImage) return false
+        if (EngineModeRouter.isQemuDiskOrFirmwareTarget(vm)) return false
         return vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
             vm.engineType == VirtualizationEngineType.BOX64_FEX ||
             vm.wineEnvironmentType.isNotBlank() ||

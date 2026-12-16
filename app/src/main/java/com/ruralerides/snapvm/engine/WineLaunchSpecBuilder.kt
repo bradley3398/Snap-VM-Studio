@@ -225,20 +225,59 @@ object WineLaunchSpecBuilder {
         return low.contains("winlator_sysroot_amd64") || low.contains("x86_64-linux-gnu")
     }
 
-    fun sanitizeBox64LdLibraryPath(rawPath: String?, wineRootfs: File?): String {
-        val filtered = rawPath.orEmpty()
+    fun isForeignWinePath(path: String, activeWineRoot: File?): Boolean {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return false
+        val activeAbs = activeWineRoot?.absolutePath
+        if (activeAbs != null && trimmed.startsWith(activeAbs)) return false
+        val low = trimmed.lowercase()
+        return low.contains("wine_rootfs") ||
+            low.contains("bionic_proton") ||
+            low.contains("bionic_vanilla") ||
+            low.contains("/wine-") ||
+            low.contains("proton_")
+    }
+
+    fun buildActiveWineDllPath(wineRootfs: File): String {
+        val libWine = File(wineRootfs, "lib/wine")
+        val lib64Wine = File(wineRootfs, "lib64/wine")
+        return when {
+            libWine.isDirectory -> libWine.absolutePath
+            lib64Wine.isDirectory -> lib64Wine.absolutePath
+            else -> libWine.absolutePath
+        }
+    }
+
+    fun sanitizeBox64LdLibraryPath(
+        rawPath: String?,
+        wineRootfs: File?,
+        isArm64Wine: Boolean = false
+    ): String {
+        if (isArm64Wine) {
+            return ""
+        }
+        val extraValid = rawPath.orEmpty()
             .split(':')
             .map { it.trim() }
-            .filter { p -> p.isNotEmpty() && !isLegacyGlibcPath(p) }
-            .distinct()
-        if (filtered.isNotEmpty()) {
-            return filtered.joinToString(":")
+            .filter { p ->
+                p.isNotEmpty() &&
+                    !isLegacyGlibcPath(p) &&
+                    !isForeignWinePath(p, wineRootfs) &&
+                    !p.lowercase().contains("aarch64-unix")
+            }
+        val requiredActive = if (wineRootfs != null) {
+            buildList {
+                add(File(wineRootfs, "lib").absolutePath)
+                add(File(wineRootfs, "lib/wine/x86_64-unix").absolutePath)
+                val lib64 = File(wineRootfs, "lib64")
+                val lib64Unix = File(wineRootfs, "lib64/wine/x86_64-unix")
+                if (lib64.isDirectory) add(lib64.absolutePath)
+                if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
+            }
+        } else {
+            emptyList()
         }
-        if (wineRootfs == null) return ""
-        return listOf(
-            File(wineRootfs, "lib").absolutePath,
-            File(wineRootfs, "lib/wine/x86_64-unix").absolutePath
-        ).distinct().joinToString(":")
+        return (requiredActive + extraValid).distinct().joinToString(":")
     }
 
     fun buildHostLdLibraryPath(
@@ -392,8 +431,10 @@ object WineLaunchSpecBuilder {
         env["WINEESYNC"] = "0"
         env["WINEFSYNC"] = "0"
         env["WINENTSYNC"] = "0"
+        env["WINE_NTSYNC"] = "0"
         env["PROTON_NO_ESYNC"] = "1"
         env["PROTON_NO_FSYNC"] = "1"
+        env["PROTON_NO_NTSYNC"] = "1"
         env["WINEDEBUG"] = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
         env["WINE_ENABLE_HID"] = "1"
         env.putIfAbsent("SDL_JOYSTICK_HIDAPI", "1")
@@ -404,6 +445,9 @@ object WineLaunchSpecBuilder {
         WineMonoGeckoProvisioner.resolveGeckoCacheDir(filesDir, wineRootfs)?.let {
             env["WINE_GECKO_CACHE_DIR"] = it.absolutePath
         }
+
+        val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
+        val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
 
         env["BOX64_CPUNAME"] = BOX64_CPU_NAME
         env["BOX64_BOGOMIPS"] = "100"
@@ -418,7 +462,11 @@ object WineLaunchSpecBuilder {
         env["BOX64_NOBANNER"] = "0"
         env.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "2")
 
-        val sanitizedBox64Ld = sanitizeBox64LdLibraryPath(env["BOX64_LD_LIBRARY_PATH"], wineRootfs)
+        val sanitizedBox64Ld = sanitizeBox64LdLibraryPath(
+            rawPath = env["BOX64_LD_LIBRARY_PATH"],
+            wineRootfs = wineRootfs,
+            isArm64Wine = isArm64Wine
+        )
         if (sanitizedBox64Ld.isNotBlank()) {
             env["BOX64_LD_LIBRARY_PATH"] = sanitizedBox64Ld
         } else {
@@ -437,16 +485,33 @@ object WineLaunchSpecBuilder {
         } else if (swLlvm) {
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         }
-        if (nativeLibraryDir.isNotBlank() || bionicArmLibDir(filesDir).isDirectory) {
-            val hostLd = buildHostLdLibraryPath(filesDir, nativeLibraryDir, swLlvm)
-            val currentVulkanDir = env["LD_LIBRARY_PATH"]?.split(':')?.firstOrNull {
-                it.contains("vulkan_khronos") || it.contains("vulkan_system")
+        val activeRuntimeLdDirs = if (wineRootfs != null && isArm64Wine) {
+            buildList {
+                add(File(wineRootfs, "lib").absolutePath)
+                add(File(wineRootfs, "lib/wine/aarch64-unix").absolutePath)
+                val lib64 = File(wineRootfs, "lib64")
+                val lib64Unix = File(wineRootfs, "lib64/wine/aarch64-unix")
+                if (lib64.isDirectory) add(lib64.absolutePath)
+                if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
             }
-            if (currentVulkanDir != null && !hostLd.startsWith(currentVulkanDir)) {
-                env["LD_LIBRARY_PATH"] = "$currentVulkanDir:$hostLd"
-            } else {
-                env["LD_LIBRARY_PATH"] = hostLd
-            }
+        } else {
+            emptyList()
+        }
+        if (nativeLibraryDir.isNotBlank() || bionicArmLibDir(filesDir).isDirectory || activeRuntimeLdDirs.isNotEmpty()) {
+            val hostLdParts = buildHostLdLibraryPath(filesDir, nativeLibraryDir, swLlvm)
+                .split(':')
+                .filter { it.isNotBlank() }
+            val currentVulkanDirs = env["LD_LIBRARY_PATH"].orEmpty()
+                .split(':')
+                .filter { p ->
+                    p.isNotBlank() &&
+                        (p.contains("vulkan_khronos") || p.contains("vulkan_system")) &&
+                        !p.lowercase().contains("x86_64-unix")
+                }
+            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + activeRuntimeLdDirs + hostLdParts)
+                .filter { p -> p.isNotBlank() && !p.lowercase().contains("x86_64-unix") }
+                .distinct()
+                .joinToString(":")
         }
 
         env["WINEDLLOVERRIDES"] = buildWineDllOverrides(
@@ -525,18 +590,18 @@ object WineLaunchSpecBuilder {
         }
 
         if (wineRootfs != null) {
-            val audit = WineEngineFutureGuard.auditWineLoader(wineRootfs)
+            val audit = wineLoaderAudit ?: WineEngineFutureGuard.auditWineLoader(wineRootfs)
             android.util.Log.i("SnapVM", audit.logLine)
             env["WINEVERPATH"] = wineRootfs.absolutePath
 
             val wineBinDir = File(wineRootfs, "bin")
             if (wineBinDir.isDirectory) {
-                val curPath = env["PATH"].orEmpty()
-                if (!curPath.startsWith(wineBinDir.absolutePath)) {
-                    env["PATH"] = listOf(wineBinDir.absolutePath, curPath)
-                        .filter { it.isNotBlank() }
-                        .joinToString(":")
-                }
+                val curPathParts = env["PATH"].orEmpty()
+                    .split(':')
+                    .filter { p -> p.isNotBlank() && !isForeignWinePath(p, wineRootfs) }
+                env["PATH"] = (listOf(wineBinDir.absolutePath) + curPathParts)
+                    .distinct()
+                    .joinToString(":")
             }
             val wineServerBin = WineEngineFutureGuard.resolveWineserverBinary(wineRootfs)
                 ?: File(wineRootfs, "bin/wineserver").takeIf { it.exists() }
@@ -559,38 +624,17 @@ object WineLaunchSpecBuilder {
                 env.remove("WINELOADER")
             }
 
-            if (audit.wineArch == "ARM64") {
+            env["WINEDLLPATH"] = buildActiveWineDllPath(wineRootfs)
+            if (isArm64Wine) {
                 env.remove("BOX64_PATH")
-                val aarch64Unix = File(wineRootfs, "lib/wine/aarch64-unix").absolutePath
-                val aarch64Win = File(wineRootfs, "lib/wine/aarch64-windows").absolutePath
-                val arm64EcWin = File(wineRootfs, "lib/wine/arm64ec-windows").absolutePath
-                val x64Win = File(wineRootfs, "lib/wine/x86_64-windows").absolutePath
-                val x86Win = File(wineRootfs, "lib/wine/i386-windows").absolutePath
-                val libWine = File(wineRootfs, "lib/wine").absolutePath
-                val dllPaths = listOf(aarch64Unix, aarch64Win, arm64EcWin, x64Win, x86Win, libWine)
-                    .filter { File(it).isDirectory }
-                    .distinct()
-                if (dllPaths.isNotEmpty()) {
-                    env["WINEDLLPATH"] = dllPaths.joinToString(":")
-                }
+                env.remove("BOX64_LD_LIBRARY_PATH")
             } else {
                 env.remove("SNAPVM_ARM64EC_ACTIVE")
-                val binDir = File(wineRootfs, "bin")
-                if (binDir.exists()) {
-                    env["BOX64_PATH"] = binDir.absolutePath
-                }
-                val dllPaths = listOf(
-                    File(wineRootfs, "lib/wine/x86_64-windows"),
-                    File(wineRootfs, "lib/wine/i386-windows"),
-                    File(wineRootfs, "lib/wine/x86_64-unix"),
-                    File(wineRootfs, "lib/wine"),
-                    File(wineRootfs, "lib64/wine/x86_64-windows"),
-                    File(wineRootfs, "lib64/wine/i386-windows"),
-                    File(wineRootfs, "lib64/wine/x86_64-unix"),
-                    File(wineRootfs, "lib64/wine")
-                ).filter { it.isDirectory }.map { it.absolutePath }.distinct()
-                if (dllPaths.isNotEmpty()) {
-                    env["WINEDLLPATH"] = dllPaths.joinToString(":")
+                env.remove("HODLL")
+                if (wineBinDir.exists()) {
+                    env["BOX64_PATH"] = wineBinDir.absolutePath
+                } else {
+                    env.remove("BOX64_PATH")
                 }
             }
         }

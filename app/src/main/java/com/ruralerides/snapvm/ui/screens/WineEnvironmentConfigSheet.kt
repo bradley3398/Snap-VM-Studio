@@ -336,7 +336,7 @@ fun WineEnvironmentConfigSheet(
                                 shape = tokens.buttonShape(),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("wine_config_header_new_button")
                             ) {
                                 Icon(
@@ -362,7 +362,7 @@ fun WineEnvironmentConfigSheet(
                             shape = tokens.buttonShape(),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("wine_config_header_save_button")
                         ) {
                             Icon(

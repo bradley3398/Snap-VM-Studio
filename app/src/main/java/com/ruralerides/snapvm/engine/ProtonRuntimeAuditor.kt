@@ -290,48 +290,56 @@ object ProtonRuntimeAuditor {
         nativeLibraryDir: String = "",
         userProvidedNativeMf: Boolean = false
     ) {
-        val libWine = File(wineRoot, "lib/wine")
-        val lib64Wine = File(wineRoot, "lib64/wine")
-        val dllPaths = listOf(
-            File(libWine, "x86_64-windows"),
-            File(libWine, "i386-windows"),
-            File(libWine, "aarch64-windows"),
-            File(libWine, "arm64ec-windows"),
-            File(libWine, "x86_64-unix"),
-            File(libWine, "aarch64-unix"),
-            libWine,
-            lib64Wine
-        ).filter { it.isDirectory }.map { it.absolutePath }.distinct()
+        val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRoot)
+        val wineMachine = wineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+        val isArm64Wine = wineMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64
 
         env["WINEVERPATH"] = wineRoot.absolutePath
-        WineEngineFutureGuard.resolveWineBinary(wineRoot)?.let {
-            env["WINELOADER"] = it.absolutePath
-        }
+        wineBin?.let { env["WINELOADER"] = it.absolutePath }
         WineEngineFutureGuard.resolveWineserverBinary(wineRoot)?.let {
             env["WINESERVER"] = it.absolutePath
         }
-        env["WINEDLLPATH"] = dllPaths.joinToString(":")
+        env["WINEDLLPATH"] = WineLaunchSpecBuilder.buildActiveWineDllPath(wineRoot)
 
-        // Strip foreign wine/proton directories from LD_LIBRARY_PATH before prepending active runtime lib dirs
-        val activeRootPath = wineRoot.absolutePath
-        val activeLibDirs = listOf(
-            File(wineRoot, "lib"),
-            File(wineRoot, "lib64"),
-            File(libWine, "aarch64-unix"),
-            File(libWine, "x86_64-unix")
-        ).filter { it.isDirectory }.map { it.absolutePath }
-
+        val libWine = File(wineRoot, "lib/wine")
         val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
             .split(':')
             .filter { it.isNotBlank() }
             .filterNot { path ->
                 val low = path.lowercase(Locale.ROOT)
-                val isForeignWine = (low.contains("wine_rootfs") || low.contains("proton") || low.contains("/wine-")) &&
-                    !path.startsWith(activeRootPath)
-                isForeignWine
+                low.contains("x86_64-unix") || WineLaunchSpecBuilder.isForeignWinePath(path, wineRoot) ||
+                    (!isArm64Wine && path.startsWith(wineRoot.absolutePath))
             }
 
-        env["LD_LIBRARY_PATH"] = (activeLibDirs + existingLd).distinct().joinToString(":")
+        if (isArm64Wine) {
+            val activeArm64LdDirs = buildList {
+                add(File(wineRoot, "lib").absolutePath)
+                add(File(libWine, "aarch64-unix").absolutePath)
+                val lib64 = File(wineRoot, "lib64")
+                val lib64Unix = File(wineRoot, "lib64/wine/aarch64-unix")
+                if (lib64.isDirectory) add(lib64.absolutePath)
+                if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
+            }
+            env["LD_LIBRARY_PATH"] = (activeArm64LdDirs + existingLd).distinct().joinToString(":")
+            env.remove("BOX64_LD_LIBRARY_PATH")
+            env.remove("BOX64_PATH")
+        } else {
+            env["LD_LIBRARY_PATH"] = existingLd.distinct().joinToString(":")
+            val sanitizedBox64Ld = WineLaunchSpecBuilder.sanitizeBox64LdLibraryPath(
+                rawPath = env["BOX64_LD_LIBRARY_PATH"],
+                wineRootfs = wineRoot,
+                isArm64Wine = false
+            )
+            if (sanitizedBox64Ld.isNotBlank()) {
+                env["BOX64_LD_LIBRARY_PATH"] = sanitizedBox64Ld
+            }
+            val binDir = File(wineRoot, "bin")
+            if (binDir.isDirectory) {
+                env["BOX64_PATH"] = binDir.absolutePath
+            }
+            env.remove("HODLL")
+            env.remove("SNAPVM_ARM64EC_ACTIVE")
+        }
 
         val isProton = detectRuntimeKind(wineRoot) in setOf(
             RuntimeKind.PROTON_9,

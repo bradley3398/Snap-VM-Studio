@@ -2006,8 +2006,9 @@ class EngineAndAssistantLogicTest {
             )
             assertEquals(wineBin.absolutePath, env["WINELOADER"])
             assertEquals(wineserverBin.absolutePath, env["WINESERVER"])
-            assertNotNull(env["WINEDLLPATH"])
-            assertTrue(env["WINEDLLPATH"]!!.contains("aarch64-unix"))
+            assertEquals(File(wineRoot, "lib/wine").absolutePath, env["WINEDLLPATH"])
+            assertTrue(env["LD_LIBRARY_PATH"].orEmpty().contains("aarch64-unix"))
+            assertFalse(env["LD_LIBRARY_PATH"].orEmpty().contains("x86_64-unix"))
             assertNull(env["BOX64_PATH"])
         } finally {
             deleteDirectoryNoFollow(tmp)
@@ -2669,6 +2670,335 @@ class EngineAndAssistantLogicTest {
         } finally {
             tempFilesDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `Part A - single source of truth Wine runtime isolation, BOX64_LD_LIBRARY_PATH, and WINENTSYNC=0 hold for ARM64EC and x86_64`() {
+        val tempFilesDir = Files.createTempDirectory("snapvm_part_a_rt").toFile()
+        try {
+            val nativeDir = File(tempFilesDir, "native").apply { mkdirs() }
+            File(nativeDir, "libbox64.so").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+
+            val arm64Root = File(tempFilesDir, "wine_rootfs/bionic_proton_11_arm64ec").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib").mkdirs()
+                File(this, "lib/wine/aarch64-unix").mkdirs()
+                File(this, "lib/wine/aarch64-windows").mkdirs()
+                File(this, "bin/wine").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+                File(this, "bin/wineserver").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            }
+            val x64Root = File(tempFilesDir, "wine_rootfs/bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib").mkdirs()
+                File(this, "lib/wine/x86_64-unix").mkdirs()
+                File(this, "lib/wine/x86_64-windows").mkdirs()
+                File(this, "bin/wine").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+                File(this, "bin/wineserver").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            }
+            val prefixDir = createHealthyPrefix(tempFilesDir)
+
+            // 1. x86_64 runtime keeps x86_64-unix strictly in BOX64_LD_LIBRARY_PATH, never in Android LD_LIBRARY_PATH
+            val x64Env = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf(
+                    "LD_LIBRARY_PATH" to "${arm64Root.absolutePath}/lib/wine/aarch64-unix:${x64Root.absolutePath}/lib/wine/x86_64-unix"
+                ),
+                filesDir = tempFilesDir,
+                wineRootfs = x64Root,
+                nativeLibraryDir = nativeDir.absolutePath,
+                prefixDir = prefixDir,
+                isWinebootInit = false
+            )
+            assertEquals(File(x64Root, "lib/wine").absolutePath, x64Env["WINEDLLPATH"])
+            assertEquals(File(x64Root, "bin").absolutePath, x64Env["BOX64_PATH"])
+            assertTrue(x64Env["BOX64_LD_LIBRARY_PATH"].orEmpty().contains("${x64Root.absolutePath}/lib/wine/x86_64-unix"))
+            assertFalse(x64Env["LD_LIBRARY_PATH"].orEmpty().contains("x86_64-unix"))
+            assertFalse(x64Env["LD_LIBRARY_PATH"].orEmpty().contains("bionic_proton_11_arm64ec"))
+
+            // 2. Fallback sync forces WINENTSYNC=0 and PROTON_NO_NTSYNC=1
+            val fallbackSync = com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine.SyncProbeResult(
+                activeMode = com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine.ActiveSyncMode.SERVER,
+                hasNtsyncDevice = false,
+                hasFutexWaitv = false,
+                rlimitNoFile = 4096L,
+                reason = "fallback"
+            )
+            com.ruralerides.snapvm.engine.WineSyncAndTopologyEngine.applySyncEnvironment(fallbackSync, x64Env)
+            assertEquals("0", x64Env["WINEESYNC"])
+            assertEquals("0", x64Env["WINENTSYNC"])
+            assertEquals("1", x64Env["PROTON_NO_NTSYNC"])
+
+            // 3. ARM64EC runtime puts aarch64-unix in LD_LIBRARY_PATH and strips BOX64_* & x86_64-unix
+            val armEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf(
+                    "LD_LIBRARY_PATH" to "${x64Root.absolutePath}/lib/wine/x86_64-unix",
+                    "BOX64_PATH" to File(x64Root, "bin").absolutePath,
+                    "BOX64_LD_LIBRARY_PATH" to File(x64Root, "lib/wine/x86_64-unix").absolutePath
+                ),
+                filesDir = tempFilesDir,
+                wineRootfs = arm64Root,
+                nativeLibraryDir = nativeDir.absolutePath,
+                prefixDir = prefixDir,
+                isWinebootInit = false
+            )
+            ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                wineRoot = arm64Root,
+                env = armEnv,
+                useWineD3dFallback = false,
+                filesDir = tempFilesDir,
+                nativeLibraryDir = nativeDir.absolutePath
+            )
+            assertEquals(File(arm64Root, "lib/wine").absolutePath, armEnv["WINEDLLPATH"])
+            assertTrue(armEnv["LD_LIBRARY_PATH"].orEmpty().contains("${arm64Root.absolutePath}/lib/wine/aarch64-unix"))
+            assertFalse(armEnv["LD_LIBRARY_PATH"].orEmpty().contains("x86_64-unix"))
+            assertNull(armEnv["BOX64_PATH"])
+        } finally {
+            deleteDirectoryNoFollow(tempFilesDir)
+        }
+    }
+
+    @Test
+    fun `Part A - cross-arch PE heal replaces ARM64EX PEs in x86_64 prefix and ARM64EC wine allows built-in winefile`() {
+        fun buildMinimalPe(machine: Int): ByteArray {
+            val buf = ByteBuffer.allocate(0x100).order(ByteOrder.LITTLE_ENDIAN)
+            buf.put(0, 'M'.code.toByte())
+            buf.put(1, 'Z'.code.toByte())
+            buf.putInt(0x3C, 0x80)
+            buf.put(0x80, 'P'.code.toByte())
+            buf.put(0x81, 'E'.code.toByte())
+            buf.putShort(0x84, machine.toShort())
+            return buf.array()
+        }
+
+        val tempFilesDir = Files.createTempDirectory("snapvm_part_a_pe_heal").toFile()
+        try {
+            val x64Root = File(tempFilesDir, "wine_rootfs/bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-windows").mkdirs()
+                File(this, "lib/wine/i386-windows").mkdirs()
+                File(this, "bin/wine").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            }
+            val x64WinSrc = File(x64Root, "lib/wine/x86_64-windows")
+            val i386WinSrc = File(x64Root, "lib/wine/i386-windows")
+            listOf("kernel32.dll", "wineboot.exe", "winefile.exe", "explorer.exe").forEach { name ->
+                File(x64WinSrc, name).writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_AMD64))
+            }
+            File(i386WinSrc, "kernel32.dll").writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_I386))
+
+            // Create poisoned prefix with ARM64EC kernel32.dll/wineboot.exe/winefile.exe + stale FEX DLL
+            val prefixDir = createHealthyPrefix(tempFilesDir)
+            val sys32Dir = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+            val syswow64Dir = File(prefixDir, "drive_c/windows/syswow64").apply { mkdirs() }
+            val winDir = File(prefixDir, "drive_c/windows").apply { mkdirs() }
+            listOf("kernel32.dll", "wineboot.exe", "winefile.exe").forEach { name ->
+                File(sys32Dir, name).writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_ARM64))
+            }
+            File(winDir, "explorer.exe").writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_ARM64))
+            File(sys32Dir, "libarm64ecfex.dll").writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_ARM64))
+            File(syswow64Dir, "kernel32.dll").writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_ARM64))
+
+            val heal = WineEngineFutureGuard.healPrefixCrossArchPeMismatch(
+                filesDir = tempFilesDir,
+                wineRoot = x64Root,
+                prefixDir = prefixDir
+            )
+            assertTrue(heal.healed)
+            assertTrue(heal.needsWinebootUpdate)
+            assertEquals(WineEngineFutureGuard.PE_MACHINE_AMD64, WineEngineFutureGuard.inspectPeMachine(File(sys32Dir, "kernel32.dll")))
+            assertEquals(WineEngineFutureGuard.PE_MACHINE_AMD64, WineEngineFutureGuard.inspectPeMachine(File(sys32Dir, "winefile.exe")))
+            assertEquals(WineEngineFutureGuard.PE_MACHINE_AMD64, WineEngineFutureGuard.inspectPeMachine(File(winDir, "explorer.exe")))
+            assertEquals(WineEngineFutureGuard.PE_MACHINE_I386, WineEngineFutureGuard.inspectPeMachine(File(syswow64Dir, "kernel32.dll")))
+            assertFalse(File(sys32Dir, "libarm64ecfex.dll").exists())
+
+            // Built-in winefile.exe (ARM64 PE) is permitted under ARM64EC Wine, while third-party ARM64 app.exe is blocked
+            val armWinefile = File(sys32Dir, "winefile.exe").apply {
+                writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_ARM64))
+            }
+            val thirdPartyArmApp = File(prefixDir, "drive_c/Program Files/ThirdParty/app.exe").apply {
+                parentFile?.mkdirs()
+                writeBytes(buildMinimalPe(WineEngineFutureGuard.PE_MACHINE_ARM64))
+            }
+            assertFalse(
+                WineEngineFutureGuard.shouldBlockArm64PeLaunch(
+                    guestCommand = "winefile.exe",
+                    hostTargetFile = armWinefile,
+                    prefixDir = prefixDir,
+                    isArm64WineRuntime = true
+                )
+            )
+            assertTrue(
+                WineEngineFutureGuard.shouldBlockArm64PeLaunch(
+                    guestCommand = "C:\\Program Files\\ThirdParty\\app.exe",
+                    hostTargetFile = thirdPartyArmApp,
+                    prefixDir = prefixDir,
+                    isArm64WineRuntime = true
+                )
+            )
+        } finally {
+            deleteDirectoryNoFollow(tempFilesDir)
+        }
+    }
+
+    @Test
+    fun `Part A - EngineModeRouter hard-locks QEMU disks and SnapBIOS SnapUEFI VMs and repairs misclassified legacy rows`() {
+        val misclassifiedWin10Qcow2 = VirtualMachineEntity(
+            id = 42,
+            name = "Windows 10 VM",
+            osFamily = "Windows",
+            engineType = com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK,
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/storage/emulated/0/Download/win10.qcow2",
+            primaryImageName = "win10.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 20_000_000_000L,
+            bootloaderMode = "SNAPUEFI_REAL",
+            wineEnvironmentType = "PROTON_11"
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.EngineMode.QEMU_VM,
+            com.ruralerides.snapvm.engine.EngineModeRouter.resolve(misclassifiedWin10Qcow2)
+        )
+        assertFalse(WineContainerConfigStore.isWineEnvironment(misclassifiedWin10Qcow2))
+
+        val repaired = com.ruralerides.snapvm.engine.EngineModeRouter.repairLegacyVmEntity(misclassifiedWin10Qcow2)
+        assertEquals(com.ruralerides.snapvm.engine.VirtualizationEngineType.QEMU, repaired.engineType)
+        assertEquals("", repaired.wineEnvironmentType)
+        assertEquals("SNAPUEFI_REAL", repaired.bootloaderMode)
+
+        val snapBiosIsoVm = VirtualMachineEntity(
+            id = 43,
+            name = "Retro 98",
+            osFamily = "Windows",
+            engineType = com.ruralerides.snapvm.engine.VirtualizationEngineType.SNAPCORE_X86,
+            architecture = QemuCommandBuilder.ARCH_I386,
+            cpuCores = 2,
+            ramLimitMb = 1024,
+            primaryImageUri = "/sdcard/win98.iso",
+            primaryImageName = "win98.iso",
+            primaryImageFormat = "ISO",
+            primaryImageSizeBytes = 700_000_000L,
+            bootloaderMode = "WINE_USER_SPACE",
+            wineEnvironmentType = "VANILLA_WINE"
+        )
+        val repairedBios = com.ruralerides.snapvm.engine.EngineModeRouter.repairLegacyVmEntity(snapBiosIsoVm)
+        assertEquals(com.ruralerides.snapvm.engine.VirtualizationEngineType.QEMU, repairedBios.engineType)
+        assertEquals("", repairedBios.wineEnvironmentType)
+        assertEquals("SNAPBIOS_LEGACY_REAL", repairedBios.bootloaderMode)
+        assertEquals(
+            com.ruralerides.snapvm.engine.EngineMode.QEMU_VM,
+            com.ruralerides.snapvm.engine.EngineModeRouter.resolve(repairedBios)
+        )
+    }
+
+    @Test
+    fun `Part B - WINE_CORE_FONTS_PACK and all Wine assets avoid broken 404 or JSON primary URLs`() {
+        val fonts = VmAssetId.WINE_CORE_FONTS_PACK
+        assertFalse(
+            "Core fonts defaultUrl must not use broken 404 tarball",
+            fonts.defaultUrl.contains("liberation-fonts-ttf-2.1.5.tar.gz")
+        )
+        assertTrue(fonts.defaultUrl.startsWith("https://"))
+        assertFalse(fonts.fallbackUrl.isNullOrBlank())
+
+        VmAssetId.entries.filter { it.isWineAsset }.forEach { asset ->
+            assertTrue("${asset.name} defaultUrl must use https://", asset.defaultUrl.startsWith("https://"))
+            assertFalse("${asset.name} defaultUrl must not point to .json", asset.defaultUrl.endsWith(".json", ignoreCase = true))
+            asset.fallbackUrl?.let { fb ->
+                assertFalse("${asset.name} fallbackUrl must not point to .json", fb.endsWith(".json", ignoreCase = true))
+            }
+        }
+    }
+
+    @Test
+    fun `Part B - validateDownloadedArchivePayload rejects empty HTML and JSON error responses while accepting binary archives`() {
+        val tempDir = kotlin.io.path.createTempDirectory("snapvm_payload_val_test").toFile()
+        try {
+            val tiny = File(tempDir, "tiny.zip").apply { writeBytes(ByteArray(16) { 0x50 }) }
+            assertFalse(
+                com.ruralerides.snapvm.engine.VmAssetDownloadManager
+                    .validateDownloadedArchivePayload(tiny, "tiny.zip").isNullOrBlank()
+            )
+
+            val html = File(tempDir, "fonts.zip").apply {
+                writeText("<!DOCTYPE html><html><head><title>404 Not Found</title></head><body>Not Found</body></html>")
+            }
+            val htmlErr = com.ruralerides.snapvm.engine.VmAssetDownloadManager
+                .validateDownloadedArchivePayload(html, "fonts.zip")
+            assertTrue("HTML error page must be rejected", htmlErr != null && htmlErr.contains("HTML"))
+
+            val jsonErrFile = File(tempDir, "proton.wcp.xz").apply {
+                writeText("""{"message":"API rate limit exceeded for 1.2.3.4. documentation_url":"https://docs.github.com"}""")
+            }
+            val jsonErr = com.ruralerides.snapvm.engine.VmAssetDownloadManager
+                .validateDownloadedArchivePayload(jsonErrFile, "proton.wcp.xz")
+            assertTrue("JSON API error response must be rejected", jsonErr != null && jsonErr.contains("JSON"))
+
+            val validZip = File(tempDir, "dejavu-fonts-ttf-2.37.zip").apply {
+                val bytes = ByteArray(128) { 0x01 }
+                bytes[0] = 0x50 // 'P'
+                bytes[1] = 0x4B // 'K'
+                bytes[2] = 0x03
+                bytes[3] = 0x04
+                writeBytes(bytes)
+            }
+            assertNull(
+                com.ruralerides.snapvm.engine.VmAssetDownloadManager
+                    .validateDownloadedArchivePayload(validZip, "dejavu-fonts-ttf-2.37.zip")
+            )
+        } finally {
+            deleteDirectoryNoFollow(tempDir)
+        }
+    }
+
+    @Test
+    fun `Part B - groupTrackReleases collapses repetitive daily builds under their series latest`() {
+        val daily1 = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption(
+            id = "PROTON_ARM64EC:proton-11-arm64ec-20260401",
+            track = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.PROTON_ARM64EC,
+            targetSlot = com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_ARM64EC,
+            assetId = VmAssetId.PROTON_11_ARM64EC_ROOTFS,
+            versionLabel = "proton-11-arm64ec-20260401",
+            fileName = "proton-11-arm64ec-20260401.wcp.xz",
+            sourceRepo = "The412Banner/Nightlies",
+            downloadUrl = "https://example.com/1.wcp.xz",
+            publishedAt = "2026-04-01",
+            isRecommended = true
+        )
+        val daily2 = daily1.copy(
+            id = "PROTON_ARM64EC:proton-11-arm64ec-20260329",
+            versionLabel = "proton-11-arm64ec-20260329",
+            fileName = "proton-11-arm64ec-20260329.wcp.xz",
+            downloadUrl = "https://example.com/2.wcp.xz",
+            publishedAt = "2026-03-29",
+            isRecommended = false
+        )
+        val daily3 = daily1.copy(
+            id = "PROTON_ARM64EC:proton-11-arm64ec-20260325",
+            versionLabel = "proton-11-arm64ec-20260325",
+            fileName = "proton-11-arm64ec-20260325.wcp.xz",
+            downloadUrl = "https://example.com/3.wcp.xz",
+            publishedAt = "2026-03-25",
+            isRecommended = false
+        )
+        val distinctSeries = daily1.copy(
+            id = "PROTON_ARM64EC:proton-10.0-arm64ec",
+            versionLabel = "proton-10.0-arm64ec",
+            fileName = "proton-10.0-arm64ec.wcp.xz",
+            downloadUrl = "https://example.com/10.wcp.xz",
+            publishedAt = "2026-02-10",
+            isRecommended = false
+        )
+
+        val groups = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.groupTrackReleases(
+            releases = listOf(daily2, distinctSeries, daily1, daily3),
+            track = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.PROTON_ARM64EC
+        )
+        assertEquals(2, groups.size)
+        assertEquals("proton-11-arm64ec-20260401", groups[0].latest.versionLabel)
+        assertEquals(2, groups[0].olderBuilds.size)
+        assertEquals("proton-10.0-arm64ec", groups[1].latest.versionLabel)
+        assertEquals(0, groups[1].olderBuilds.size)
     }
 }
 

@@ -86,6 +86,7 @@ fun GuidedDeviceSetupSheet(
     liveVersions: List<WineProtonReleaseOption>,
     isLoadingVersions: Boolean,
     versionsStatus: String?,
+    installingReleaseId: String? = null,
     onRefreshVersions: () -> Unit,
     onSelectInstalledSlot: (BionicWineRuntimeOption) -> Unit,
     onDownloadSpecificVersion: (WineProtonReleaseOption) -> Unit,
@@ -451,10 +452,11 @@ fun GuidedDeviceSetupSheet(
                             )
                         }
                     } else {
-                        val filtered = remember(liveVersions, activeTrack) {
-                            liveVersions.filter { it.track == activeTrack }
+                        val groupedSeries = remember(liveVersions, activeTrack) {
+                            WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, activeTrack)
                         }
-                        if (filtered.isEmpty()) {
+                        var expandedSeriesKeys by remember(activeTrack) { mutableStateOf(emptySet<String>()) }
+                        if (groupedSeries.isEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = tokens.elevatedSurfaceColor,
@@ -483,72 +485,136 @@ fun GuidedDeviceSetupSheet(
                                 }
                             }
                         } else {
-                            filtered.take(12).forEach { rel ->
-                                val isChosen = chosenRelease?.downloadUrl == rel.downloadUrl
-                                val dlState = managedAssets[rel.assetId]
-                                val isDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isChosen) tokens.primaryAccent.copy(alpha = 0.16f) else tokens.elevatedSurfaceColor,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isChosen) tokens.primaryAccent else tokens.borderColor
-                                    ),
-                                    onClick = { chosenRelease = rel },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("guided_release_${rel.id}")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            groupedSeries.take(10).forEach { series ->
+                                val visibleBuilds = if (series.seriesKey in expandedSeriesKeys) {
+                                    listOf(series.latest) + series.olderBuilds
+                                } else {
+                                    listOf(series.latest)
+                                }
+                                visibleBuilds.forEach { rel ->
+                                    val isChosen = chosenRelease?.downloadUrl == rel.downloadUrl
+                                    val dlState = managedAssets[rel.assetId]
+                                    val isTrackDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
+                                    val isThisInstalling = isTrackDownloading &&
+                                        (installingReleaseId == null || installingReleaseId == rel.id)
+                                    val isOtherInstalling = isTrackDownloading ||
+                                        (installingReleaseId != null && installingReleaseId != rel.id)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isChosen) tokens.primaryAccent.copy(alpha = 0.16f) else tokens.elevatedSurfaceColor,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isChosen) tokens.primaryAccent else tokens.borderColor
+                                        ),
+                                        onClick = { chosenRelease = rel },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("guided_release_${rel.id}")
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = rel.versionLabel + if (rel.isRecommended) "  •  Latest" else "",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = tokens.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "${rel.sourceRepo} • ${rel.formattedSize}" +
-                                                        if (rel.publishedAt.isNotBlank()) " • ${rel.publishedAt}" else "",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = tokens.textSecondary
-                                                )
-                                            }
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    chosenRelease = rel
-                                                    onDownloadSpecificVersion(rel)
-                                                },
-                                                enabled = !isDownloading,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("guided_install_release_${rel.id}")
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Text(if (isDownloading) "Downloading..." else "Install")
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = rel.versionLabel,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = tokens.textPrimary,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        if (rel.isRecommended) {
+                                                            Surface(
+                                                                shape = RoundedCornerShape(6.dp),
+                                                                color = Color(0xFF10B981).copy(alpha = 0.18f)
+                                                            ) {
+                                                                Text(
+                                                                    text = "Latest",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = Color(0xFF10B981),
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = "${rel.sourceRepo} • ${rel.formattedSize}" +
+                                                            if (rel.publishedAt.isNotBlank()) " • ${rel.publishedAt}" else "",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tokens.textSecondary
+                                                    )
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = {
+                                                        chosenRelease = rel
+                                                        onDownloadSpecificVersion(rel)
+                                                    },
+                                                    enabled = !isThisInstalling && !isOtherInstalling,
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("guided_install_release_${rel.id}")
+                                                ) {
+                                                    Text(if (isThisInstalling) "Installing..." else "Install")
+                                                }
+                                            }
+                                            if (isThisInstalling) {
+                                                val prog = dlState?.progressFraction ?: -1f
+                                                if (prog in 0f..1f && (dlState?.totalBytes ?: 0L) > 0L) {
+                                                    LinearProgressIndicator(
+                                                        progress = { prog },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                } else {
+                                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                                }
+                                                dlState?.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                                                    Text(
+                                                        text = msg,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tokens.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
-                                        if (isDownloading) {
-                                            val prog = dlState.progressFraction
-                                            if (prog in 0f..1f && dlState.totalBytes > 0L) {
-                                                LinearProgressIndicator(
-                                                    progress = { prog },
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
+                                    }
+                                }
+                                if (series.olderBuilds.isNotEmpty()) {
+                                    val isExpanded = series.seriesKey in expandedSeriesKeys
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            expandedSeriesKeys = if (isExpanded) {
+                                                expandedSeriesKeys - series.seriesKey
                                             } else {
-                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                                expandedSeriesKeys + series.seriesKey
                                             }
-                                        }
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("guided_toggle_series_${series.latest.id}")
+                                    ) {
+                                        Text(
+                                            text = if (isExpanded) {
+                                                "Hide ${series.olderBuilds.size} older daily build(s)"
+                                            } else {
+                                                "Show ${series.olderBuilds.size} older daily build(s)"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
                                     }
                                 }
                             }
@@ -861,13 +927,14 @@ internal fun SetupDownloadTierSection(
                                 }
                             }
                             else -> {
+                                val isError = phase == AssetDownloadPhase.ERROR
                                 FilledTonalButton(
                                     onClick = { onDownloadAsset(item.assetId) },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("guided_dl_btn_${item.assetId.name.lowercase()}")
                                 ) {
-                                    Text("Download")
+                                    Text(if (isError) "Retry" else "Download")
                                 }
                             }
                         }
@@ -885,6 +952,16 @@ internal fun SetupDownloadTierSection(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.textSecondary,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else if (phase == AssetDownloadPhase.ERROR) {
+                        dlState?.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -907,15 +984,18 @@ fun WineProtonVersionPickerSheet(
     liveVersions: List<WineProtonReleaseOption>,
     isLoadingVersions: Boolean,
     versionsStatus: String?,
+    installingReleaseId: String? = null,
     onRefreshVersions: () -> Unit,
     onSelectInstalledSlot: (BionicWineRuntimeOption) -> Unit,
     onDownloadSpecificVersion: (WineProtonReleaseOption) -> Unit,
+    onCancelAssetDownload: (VmAssetId) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTrack by remember { mutableStateOf(RuntimeTrack.PROTON_VANILLA) }
+    var expandedSeriesKeys by remember(selectedTrack) { mutableStateOf(emptySet<String>()) }
 
     LaunchedEffect(Unit) {
         if (liveVersions.isEmpty() && !isLoadingVersions) {
@@ -1062,73 +1142,164 @@ fun WineProtonVersionPickerSheet(
                     )
                 }
             } else {
-                val filtered = remember(liveVersions, selectedTrack) {
-                    liveVersions.filter { it.track == selectedTrack }
+                val groupedSeries = remember(liveVersions, selectedTrack) {
+                    WineProtonCatalogAndGuidedSetup.groupTrackReleases(liveVersions, selectedTrack)
                 }
-                if (filtered.isEmpty()) {
-                    Text(
-                        text = versionsStatus ?: "No live versions found yet. Tap Refresh to query upstream catalogs.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary
-                    )
-                } else {
-                    filtered.forEach { rel ->
-                        val dlState = managedAssets[rel.assetId]
-                        val isDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = tokens.elevatedSurfaceColor,
-                            border = BorderStroke(1.dp, tokens.borderColor),
+                if (groupedSeries.isEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = versionsStatus ?: "No live versions found yet. Tap Refresh to query upstream catalogs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textSecondary
+                        )
+                        OutlinedButton(
+                            onClick = onRefreshVersions,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("version_picker_item_${rel.id}")
+                                .heightIn(min = 48.dp)
+                                .testTag("version_picker_retry_fetch_btn")
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry Live Fetch")
+                        }
+                    }
+                } else {
+                    groupedSeries.forEach { series ->
+                        val visibleBuilds = if (series.seriesKey in expandedSeriesKeys) {
+                            listOf(series.latest) + series.olderBuilds
+                        } else {
+                            listOf(series.latest)
+                        }
+                        visibleBuilds.forEach { rel ->
+                            val dlState = managedAssets[rel.assetId]
+                            val isTrackDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
+                            val isThisInstalling = isTrackDownloading &&
+                                (installingReleaseId == null || installingReleaseId == rel.id)
+                            val isOtherInstalling = isTrackDownloading ||
+                                (installingReleaseId != null && installingReleaseId != rel.id)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = tokens.elevatedSurfaceColor,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (rel.isRecommended) Color(0xFF10B981).copy(alpha = 0.45f) else tokens.borderColor
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("version_picker_item_${rel.id}")
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = rel.versionLabel,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = tokens.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${rel.sourceRepo} • ${rel.formattedSize}" +
-                                                if (rel.publishedAt.isNotBlank()) " • ${rel.publishedAt}" else "",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = tokens.textSecondary
-                                        )
-                                    }
-                                    FilledTonalButton(
-                                        onClick = { onDownloadSpecificVersion(rel) },
-                                        enabled = !isDownloading,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("version_picker_download_${rel.id}")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(if (isDownloading) "Installing..." else "Install")
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = rel.versionLabel,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = tokens.textPrimary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (rel.isRecommended) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = Color(0xFF10B981).copy(alpha = 0.18f)
+                                                    ) {
+                                                        Text(
+                                                            text = "Recommended",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFF10B981),
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "${rel.sourceRepo} • ${rel.formattedSize}" +
+                                                    if (rel.publishedAt.isNotBlank()) " • ${rel.publishedAt}" else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            FilledTonalButton(
+                                                onClick = { onDownloadSpecificVersion(rel) },
+                                                enabled = !isThisInstalling && !isOtherInstalling,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("version_picker_download_${rel.id}")
+                                            ) {
+                                                Text(if (isThisInstalling) "Installing..." else "Install")
+                                            }
+                                            if (isThisInstalling) {
+                                                OutlinedButton(
+                                                    onClick = { onCancelAssetDownload(rel.assetId) },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("version_picker_cancel_${rel.id}")
+                                                ) {
+                                                    Text("Cancel")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (isThisInstalling) {
+                                        val prog = dlState?.progressFraction ?: -1f
+                                        if (prog in 0f..1f && (dlState?.totalBytes ?: 0L) > 0L) {
+                                            LinearProgressIndicator(
+                                                progress = { prog },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
+                                        dlState?.statusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                                            Text(
+                                                text = msg,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
-                                if (isDownloading) {
-                                    val prog = dlState.progressFraction
-                                    if (prog in 0f..1f && dlState.totalBytes > 0L) {
-                                        LinearProgressIndicator(
-                                            progress = { prog },
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
+                            }
+                        }
+                        if (series.olderBuilds.isNotEmpty()) {
+                            val isExpanded = series.seriesKey in expandedSeriesKeys
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    expandedSeriesKeys = if (isExpanded) {
+                                        expandedSeriesKeys - series.seriesKey
                                     } else {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        expandedSeriesKeys + series.seriesKey
                                     }
-                                }
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("version_picker_toggle_series_${series.latest.id}")
+                            ) {
+                                Text(
+                                    text = if (isExpanded) {
+                                        "Hide ${series.olderBuilds.size} older daily build(s)"
+                                    } else {
+                                        "Show ${series.olderBuilds.size} older daily build(s)"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium
+                                )
                             }
                         }
                     }

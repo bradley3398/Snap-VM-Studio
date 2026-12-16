@@ -2051,7 +2051,7 @@ private fun DisplayConsoleHeaderAndStatusCard(
                             IconButton(
                                 onClick = onDisconnectVnc,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(48.dp)
                                     .testTag("vnc_disconnect_button")
                             ) {
                                 Icon(Icons.Default.LinkOff, contentDescription = "Disconnect Display", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
@@ -2060,7 +2060,7 @@ private fun DisplayConsoleHeaderAndStatusCard(
                             IconButton(
                                 onClick = { onConnectVnc(displayPort) },
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(48.dp)
                                     .testTag("vnc_connect_button")
                             ) {
                                 Icon(Icons.Default.Link, contentDescription = "Connect Display", tint = tokens.primaryAccent, modifier = Modifier.size(18.dp))
@@ -3068,7 +3068,7 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                 IconButton(
                     onClick = { onToggleFullscreen(false) },
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .testTag("exit_fullscreen_button")
                 ) {
                     Icon(
@@ -3086,7 +3086,7 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                 )
                 IconButton(
                     onClick = { overlayScope.launch { hudListState.animateScrollBy(-240f) } },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ChevronLeft,
@@ -3380,7 +3380,7 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                 }
                 IconButton(
                     onClick = { overlayScope.launch { hudListState.animateScrollBy(240f) } },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ChevronRight,
@@ -3392,7 +3392,7 @@ private fun androidx.compose.foundation.layout.BoxScope.DisplayConsoleOverlayLay
                 IconButton(
                     onClick = { onHudExpandedChange(false) },
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(48.dp)
                         .testTag("fullscreen_hud_collapse_button")
                 ) {
                     Icon(
@@ -3672,7 +3672,7 @@ private fun DisplayConsoleProKeyboardToolbar(
         ) {
             IconButton(
                 onClick = { scope.launch { proKeyListState.animateScrollBy(-220f) } },
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(Icons.Default.ChevronLeft, contentDescription = "Slide keyboard bar left", tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
             }
@@ -3727,7 +3727,7 @@ private fun DisplayConsoleProKeyboardToolbar(
                                         trailingIcon = {
                                             IconButton(
                                                 onClick = { onDeleteCustomMacro(cm.id) },
-                                                modifier = Modifier.size(28.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(Icons.Default.Delete, contentDescription = "Delete macro", modifier = Modifier.size(16.dp))
                                             }
@@ -3794,7 +3794,7 @@ private fun DisplayConsoleProKeyboardToolbar(
             }
             IconButton(
                 onClick = { scope.launch { proKeyListState.animateScrollBy(220f) } },
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(Icons.Default.ChevronRight, contentDescription = "Slide keyboard bar right", tint = tokens.primaryAccent, modifier = Modifier.size(16.dp))
             }
@@ -4351,7 +4351,7 @@ private fun DisplayConsoleDialogsHost(
                                     }
                                     IconButton(
                                         onClick = { onDeleteSnapshot(snap) },
-                                        modifier = Modifier.size(32.dp).testTag("delete_snap_${snap.tag}")
+                                        modifier = Modifier.size(48.dp).testTag("delete_snap_${snap.tag}")
                                     ) {
                                         Icon(
                                             Icons.Default.Delete,
@@ -4614,7 +4614,7 @@ private fun DisplayConsoleDialogsHost(
                                 )
                                 IconButton(
                                     onClick = { onDeleteShareServerFile(f.relativePath) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete shared file", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                                 }
