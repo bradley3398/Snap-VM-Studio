@@ -2,6 +2,8 @@ package com.ruralerides.snapvm
 
 import android.os.PowerManager
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.QemuElf16KbInspector
+import com.ruralerides.snapvm.engine.EngineBuildKitManager
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.VirtualizationEngineType
@@ -3303,6 +3305,113 @@ class EngineAndAssistantLogicTest {
             assertTrue("d3d11.dll must be staged into prefix", File(prefixDir, "drive_c/windows/system32/d3d11.dll").exists())
             assertTrue("dxgi.dll must be staged into prefix", File(prefixDir, "drive_c/windows/system32/dxgi.dll").exists())
             assertTrue("d3d9.dll must be staged into prefix", File(prefixDir, "drive_c/windows/system32/d3d9.dll").exists())
+        } finally {
+            deleteDirectoryNoFollow(tempDir)
+        }
+    }
+
+    @Test
+    fun `QemuElf16KbInspector validates 16KB and 4KB ELF64 binaries accurately`() {
+        val tempDir = Files.createTempDirectory("snapvm_elf_16kb_test").toFile()
+        try {
+            fun createSyntheticElf64(align: Long): ByteArray {
+                val data = ByteArray(4096)
+                data[0] = 0x7F.toByte()
+                data[1] = 'E'.code.toByte()
+                data[2] = 'L'.code.toByte()
+                data[3] = 'F'.code.toByte()
+                data[4] = 2 // 64-bit
+                data[5] = 1 // Little-endian
+                data[6] = 1 // Version 1
+
+                val bb = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                bb.putShort(16, 3.toShort()) // ET_DYN
+                bb.putShort(18, 0xB7.toShort()) // EM_AARCH64
+                bb.putLong(32, 64L) // e_phoff = 64
+                bb.putShort(54, 56.toShort()) // e_phentsize = 56
+                bb.putShort(56, 1.toShort()) // e_phnum = 1
+
+                // Program header 0 (PT_LOAD)
+                bb.putInt(64 + 0, 1) // p_type = PT_LOAD
+                bb.putInt(64 + 4, 5) // p_flags = PF_R | PF_X
+                bb.putLong(64 + 8, 0L) // p_offset = 0
+                bb.putLong(64 + 16, 0L) // p_vaddr = 0
+                bb.putLong(64 + 24, 0L) // p_paddr = 0
+                bb.putLong(64 + 32, 4096L) // p_filesz = 4096
+                bb.putLong(64 + 40, 4096L) // p_memsz = 4096
+                bb.putLong(64 + 48, align) // p_align
+                return data
+            }
+
+            val alignedElf = File(tempDir, "aligned_16kb.so").apply {
+                writeBytes(createSyntheticElf64(16384L))
+            }
+            val unalignedElf = File(tempDir, "unaligned_4kb.so").apply {
+                writeBytes(createSyntheticElf64(4096L))
+            }
+
+            val checkAligned = QemuElf16KbInspector.inspectElfLoadAlignment(alignedElf)
+            assertTrue("16KB-aligned ELF must pass", checkAligned.is16KbAligned)
+            assertTrue("Must detect 64-bit ELF", checkAligned.is64BitElf)
+            assertEquals("Minimum alignment must be 16384", 16384L, checkAligned.minLoadAlignment)
+            assertEquals("Segment count must be 1", 1, checkAligned.segmentCount)
+
+            val checkUnaligned = QemuElf16KbInspector.inspectElfLoadAlignment(unalignedElf)
+            assertFalse("4KB-aligned ELF must fail 16KB inspection", checkUnaligned.is16KbAligned)
+            assertEquals("Minimum alignment must be 4096", 4096L, checkUnaligned.minLoadAlignment)
+        } finally {
+            deleteDirectoryNoFollow(tempDir)
+        }
+    }
+
+    @Test
+    fun `EngineBuildKitManager build scripts contain 16KB page-alignment linker flags`() {
+        val context = RuntimeEnvironment.getApplication()
+        EngineBuildKitManager.ensureAllBuildKits(context)
+        val kitsDir = File(context.filesDir, "build_kits")
+        val qemuScript = File(kitsDir, EngineBuildKitManager.SCRIPT_QEMU_BUILD).readText()
+        assertTrue(
+            "QEMU build script must enforce 16KB page size",
+            qemuScript.contains("-Wl,-z,max-page-size=16384") && qemuScript.contains("-Wl,-z,common-page-size=16384")
+        )
+        val dosboxScript = File(kitsDir, EngineBuildKitManager.SCRIPT_DOSBOX_X_BUILD).readText()
+        assertTrue(
+            "DOSBox-X build script must enforce 16KB page size",
+            dosboxScript.contains("-Wl,-z,max-page-size=16384")
+        )
+        val box86Script = File(kitsDir, EngineBuildKitManager.SCRIPT_86BOX_BUILD).readText()
+        assertTrue(
+            "86Box build script must enforce 16KB page size",
+            box86Script.contains("-Wl,-z,max-page-size=16384")
+        )
+    }
+
+    @Test
+    fun `auditWineFileWiring unbooted prefix with installed packs reports WIRED auto-stage status`() {
+        val tempDir = Files.createTempDirectory("snapvm_unbooted_dx_test").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            // Prefix directory exists, but wineboot has not run yet (no drive_c/windows)
+            val prefixDir = File(filesDir, "wine_prefix_vm_2").apply { mkdirs() }
+            val dxPack = File(filesDir, "wine_dxvk_gplasync").apply { mkdirs() }
+            File(dxPack, "d3d11.dll").writeBytes(ByteArray(4096))
+
+            val cfg = WineContainerConfig(
+                containerId = 2,
+                name = "FreshContainer",
+                dxWrapper = WineDxWrapperOption.DXVK_GPLASYNC
+            )
+
+            val report = WineFileWiringAndCustomImport.auditWineFileWiring(
+                filesDir = filesDir,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                config = cfg
+            )
+            val dxCheck = report.checks.firstOrNull { it.id == "dx_wrappers" }
+            assertNotNull(dxCheck)
+            assertEquals("Unbooted prefix must be WIRED without false warning", WineFileWiringAndCustomImport.WiringStatus.WIRED, dxCheck?.status)
+            assertTrue("Detail must indicate auto-staging on first launch: ${dxCheck?.detail}", dxCheck?.detail?.contains("Auto-stages into prefix on first launch") == true)
         } finally {
             deleteDirectoryNoFollow(tempDir)
         }

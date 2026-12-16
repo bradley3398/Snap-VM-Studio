@@ -16,6 +16,7 @@ object EngineBuildKitManager {
 
     const val SCRIPT_86BOX_BUILD = "build_86box_arm64.sh"
     const val SCRIPT_DOSBOX_X_BUILD = "build_dosbox_x_arm64.sh"
+    const val SCRIPT_QEMU_BUILD = "build_qemu_arm64.sh"
     const val SCRIPT_WINE_ROOTFS_SETUP = "setup_wine_rootfs.sh"
 
     /**
@@ -58,7 +59,7 @@ object EngineBuildKitManager {
                   -DFLUIDSYNTH=OFF \
                   -DMUNT=OFF \
                   -DSOUNDCANVAS=OFF \
-                  -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384"
+                  -DCMAKE_EXE_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
 
                 cmake --build build-android -j$(nproc)
                 echo "SUCCESS: 86Box built at build-android/src/86Box (copy as lib86box.so)"
@@ -68,7 +69,39 @@ object EngineBuildKitManager {
             script86Box.setExecutable(true)
         }
 
-        // 2. DOSBox-X Termux / NDK build & install recipe
+        // 2. QEMU 11.1.4 Android NDK ARM64 Build Recipe (16 KB Page-Size Safe)
+        val scriptQemu = File(kitsDir, SCRIPT_QEMU_BUILD)
+        if (!scriptQemu.exists()) {
+            scriptQemu.writeText(
+                """
+                #!/bin/bash
+                set -e
+                echo "=========================================================="
+                echo " SnapVM Studio • QEMU 11.1.4 Android NDK ARM64 Build Kit"
+                echo " 16 KB Page-Size Safe (-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)"
+                echo "=========================================================="
+
+                git clone --branch v11.1.4 --depth 1 https://gitlab.com/qemu-project/qemu.git
+                cd qemu
+                ./configure \
+                  --target-list=aarch64-softmmu,x86_64-softmmu,i386-softmmu \
+                  --cc=aarch64-linux-android29-clang \
+                  --cxx=aarch64-linux-android29-clang++ \
+                  --extra-cflags="-O3 -fPIC -D_FILE_OFFSET_BITS=64" \
+                  --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+                  --enable-tcg --enable-kvm --enable-virglrenderer \
+                  --enable-slirp --enable-vnc --enable-vnc-jpeg \
+                  --enable-coroutine-pool --enable-tools --disable-werror
+
+                ninja -C build qemu-system-aarch64 qemu-system-x86_64 qemu-system-i386 qemu-img
+                echo "SUCCESS: Built 16KB page-aligned QEMU binaries for Android 15/16/17"
+                """.trimIndent() + "\n",
+                StandardCharsets.UTF_8
+            )
+            scriptQemu.setExecutable(true)
+        }
+
+        // 3. DOSBox-X Termux / NDK build & install recipe (16 KB page-size safe)
         val scriptDosbox = File(kitsDir, SCRIPT_DOSBOX_X_BUILD)
         if (!scriptDosbox.exists()) {
             scriptDosbox.writeText(
@@ -77,6 +110,7 @@ object EngineBuildKitManager {
                 set -e
                 echo "=========================================================="
                 echo " SnapVM Studio • DOSBox-X Termux / NDK Build Kit"
+                echo " 16 KB Page-Size Safe (-Wl,-z,max-page-size=16384)"
                 echo "=========================================================="
 
                 if command -v pkg &> /dev/null; then
@@ -90,7 +124,8 @@ object EngineBuildKitManager {
                     git clone --depth 1 https://github.com/joncampbell123/dosbox-x.git
                     cd dosbox-x
                     ./autogen.sh
-                    ./configure --host=aarch64-linux-android --enable-core-inline --enable-dynrec
+                    ./configure --host=aarch64-linux-android --enable-core-inline --enable-dynrec \
+                      LDFLAGS="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
                     make -j$(nproc)
                     cp src/dosbox-x libdosbox-x.so
                     echo "SUCCESS: Built libdosbox-x.so"

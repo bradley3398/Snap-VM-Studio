@@ -338,7 +338,7 @@ tasks.register("verifyPermanentSigningKey") {
 }
 
 tasks.matching { it.name in setOf("preBuild", "assembleDebug", "assembleRelease") }.configureEach {
-  dependsOn("verifyPermanentSigningKey")
+  dependsOn("verifyPermanentSigningKey", "verify16KbAlignment")
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach {

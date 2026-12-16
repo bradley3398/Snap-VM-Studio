@@ -90,6 +90,8 @@ cd qemu
   --target-list=aarch64-softmmu,x86_64-softmmu,i386-softmmu \
   --cc=aarch64-linux-android29-clang \
   --cxx=aarch64-linux-android29-clang++ \
+  --extra-cflags="-O3 -fPIC -D_FILE_OFFSET_BITS=64" \
+  --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
   --enable-tcg --enable-kvm --enable-virglrenderer \
   --enable-slirp --enable-vnc --enable-vnc-jpeg \
   --enable-coroutine-pool --enable-tools --disable-werror

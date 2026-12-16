@@ -786,9 +786,16 @@ object WineFileWiringAndCustomImport {
         }
         val isWineD3d = config?.dxWrapper == WineDxWrapperOption.WINED3D_OPENGL ||
             config?.dxWrapper == WineDxWrapperOption.WINED3D_VULKAN
-        var prefixDxCount = if (prefixDir != null && prefixDir.isDirectory) {
-            val s32 = File(prefixDir, "drive_c/windows/system32")
-            listOf("d3d9.dll", "d3d11.dll", "dxgi.dll", "d3d12.dll", "ddraw.dll").count { File(s32, it).exists() }
+        val coreDxNames = listOf("d3d9.dll", "d3d11.dll", "dxgi.dll", "d3d12.dll", "ddraw.dll")
+        val s32 = prefixDir?.let { File(it, "drive_c/windows/system32") }
+        val swow = prefixDir?.let { File(it, "drive_c/windows/syswow64") }
+        val hasWindowsDir = prefixDir != null && prefixDir.isDirectory &&
+            (File(prefixDir, "drive_c/windows").isDirectory || File(prefixDir, "drive_c").isDirectory)
+
+        var prefixDxCount = if (hasWindowsDir) {
+            coreDxNames.count { name ->
+                (s32 != null && File(s32, name).exists()) || (swow != null && File(swow, name).exists())
+            }
         } else 0
 
         // Auto-stage installed DirectX wrappers into prefix when prefix exists but has 0 staged DX DLLs
@@ -822,8 +829,9 @@ object WineFileWiringAndCustomImport {
                     }
                     else -> Unit
                 }
-                val s32Check = File(prefixDir, "drive_c/windows/system32")
-                val stagedCheck = listOf("d3d9.dll", "d3d11.dll", "dxgi.dll").count { File(s32Check, it).exists() }
+                val stagedCheck = coreDxNames.count { name ->
+                    (s32 != null && File(s32, name).exists()) || (swow != null && File(swow, name).exists())
+                }
                 if (stagedCheck == 0) {
                     dxDirs.forEach { name ->
                         WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, name), prefixDir)
@@ -836,19 +844,21 @@ object WineFileWiringAndCustomImport {
                     WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_nvapi"), prefixDir)
                 }
             }
-            val s32 = File(prefixDir, "drive_c/windows/system32")
-            prefixDxCount = listOf("d3d9.dll", "d3d11.dll", "dxgi.dll", "d3d12.dll", "ddraw.dll").count { File(s32, it).exists() }
+            prefixDxCount = coreDxNames.count { name ->
+                (s32 != null && File(s32, name).exists()) || (swow != null && File(swow, name).exists())
+            }
         }
 
         val dxStatus = when {
             isWineD3d -> WiringStatus.WIRED
-            installedDxPacks >= 1 && (prefixDir == null || prefixDxCount >= 1) -> WiringStatus.WIRED
+            installedDxPacks >= 1 && (prefixDir == null || !hasWindowsDir || prefixDxCount >= 1) -> WiringStatus.WIRED
             installedDxPacks >= 1 -> WiringStatus.PARTIAL
             else -> WiringStatus.MISSING
         }
         val dxDetail = when {
             isWineD3d -> "$installedDxPacks pack(s) installed • WineD3D native route active"
-            prefixDir != null -> "$installedDxPacks pack(s) installed • $prefixDxCount core DX DLL(s) staged in prefix"
+            prefixDir != null && hasWindowsDir -> "$installedDxPacks pack(s) installed • $prefixDxCount core DX DLL(s) staged in prefix"
+            prefixDir != null && !hasWindowsDir -> "$installedDxPacks pack(s) installed • Auto-stages into prefix on first launch"
             else -> "$installedDxPacks pack(s) installed"
         }
 

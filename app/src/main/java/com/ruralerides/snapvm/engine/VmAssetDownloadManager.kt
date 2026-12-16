@@ -792,8 +792,8 @@ enum class VmAssetId(
         fileName = "box86-arm32-android.deb",
         title = "Box86 ARM32 Legacy x86 Helper",
         subtitle = "32-bit x86 translator package for legacy 32-bit Win32 compatibility",
-        defaultUrl = "https://raw.githubusercontent.com/xDoge26/proot-setup/main/Packages/box86-android_0.3.0-1_armhf.deb",
-        fallbackUrl = "https://github.com/xDoge26/proot-setup/raw/main/Packages/box86-android_0.3.0-1_armhf.deb",
+        defaultUrl = "https://raw.githubusercontent.com/ryanfortner/box86-debs/master/debian/box86-android_0.3.9+20261021.bb716a2-1_armhf.deb",
+        fallbackUrl = "https://raw.githubusercontent.com/xDoge26/proot-setup/main/Packages/box86-android_0.3.0-1_armhf.deb",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "arm",
         approximateSizeLabel = "~3 MB"
@@ -1823,15 +1823,15 @@ class VmAssetDownloadManager(
                                 statusMessage = "Resolving Box86 ARM32 package mirrors..."
                             )
                         )
-                        val candidates = listOfNotNull(
-                            "https://raw.githubusercontent.com/xDoge26/proot-setup/main/Packages/box86-android_0.3.0-1_armhf.deb",
-                            "https://github.com/xDoge26/proot-setup/raw/main/Packages/box86-android_0.3.0-1_armhf.deb",
+                        val live = resolveBox86LiveUrls()
+                        val candidates = (live + listOfNotNull(
                             assetId.defaultUrl,
-                            assetId.fallbackUrl
-                        ).filter { url ->
+                            assetId.fallbackUrl,
+                            "https://raw.githubusercontent.com/xDoge26/proot-setup/main/Packages/box86-android_0.3.0-1_armhf.deb",
+                            "https://github.com/xDoge26/proot-setup/raw/main/Packages/box86-android_0.3.0-1_armhf.deb"
+                        )).map { it.trim() }.filter { url ->
                             url.isNotBlank() &&
-                                !url.contains("Pi-Apps-Coders.github.io", ignoreCase = true) &&
-                                !url.contains("ryanfortner/box86-debs", ignoreCase = true)
+                                !url.contains("Pi-Apps-Coders.github.io", ignoreCase = true)
                         }.distinct()
                         candidates
                     }
@@ -3145,6 +3145,33 @@ class VmAssetDownloadManager(
             }
         }
         return found.distinct().asReversed().take(3)
+    }
+
+    private fun resolveBox86LiveUrls(): List<String> {
+        val out = mutableListOf<String>()
+        val pkgSources = listOf(
+            "https://raw.githubusercontent.com/ryanfortner/box86-debs/master/debian/Packages",
+            "https://api.github.com/repos/ryanfortner/box86-debs/contents/debian"
+        )
+        for (pkgUrl in pkgSources) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(pkgUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    val regex = Regex("""box86-android_[0-9a-zA-Z.+~_-]+_armhf\.deb""")
+                    val matches = regex.findAll(body).map { it.value }.distinct().toList()
+                    matches.asReversed().take(3).forEach { debName ->
+                        out.add("https://raw.githubusercontent.com/ryanfortner/box86-debs/master/debian/$debName")
+                    }
+                }
+            }
+            if (out.isNotEmpty()) break
+        }
+        return out.distinct()
     }
 
     private fun resolveWineMonoLiveUrls(): List<String> {

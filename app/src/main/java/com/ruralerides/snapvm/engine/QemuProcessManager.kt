@@ -1026,6 +1026,14 @@ class QemuProcessManager(
                 binaryFile.setExecutable(true)
             }
 
+            val preLaunchAlign = QemuElf16KbInspector.inspectElfLoadAlignment(binaryFile)
+            if (!preLaunchAlign.is16KbAligned) {
+                appendLog(
+                    "SYSTEM",
+                    "[QEMU-16KB-GUARD] Warning: ${binaryFile.name} ELF LOAD segments not 16KB aligned (${preLaunchAlign.diagnosticSummary})"
+                )
+            }
+
             try {
                 // Auto-repair dirty QCOW2 v3 refcounts before QEMU opens the disk so unclean prior stops
                 // don't spam hundreds of `ERROR cluster ... refcount=0 reference=1` lines at boot.
@@ -1582,9 +1590,13 @@ class QemuProcessManager(
                                 QemuCommandBuilder.ARCH_I386
                             ) && !SnapRealFirmwareEngine.isUefiMode(effectiveVm.bootloaderMode, effectiveVm.architecture)
                             if (probeResult.versionExitCode == 135 || probeResult.versionExitCode == 139) {
+                                val alignReason = probeResult.alignmentCheck?.let {
+                                    if (!it.is16KbAligned) "ELF LOAD segments not 16KB aligned (${it.diagnosticSummary})"
+                                    else "ELF segments 16KB aligned (p_align=0x${it.minLoadAlignment.toString(16)}), crash likely caused by runtime memory mapping"
+                                } ?: "likely 4KB vs 16KB page-alignment on Android 15/16/17"
                                 appendLog(
                                     "SYSTEM",
-                                    "[QEMU-SIGBUS-BINARY] ${effectiveVm.architecture} shared library crashed with SIGBUS (exit=${probeResult.versionExitCode}) on --version (likely 4KB vs 16KB page-alignment on Android 15/16/17; aarch64 QEMU remains supported)"
+                                    "[QEMU-SIGBUS-BINARY] ${effectiveVm.architecture} shared library crashed with SIGBUS (exit=${probeResult.versionExitCode}) on --version ($alignReason; aarch64 QEMU remains supported)"
                                 )
                                 if (probeResult.externalFallbackBinary != null) {
                                     appendLog(
@@ -2756,7 +2768,8 @@ class QemuProcessManager(
     internal data class QemuSigbusProbeResult(
         val versionExitCode: Int,
         val summaryLogLine: String,
-        val externalFallbackBinary: File? = null
+        val externalFallbackBinary: File? = null,
+        val alignmentCheck: QemuElf16KbInspector.ElfAlignmentCheck? = null
     )
 
     internal fun runQemuSigbusVersionProbe(
@@ -2809,28 +2822,16 @@ class QemuProcessManager(
             binaryFile.name.contains("aarch64") -> QemuCommandBuilder.ARCH_AARCH64
             else -> ""
         }
-        val externalCandidates = when (arch) {
-            QemuCommandBuilder.ARCH_X86_64 -> listOf(
-                File("/data/data/com.termux/files/usr/bin/qemu-system-x86_64"),
-                File(context.filesDir, "qemu-system-x86_64")
-            )
-            QemuCommandBuilder.ARCH_I386 -> listOf(
-                File("/data/data/com.termux/files/usr/bin/qemu-system-i386"),
-                File(context.filesDir, "qemu-system-i386")
-            )
-            QemuCommandBuilder.ARCH_AARCH64 -> listOf(
-                File("/data/data/com.termux/files/usr/bin/qemu-system-aarch64"),
-                File(context.filesDir, "qemu-system-aarch64")
-            )
-            else -> emptyList()
-        }
-        val externalMatch = externalCandidates.firstOrNull { it.exists() && it.canExecute() }
+        val externalMatch = QemuElf16KbInspector.findExternalFallbackQemuBinary(context, arch)
+        val elfAlignment = QemuElf16KbInspector.inspectElfLoadAlignment(binaryFile)
+        val alignSummary = "16kbAligned=${elfAlignment.is16KbAligned}(minAlign=0x${elfAlignment.minLoadAlignment.toString(16)},segments=${elfAlignment.segmentCount})"
 
-        val summary = "[QEMU-SIGBUS-PROBE] ${binaryFile.name} --version exit=$versionExit | stdout='${stdoutText.take(200)}' | stderr='${stderrText.take(200)}' | $romSizesSummary"
+        val summary = "[QEMU-SIGBUS-PROBE] ${binaryFile.name} --version exit=$versionExit | $alignSummary | stdout='${stdoutText.take(200)}' | stderr='${stderrText.take(200)}' | $romSizesSummary"
         return QemuSigbusProbeResult(
             versionExitCode = versionExit,
             summaryLogLine = summary,
-            externalFallbackBinary = externalMatch
+            externalFallbackBinary = externalMatch,
+            alignmentCheck = elfAlignment
         )
     }
 
