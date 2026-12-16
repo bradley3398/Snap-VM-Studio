@@ -179,7 +179,7 @@ class WineEnvironmentExpansionTest {
             val systemReg = File(prefixDir, "system.reg")
             systemReg.writeBytes(ByteArray(16_384) { 'R'.code.toByte() })
             assertTrue(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
-            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldTriggerSystemRegRepair(16_384L))
+            assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldTriggerSystemRegRepair(16_384L))
             systemReg.writeBytes(ByteArray(120_000) { 'R'.code.toByte() })
             assertFalse(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
 
@@ -234,9 +234,9 @@ class WineEnvironmentExpansionTest {
             assertTrue(syncReport.logLine.contains("[WINE-APPS-AUDIT]"))
 
             // 3. userRequestedStop suppresses code 143 / 137 crash errors
-            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = true))
-            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(137, userRequestedStop = true))
-            assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = false))
+            assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(143, userRequestedStop = true))
+            assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(137, userRequestedStop = true))
+            assertFalse(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(143, userRequestedStop = false))
 
             // 4. SnapVM - Wine desktop filtered from taskbar while apps/dialogs stay visible
             assertTrue(com.ruralerides.snapvm.engine.WinlatorXServer.isDesktopShellWindowTitle("SnapVM - Wine desktop"))

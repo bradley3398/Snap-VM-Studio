@@ -1204,7 +1204,8 @@ class ExampleUnitTest {
             primaryImagePath = "/sdcard/linux.qcow2",
             qemuCapabilities = fullCaps
         )
-        assertTrue(fullSdlCmd.contains("sdl,gl=on"))
+        assertFalse("Android QEMU must never emit -display sdl,gl=on", fullSdlCmd.contains("sdl,gl=on"))
+        assertTrue(fullSdlCmd.contains("-vnc"))
         assertTrue(fullSdlCmd.contains("pa,id=snd0"))
         assertTrue(fullSdlCmd.contains("ich9-intel-hda"))
         assertTrue(fullSdlCmd.contains("hda-duplex,audiodev=snd0"))
@@ -1643,7 +1644,7 @@ class ExampleUnitTest {
 
     @Test
     fun `verify true os theme presets tokens and color schemes`() {
-        assertEquals(6, OsVisualTheme.trueOsPresets.size)
+        assertEquals(7, OsVisualTheme.trueOsPresets.size)
         assertEquals(OsVisualTheme.SNAPVM_CYBER, OsVisualTheme.fromId("UNKNOWN_ID"))
 
         val studio = com.ruralerides.snapvm.ui.theme.themeTokensFor(OsVisualTheme.SNAPVM_CYBER)
@@ -1674,6 +1675,12 @@ class ExampleUnitTest {
         assertTrue(win7Aero.isAeroGlass)
         assertEquals(androidx.compose.ui.graphics.Color(0xFF38BDF8), win7Aero.primaryAccent)
         assertTrue(win7Aero.specularInnerBorderColor.alpha > 0.1f)
+
+        val win81Amber = com.ruralerides.snapvm.ui.theme.themeTokensFor(OsVisualTheme.WINDOWS_81_METRO)
+        assertEquals(0, win81Amber.cardTopCornerRadius.value.toInt())
+        assertTrue(win81Amber.isLightSurface)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFDFAC4C), win81Amber.headerSolidColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFFFFFFF), win81Amber.cardContainerColor)
 
         val win11Mica = com.ruralerides.snapvm.ui.theme.themeTokensFor(OsVisualTheme.WINDOWS_11_FLUENT)
         assertEquals(8, win11Mica.cardTopCornerRadius.value.toInt())

@@ -648,12 +648,73 @@ enum class VmAssetId(
     ),
     VIRTIO_WIN_DRIVER_ISO(
         fileName = "virtio-win.iso",
-        title = "Fedora VirtIO-Win Guest Drivers ISO",
-        subtitle = "Paravirtualized storage, GPU, network & audio drivers for Windows VMs",
-        defaultUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso",
+        title = "Fedora VirtIO-Win Guest Drivers ISO (Latest)",
+        subtitle = "Paravirtualized storage, GPU, network & audio drivers for Windows VMs (auto-resolves latest/stable)",
+        defaultUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win.iso",
+        fallbackUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~700 MB"
+    ),
+    OVMF_SECBOOT_CODE_X64(
+        fileName = "OVMF_CODE_4M.secboot.fd",
+        title = "EDK2 OVMF Secure Boot CODE (x86_64)",
+        subtitle = "Secure Boot enabled UEFI firmware code for Windows 11 + TPM 2.0 VMs",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEX64_OVMF_CODE.fd",
+        fallbackUrl = "https://github.com/qemu/qemu/raw/master/pc-bios/edk2-x86_64-secure-code.fd.bz2",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "4 MB"
+    ),
+    OVMF_SECBOOT_VARS_X64(
+        fileName = "OVMF_VARS_4M.fd",
+        title = "EDK2 OVMF NVRAM VARS Template (x86_64)",
+        subtitle = "Writable UEFI NVRAM variable store paired with OVMF Secure Boot CODE",
+        defaultUrl = "https://github.com/retrage/edk2-nightly/raw/master/bin/RELEASEX64_OVMF_VARS.fd",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "540 KB"
+    ),
+    SPICE_QXL_GUEST_TOOLS(
+        fileName = "spice-guest-tools-latest.exe",
+        title = "SPICE & QXL Windows Guest Tools",
+        subtitle = "QXL graphics driver, seamless mouse, dynamic resolution resize & two-way clipboard for Windows VMs",
+        defaultUrl = "https://www.spice-space.org/download/windows/spice-guest-tools/spice-guest-tools-latest.exe",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~140 MB"
+    ),
+    QEMU_GUEST_AGENT_WIN_MSI(
+        fileName = "qemu-ga-x86_64.msi",
+        title = "QEMU Guest Agent (Windows x64 MSI)",
+        subtitle = "Enables live QMP guest ping, host clock sync, clean ACPI shutdown & memory freeze/thaw",
+        defaultUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-qemu-ga/qemu-ga-x86_64.msi",
+        fallbackUrl = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win-gt-x64.msi",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~6 MB"
+    ),
+    DEBIAN_CLOUD_ARM64_QCOW2(
+        fileName = "debian-12-genericcloud-arm64.qcow2",
+        title = "Debian 12 GenericCloud (ARM64 QCOW2)",
+        subtitle = "Fast-booting official Debian ARM64 cloud disk image ready for instant QEMU/AVF launch",
+        defaultUrl = "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-arm64.qcow2",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "aarch64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~330 MB",
+        desktopEnvironment = "Debian Cloud"
+    ),
+    UBUNTU_CLOUD_X64_QCOW2(
+        fileName = "ubuntu-24.04-minimal-cloudimg-amd64.img",
+        title = "Ubuntu 24.04 Minimal Cloud (x86_64 QCOW2)",
+        subtitle = "Fast-booting Ubuntu 24.04 LTS minimal cloud disk image for instant x86_64 QEMU boot",
+        defaultUrl = "https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img",
+        category = VmAssetCategory.READY_TO_BOOT_QCOW2,
+        targetArch = "x86_64",
+        hasGuiDesktop = false,
+        approximateSizeLabel = "~290 MB",
+        desktopEnvironment = "Ubuntu Minimal"
     ),
 
     // ── Wine Mode Runtime & Binary Packs ─────────────────────────────────────────────────────────
@@ -662,20 +723,40 @@ enum class VmAssetId(
         title = "Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
         subtitle = "Latest live Android Bionic x86_64 Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope winex11 patches",
         defaultUrl = "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
-        fallbackUrl = "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~65 MB"
     ),
     WINE_BOX64_MINIMAL_ROOTFS(
-        fileName = "Proton-Bionic-x86_64.wcp.xz",
-        title = "Android Bionic Proton 11 / 10 (x86_64)",
-        subtitle = "Latest live Android Bionic Proton 11 / 10 / 9.0 (GameNative / Winlator .wcp) compatible with native Bionic Box64",
+        fileName = "Proton.9.0-x86_64.wcp",
+        title = "Android Bionic Proton 10 / 9.0 (x86_64)",
+        subtitle = "Live-resolved Android Bionic Proton 10 / 9.0 x86_64 (.wcp) compatible with native Bionic Box64",
         defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp",
-        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-9.0-x86_64.wcp.xz",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-10-x86_64.wcp.xz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~85 MB"
+    ),
+    PROTON_11_X86_64_ROOTFS(
+        fileName = "Proton-11-Bionic-x86_64.wcp.xz",
+        title = "Android Bionic Proton 11 (x86_64 Latest)",
+        subtitle = "Dedicated side-by-side Proton 11 x86_64 .wcp auto-resolved live from GameNative/proton-wine",
+        defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-x86_64.wcp.xz",
+        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~95 MB"
+    ),
+    PROTON_11_ARM64EC_ROOTFS(
+        fileName = "Proton-11-Bionic-arm64ec.wcp.xz",
+        title = "Android Bionic Proton 11 ARM64EC (Native FEXCore)",
+        subtitle = "Native ARM64EC Proton 11 .wcp running native ARM64 Wine + FEXCore for top speed & battery efficiency",
+        defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-arm64ec.wcp.xz",
+        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~98 MB"
     ),
     WINLATOR_GLIBC_SYSROOT_AMD64(
         fileName = "bionic-arm64-sysroot.pkg",
@@ -729,12 +810,50 @@ enum class VmAssetId(
     ),
     WINE_GECKO_PACKAGE(
         fileName = "wine-gecko-2.47.4-x86_64.msi",
-        title = "Wine Gecko 2.47.4 (Embedded HTML Engine)",
-        subtitle = "Mozilla Gecko engine for Windows launchers & installers embedding MSHTML",
+        title = "Wine Gecko 2.47.4 x86_64 (64-bit MSHTML Engine)",
+        subtitle = "Official 64-bit Mozilla Gecko engine for Windows launchers & installers embedding MSHTML",
         defaultUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86_64.msi",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~53 MB"
+    ),
+    WINE_GECKO_X86_PACKAGE(
+        fileName = "wine-gecko-2.47.4-x86.msi",
+        title = "Wine Gecko 2.47.4 x86 (32-bit WoW64 MSHTML)",
+        subtitle = "Official 32-bit Mozilla Gecko MSI required by 32-bit Windows installers, CHM help & older apps",
+        defaultUrl = "https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-x86.msi",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86",
+        approximateSizeLabel = "~52 MB"
+    ),
+    FEXCORE_ARM64EC_DLL_PACK(
+        fileName = "fexcore-arm64ec-dlls.wcp",
+        title = "FEXCore ARM64EC / WoW64 DLL Pack (.wcp)",
+        subtitle = "Live-resolved libarm64ecfex.dll, libwow64fex.dll & companion .so for native ARM64EC Proton 11",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2612.wcp",
+        fallbackUrl = "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~8 MB"
+    ),
+    TURNIP_A8XX_ADRENO_PACK(
+        fileName = "turnip-a8xx-adreno-vulkan.zip",
+        title = "Mesa Turnip A8xx Vulkan .so Driver (Adreno 8xx / 8 Elite)",
+        subtitle = "Live AdrenoTools Turnip A8xx driver pack (Adreno 810/825/830/840/850) from whitebelyash & Banners-Turnip",
+        defaultUrl = "https://github.com/whitebelyash/AdrenoToolsDrivers/releases",
+        fallbackUrl = "https://github.com/The412Banner/Banners-Turnip/releases",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "aarch64",
+        approximateSizeLabel = "~5 MB"
+    ),
+    WINE_CORE_FONTS_PACK(
+        fileName = "liberation-fonts-ttf-2.1.5.tar.gz",
+        title = "Core Windows Fonts Pack (Liberation / Arial / Times / Courier)",
+        subtitle = "Open-source metric-compatible TTF fonts wired into C:\\windows\\Fonts & Fontconfig for crisp UI text",
+        defaultUrl = "https://github.com/liberationfonts/liberation-fonts/releases/download/2.1.5/liberation-fonts-ttf-2.1.5.tar.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~2 MB"
     ),
     GSTREAMER_CODECS_AMD64(
         fileName = "wine-codecs-drivers.pkg",
@@ -820,6 +939,26 @@ enum class VmAssetId(
         targetArch = "aarch64",
         approximateSizeLabel = "~4 MB"
     ),
+    DXVK_SAREK_PACK(
+        fileName = "dxvk-sarek-latest.tar.gz",
+        title = "DXVK-Sarek (Modern Vulkan 1.1 for Mali & Older Adreno)",
+        subtitle = "Actively maintained Vulkan 1.1/1.2 DXVK fork (D3D3–11) ideal for MediaTek Mali & non-1.3 GPUs",
+        defaultUrl = "https://github.com/pythonlover02/DXVK-Sarek/releases/latest",
+        fallbackUrl = "https://github.com/doitsujin/dxvk/releases/download/v1.10.3/dxvk-1.10.3.tar.gz",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~10 MB"
+    ),
+    D7VK_PACK(
+        fileName = "d7vk-latest.tar.gz",
+        title = "D7VK (Classic Direct3D 3/5/6/7 to Vulkan)",
+        subtitle = "Dedicated Vulkan translation layer for classic DirectDraw & Direct3D 1–7 games under Wine/Proton",
+        defaultUrl = "https://github.com/WinterSnowfall/d7vk/releases/latest",
+        fallbackUrl = "https://github.com/FunkyFr3sh/cnc-ddraw/releases/latest/download/cnc-ddraw.zip",
+        category = VmAssetCategory.FIRMWARE_DRIVERS,
+        targetArch = "x86_64",
+        approximateSizeLabel = "~3 MB"
+    ),
     ZINK_MESA_GL_PACK(
         fileName = "mesa3d-opengl-win64.7z",
         title = "Mesa3D OpenGL / Zink & Software GL Pack (opengl32.dll)",
@@ -838,17 +977,25 @@ enum class VmAssetId(
     val isWineAsset: Boolean
         get() = this == WINE_VANILLA_BIONIC_ROOTFS ||
             this == WINE_BOX64_MINIMAL_ROOTFS ||
+            this == PROTON_11_X86_64_ROOTFS ||
+            this == PROTON_11_ARM64EC_ROOTFS ||
             this == WINLATOR_GLIBC_SYSROOT_AMD64 ||
             isWineTranslatorBinary ||
             this == WINE_MONO_PACKAGE ||
             this == WINE_GECKO_PACKAGE ||
+            this == WINE_GECKO_X86_PACKAGE ||
+            this == FEXCORE_ARM64EC_DLL_PACK ||
+            this == TURNIP_A8XX_ADRENO_PACK ||
+            this == WINE_CORE_FONTS_PACK ||
             this == GSTREAMER_CODECS_AMD64 ||
             this == DXVK_VULKAN_D3D_PACK ||
             this == VKD3D_PROTON_DX12 ||
             this == DXVK_GPLASYNC_PACK ||
+            this == DXVK_SAREK_PACK ||
             this == DXVK_LEGACY_1103_PACK ||
             this == DXVK_NVAPI_PACK ||
             this == D8VK_CNC_DDRAW_PACK ||
+            this == D7VK_PACK ||
             this == FAUDIO_OPENAL_PACK ||
             this == TURNIP_MESA_VK_PACK ||
             this == ZINK_MESA_GL_PACK
@@ -992,6 +1139,10 @@ class VmAssetDownloadManager(
                     Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE)
                 VmAssetId.WINE_BOX64_MINIMAL_ROOTFS ->
                     Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_9_0)
+                VmAssetId.PROTON_11_X86_64_ROOTFS ->
+                    Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_11_X64)
+                VmAssetId.PROTON_11_ARM64EC_ROOTFS ->
+                    Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC)
                 VmAssetId.BOX64_ARM64_BINARY -> {
                     val nativeDir = context.applicationInfo.nativeLibraryDir
                     val (b1, ok1) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libbox64.so")
@@ -1011,7 +1162,33 @@ class VmAssetDownloadManager(
                 VmAssetId.WINE_MONO_PACKAGE ->
                     File(context.filesDir, "wine_rootfs/share/wine/mono").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) && it.length() > 1024L } == true
                 VmAssetId.WINE_GECKO_PACKAGE ->
-                    File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()?.any { it.name.endsWith(".msi", ignoreCase = true) && it.length() > 1024L } == true
+                    File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()?.any {
+                        it.name.endsWith(".msi", ignoreCase = true) &&
+                            it.name.contains("x86_64", ignoreCase = true) &&
+                            it.length() > 1024L
+                    } == true
+                VmAssetId.WINE_GECKO_X86_PACKAGE ->
+                    File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()?.any {
+                        it.name.endsWith(".msi", ignoreCase = true) &&
+                            !it.name.contains("x86_64", ignoreCase = true) &&
+                            it.length() > 1024L
+                    } == true
+                VmAssetId.FEXCORE_ARM64EC_DLL_PACK ->
+                    File(context.filesDir, "wine_fexcore_dlls").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any {
+                            it.isFile && (it.name.equals("libarm64ecfex.dll", ignoreCase = true) ||
+                                it.name.equals("libwow64fex.dll", ignoreCase = true) ||
+                                (it.name.contains("fex", ignoreCase = true) && (it.name.endsWith(".dll", true) || it.name.endsWith(".so", true))))
+                        }
+                    }
+                VmAssetId.TURNIP_A8XX_ADRENO_PACK ->
+                    File(context.filesDir, "wine_turnip_a8xx").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".so", ignoreCase = true) || it.name.endsWith(".json", ignoreCase = true)) }
+                    }
+                VmAssetId.WINE_CORE_FONTS_PACK ->
+                    File(context.filesDir, "wine_core_fonts").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".ttf", ignoreCase = true) || it.name.endsWith(".otf", ignoreCase = true)) && it.length() > 1024L }
+                    }
                 VmAssetId.DXVK_VULKAN_D3D_PACK ->
                     File(context.filesDir, "wine_dxvk").let { dir ->
                         dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
@@ -1022,6 +1199,10 @@ class VmAssetDownloadManager(
                     }
                 VmAssetId.DXVK_GPLASYNC_PACK ->
                     File(context.filesDir, "wine_dxvk_gplasync").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
+                    }
+                VmAssetId.DXVK_SAREK_PACK ->
+                    File(context.filesDir, "wine_dxvk_sarek").let { dir ->
                         dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
                     }
                 VmAssetId.DXVK_LEGACY_1103_PACK ->
@@ -1035,6 +1216,10 @@ class VmAssetDownloadManager(
                 VmAssetId.D8VK_CNC_DDRAW_PACK ->
                     File(context.filesDir, "wine_d8vk_ddraw").let { dir ->
                         dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.equals("ddraw.dll", ignoreCase = true) }
+                    }
+                VmAssetId.D7VK_PACK ->
+                    File(context.filesDir, "wine_d7vk").let { dir ->
+                        dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("ddraw.dll", ignoreCase = true) || it.name.equals("d3d7.dll", ignoreCase = true)) }
                     }
                 VmAssetId.FAUDIO_OPENAL_PACK ->
                     File(context.filesDir, "wine_faudio_openal").let { dir ->
@@ -1067,6 +1252,10 @@ class VmAssetDownloadManager(
                     Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE).absolutePath
                 assetId == VmAssetId.WINE_BOX64_MINIMAL_ROOTFS && isVerifiedReady ->
                     Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.PROTON_9_0).absolutePath
+                assetId == VmAssetId.PROTON_11_X86_64_ROOTFS && isVerifiedReady ->
+                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.PROTON_11_X64).absolutePath
+                assetId == VmAssetId.PROTON_11_ARM64EC_ROOTFS && isVerifiedReady ->
+                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC).absolutePath
                 targetFile.exists() -> targetFile.absolutePath
                 else -> targetFile.absolutePath
             }
@@ -1111,6 +1300,8 @@ class VmAssetDownloadManager(
     fun downloadAsset(
         assetId: VmAssetId,
         resumeIfPossible: Boolean = true,
+        explicitUrlOverride: String? = null,
+        explicitVersionLabel: String? = null,
         onComplete: ((ManagedVmAssetState) -> Unit)? = null
     ) {
         activeJobs.remove(assetId)?.cancel()
@@ -1233,7 +1424,9 @@ class VmAssetDownloadManager(
                     return@launch
                 }
 
-                val urlsToTry = when (assetId) {
+                val urlsToTry = if (!explicitUrlOverride.isNullOrBlank()) {
+                    listOf(explicitUrlOverride.trim())
+                } else when (assetId) {
                     VmAssetId.BOX64_ARM64_BINARY -> {
                         updateState(
                             assetId,
@@ -1283,7 +1476,8 @@ class VmAssetDownloadManager(
                         }
                         candidates
                     }
-                    VmAssetId.FEX_EMU_ARM64_BINARY -> {
+                    VmAssetId.FEX_EMU_ARM64_BINARY,
+                    VmAssetId.FEXCORE_ARM64EC_DLL_PACK -> {
                         updateState(
                             assetId,
                             current.copy(
@@ -1296,13 +1490,16 @@ class VmAssetDownloadManager(
                             repos = listOf(
                                 "StevenMXZ/Winlator-Contents",
                                 "Xnick417x/winlator-nightly-wcp",
+                                "The412Banner/Nightlies",
+                                "Arihany/WinlatorWCPHub",
                                 "K11MCH1/Winlator101"
                             ),
                             perPage = 12,
-                            maxResults = 6
+                            maxResults = 8
                         ) { name ->
                             val low = name.lowercase()
                             (low.contains("fex") || low.contains("arm64ec")) &&
+                                !low.contains("proton") &&
                                 (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz") || low.endsWith(".zip"))
                         }
                         (liveFex + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
@@ -1322,6 +1519,7 @@ class VmAssetDownloadManager(
                         val resolved = resolveGitHubReleaseAssetUrls(
                             repos = listOf(
                                 "StevenMXZ/Adreno-Tools-Drivers",
+                                "The412Banner/Banners-Turnip",
                                 "whitebelyash/AdrenoToolsDrivers",
                                 "K11MCH1/AdrenoToolsDrivers"
                             ),
@@ -1337,6 +1535,54 @@ class VmAssetDownloadManager(
                             throw IOException("No live AdrenoTools Turnip .zip release found on GitHub (check internet or GitHub API rate limit)")
                         }
                         resolved
+                    }
+                    VmAssetId.TURNIP_A8XX_ADRENO_PACK -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live Adreno 8xx (A8xx) Turnip Vulkan .so releases..."
+                            )
+                        )
+                        val resolved = resolveGitHubReleaseAssetUrls(
+                            repos = listOf(
+                                "whitebelyash/AdrenoToolsDrivers",
+                                "The412Banner/Banners-Turnip",
+                                "StevenMXZ/Adreno-Tools-Drivers",
+                                "K11MCH1/AdrenoToolsDrivers"
+                            ),
+                            perPage = 12,
+                            maxResults = 8
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.endsWith(".zip") &&
+                                (low.contains("a8xx") || low.contains("8xx") || low.contains("830") || low.contains("turnip")) &&
+                                !low.contains("source")
+                        }
+                        if (resolved.isEmpty()) {
+                            throw IOException("No live Turnip A8xx AdrenoTools .zip release found on GitHub")
+                        }
+                        resolved
+                    }
+                    VmAssetId.WINE_CORE_FONTS_PACK -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Querying live Liberation Core Fonts releases..."
+                            )
+                        )
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("liberationfonts/liberation-fonts"),
+                            perPage = 6,
+                            maxResults = 4
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.contains("liberation-fonts-ttf") && (low.endsWith(".tar.gz") || low.endsWith(".zip"))
+                        }
+                        (live + listOfNotNull(assetId.defaultUrl)).distinct()
                     }
                     VmAssetId.ZINK_MESA_GL_PACK -> {
                         updateState(
@@ -1409,6 +1655,66 @@ class VmAssetDownloadManager(
                         val live = resolveOpenAlSoftLiveUrls()
                         (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
                     }
+                    VmAssetId.PROTON_11_X86_64_ROOTFS -> {
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf(
+                                "GameNative/proton-wine",
+                                "AndreVto/proton-wine",
+                                "Arihany/WinlatorWCPHub",
+                                "The412Banner/Nightlies",
+                                "StevenMXZ/Winlator-Contents"
+                            ),
+                            perPage = 8,
+                            maxResults = 6
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.contains("proton") && low.contains("x86_64") && (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
+                        }
+                        (live + listOfNotNull(assetId.defaultUrl, VmAssetId.WINE_BOX64_MINIMAL_ROOTFS.fallbackUrl))
+                            .filterNot { it.endsWith(".json", ignoreCase = true) }
+                            .distinct()
+                    }
+                    VmAssetId.PROTON_11_ARM64EC_ROOTFS -> {
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf(
+                                "GameNative/proton-wine",
+                                "AndreVto/proton-wine",
+                                "Arihany/WinlatorWCPHub",
+                                "The412Banner/Nightlies",
+                                "K11MCH1/Winlator101"
+                            ),
+                            perPage = 8,
+                            maxResults = 6
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.contains("proton") && low.contains("arm64ec") && (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz"))
+                        }
+                        (live + listOfNotNull(assetId.defaultUrl))
+                            .filterNot { it.endsWith(".json", ignoreCase = true) }
+                            .distinct()
+                    }
+                    VmAssetId.DXVK_SAREK_PACK -> {
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("pythonlover02/DXVK-Sarek"),
+                            perPage = 6,
+                            maxResults = 4
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.contains("sarek") && (low.endsWith(".tar.gz") || low.endsWith(".tar.xz")) && !low.contains("async-source")
+                        }
+                        (live + listOfNotNull(assetId.fallbackUrl)).distinct()
+                    }
+                    VmAssetId.D7VK_PACK -> {
+                        val live = resolveGitHubReleaseAssetUrls(
+                            repos = listOf("WinterSnowfall/d7vk"),
+                            perPage = 6,
+                            maxResults = 4
+                        ) { name ->
+                            val low = name.lowercase()
+                            low.contains("d7vk") && (low.endsWith(".tar.gz") || low.endsWith(".zip") || low.endsWith(".tar.xz"))
+                        }
+                        (live + listOfNotNull(assetId.fallbackUrl)).distinct()
+                    }
                     VmAssetId.DXVK_GPLASYNC_PACK -> {
                         val liveFallback = resolveGitHubReleaseAssetUrls(
                             repos = listOf("doitsujin/dxvk"),
@@ -1418,7 +1724,7 @@ class VmAssetDownloadManager(
                             val low = name.lowercase()
                             low.startsWith("dxvk-") && low.endsWith(".tar.gz") && !low.contains("native")
                         }
-                        (listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl) + liveFallback).distinct()
+                        (listOfNotNull(assetId.defaultUrl) + liveFallback + listOfNotNull(assetId.fallbackUrl)).distinct()
                     }
                     VmAssetId.DXVK_VULKAN_D3D_PACK -> {
                         val live = resolveGitHubReleaseAssetUrls(
@@ -1429,7 +1735,7 @@ class VmAssetDownloadManager(
                             val low = name.lowercase()
                             low.startsWith("dxvk-") && low.endsWith(".tar.gz") && !low.contains("native")
                         }
-                        (listOfNotNull(assetId.defaultUrl) + live).distinct()
+                        (live + listOfNotNull(assetId.defaultUrl)).distinct()
                     }
                     VmAssetId.VKD3D_PROTON_DX12 -> {
                         val live = resolveGitHubReleaseAssetUrls(
@@ -1440,7 +1746,7 @@ class VmAssetDownloadManager(
                             val low = name.lowercase()
                             low.startsWith("vkd3d-proton-") && low.endsWith(".tar.zst")
                         }
-                        (listOfNotNull(assetId.defaultUrl) + live).distinct()
+                        (live + listOfNotNull(assetId.defaultUrl)).distinct()
                     }
                     VmAssetId.WINE_MONO_PACKAGE -> {
                         val live = resolveWineMonoLiveUrls()
@@ -1693,9 +1999,38 @@ class VmAssetDownloadManager(
                             postProcessDownloadedAsset(assetId, targetFile)
 
                             val finalPath = when (assetId) {
-                                VmAssetId.WINE_VANILLA_BIONIC_ROOTFS,
-                                VmAssetId.WINE_BOX64_MINIMAL_ROOTFS ->
-                                    Box64WineRootfsHelper.findReadyWineRootfs(context)?.absolutePath ?: targetFile.absolutePath
+                                VmAssetId.WINE_VANILLA_BIONIC_ROOTFS -> {
+                                    Box64WineRootfsHelper.setInstalledVersionLabel(
+                                        context,
+                                        BionicWineRuntimeOption.VANILLA_WINE,
+                                        explicitVersionLabel ?: url.substringAfterLast('/').substringBefore('?')
+                                    )
+                                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE).absolutePath
+                                }
+                                VmAssetId.WINE_BOX64_MINIMAL_ROOTFS -> {
+                                    Box64WineRootfsHelper.setInstalledVersionLabel(
+                                        context,
+                                        BionicWineRuntimeOption.PROTON_9_0,
+                                        explicitVersionLabel ?: url.substringAfterLast('/').substringBefore('?')
+                                    )
+                                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.PROTON_9_0).absolutePath
+                                }
+                                VmAssetId.PROTON_11_X86_64_ROOTFS -> {
+                                    Box64WineRootfsHelper.setInstalledVersionLabel(
+                                        context,
+                                        BionicWineRuntimeOption.PROTON_11_X64,
+                                        explicitVersionLabel ?: url.substringAfterLast('/').substringBefore('?')
+                                    )
+                                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.PROTON_11_X64).absolutePath
+                                }
+                                VmAssetId.PROTON_11_ARM64EC_ROOTFS -> {
+                                    Box64WineRootfsHelper.setInstalledVersionLabel(
+                                        context,
+                                        BionicWineRuntimeOption.PROTON_11_ARM64EC,
+                                        explicitVersionLabel ?: url.substringAfterLast('/').substringBefore('?')
+                                    )
+                                    Box64WineRootfsHelper.runtimeDir(context.filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC).absolutePath
+                                }
                                 else -> targetFile.absolutePath
                             }
 
@@ -1829,14 +2164,42 @@ class VmAssetDownloadManager(
         }
     }
 
+    fun downloadRuntimeReleaseVersion(
+        release: WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption,
+        onComplete: ((ManagedVmAssetState) -> Unit)? = null
+    ) {
+        downloadAsset(
+            assetId = release.assetId,
+            resumeIfPossible = false,
+            onComplete = { state ->
+                if (state.phase == AssetDownloadPhase.VERIFIED_READY) {
+                    Box64WineRootfsHelper.setSelectedBionicRuntime(
+                        context = context,
+                        option = release.targetSlot,
+                        explicitUserChoice = true
+                    )
+                    Box64WineRootfsHelper.setInstalledVersionLabel(
+                        context = context,
+                        option = release.targetSlot,
+                        versionLabel = release.versionLabel
+                    )
+                }
+                onComplete?.invoke(state)
+            },
+            explicitUrlOverride = release.downloadUrl,
+            explicitVersionLabel = release.versionLabel
+        )
+    }
+
     suspend fun importLocalWineWcpArchive(
         uri: android.net.Uri,
         targetRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.VANILLA_WINE
     ): Result<File> = withContext(Dispatchers.IO) {
-        val assetId = if (targetRuntime == BionicWineRuntimeOption.VANILLA_WINE) {
-            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
-        } else {
-            VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+        val assetId = when (targetRuntime) {
+            BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+            BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+            BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
+            BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
         }
         val current = _assetsState.value[assetId] ?: ManagedVmAssetState(
             assetId = assetId,
@@ -1915,6 +2278,22 @@ class VmAssetDownloadManager(
                 )
             }
 
+            VmAssetId.PROTON_11_X86_64_ROOTFS -> {
+                extractAndVerifyBionicWineRootfs(
+                    archiveFile = targetFile,
+                    runtimeOption = BionicWineRuntimeOption.PROTON_11_X64,
+                    explicitUserChoice = true
+                )
+            }
+
+            VmAssetId.PROTON_11_ARM64EC_ROOTFS -> {
+                extractAndVerifyBionicWineRootfs(
+                    archiveFile = targetFile,
+                    runtimeOption = BionicWineRuntimeOption.PROTON_11_ARM64EC,
+                    explicitUserChoice = true
+                )
+            }
+
             VmAssetId.BOX64_ARM64_BINARY,
             VmAssetId.FEX_EMU_ARM64_BINARY,
             VmAssetId.BOX86_ARM32_WOW64_BINARY -> {
@@ -1930,10 +2309,71 @@ class VmAssetDownloadManager(
                 WineMonoGeckoProvisioner.deployMonoAndGecko(context.filesDir)
             }
 
-            VmAssetId.WINE_GECKO_PACKAGE -> {
+            VmAssetId.WINE_GECKO_PACKAGE,
+            VmAssetId.WINE_GECKO_X86_PACKAGE -> {
                 val geckoDir = File(context.filesDir, "wine_rootfs/share/wine/gecko").apply { mkdirs() }
                 targetFile.copyTo(File(geckoDir, targetFile.name), overwrite = true)
                 WineMonoGeckoProvisioner.deployMonoAndGecko(context.filesDir)
+            }
+
+            VmAssetId.FEXCORE_ARM64EC_DLL_PACK -> {
+                val fexDir = File(context.filesDir, "wine_fexcore_dlls").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, fexDir)
+                val sys32Out = File(fexDir, "system32").apply { mkdirs() }
+                val bionicLibOut = File(context.filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+                fexDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val low = f.name.lowercase()
+                    when {
+                        low.endsWith(".dll") && (low.contains("fex") || low.contains("arm64ec") || low.contains("wow64")) -> {
+                            if (f.parentFile != sys32Out) {
+                                runCatching { f.copyTo(File(sys32Out, f.name), overwrite = true) }
+                            }
+                        }
+                        low.endsWith(".so") && WineEngineFutureGuard.getElfMachine(f) == WineEngineFutureGuard.ELF_MACHINE_AARCH64 -> {
+                            runCatching {
+                                val destSo = File(bionicLibOut, f.name)
+                                f.copyTo(destSo, overwrite = true)
+                                destSo.setExecutable(true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            VmAssetId.TURNIP_A8XX_ADRENO_PACK -> {
+                val outDir = File(context.filesDir, "wine_turnip_a8xx").apply { mkdirs() }
+                if (targetFile.name.endsWith(".zip", ignoreCase = true)) {
+                    runCatching {
+                        TurnipDriverManager.importAdrenoToolsZipFile(context.filesDir, targetFile, targetFile.name)
+                    }
+                }
+                unpackArchiveToDirectory(targetFile, outDir)
+                val soFiles = outDir.walkTopDown().filter { it.isFile && it.name.endsWith(".so", ignoreCase = true) }.toList()
+                val primarySo = soFiles.firstOrNull { it.name.startsWith("libvulkan_freedreno") }
+                    ?: soFiles.firstOrNull { it.name.startsWith("vulkan.") }
+                    ?: soFiles.firstOrNull()
+                if (primarySo != null) {
+                    TurnipDriverManager.writeFreedrenoIcdJson(outDir, primarySo)
+                    runCatching {
+                        val driverDir = File(TurnipDriverManager.gpuDriversRootDir(context.filesDir), "turnip_a8xx_pack").apply { mkdirs() }
+                        primarySo.copyTo(File(driverDir, primarySo.name), overwrite = true)
+                        TurnipDriverManager.writeFreedrenoIcdJson(driverDir, File(driverDir, primarySo.name))
+                    }
+                }
+            }
+
+            VmAssetId.WINE_CORE_FONTS_PACK -> {
+                val fontsDir = File(context.filesDir, "wine_core_fonts").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, fontsDir)
+                val sysFonts = File(context.filesDir, "bionic_arm64_sysroot/usr/share/fonts").apply { mkdirs() }
+                fontsDir.walkTopDown()
+                    .filter { it.isFile && (it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true)) && it.length() > 1024L }
+                    .forEach { font ->
+                        runCatching { font.copyTo(File(sysFonts, font.name), overwrite = true) }
+                        if (font.parentFile != fontsDir) {
+                            runCatching { font.copyTo(File(fontsDir, font.name), overwrite = true) }
+                        }
+                    }
             }
 
             VmAssetId.DXVK_VULKAN_D3D_PACK -> {
@@ -1965,10 +2405,12 @@ class VmAssetDownloadManager(
             }
 
             VmAssetId.DXVK_GPLASYNC_PACK,
+            VmAssetId.DXVK_SAREK_PACK,
             VmAssetId.DXVK_LEGACY_1103_PACK,
             VmAssetId.DXVK_NVAPI_PACK -> {
                 val destName = when (assetId) {
                     VmAssetId.DXVK_GPLASYNC_PACK -> "wine_dxvk_gplasync"
+                    VmAssetId.DXVK_SAREK_PACK -> "wine_dxvk_sarek"
                     VmAssetId.DXVK_LEGACY_1103_PACK -> "wine_dxvk_legacy"
                     else -> "wine_dxvk_nvapi"
                 }
@@ -1987,6 +2429,20 @@ class VmAssetDownloadManager(
             VmAssetId.D8VK_CNC_DDRAW_PACK -> {
                 val outDir = File(context.filesDir, "wine_d8vk_ddraw").apply { mkdirs() }
                 unpackArchiveToDirectory(targetFile, outDir)
+            }
+
+            VmAssetId.D7VK_PACK -> {
+                val outDir = File(context.filesDir, "wine_d7vk").apply { mkdirs() }
+                unpackArchiveToDirectory(targetFile, outDir)
+                val x64Out = File(outDir, "x64").apply { mkdirs() }
+                val x32Out = File(outDir, "x32").apply { mkdirs() }
+                outDir.walkTopDown().filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }.forEach { dll ->
+                    when (dll.parentFile?.name?.lowercase()) {
+                        "x64" -> if (dll.parentFile != x64Out) runCatching { dll.copyTo(File(x64Out, dll.name), overwrite = true) }
+                        "x32", "x86" -> if (dll.parentFile != x32Out) runCatching { dll.copyTo(File(x32Out, dll.name), overwrite = true) }
+                        else -> if (dll.parentFile == outDir) runCatching { dll.copyTo(File(x32Out, dll.name), overwrite = true) }
+                    }
+                }
             }
 
             VmAssetId.FAUDIO_OPENAL_PACK -> {
@@ -2099,6 +2555,12 @@ class VmAssetDownloadManager(
             VmAssetId.WINE_BOX64_MINIMAL_ROOTFS -> {
                 Box64WineRootfsHelper.deleteInstalledRuntime(context.filesDir, BionicWineRuntimeOption.PROTON_9_0)
             }
+            VmAssetId.PROTON_11_X86_64_ROOTFS -> {
+                Box64WineRootfsHelper.deleteInstalledRuntime(context.filesDir, BionicWineRuntimeOption.PROTON_11_X64)
+            }
+            VmAssetId.PROTON_11_ARM64EC_ROOTFS -> {
+                Box64WineRootfsHelper.deleteInstalledRuntime(context.filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC)
+            }
             VmAssetId.BOX64_ARM64_BINARY -> {
                 runCatching { File(File(context.filesDir, "engines"), "libbox64.so").delete() }
             }
@@ -2112,7 +2574,23 @@ class VmAssetDownloadManager(
                 runCatching { File(context.filesDir, "wine_rootfs/share/wine/mono").deleteRecursively() }
             }
             VmAssetId.WINE_GECKO_PACKAGE -> {
-                runCatching { File(context.filesDir, "wine_rootfs/share/wine/gecko").deleteRecursively() }
+                File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()
+                    ?.filter { it.name.contains("x86_64", ignoreCase = true) }
+                    ?.forEach { runCatching { it.delete() } }
+            }
+            VmAssetId.WINE_GECKO_X86_PACKAGE -> {
+                File(context.filesDir, "wine_rootfs/share/wine/gecko").listFiles()
+                    ?.filter { !it.name.contains("x86_64", ignoreCase = true) }
+                    ?.forEach { runCatching { it.delete() } }
+            }
+            VmAssetId.FEXCORE_ARM64EC_DLL_PACK -> {
+                runCatching { File(context.filesDir, "wine_fexcore_dlls").deleteRecursively() }
+            }
+            VmAssetId.TURNIP_A8XX_ADRENO_PACK -> {
+                runCatching { File(context.filesDir, "wine_turnip_a8xx").deleteRecursively() }
+            }
+            VmAssetId.WINE_CORE_FONTS_PACK -> {
+                runCatching { File(context.filesDir, "wine_core_fonts").deleteRecursively() }
             }
             VmAssetId.DXVK_VULKAN_D3D_PACK -> {
                 runCatching { File(context.filesDir, "wine_dxvk").deleteRecursively() }
@@ -2131,6 +2609,12 @@ class VmAssetDownloadManager(
             }
             VmAssetId.D8VK_CNC_DDRAW_PACK -> {
                 runCatching { File(context.filesDir, "wine_d8vk_ddraw").deleteRecursively() }
+            }
+            VmAssetId.DXVK_SAREK_PACK -> {
+                runCatching { File(context.filesDir, "wine_dxvk_sarek").deleteRecursively() }
+            }
+            VmAssetId.D7VK_PACK -> {
+                runCatching { File(context.filesDir, "wine_d7vk").deleteRecursively() }
             }
             VmAssetId.FAUDIO_OPENAL_PACK -> {
                 runCatching { File(context.filesDir, "wine_faudio_openal").deleteRecursively() }
@@ -2234,7 +2718,8 @@ class VmAssetDownloadManager(
         val catalogUrls = listOf(
             "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
             "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+            "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json"
         )
         for (catalogUrl in catalogUrls) {
             runCatching {
@@ -2588,7 +3073,8 @@ class VmAssetDownloadManager(
         val catalogUrls = listOf(
             "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
             "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+            "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json"
         )
         for (catalogUrl in catalogUrls) {
             runCatching {
@@ -2623,6 +3109,8 @@ class VmAssetDownloadManager(
         val releaseApis = listOf(
             "https://api.github.com/repos/GameNative/proton-wine/releases?per_page=15",
             "https://api.github.com/repos/StevenMXZ/Winlator-Contents/releases?per_page=15",
+            "https://api.github.com/repos/Arihany/WinlatorWCPHub/releases?per_page=12",
+            "https://api.github.com/repos/The412Banner/Nightlies/releases?per_page=12",
             "https://api.github.com/repos/Xnick417x/winlator-nightly-wcp/releases?per_page=15",
             "https://api.github.com/repos/K11MCH1/Winlator101/releases?per_page=12"
         )
@@ -2707,7 +3195,8 @@ class VmAssetDownloadManager(
         val catalogUrls = listOf(
             "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
             "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+            "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json"
         )
         for (catalogUrl in catalogUrls) {
             runCatching {
@@ -2739,6 +3228,8 @@ class VmAssetDownloadManager(
         val releaseApis = listOf(
             "https://api.github.com/repos/Xnick417x/winlator-nightly-wcp/releases?per_page=15",
             "https://api.github.com/repos/StevenMXZ/Winlator-Contents/releases?per_page=15",
+            "https://api.github.com/repos/Arihany/WinlatorWCPHub/releases?per_page=12",
+            "https://api.github.com/repos/The412Banner/Nightlies/releases?per_page=12",
             "https://api.github.com/repos/K11MCH1/Winlator101/releases?per_page=10"
         )
         for (apiUrl in releaseApis) {

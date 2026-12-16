@@ -2427,10 +2427,10 @@ class AvfAndEnginesUnitTest {
 
     @Test
     fun `isBox64DynarecNoise filters high frequency box64 spam while preserving real errors`() {
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Special unaligned case fixed @0x123456"))
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Marked db 0x7f80001000 as dirty"))
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Warning: program break not found in elf"))
-        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("Box64 with Dynarec v0.3.2 built on Dec 2025"))
-        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.isBox64DynarecNoise("0024:err:x11drv:process_attach failed to connect"))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBox64DynarecNoise("Special unaligned case fixed @0x123456"))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBox64DynarecNoise("Marked db 0x7f80001000 as dirty"))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBox64DynarecNoise("Warning: program break not found in elf"))
+        assertFalse(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBox64DynarecNoise("Box64 with Dynarec v0.3.2 built on Dec 2025"))
+        assertFalse(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBox64DynarecNoise("0024:err:x11drv:process_attach failed to connect"))
     }
 }

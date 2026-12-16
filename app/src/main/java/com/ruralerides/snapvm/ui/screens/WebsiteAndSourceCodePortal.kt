@@ -467,7 +467,7 @@ private fun NativeWebsiteShowcaseTab(
                     )
 
                     Text(
-                        text = "SnapVM Studio v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}): Full-system QEMU 11.1.4 + SnapCore/SnapAccel + SnapUEFI + SnapDrivers Studio, AVF Microdroid EL2, and non-QEMU Box64/FEX Wine X11 containers (Full Android Bionic Vanilla Wine + Proton 9.0) with native libbox64.so packaging, 16 KB-aligned ARM64 libraries, 87 BIOS/UEFI ROMs, and 6 virtual drive formats.",
+                        text = "SnapVM Studio v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}): Full-system QEMU 11.1.4 + SnapCore/SnapAccel + SnapUEFI + SnapDrivers Studio, AVF Microdroid EL2, and non-QEMU Box64/FEXCore Wine X11 containers (Full Android Bionic Vanilla Wine 11/10, Proton 11/10 & Proton 11 ARM64EC) with native libbox64.so packaging, 16 KB-aligned ARM64 libraries, 87 BIOS/UEFI ROMs, and 6 virtual drive formats.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

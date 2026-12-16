@@ -370,13 +370,16 @@ object WineFixesAndDxToolkit {
 
     private val NATIVE_PACK_DIRS: List<Pair<String, String>> = listOf(
         "wine_dxvk_gplasync" to "DXVK-GPLAsync",
+        "wine_dxvk_sarek" to "DXVK-Sarek (Vulkan 1.1)",
         "wine_dxvk" to "DXVK 2.5.3",
         "wine_dxvk_legacy" to "DXVK 1.10.3 Legacy",
         "wine_vkd3d" to "VKD3D-Proton DX12",
+        "wine_d7vk" to "D7VK (D3D3–7 Vulkan)",
         "wine_d8vk_ddraw" to "CNC-DDraw / D8VK",
         "wine_dxvk_nvapi" to "DXVK-NVAPI",
         "wine_faudio_openal" to "FAudio / OpenAL",
         "wine_zink_mesa" to "Mesa Zink GL",
+        "wine_turnip_a8xx" to "Turnip A8xx Vulkan ICD",
         "wine_turnip_vk" to "Turnip Vulkan ICD"
     )
 
@@ -525,7 +528,10 @@ object WineFixesAndDxToolkit {
                 }
             }
             DxRendererPreset.DXVK_LEGACY_COMPAT -> {
-                deployedCount += deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_legacy"), prefixDir)
+                deployedCount += deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_sarek"), prefixDir)
+                if (deployedCount == 0) {
+                    deployedCount += deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_legacy"), prefixDir)
+                }
                 if (deployedCount == 0) {
                     deployedCount += deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
                 }
@@ -536,6 +542,7 @@ object WineFixesAndDxToolkit {
                 deployedCount += deployPackDllsIntoPrefix(File(filesDir, "wine_vkd3d"), prefixDir)
             }
             DxRendererPreset.CLASSIC_DDRAW_D8VK -> {
+                deployedCount += deployPackDllsIntoPrefix(File(filesDir, "wine_d7vk"), prefixDir)
                 deployedCount += deployPackDllsIntoPrefix(File(filesDir, "wine_d8vk_ddraw"), prefixDir)
             }
             DxRendererPreset.WINED3D_VULKAN,
@@ -581,9 +588,11 @@ object WineFixesAndDxToolkit {
             WineQuickFixId.DEPLOY_INSTALLED_DX_DLLS -> {
                 val packOrder = listOf(
                     "wine_dxvk_legacy",
+                    "wine_dxvk_sarek",
                     "wine_dxvk",
                     "wine_dxvk_gplasync",
                     "wine_vkd3d",
+                    "wine_d7vk",
                     "wine_d8vk_ddraw",
                     "wine_dxvk_nvapi",
                     "wine_faudio_openal"

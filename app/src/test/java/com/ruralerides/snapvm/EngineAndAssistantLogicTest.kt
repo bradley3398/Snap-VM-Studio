@@ -45,10 +45,15 @@ import com.ruralerides.snapvm.engine.VirtualAddressSpaceProber
 import com.ruralerides.snapvm.engine.VirtualDriveManager
 import com.ruralerides.snapvm.engine.WindowsEraThemeEngine
 import com.ruralerides.snapvm.engine.BionicSoRepositoryManager
+import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
+import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
+import com.ruralerides.snapvm.engine.HostSystemSpecs
+import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineBuiltinExeCatalog
 import com.ruralerides.snapvm.engine.WineBuiltinSuiteRegistry
 import com.ruralerides.snapvm.engine.WineDllCatalog
+import com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport
 import com.ruralerides.snapvm.engine.WineMissingDllDetector
 import com.ruralerides.snapvm.engine.WineSoftwareHubCatalog
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
@@ -382,11 +387,33 @@ class EngineAndAssistantLogicTest {
             assertTrue(userRegTextWin10.contains("\"ThemeActive\"=\"1\""))
             assertTrue(userRegTextWin10.contains("light.msstyles"))
 
-            // Windows 95 Classic disables ThemeActive cleanly
+            // Windows 95 Classic disables ThemeActive cleanly and writes #3A6EA5 Classic desktop background
             val win95Sync = WineThemeRegistrySync.syncThemeToRegistry(prefix, SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC.id)
             assertTrue(win95Sync)
             val userRegTextWin95 = File(prefix, "user.reg").readText()
             assertTrue(userRegTextWin95.contains("\"ThemeActive\"=\"0\""))
+            assertTrue(userRegTextWin95.contains("\"Background\"=\"58 110 165\""))
+
+            // Windows 8.1 Amber Gold Metro writes exact warm amber-gold chrome & dark caption text
+            val win81Sync = WineThemeRegistrySync.syncThemeToRegistry(prefix, SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO.id)
+            assertTrue(win81Sync)
+            val userRegTextWin81 = File(prefix, "user.reg").readText()
+            assertTrue(userRegTextWin81.contains("\"ActiveTitle\"=\"223 172 76\""))
+            assertTrue(userRegTextWin81.contains("\"TitleText\"=\"17 17 17\""))
+            assertTrue(userRegTextWin81.contains("\"Background\"=\"230 162 26\""))
+
+            // Windows 7 Aero Sky Glass writes sky-blue glass caption & crisp dark title text
+            val win7Palette = WineThemeRegistrySync.resolveHighContrastPalette(SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO)
+            assertEquals("82 146 212", win7Palette.activeTitle)
+            assertEquals("158 208 250", win7Palette.gradientActiveTitle)
+            assertEquals("15 27 41", win7Palette.titleText)
+            assertEquals("24 75 130", win7Palette.desktopBackground)
+
+            // Windows XP Classic / 2000 uses horizontal #0A246A -> #A6CAF0 titlebar & #D4D0C8 3D gray
+            val xpClassicPalette = WineThemeRegistrySync.resolveHighContrastPalette(SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC)
+            assertEquals("10 36 106", xpClassicPalette.activeTitle)
+            assertEquals("166 202 240", xpClassicPalette.gradientActiveTitle)
+            assertEquals("212 208 200", xpClassicPalette.buttonFace)
 
             // Snapshot manager creates & lists restore points
             val rp = ContainerSnapshotManager.createRestorePoint(1, prefix, "Before Test")
@@ -1592,20 +1619,22 @@ class EngineAndAssistantLogicTest {
         assertTrue(genCfg.has("responseSchema"))
 
         // 5. HTTP 400 thinkingConfig/responseSchema rejection automatically retries plain JSON payload, and 429 cooldown skips bad tier
+        // Full Gemini 3 Flash is primary; 3.1 Flash-Lite is automatic fast fallback when primary is rate-limited
+        assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, SnappyCloudClient.MODEL_TIERS.first())
         val attempts = mutableListOf<Pair<String, String>>()
         SnappyCloudClient.transportOverride = { model, _, rawPayload ->
             val hasThinking = rawPayload.contains("thinkingConfig")
             attempts += model to if (hasThinking) "thinking" else "plain"
             when {
-                model == SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE && hasThinking ->
+                model == SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW && hasThinking ->
                     SnappyCloudClient.HttpAttemptResult(400, """{"error":{"message":"thinkingConfig unsupported on proxy"}}""", "thinkingConfig unsupported")
-                model == SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE && !hasThinking ->
-                    SnappyCloudClient.HttpAttemptResult(429, "", "Rate limit on 3.1 flash-lite")
+                model == SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW && !hasThinking ->
+                    SnappyCloudClient.HttpAttemptResult(429, "", "Rate limit on 3 flash preview")
                 else -> {
                     val replyJson = """
                         {
-                          "reply": "Switched to 3 Flash Preview successfully.",
-                          "spokenSummary": "Switched to Gemini 3 Flash Preview.",
+                          "reply": "Failed over cleanly to 3.1 Flash-Lite.",
+                          "spokenSummary": "Switched to Gemini 3.1 Flash-Lite fallback.",
                           "rootCause": "DXVK Shader Stall",
                           "readinessGrade": "B",
                           "confidence": 0.95,
@@ -1632,15 +1661,15 @@ class EngineAndAssistantLogicTest {
                 ),
                 explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
             )
-            assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, firstRes.modelUsed)
+            assertEquals(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, firstRes.modelUsed)
             assertEquals(2, firstRes.verificationSteps.size)
             assertEquals(listOf("Profile My App (30s)", "Look at My Screen"), firstRes.followUpQuestions)
             assertTrue(
-                "3.1 Flash-Lite must retry plain after 400 before cooling down on 429",
-                attempts.contains(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE to "plain")
+                "3 Flash Full must retry plain after 400 before cooling down on 429",
+                attempts.contains(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW to "plain")
             )
 
-            // Second call within cooldown window must skip rate-limited gemini-3.1-flash-lite directly and hit gemini-3-flash-preview immediately
+            // Second call within cooldown window must skip rate-limited gemini-3-flash-preview directly and hit gemini-3.1-flash-lite immediately
             attempts.clear()
             val secondRes = SnappyAiOrchestrator.askSnappy(
                 userMessage = "Check RAM pressure",
@@ -1648,8 +1677,8 @@ class EngineAndAssistantLogicTest {
                 settings = SnappyContextPacker.SnappySettings(onlineModeEnabled = true, preferredModel = "auto"),
                 explicitKeyChain = listOf("primary" to "AIzaSyTestSparkKeyA123456")
             )
-            assertEquals(SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW, secondRes.modelUsed)
-            assertFalse("Cooled-down model must be skipped immediately", attempts.any { it.first == SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE })
+            assertEquals(SnappyCloudClient.MODEL_GEMINI_3_1_FLASH_LITE, secondRes.modelUsed)
+            assertFalse("Cooled-down model must be skipped immediately", attempts.any { it.first == SnappyCloudClient.MODEL_GEMINI_3_FLASH_PREVIEW })
         } finally {
             SnappyCloudClient.transportOverride = null
             SnappyCloudClient.clearModelCooldowns()
@@ -2046,4 +2075,574 @@ class EngineAndAssistantLogicTest {
             deleteDirectoryNoFollow(tmp)
         }
     }
+
+    @Test
+    fun `QEMU VNC launches always emit -display none and never emit -display sdl or gtk`() {
+        val baseVm = VirtualMachineEntity(
+            name = "Windows 11 x64 VNC",
+            osFamily = "Windows",
+            engineType = "QEMU",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/sdcard/win11.qcow2",
+            primaryImageName = "win11.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 20_000_000_000L,
+            displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+            useUnixSocketVnc = false,
+            vgaCard = "qxl-vga",
+            virglOpenGlEs = true,
+            enable3dAcceleration = true,
+            customCliFlags = "-display sdl,gl=on"
+        )
+        val androidCaps = com.ruralerides.snapvm.engine.QemuCapabilities(
+            probeSucceeded = true,
+            supportedDisplayBackends = setOf("sdl", "gtk", "vnc", "egl-headless", "none"),
+            hasDrmRenderNode = false
+        )
+
+        val vncCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win11.qcow2",
+            qemuCapabilities = androidCaps
+        )
+        val joined = vncCmd.joinToString(" ")
+        assertTrue("VNC launch must explicitly pass -display none", joined.contains("-display none"))
+        assertTrue("VNC launch must pass -vnc 127.0.0.1:0,share=force-shared", joined.contains("-vnc 127.0.0.1:0,share=force-shared"))
+        assertFalse("Must never emit -display sdl", joined.contains("-display sdl"))
+        assertFalse("Must never emit sdl,gl=on", joined.contains("sdl,gl=on"))
+        assertFalse("Must never emit -display gtk", joined.contains("-display gtk"))
+
+        val sdlRequestedCmd = QemuCommandBuilder.buildCommand(
+            vm = baseVm.copy(displayBackend = QemuCommandBuilder.DISPLAY_SDL_NATIVE, vgaCard = "virtio-vga"),
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/sdcard/win11.qcow2",
+            qemuCapabilities = androidCaps
+        ).joinToString(" ")
+        assertTrue("Even SDL_NATIVE on Android must emit -display none", sdlRequestedCmd.contains("-display none"))
+        assertFalse("Must never emit -display sdl even when SDL_NATIVE selected", sdlRequestedCmd.contains("-display sdl"))
+        assertFalse("Must never emit sdl,gl=on", sdlRequestedCmd.contains("sdl,gl=on"))
+    }
+
+    @Test
+    fun `ProtonRuntimeAuditor accepts Wine 10 and 11 unix so names without drv suffix`() {
+        val tmp = Files.createTempDirectory("snapvm_wine11_audit").toFile()
+        try {
+            val wineRoot = File(tmp, "bionic_vanilla_wine_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-unix").mkdirs()
+                File(this, "lib/wine/x86_64-windows").mkdirs()
+                File(this, "lib/wine/i386-windows").mkdirs()
+                File(this, "share/wine/nls").mkdirs()
+            }
+            File(wineRoot, "bin/wine").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            File(wineRoot, "bin/wineserver").writeBytes(buildSyntheticElf(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            File(wineRoot, "share/wine/wine.inf").writeText("[Version]\nSignature=\"\$Chicago\$\"\n")
+
+            // Modern Wine 9/10/11 Unix library names WITHOUT `.drv`
+            listOf("ntdll.so", "winex11.so", "winevulkan.so", "opengl32.so", "winepulse.so").forEach { lib ->
+                File(wineRoot, "lib/wine/x86_64-unix/$lib").writeBytes(ByteArray(64) { 1 })
+            }
+            listOf("kernel32.dll", "ntdll.dll", "user32.dll", "gdi32.dll", "wineboot.exe", "mfplat.dll").forEach { dll ->
+                File(wineRoot, "lib/wine/x86_64-windows/$dll").writeBytes(ByteArray(32) { 1 })
+                File(wineRoot, "lib/wine/i386-windows/$dll").writeBytes(ByteArray(32) { 1 })
+            }
+
+            val report = ProtonRuntimeAuditor.auditRuntime(wineRoot)
+            assertTrue("Wine 10/11 with winex11.so + winepulse.so must pass audit: ${report.summary}", report.isHealthy)
+            assertTrue("No missing Unix libs expected, got ${report.missingUnixLibs}", report.missingUnixLibs.isEmpty())
+            assertFalse("Must not report false missing winex11.drv.so warning", report.summary.contains("winex11.drv.so"))
+            assertFalse("Must not report false missing winepulse.drv.so warning", report.summary.contains("winepulse.drv.so"))
+
+            // Also verify winealsa.so (without .drv) satisfies audio requirement
+            File(wineRoot, "lib/wine/x86_64-unix/winepulse.so").delete()
+            File(wineRoot, "lib/wine/x86_64-unix/winealsa.so").writeBytes(ByteArray(64) { 1 })
+            val alsaReport = ProtonRuntimeAuditor.auditRuntime(wineRoot)
+            assertTrue("Wine 10/11 with winex11.so + winealsa.so must pass audit", alsaReport.isHealthy)
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `WinlatorXServer retries Address already in use and cleanly releases both TCP and abstract Unix sockets on stop`() {
+        val displayNum = 47 // isolated ephemeral port 6047 for test
+        var bindAttempts = 0
+        var unixClosedCount = 0
+        val latch = java.util.concurrent.CountDownLatch(1)
+
+        val server = com.ruralerides.snapvm.engine.WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = displayNum
+        )
+        server.abstractUnixSocketFactory = { _ ->
+            bindAttempts++
+            if (bindAttempts == 1) {
+                throw IOException("Address already in use")
+            }
+            object : com.ruralerides.snapvm.engine.WinlatorXServer.AbstractUnixX11Handle {
+                override val localServerSocket: android.net.LocalServerSocket? = null
+                override fun acceptClient(): android.net.LocalSocket? {
+                    latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    return null
+                }
+                override fun close() {
+                    unixClosedCount++
+                    latch.countDown()
+                }
+            }
+        }
+
+        try {
+            assertTrue("X11 server must start cleanly after Address already in use retry", server.start())
+            assertEquals("Expected initial attempt + 1 retry after Address already in use", 2, bindAttempts)
+            assertTrue("TCP server socket should be listening", server.isTcpListening())
+            assertTrue("Abstract Unix socket handle should be active", server.isAbstractUnixListening())
+
+            server.stop()
+
+            assertFalse("Server must not be running after stop()", server.isRunning())
+            assertFalse("TCP socket must not be listening after stop()", server.isTcpListening())
+            assertFalse("Abstract Unix socket must not be listening after stop()", server.isAbstractUnixListening())
+            assertFalse("Both TCP and abstract Unix socket references must be cleared", server.hasActiveSocketHandles())
+            assertEquals("Abstract Unix socket handle must be closed exactly once", 1, unixClosedCount)
+
+            // Verify TCP port is immediately re-bindable after stop()
+            java.net.ServerSocket().use { probe ->
+                probe.reuseAddress = true
+                probe.bind(java.net.InetSocketAddress("127.0.0.1", 6000 + displayNum))
+                assertTrue(probe.isBound)
+            }
+        } finally {
+            latch.countDown()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `WineProToolsEngine enforces Win64 registry guard, performs zip backup-restore, and parses DLL overrides`() = runBlocking {
+        val tmp = Files.createTempDirectory("snapvm_wine_pro_tools").toFile()
+        try {
+            val uninitPrefix = File(tmp, "wine_prefix_vm_99").apply { mkdirs() }
+            val blocked = com.ruralerides.snapvm.engine.WineProToolsEngine.upsertSafeRegistryEntry(
+                containerId = 99,
+                prefixDir = uninitPrefix,
+                section = "Software\\\\Wine\\\\WineDbg",
+                key = "ShowCrashDialog",
+                value = "00000000",
+                isDword = true
+            )
+            assertFalse("Uninitialized prefix must block registry writes", blocked.success)
+
+            val healthyPrefix = createHealthyPrefix(tmp, "wine_prefix_vm_42")
+            File(healthyPrefix, "drive_c/test_save.txt").writeText("player_level=99")
+            val allowed = com.ruralerides.snapvm.engine.WineProToolsEngine.upsertSafeRegistryEntry(
+                containerId = 42,
+                prefixDir = healthyPrefix,
+                section = "Software\\\\Wine\\\\WineDbg",
+                key = "ShowCrashDialog",
+                value = "00000000",
+                isDword = true
+            )
+            assertTrue("Healthy win64 prefix must allow safe registry write", allowed.success)
+            assertTrue(File(healthyPrefix, "user.reg").readText().contains("\"ShowCrashDialog\"=dword:00000000"))
+
+            val backupRes = com.ruralerides.snapvm.engine.WineProToolsEngine.createPrefixBackup(tmp, 42, "test")
+            assertTrue("Prefix backup zip must succeed: ${backupRes.message}", backupRes.success)
+            val backupFile = File(backupRes.backupInfo!!.filePath)
+            assertTrue(backupFile.isFile && backupFile.length() > 0L)
+
+            File(healthyPrefix, "drive_c/test_save.txt").writeText("corrupted")
+            val restoreRes = com.ruralerides.snapvm.engine.WineProToolsEngine.restorePrefixBackup(tmp, 42, backupFile)
+            assertTrue("Prefix restore from zip must succeed: ${restoreRes.message}", restoreRes.success)
+            assertEquals("player_level=99", File(healthyPrefix, "drive_c/test_save.txt").readText())
+
+            val parsed = com.ruralerides.snapvm.engine.WineProToolsEngine.parseDllOverrides("d3d11=n,b;mscoree=d")
+            assertEquals("n,b", parsed["d3d11"])
+            assertEquals("d", parsed["mscoree"])
+        } finally {
+            deleteDirectoryNoFollow(tmp)
+        }
+    }
+
+    @Test
+    fun `SnappyProCapabilities routes natural-language setup and voice commands cleanly`() {
+        val wineBp = com.ruralerides.snapvm.engine.SnappyProCapabilities.parseNaturalLanguageSetup(
+            "Create a Proton 11 ARM64EC gaming container with DXVK at 720p"
+        )
+        assertEquals(com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER, wineBp.engineMode)
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_ARM64EC, wineBp.preferredProtonRuntime)
+        assertEquals(WineDxWrapperOption.DXVK_GPLASYNC, wineBp.wineDxWrapper)
+
+        val vmBp = com.ruralerides.snapvm.engine.SnappyProCapabilities.parseNaturalLanguageSetup(
+            "Create a Windows 11 VM with 4GB RAM and 4 cores"
+        )
+        assertEquals(com.ruralerides.snapvm.engine.EngineMode.QEMU_VM, vmBp.engineMode)
+        assertEquals(4096, vmBp.vmEntity.ramLimitMb)
+        assertEquals(4, vmBp.vmEntity.cpuCores)
+        assertTrue(vmBp.vmEntity.tpm2Enabled)
+
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.TAKE_VM_SNAPSHOT,
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.routeVoiceCommand("Take a VM snapshot right now").action
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.ANALYZE_LIVE_SCREEN,
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.routeVoiceCommand("Analyze screen error").action
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.AUTO_FIX_CRASH,
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.routeVoiceCommand("Auto fix crash").action
+        )
+    }
+
+    @Test
+    fun `WineProtonCatalogAndGuidedSetup classifies live GitHub releases and filters non-Wine assets`() {
+        val ghJson = org.json.JSONArray(
+            """
+            [
+              {
+                "tag_name": "proton-11.0-3",
+                "published_at": "2026-11-12T10:00:00Z",
+                "assets": [
+                  {
+                    "name": "proton-11.0-3-arm64ec.wcp.xz",
+                    "browser_download_url": "https://github.com/GameNative/proton-wine/releases/download/proton-11.0-3/proton-11.0-3-arm64ec.wcp.xz",
+                    "size": 102400000
+                  },
+                  {
+                    "name": "proton-11.0-3-x86_64.wcp.xz",
+                    "browser_download_url": "https://github.com/GameNative/proton-wine/releases/download/proton-11.0-3/proton-11.0-3-x86_64.wcp.xz",
+                    "size": 98000000
+                  },
+                  {
+                    "name": "contents.json",
+                    "browser_download_url": "https://github.com/GameNative/proton-wine/releases/download/proton-11.0-3/contents.json",
+                    "size": 4096
+                  },
+                  {
+                    "name": "box64-0.3.8.wcp",
+                    "browser_download_url": "https://github.com/GameNative/proton-wine/releases/download/proton-11.0-3/box64-0.3.8.wcp",
+                    "size": 3000000
+                  }
+                ]
+              }
+            ]
+            """.trimIndent()
+        )
+        val contentsJson = org.json.JSONArray(
+            """
+            [
+              {
+                "type": "Wine",
+                "verName": "wine-11.2-bionic-x86_64",
+                "verCode": "11.2",
+                "remoteUrl": "https://example.com/wine-11.2-bionic-x86_64.wcp.xz"
+              },
+              {
+                "type": "Proton",
+                "verName": "Proton-10.0-x86_64",
+                "verCode": "10.0",
+                "remoteUrl": "https://example.com/Proton-10.0-x86_64.wcp"
+              }
+            ]
+            """.trimIndent()
+        )
+
+        val out = LinkedHashMap<String, com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption>()
+        com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.parseGitHubReleasesJson(ghJson, "GameNative/proton-wine", out)
+        com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.parseWinlatorContentsJson(contentsJson, "Xnick417x/winlator-nightly-wcp", out)
+
+        assertEquals("Should retain 4 valid Wine/Proton archives and drop json/box64", 4, out.size)
+        val arm64ec = out.values.first { it.fileName.contains("arm64ec") }
+        assertEquals(com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.PROTON_ARM64EC, arm64ec.track)
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_ARM64EC, arm64ec.targetSlot)
+
+        val proton11 = out.values.first { it.fileName.contains("11.0-3-x86_64") }
+        assertEquals(com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.PROTON_VANILLA, proton11.track)
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_X64, proton11.targetSlot)
+
+        val proton10 = out.values.first { it.fileName.contains("Proton-10.0") }
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_9_0, proton10.targetSlot)
+
+        val vanilla = out.values.first { it.fileName.contains("wine-11.2") }
+        assertEquals(com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack.VANILLA_WINE, vanilla.track)
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE, vanilla.targetSlot)
+    }
+
+    @Test
+    fun `WineProtonCatalogAndGuidedSetup recommends hardware-matched runtime and separates Required Recommended Optional downloads`() {
+        val flagshipSpecs = HostSystemSpecs(
+            socLabel = "Snapdragon 8 Elite",
+            supportedAbis = listOf("arm64-v8a"),
+            cpuCoreCount = 8,
+            totalRamMb = 12288,
+            availableRamMb = 6400,
+            hostNetworkConnected = true,
+            hostNetworkTransport = "Wi-Fi",
+            hostRxBytes = 0L,
+            hostTxBytes = 0L,
+            vulkanSupported = true,
+            vulkanVersionLabel = "Vulkan 1.3",
+            adrenoTurnipDetected = true,
+            deviceManufacturer = "Samsung",
+            deviceModel = "Galaxy S25 Ultra"
+        )
+        val flagshipHw = com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.classifyHostProfile(
+            gpuRenderer = "Adreno (TM) 830",
+            isVulkan13OrHigher = true,
+            virtualAddressBits = 48,
+            pageSizeBytes = 4096L,
+            hasKvmDevice = false
+        )
+        val gamingPlan = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(
+            hostSpecs = flagshipSpecs,
+            hwProfile = flagshipHw,
+            goal = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.GuidedWorkloadGoal.PC_GAMING_DX9_TO_DX12
+        )
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_ARM64EC, gamingPlan.recommendedSlot)
+        assertEquals(WineDxWrapperOption.DXVK_GPLASYNC, gamingPlan.recommendedDxWrapper)
+        assertTrue(gamingPlan.requiredDownloads.any { it.assetId == VmAssetId.PROTON_11_ARM64EC_ROOTFS })
+        assertTrue(gamingPlan.requiredDownloads.any { it.assetId == VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64 })
+        assertTrue(gamingPlan.requiredDownloads.any { it.assetId == VmAssetId.FEX_EMU_ARM64_BINARY })
+        assertTrue(gamingPlan.recommendedDownloads.any { it.assetId == VmAssetId.DXVK_GPLASYNC_PACK })
+        assertTrue(gamingPlan.recommendedDownloads.any { it.assetId == VmAssetId.VKD3D_PROTON_DX12 })
+        assertTrue(gamingPlan.optionalDownloads.isNotEmpty())
+        val reqIds = gamingPlan.requiredDownloads.map { it.assetId }.toSet()
+        val recIds = gamingPlan.recommendedDownloads.map { it.assetId }.toSet()
+        val optIds = gamingPlan.optionalDownloads.map { it.assetId }.toSet()
+        assertTrue("Required and Recommended downloads must not overlap", reqIds.intersect(recIds).isEmpty())
+        assertTrue("Recommended and Optional downloads must not overlap", recIds.intersect(optIds).isEmpty())
+
+        // Mali Vulkan 1.1 + 16KB kernel must select DXVK-Sarek + 16KB safety + x86_64 Proton 11
+        val maliSpecs = flagshipSpecs.copy(
+            deviceManufacturer = "Google",
+            deviceModel = "Pixel 9 Pro",
+            adrenoTurnipDetected = false,
+            vulkanVersionLabel = "Vulkan 1.1"
+        )
+        val maliHw = com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.classifyHostProfile(
+            gpuRenderer = "Mali-G715",
+            isVulkan13OrHigher = false,
+            virtualAddressBits = 48,
+            pageSizeBytes = 16384L,
+            hasKvmDevice = false
+        )
+        val maliPlan = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(
+            hostSpecs = maliSpecs,
+            hwProfile = maliHw,
+            goal = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.GuidedWorkloadGoal.PC_GAMING_DX9_TO_DX12
+        )
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.PROTON_11_X64, maliPlan.recommendedSlot)
+        assertEquals(WineDxWrapperOption.DXVK_SAREK, maliPlan.recommendedDxWrapper)
+        assertTrue(maliPlan.enable16KbPageSafety)
+        assertTrue(maliPlan.recommendedDownloads.any { it.assetId == VmAssetId.DXVK_SAREK_PACK })
+
+        // Windows Apps goal recommends Vanilla Wine + Wine Mono
+        val appsPlan = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(
+            hostSpecs = flagshipSpecs,
+            hwProfile = flagshipHw,
+            goal = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.GuidedWorkloadGoal.WINDOWS_APPS
+        )
+        assertEquals(com.ruralerides.snapvm.engine.BionicWineRuntimeOption.VANILLA_WINE, appsPlan.recommendedSlot)
+        assertTrue(appsPlan.recommendedDownloads.any { it.assetId == VmAssetId.WINE_MONO_PACKAGE })
+    }
+
+    @Test
+    fun `WineContainerConfig persists per-container pinned runtime and version label through JSON`() {
+        val original = WineContainerConfig(
+            containerId = 42,
+            name = "DXVK Sarek Gaming",
+            dxWrapper = WineDxWrapperOption.DXVK_SAREK,
+            preferredBionicRuntime = BionicWineRuntimeOption.PROTON_11_ARM64EC.id,
+            preferredRuntimeVersionLabel = "Proton 11.0 ARM64EC Nightly"
+        )
+        val restored = WineContainerConfigStore.fromJson(original.toJson(), 42)
+        assertEquals(BionicWineRuntimeOption.PROTON_11_ARM64EC.id, restored.preferredBionicRuntime)
+        assertEquals("Proton 11.0 ARM64EC Nightly", restored.preferredRuntimeVersionLabel)
+        assertEquals(BionicWineRuntimeOption.PROTON_11_ARM64EC, restored.resolvedPinnedRuntimeOption())
+        assertEquals(WineDxWrapperOption.DXVK_SAREK, restored.dxWrapper)
+    }
+
+    @Test
+    fun `Box64WineRootfsHelper resolves pinned slot directly and auto-fallbacks with warning when missing`() {
+        val tempFilesDir = kotlin.io.path.createTempDirectory("snapvm_runtime_resolve_test").toFile()
+        try {
+            // Create a valid Bionic ARM64 ELF header stub for wine + wineserver inside VANILLA_WINE slot
+            fun writeFakeArm64Elf(file: java.io.File) {
+                file.parentFile?.mkdirs()
+                val elf = ByteArray(64)
+                elf[0] = 0x7f
+                elf[1] = 'E'.code.toByte()
+                elf[2] = 'L'.code.toByte()
+                elf[3] = 'F'.code.toByte()
+                elf[4] = 2 // 64-bit
+                elf[5] = 1 // little-endian
+                elf[18] = 0xb7.toByte() // EM_AARCH64 = 183 (0x00b7)
+                elf[19] = 0x00
+                file.writeBytes(elf)
+                file.setExecutable(true)
+            }
+
+            val vanillaDir = Box64WineRootfsHelper.runtimeDir(tempFilesDir, BionicWineRuntimeOption.VANILLA_WINE)
+            writeFakeArm64Elf(java.io.File(vanillaDir, "bin/wine"))
+            writeFakeArm64Elf(java.io.File(vanillaDir, "bin/wineserver"))
+
+            // 1. Exact match when pinned to installed VANILLA_WINE
+            val exact = Box64WineRootfsHelper.resolveRuntimeForContainer(
+                filesDir = tempFilesDir,
+                pinnedRuntimeId = BionicWineRuntimeOption.VANILLA_WINE.id,
+                globalSelectedSlot = BionicWineRuntimeOption.PROTON_9_0,
+                pinnedVersionLabel = "Wine 11.2"
+            )
+            assertNotNull(exact)
+            assertEquals(BionicWineRuntimeOption.VANILLA_WINE, exact!!.slot)
+            assertFalse(exact.didFallback)
+            assertNull(exact.warningMessage)
+
+            // 2. Auto-fallback with clear warning when pinned to uninstalled PROTON_11_ARM64EC
+            val fallback = Box64WineRootfsHelper.resolveRuntimeForContainer(
+                filesDir = tempFilesDir,
+                pinnedRuntimeId = BionicWineRuntimeOption.PROTON_11_ARM64EC.id,
+                globalSelectedSlot = BionicWineRuntimeOption.PROTON_11_ARM64EC,
+                pinnedVersionLabel = "Proton 11 ARM64EC"
+            )
+            assertNotNull(fallback)
+            assertEquals(BionicWineRuntimeOption.VANILLA_WINE, fallback!!.slot)
+            assertTrue(fallback.didFallback)
+            val warnMsg = fallback.warningMessage
+            assertNotNull(warnMsg)
+            assertTrue(warnMsg!!.contains("Fallback", ignoreCase = true) || warnMsg.contains("not installed", ignoreCase = true))
+        } finally {
+            tempFilesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WineFileWiringAndCustomImport routes custom files validates ARM64 ELF and wires DXVK-Sarek D7VK FEXCore and Fonts`() {
+        val tempFilesDir = kotlin.io.path.createTempDirectory("snapvm_wiring_test").toFile()
+        try {
+            // 1. Target auto-detection checks
+            assertEquals(
+                WineFileWiringAndCustomImport.CustomImportTarget.PROTON_11_ARM64EC,
+                WineFileWiringAndCustomImport.detectTargetForFileName("proton-11-arm64ec-nightly.wcp.xz")
+            )
+            assertEquals(
+                WineFileWiringAndCustomImport.CustomImportTarget.GPU_VULKAN_DRIVER,
+                WineFileWiringAndCustomImport.detectTargetForFileName("vulkan.ad08xx_turnip_a8xx.so")
+            )
+            assertEquals(
+                WineFileWiringAndCustomImport.CustomImportTarget.FEXCORE_TRANSLATOR,
+                WineFileWiringAndCustomImport.detectTargetForFileName("fexcore-2603-wow64.wcp")
+            )
+            assertEquals(
+                WineFileWiringAndCustomImport.CustomImportTarget.BIONIC_SYSROOT_SO,
+                WineFileWiringAndCustomImport.detectTargetForFileName("libgnutls.so.30.37.1")
+            )
+
+            // 2. ARM64 .so import succeeds and creates soname aliases; x86_64 .so into Bionic sysroot is rejected
+            val arm64So = java.io.File(tempFilesDir, "stage_libtest.so.1.2")
+            val arm64Bytes = ByteArray(256).apply {
+                this[0] = 0x7f; this[1] = 'E'.code.toByte(); this[2] = 'L'.code.toByte(); this[3] = 'F'.code.toByte()
+                this[4] = 2; this[5] = 1; this[18] = 0xb7.toByte(); this[19] = 0x00 // EM_AARCH64
+            }
+            arm64So.writeBytes(arm64Bytes)
+            val okRes = WineFileWiringAndCustomImport.installStagedCustomFile(
+                filesDir = tempFilesDir,
+                context = null,
+                stagedFile = arm64So,
+                fileNameHint = "libcustomtls.so.1.2",
+                target = WineFileWiringAndCustomImport.CustomImportTarget.BIONIC_SYSROOT_SO
+            )
+            assertTrue("ARM64 .so should install cleanly: ${okRes.exceptionOrNull()}", okRes.isSuccess)
+            assertTrue(java.io.File(tempFilesDir, "bionic_arm64_sysroot/usr/lib/libcustomtls.so.1.2").exists())
+
+            val x64So = java.io.File(tempFilesDir, "stage_x64.so")
+            val x64Bytes = ByteArray(256).apply {
+                this[0] = 0x7f; this[1] = 'E'.code.toByte(); this[2] = 'L'.code.toByte(); this[3] = 'F'.code.toByte()
+                this[4] = 2; this[5] = 1; this[18] = 62; this[19] = 0 // EM_X86_64 = 62
+            }
+            x64So.writeBytes(x64Bytes)
+            val rejected = WineFileWiringAndCustomImport.installStagedCustomFile(
+                filesDir = tempFilesDir,
+                context = null,
+                stagedFile = x64So,
+                fileNameHint = "libwrongarch.so",
+                target = WineFileWiringAndCustomImport.CustomImportTarget.BIONIC_SYSROOT_SO
+            )
+            assertTrue("x86_64 .so must be rejected from Bionic ARM64 sysroot", rejected.isFailure)
+
+            // 3. Auto-wire DXVK-Sarek + D7VK + FEXCore ARM64EC DLL + Core Font into a container prefix
+            val sarekX64 = java.io.File(tempFilesDir, "wine_dxvk_sarek/x64").apply { mkdirs() }
+            java.io.File(sarekX64, "d3d11.dll").writeBytes(ByteArray(2048) { 0x4D })
+            val d7vkX32 = java.io.File(tempFilesDir, "wine_d7vk/x32").apply { mkdirs() }
+            java.io.File(d7vkX32, "ddraw.dll").writeBytes(ByteArray(2048) { 0x4D })
+            val fexDir = java.io.File(tempFilesDir, "wine_fexcore_dlls").apply { mkdirs() }
+            java.io.File(fexDir, "libarm64ecfex.dll").writeBytes(ByteArray(2048) { 0x4D })
+            val fontDir = java.io.File(tempFilesDir, "wine_core_fonts").apply { mkdirs() }
+            listOf(
+                "LiberationSans-Regular.ttf",
+                "LiberationSans-Bold.ttf",
+                "LiberationSerif-Regular.ttf",
+                "LiberationMono-Regular.ttf"
+            ).forEach { fontName ->
+                java.io.File(fontDir, fontName).writeBytes(ByteArray(2048) { 0x01 })
+            }
+
+            val prefixDir = java.io.File(tempFilesDir, "wine_prefix_vm_99").apply {
+                java.io.File(this, "drive_c").mkdirs()
+                val dos = java.io.File(this, "dosdevices").apply { mkdirs() }
+                java.nio.file.Files.createSymbolicLink(
+                    java.io.File(dos, "c:").toPath(),
+                    java.nio.file.Paths.get("../drive_c")
+                )
+            }
+            val cfg = WineContainerConfig(
+                containerId = 99,
+                name = "Sarek Wiring Check",
+                dxWrapper = WineDxWrapperOption.DXVK_SAREK
+            )
+            val wireRes = WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                filesDir = tempFilesDir,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                config = cfg,
+                resolvedRuntime = null
+            )
+            assertTrue("Expected DXVK-Sarek + D7VK DLLs wired", wireRes.stagedDxDllCount >= 2)
+            assertEquals(1, wireRes.stagedFexDllCount)
+            assertEquals(4, wireRes.stagedFontCount)
+            assertTrue(java.io.File(prefixDir, "drive_c/windows/system32/d3d11.dll").exists())
+            assertTrue(java.io.File(prefixDir, "drive_c/windows/syswow64/ddraw.dll").exists())
+            assertTrue(java.io.File(prefixDir, "drive_c/windows/system32/libarm64ecfex.dll").exists())
+            assertTrue(java.io.File(prefixDir, "drive_c/windows/Fonts/LiberationSans-Regular.ttf").exists())
+
+            // 4. Live 8-subsystem Wine File Wiring Inspector audit
+            val report = WineFileWiringAndCustomImport.auditWineFileWiring(
+                filesDir = tempFilesDir,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                config = cfg,
+                globalSelectedSlot = BionicWineRuntimeOption.VANILLA_WINE
+            )
+            assertEquals(8, report.totalChecks)
+            assertEquals(
+                WineFileWiringAndCustomImport.WiringStatus.WIRED,
+                report.checks.first { it.id == "dx_wrappers" }.status
+            )
+            assertEquals(
+                WineFileWiringAndCustomImport.WiringStatus.WIRED,
+                report.checks.first { it.id == "fonts_prefix" }.status
+            )
+        } finally {
+            tempFilesDir.deleteRecursively()
+        }
+    }
 }
+
+

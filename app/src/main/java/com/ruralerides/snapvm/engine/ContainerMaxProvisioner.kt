@@ -335,8 +335,10 @@ object ContainerMaxProvisioner {
         val stackDirs = listOf(
             File(filesDir, "wine_dxvk"),
             File(filesDir, "wine_dxvk_gplasync"),
+            File(filesDir, "wine_dxvk_sarek"),
             File(filesDir, "wine_dxvk_legacy"),
             File(filesDir, "wine_vkd3d"),
+            File(filesDir, "wine_d7vk"),
             File(filesDir, "wine_d8vk_ddraw"),
             File(filesDir, "wine_faudio_openal")
         )

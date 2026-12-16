@@ -103,6 +103,7 @@ import com.ruralerides.snapvm.engine.VmSoftwarePackageId
 import com.ruralerides.snapvm.engine.WineAudioDriverOption
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport
 import com.ruralerides.snapvm.engine.WineLivePerfMetrics
 import com.ruralerides.snapvm.engine.WineShortcutPin
 import com.ruralerides.snapvm.engine.WineShortcutStore
@@ -110,10 +111,12 @@ import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.ui.SnapVmUiCopy
+import com.ruralerides.snapvm.ui.components.CustomWcpAndSoImportCard
 import com.ruralerides.snapvm.ui.components.GpuDriversSettingsSection
 import com.ruralerides.snapvm.ui.components.SoLinkerInitialTab
 import com.ruralerides.snapvm.ui.components.WineAppProfilesSheet
 import com.ruralerides.snapvm.ui.components.WineDxToolsAndFixesSheet
+import com.ruralerides.snapvm.ui.components.WineFileWiringInspectorCard
 import com.ruralerides.snapvm.ui.components.WinePowerInspectorSheet
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSmokeTestCard
@@ -142,9 +145,9 @@ import java.util.Locale
  * Dedicated Wine Studio Workspace — completely isolated from Virtual Machines (QEMU/AVF/Disks/Snapshots).
  *
  * Houses four clean, focused Wine-only tabs:
- * 1. Containers — manage, create (with CreateWineContainerWindow), configure, and launch Wine 9.21 WoW64 containers
+ * 1. Containers — manage, create (with CreateWineContainerWindow), configure, and launch Bionic Vanilla Wine & Proton containers
  * 2. Viewer — standalone Wine X11R6 (:0) desktop canvas (`WineContainerViewerScreen`)
- * 3. Binaries — 1-tap direct download & SAF import for Box64, FEX-Emu, Kron4ek Wine 9.21 WoW64, Winlator glibc Sysroot, and Wine-only binary inventory
+ * 3. Binaries — 1-tap live downloads, direct URL/local `.wcp` & `.so` import, File Wiring Inspector, Box64/FEXCore, Bionic ARM64 Sysroot, GPU drivers, and DirectX packs
  * 4. Settings — Mesa Turnip/Zink Vulkan GPU drivers, Wine X11 scaling/input controls, and Wine open-source licenses
  */
 @Composable
@@ -264,6 +267,19 @@ fun WineWorkspaceScreen(
     onOpenSmartAssistantForCrash: (VirtualMachineEntity, SafeModeCrashPrompt?) -> Unit = { _, _ -> },
     onInstallRuntimePackage: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit = { vm, pkg -> onDownloadWineSoftware(vm, pkg) },
     onOpenAiAdvisor: () -> Unit = {},
+    onOpenGuidedDeviceSetup: () -> Unit = {},
+    onOpenVersionPicker: () -> Unit = {},
+    liveRuntimeVersions: List<com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption> = emptyList(),
+    isLoadingRuntimeVersions: Boolean = false,
+    onRefreshLiveRuntimeVersions: () -> Unit = {},
+    onDownloadSpecificRuntimeVersion: (com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption) -> Unit = {},
+    wineFileWiringReport: WineFileWiringAndCustomImport.WineFileWiringReport? = null,
+    customImportStatus: String? = null,
+    isCustomImportBusy: Boolean = false,
+    onRefreshWineWiringAudit: () -> Unit = {},
+    onAutoWireAllWineFiles: () -> Unit = {},
+    onImportCustomWineUrl: (String, WineFileWiringAndCustomImport.CustomImportTarget) -> Unit = { _, _ -> },
+    onPickLocalCustomWineFile: (WineFileWiringAndCustomImport.CustomImportTarget) -> Unit = {},
     onCaptureWineScreenshot: (Bitmap?, String) -> Unit = { _, _ -> },
     onSendMultiTouch: (List<com.ruralerides.snapvm.engine.WinlatorXServer.TouchPointerSample>) -> Unit = {},
     smartAssistantContent: @Composable () -> Unit = {}
@@ -332,6 +348,8 @@ fun WineWorkspaceScreen(
                             pinnedRefreshTick++
                         }
                     },
+                    onOpenGuidedDeviceSetup = onOpenGuidedDeviceSetup,
+                    onOpenVersionPicker = onOpenVersionPicker,
                     onDelete = { vm -> deleteConfirmTarget = vm }
                 )
             }
@@ -447,10 +465,19 @@ fun WineWorkspaceScreen(
                     onImportTranslatorBinary = onImportTranslatorBinary,
                     onImportLocalWineWcp = onImportLocalWineWcp,
                     onOpenSoLinker = { showSoLinkerSheet = true },
+                    onOpenGuidedDeviceSetup = onOpenGuidedDeviceSetup,
+                    onOpenVersionPicker = onOpenVersionPicker,
                     wineContainers = wineContainers,
                     selectedWineVmId = selectedWineVmId,
                     onInstallDotNetMono = onInstallDotNetMono,
-                    onInstallWineGecko = onInstallWineGecko
+                    onInstallWineGecko = onInstallWineGecko,
+                    wineFileWiringReport = wineFileWiringReport,
+                    customImportStatus = customImportStatus,
+                    isCustomImportBusy = isCustomImportBusy,
+                    onRefreshWineWiringAudit = onRefreshWineWiringAudit,
+                    onAutoWireAllWineFiles = onAutoWireAllWineFiles,
+                    onImportCustomWineUrl = onImportCustomWineUrl,
+                    onPickLocalCustomWineFile = onPickLocalCustomWineFile
                 )
             }
 
@@ -495,7 +522,7 @@ fun WineWorkspaceScreen(
                     cpuCores = 4,
                     ramLimitMb = 4096,
                     primaryImageUri = "",
-                    primaryImageName = "Wine 9.21 WoW64 Environment",
+                    primaryImageName = selectedBionicRuntime.label,
                     primaryImageFormat = "ROOTFS",
                     primaryImageSizeBytes = 0L,
                     bootloaderMode = "WINE_USER_SPACE",
@@ -520,7 +547,16 @@ fun WineWorkspaceScreen(
                 onCreate = { cfg, entity, launchNow ->
                     createPresetType = null
                     onCreateWineEnvironment(cfg, entity, launchNow)
-                }
+                },
+                managedAssets = managedAssets,
+                selectedBionicRuntime = selectedBionicRuntime,
+                liveVersions = liveRuntimeVersions,
+                isLoadingVersions = isLoadingRuntimeVersions,
+                onRefreshVersions = onRefreshLiveRuntimeVersions,
+                onSelectBionicRuntime = onSelectBionicRuntime,
+                onDownloadSpecificVersion = onDownloadSpecificRuntimeVersion,
+                onDownloadAsset = onDownloadAsset,
+                onCancelAssetDownload = onCancelAssetDownload
             )
         }
 
@@ -766,6 +802,8 @@ private fun WineContainersListTab(
     onPinHomeShortcut: (VirtualMachineEntity) -> Unit,
     onLaunchPinnedApp: (VirtualMachineEntity, String) -> Unit,
     onUnpinShortcut: (VirtualMachineEntity, String) -> Unit,
+    onOpenGuidedDeviceSetup: () -> Unit = {},
+    onOpenVersionPicker: () -> Unit = {},
     onDelete: (VirtualMachineEntity) -> Unit
 ) {
     val context = LocalContext.current
@@ -808,13 +846,13 @@ private fun WineContainersListTab(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Wine 9.21 WoW64 Studio",
+                            text = "Wine & Proton Studio",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = "Dedicated userspace Windows runner • Embedded X11 :0 • Zero QEMU",
+                            text = "Vanilla Wine, Proton x86_64 & Proton ARM64EC • Embedded X11 :0 • Zero QEMU",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textSecondary
                         )
@@ -849,6 +887,29 @@ private fun WineContainersListTab(
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("New Wine Container", fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenGuidedDeviceSetup,
+                        colors = snapVmTonalButtonColors(tokens),
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_mode_guided_setup_btn")
+                    ) {
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Guided Device Setup")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenVersionPicker,
+                        shape = tokens.buttonShape(),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wine_mode_version_picker_btn")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pick Wine / Proton")
                     }
                     OutlinedButton(
                         onClick = onOpenAiAdvisor,
@@ -936,7 +997,7 @@ private fun WineContainersListTab(
                         color = tokens.textPrimary
                     )
                     Text(
-                        text = "Create a dedicated Wine 9.21 WoW64 container to run Windows apps and games in the isolated Wine X11 viewer.",
+                        text = "Create a dedicated Android Bionic Vanilla Wine or Proton container to run Windows apps and games in the isolated Wine X11 viewer.",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary
                     )
@@ -1041,13 +1102,50 @@ private fun WineContainerCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     val cardCtx = LocalContext.current
-                    val activeRuntimeLabel = remember(cardCtx) {
-                        com.ruralerides.snapvm.engine.ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(
-                            Box64WineRootfsHelper.findWineRootfs(cardCtx)
+                    val resolvedRuntimeInfo = remember(cardCtx, vm.id, vm.primaryImageName, vm.displayResolution, vm.adrenoDriverMode) {
+                        val cfg = WineContainerConfigStore.loadOrCreate(cardCtx, vm)
+                        val resolved = Box64WineRootfsHelper.resolveRuntimeForContainer(cardCtx, cfg)
+                        val pinnedSlot = cfg.resolvedPinnedRuntimeOption()
+                        val displayVer = when {
+                            resolved != null -> {
+                                val installedVer = Box64WineRootfsHelper.getInstalledVersionLabel(cardCtx, resolved.slot)
+                                    ?: com.ruralerides.snapvm.engine.ProtonRuntimeAuditor.resolveTrueRuntimeDisplayLabel(resolved.rootfsDir)
+                                if (resolved.didFallback) {
+                                    "Fallback: ${resolved.slot.label} ($installedVer)"
+                                } else {
+                                    "${resolved.slot.label} • ${cfg.preferredRuntimeVersionLabel.ifBlank { installedVer }}"
+                                }
+                            }
+                            pinnedSlot != null -> "${pinnedSlot.label} (Not Installed)"
+                            else -> "Runtime Not Installed"
+                        }
+                        Triple(displayVer, resolved != null && !resolved.didFallback, resolved?.didFallback == true)
+                    }
+                    val runtimeBadgeColor = when {
+                        resolvedRuntimeInfo.second -> Color(0xFF10B981)
+                        resolvedRuntimeInfo.third -> Color(0xFFF59E0B)
+                        else -> Color(0xFFEF4444)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = runtimeBadgeColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, runtimeBadgeColor.copy(alpha = 0.50f)),
+                        modifier = Modifier
+                            .padding(top = 2.dp, bottom = 2.dp)
+                            .testTag("wine_container_runtime_badge_${vm.id}")
+                    ) {
+                        Text(
+                            text = resolvedRuntimeInfo.first,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = runtimeBadgeColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                     Text(
-                        text = "$activeRuntimeLabel • ${vm.displayResolution.ifBlank { "1280x720" }} • ${vm.adrenoDriverMode.ifBlank { "Auto GPU" }}",
+                        text = "${vm.displayResolution.ifBlank { "1280x720" }} • ${vm.adrenoDriverMode.ifBlank { "Auto GPU" }}",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.textSecondary,
                         maxLines = 1,
@@ -1329,7 +1427,7 @@ private fun WineViewerEmptyState(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Create a Wine 9.21 WoW64 container to open its dedicated X11 desktop display here.",
+            text = "Create a Bionic Vanilla Wine or Proton container to open its dedicated X11 desktop display here.",
             style = MaterialTheme.typography.bodySmall,
             color = Color(0xFF94A3B8)
         )
@@ -1367,10 +1465,19 @@ private fun WineBinariesTab(
     onImportTranslatorBinary: (String) -> Unit,
     onImportLocalWineWcp: (BionicWineRuntimeOption) -> Unit,
     onOpenSoLinker: () -> Unit = {},
+    onOpenGuidedDeviceSetup: () -> Unit = {},
+    onOpenVersionPicker: () -> Unit = {},
     wineContainers: List<VirtualMachineEntity> = emptyList(),
     selectedWineVmId: Int? = null,
     onInstallDotNetMono: (VirtualMachineEntity) -> Unit = {},
-    onInstallWineGecko: (VirtualMachineEntity) -> Unit = {}
+    onInstallWineGecko: (VirtualMachineEntity) -> Unit = {},
+    wineFileWiringReport: WineFileWiringAndCustomImport.WineFileWiringReport? = null,
+    customImportStatus: String? = null,
+    isCustomImportBusy: Boolean = false,
+    onRefreshWineWiringAudit: () -> Unit = {},
+    onAutoWireAllWineFiles: () -> Unit = {},
+    onImportCustomWineUrl: (String, WineFileWiringAndCustomImport.CustomImportTarget) -> Unit = { _, _ -> },
+    onPickLocalCustomWineFile: (WineFileWiringAndCustomImport.CustomImportTarget) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -1379,18 +1486,26 @@ private fun WineBinariesTab(
     val box86State = managedAssets[VmAssetId.BOX86_ARM32_WOW64_BINARY]
     val monoState = managedAssets[VmAssetId.WINE_MONO_PACKAGE]
     val geckoState = managedAssets[VmAssetId.WINE_GECKO_PACKAGE]
+    val geckoX86State = managedAssets[VmAssetId.WINE_GECKO_X86_PACKAGE]
+    val fexcoreDllState = managedAssets[VmAssetId.FEXCORE_ARM64EC_DLL_PACK]
     val gstreamerState = managedAssets[VmAssetId.GSTREAMER_CODECS_AMD64]
     val dxvkState = managedAssets[VmAssetId.DXVK_VULKAN_D3D_PACK]
     val vkd3dState = managedAssets[VmAssetId.VKD3D_PROTON_DX12]
     val dxvkGplAsyncState = managedAssets[VmAssetId.DXVK_GPLASYNC_PACK]
+    val dxvkSarekState = managedAssets[VmAssetId.DXVK_SAREK_PACK]
     val dxvkLegacyState = managedAssets[VmAssetId.DXVK_LEGACY_1103_PACK]
     val dxvkNvapiState = managedAssets[VmAssetId.DXVK_NVAPI_PACK]
+    val d7vkState = managedAssets[VmAssetId.D7VK_PACK]
     val d8vkDdrawState = managedAssets[VmAssetId.D8VK_CNC_DDRAW_PACK]
     val faudioOpenalState = managedAssets[VmAssetId.FAUDIO_OPENAL_PACK]
     val turnipVkState = managedAssets[VmAssetId.TURNIP_MESA_VK_PACK]
+    val turnipA8xxState = managedAssets[VmAssetId.TURNIP_A8XX_ADRENO_PACK]
     val zinkMesaGlState = managedAssets[VmAssetId.ZINK_MESA_GL_PACK]
+    val coreFontsState = managedAssets[VmAssetId.WINE_CORE_FONTS_PACK]
     val vanillaWineState = managedAssets[VmAssetId.WINE_VANILLA_BIONIC_ROOTFS]
     val wineState = managedAssets[VmAssetId.WINE_BOX64_MINIMAL_ROOTFS]
+    val proton11X64State = managedAssets[VmAssetId.PROTON_11_X86_64_ROOTFS]
+    val proton11Arm64EcState = managedAssets[VmAssetId.PROTON_11_ARM64EC_ROOTFS]
     val sysrootState = managedAssets[VmAssetId.WINLATOR_GLIBC_SYSROOT_AMD64]
 
     val bundledUserspaceFile = remember(nativeLibraryDir) {
@@ -1428,7 +1543,13 @@ private fun WineBinariesTab(
     val protonReady = remember(wineState?.phase, wineState?.downloadedBytes, context) {
         Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_9_0)
     }
-    val wineReady = vanillaWineReady || protonReady
+    val proton11X64Ready = remember(proton11X64State?.phase, proton11X64State?.downloadedBytes, context) {
+        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_11_X64)
+    }
+    val proton11Arm64EcReady = remember(proton11Arm64EcState?.phase, proton11Arm64EcState?.downloadedBytes, context) {
+        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC)
+    }
+    val wineReady = vanillaWineReady || protonReady || proton11X64Ready || proton11Arm64EcReady
     val sysrootReady = remember(sysrootState?.phase, sysrootState?.downloadedBytes, sysrootState?.statusMessage, context) {
         WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(context.filesDir)
     }
@@ -1505,12 +1626,49 @@ private fun WineBinariesTab(
                 dir.isDirectory && dir.walkTopDown().any { it.isFile && it.length() > 1024L }
             }
     }
+    val geckoX86Installed = remember(geckoX86State?.phase, geckoX86State?.downloadedBytes, context) {
+        geckoX86State?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_rootfs/share/wine/gecko").let { dir ->
+                dir.isDirectory && dir.listFiles()?.any { it.name.contains("x86", true) && !it.name.contains("x86_64", true) && it.length() > 1024L } == true
+            }
+    }
+    val fexcoreDllInstalled = remember(fexcoreDllState?.phase, fexcoreDllState?.downloadedBytes, context) {
+        fexcoreDllState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_fexcore_dlls").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".dll", true) || it.name.endsWith(".so", true)) }
+            }
+    }
+    val dxvkSarekInstalled = remember(dxvkSarekState?.phase, dxvkSarekState?.downloadedBytes, context) {
+        dxvkSarekState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_dxvk_sarek").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".dll", true) }
+            }
+    }
+    val d7vkInstalled = remember(d7vkState?.phase, d7vkState?.downloadedBytes, context) {
+        d7vkState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_d7vk").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".dll", true) }
+            }
+    }
+    val turnipA8xxInstalled = remember(turnipA8xxState?.phase, turnipA8xxState?.downloadedBytes, context) {
+        turnipA8xxState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_turnip_a8xx").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".so", true) }
+            }
+    }
+    val coreFontsInstalled = remember(coreFontsState?.phase, coreFontsState?.downloadedBytes, context) {
+        coreFontsState?.phase == AssetDownloadPhase.VERIFIED_READY ||
+            File(context.filesDir, "wine_core_fonts").let { dir ->
+                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true)) }
+            }
+    }
 
     val wineBinaryInventory = remember(
         nativeLibraryDir, box64Ok, fexOk, box86Ok, wineReady, vanillaWineReady, protonReady,
-        sysrootReady, monoInstalled, geckoInstalled, dxvkInstalled, gstreamerInstalled, vkd3dInstalled,
+        sysrootReady, monoInstalled, geckoInstalled, geckoX86Installed, fexcoreDllInstalled,
+        dxvkInstalled, dxvkSarekInstalled, d7vkInstalled, gstreamerInstalled, vkd3dInstalled,
         dxvkGplAsyncInstalled, dxvkLegacyInstalled, dxvkNvapiInstalled, d8vkDdrawInstalled,
-        faudioOpenalInstalled, turnipVkInstalled, zinkMesaGlInstalled
+        faudioOpenalInstalled, turnipVkInstalled, turnipA8xxInstalled, zinkMesaGlInstalled, coreFontsInstalled
     ) {
         scanWineOnlyBinaryInventory(context.filesDir, nativeLibraryDir)
     }
@@ -1530,9 +1688,25 @@ private fun WineBinariesTab(
             color = tokens.textPrimary
         )
         Text(
-            text = "Wine runs directly in Android userspace over embedded X11 :0 (no full VM or VNC). SnapVM Studio pre-bundles a 16 KB-aligned W^X-safe Userspace x86_64 Translator with automatic -L glibc sysroot support; you can also install optional Bionic Box64 or FEX-Emu binaries below.",
+            text = "Wine runs directly in Android Bionic userspace over embedded X11 :0 (no full VM or VNC). SnapVM Studio wires Bionic Vanilla Wine, Proton x86_64, Proton ARM64EC, Box64/FEXCore, Android Bionic ARM64 .so libraries, Turnip/Zink Vulkan packs, and DirectX DLLs live.",
             style = MaterialTheme.typography.bodySmall,
             color = tokens.textSecondary
+        )
+
+        // Live Wine File Wiring Inspector (8-subsystem real-disk audit + 1-tap Auto-Wire All)
+        WineFileWiringInspectorCard(
+            report = wineFileWiringReport,
+            onRefreshAudit = onRefreshWineWiringAudit,
+            onAutoWireAll = onAutoWireAllWineFiles,
+            onDownloadAsset = onDownloadAsset
+        )
+
+        // Direct HTTPS URL Paste & Local .wcp / .so File Importer
+        CustomWcpAndSoImportCard(
+            isBusy = isCustomImportBusy,
+            statusMessage = customImportStatus,
+            onImportUrl = onImportCustomWineUrl,
+            onPickLocalFile = onPickLocalCustomWineFile
         )
 
         // Bionic .so Dependency Scanner & Termux / GitHub Library Linker
@@ -1647,7 +1821,7 @@ private fun WineBinariesTab(
             }
         }
 
-        // Active Bionic Wine Runtime Selector (Vanilla Wine vs Proton 9.0)
+        // Active Bionic Wine Runtime Selector (All 4 Slots + Guided Setup + Live Version Picker)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1657,13 +1831,13 @@ private fun WineBinariesTab(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Active Bionic Wine Runtime",
+                text = "Active Bionic Wine / Proton Runtime",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = tokens.textPrimary
             )
             Text(
-                text = "Choose which installed Android Bionic x86_64 runtime boots your Wine containers (Linux glibc /lib64/ld-linux packs are blocked automatically).",
+                text = "Switch side-by-side between Vanilla Wine, Proton 10/9.0, Proton 11 x86_64, and Proton 11 ARM64EC, or pick any live upstream version.",
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textSecondary
             )
@@ -1672,19 +1846,33 @@ private fun WineBinariesTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 BionicWineRuntimeOption.entries.forEach { option ->
-                    val optionInstalled = if (option == BionicWineRuntimeOption.VANILLA_WINE) vanillaWineReady else protonReady
+                    val optionInstalled = when (option) {
+                        BionicWineRuntimeOption.VANILLA_WINE -> vanillaWineReady
+                        BionicWineRuntimeOption.PROTON_9_0 -> protonReady
+                        BionicWineRuntimeOption.PROTON_11_X64 -> proton11X64Ready
+                        BionicWineRuntimeOption.PROTON_11_ARM64EC -> proton11Arm64EcReady
+                    }
+                    val installedVer = remember(option, optionInstalled) {
+                        Box64WineRootfsHelper.getInstalledVersionLabel(context, option)
+                    }
                     val isSelected = selectedBionicRuntime == option
                     FilterChip(
                         selected = isSelected,
                         onClick = { onSelectBionicRuntime(option) },
                         label = {
-                            val shortTitle = if (option == BionicWineRuntimeOption.VANILLA_WINE) {
-                                "Vanilla Wine 11 / 10"
-                            } else {
-                                "Proton 11 / 10"
+                            val shortTitle = when (option) {
+                                BionicWineRuntimeOption.VANILLA_WINE -> "Vanilla Wine"
+                                BionicWineRuntimeOption.PROTON_9_0 -> "Proton 10 / 9.0"
+                                BionicWineRuntimeOption.PROTON_11_X64 -> "Proton 11 x64"
+                                BionicWineRuntimeOption.PROTON_11_ARM64EC -> "Proton 11 ARM64EC"
+                            }
+                            val statusSuffix = when {
+                                optionInstalled && !installedVer.isNullOrBlank() -> " (${installedVer.take(18)})"
+                                optionInstalled -> " (Installed)"
+                                else -> " (Not Installed)"
                             }
                             Text(
-                                text = if (optionInstalled) "$shortTitle (Installed)" else "$shortTitle (Not Installed)",
+                                text = "$shortTitle$statusSuffix",
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             )
                         },
@@ -1707,13 +1895,41 @@ private fun WineBinariesTab(
                     )
                 }
             }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onOpenVersionPicker,
+                    shape = tokens.buttonShape(),
+                    colors = snapVmTonalButtonColors(tokens),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_bin_open_version_picker_btn")
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Pick Specific Version (Live GitHub)")
+                }
+                OutlinedButton(
+                    onClick = onOpenGuidedDeviceSetup,
+                    shape = tokens.buttonShape(),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wine_bin_open_guided_setup_btn")
+                ) {
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Guided Device Setup")
+                }
+            }
         }
 
         // 1A. Full Android Bionic Vanilla Wine (x86_64 .wcp) — without Steam/Gamescope winex11 patches
         WineAssetDownloadCard(
             title = "Full Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
             subtitle = if (vanillaWineReady) {
-                "Verified Android Bionic Vanilla Wine 11 / 10 x86_64 runtime installed (non-Proton winex11)"
+                "Verified Android Bionic Vanilla Wine x86_64 runtime installed (non-Proton winex11)"
             } else {
                 "Full Android Bionic Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope patches — download or import a local .wcp / .tar.xz / .tar.zst archive"
             },
@@ -1727,13 +1943,13 @@ private fun WineBinariesTab(
             importButtonLabel = "Import Local Full Wine .wcp"
         )
 
-        // 1B. Android Bionic Proton 11 / 10 (x86_64) Runtime Pack
+        // 1B. Android Bionic Proton 10 / 9.0 (x86_64) Runtime Pack
         WineAssetDownloadCard(
-            title = "Android Bionic Proton 11 / 10 (x86_64)",
+            title = "Android Bionic Proton 10 / 9.0 (x86_64)",
             subtitle = if (protonReady) {
-                "Verified Android Bionic Proton 11 / 10 ELF runtime installed (bin/wine64 & wineserver)"
+                "Verified Android Bionic Proton 10 / 9.0 ELF runtime installed (bin/wine64 & wineserver)"
             } else {
-                "Android Bionic Proton 11 / 10 compatibility runtime (.wcp) — download or import a local Proton .wcp"
+                "Android Bionic Proton 10 / 9.0 compatibility runtime (.wcp) — download or import a local Proton .wcp"
             },
             state = wineState,
             isInstalledOverride = protonReady,
@@ -1742,7 +1958,43 @@ private fun WineBinariesTab(
             onCancel = { onCancelAssetDownload(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
             onDelete = { onDeleteAsset(VmAssetId.WINE_BOX64_MINIMAL_ROOTFS) },
             onImportFile = { onImportLocalWineWcp(BionicWineRuntimeOption.PROTON_9_0) },
-            importButtonLabel = "Import Proton 11 / 10 .wcp"
+            importButtonLabel = "Import Proton 10 / 9.0 .wcp"
+        )
+
+        // 1C. Android Bionic Proton 11 (x86_64) Dedicated Side-by-Side Slot
+        WineAssetDownloadCard(
+            title = "Android Bionic Proton 11 (x86_64 Latest)",
+            subtitle = if (proton11X64Ready) {
+                "Verified Proton 11 x86_64 slot installed side-by-side"
+            } else {
+                "Dedicated Proton 11 x86_64 runtime slot auto-resolved live from GameNative/proton-wine"
+            },
+            state = proton11X64State,
+            isInstalledOverride = proton11X64Ready,
+            testTagPrefix = "wine_setup_proton11_x64",
+            onDownload = { onDownloadAsset(VmAssetId.PROTON_11_X86_64_ROOTFS) },
+            onCancel = { onCancelAssetDownload(VmAssetId.PROTON_11_X86_64_ROOTFS) },
+            onDelete = { onDeleteAsset(VmAssetId.PROTON_11_X86_64_ROOTFS) },
+            onImportFile = { onImportLocalWineWcp(BionicWineRuntimeOption.PROTON_11_X64) },
+            importButtonLabel = "Import Proton 11 x64 .wcp"
+        )
+
+        // 1D. Android Bionic Proton 11 ARM64EC (Native FEXCore) Dedicated Slot
+        WineAssetDownloadCard(
+            title = "Android Bionic Proton 11 ARM64EC (Native FEXCore)",
+            subtitle = if (proton11Arm64EcReady) {
+                "Verified Proton 11 ARM64EC native FEXCore runtime installed side-by-side"
+            } else {
+                "Native ARM64EC Proton 11 .wcp running native ARM64 Wine + FEXCore for top speed & battery life"
+            },
+            state = proton11Arm64EcState,
+            isInstalledOverride = proton11Arm64EcReady,
+            testTagPrefix = "wine_setup_proton11_arm64ec",
+            onDownload = { onDownloadAsset(VmAssetId.PROTON_11_ARM64EC_ROOTFS) },
+            onCancel = { onCancelAssetDownload(VmAssetId.PROTON_11_ARM64EC_ROOTFS) },
+            onDelete = { onDeleteAsset(VmAssetId.PROTON_11_ARM64EC_ROOTFS) },
+            onImportFile = { onImportLocalWineWcp(BionicWineRuntimeOption.PROTON_11_ARM64EC) },
+            importButtonLabel = "Import Proton 11 ARM64EC .wcp"
         )
 
         // 2. Android Bionic ARM64 Sysroot (Required)
@@ -2020,6 +2272,102 @@ private fun WineBinariesTab(
             onDelete = { onDeleteAsset(VmAssetId.ZINK_MESA_GL_PACK) }
         )
 
+        // 18. DXVK-Sarek Async (Vulkan 1.1+ Adreno 6xx/Mali/Older GPUs)
+        WineAssetDownloadCard(
+            title = "DXVK-Sarek Async (Vulkan 1.1+ DirectX 8–11)",
+            subtitle = if (dxvkSarekInstalled) {
+                "Verified DXVK-Sarek DLLs installed in wine_dxvk_sarek — auto-wired on launch"
+            } else {
+                "Vulkan 1.1-friendly async DXVK build for Adreno 6xx, older Mali & budget GPUs"
+            },
+            state = dxvkSarekState,
+            isInstalledOverride = dxvkSarekInstalled,
+            testTagPrefix = "wine_setup_dxvk_sarek",
+            onDownload = { onDownloadAsset(VmAssetId.DXVK_SAREK_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.DXVK_SAREK_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.DXVK_SAREK_PACK) }
+        )
+
+        // 19. D7VK DirectDraw / Direct3D 7 to Vulkan Wrapper
+        WineAssetDownloadCard(
+            title = "D7VK DirectDraw / Direct3D 7 to Vulkan",
+            subtitle = if (d7vkInstalled) {
+                "Verified D7VK ddraw.dll / d3d7 Vulkan wrapper installed in wine_d7vk"
+            } else {
+                "Modern Vulkan acceleration for classic Direct3D 6/7 & DirectDraw Windows games"
+            },
+            state = d7vkState,
+            isInstalledOverride = d7vkInstalled,
+            testTagPrefix = "wine_setup_d7vk",
+            onDownload = { onDownloadAsset(VmAssetId.D7VK_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.D7VK_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.D7VK_PACK) }
+        )
+
+        // 20. Turnip Adreno A8xx / A7xx Driver Pack (.so)
+        WineAssetDownloadCard(
+            title = "Turnip Adreno A8xx / A7xx Driver Pack (8 Elite / 8 Gen 3)",
+            subtitle = if (turnipA8xxInstalled) {
+                "Verified Turnip A8xx/A7xx Vulkan driver .so & Freedreno ICD JSON wired in wine_turnip_a8xx"
+            } else {
+                "Latest AdrenoTools & Banners-Turnip Vulkan 1.3 .so drivers for Snapdragon 8 Elite (A8xx) & A7xx"
+            },
+            state = turnipA8xxState,
+            isInstalledOverride = turnipA8xxInstalled,
+            testTagPrefix = "wine_setup_turnip_a8xx",
+            onDownload = { onDownloadAsset(VmAssetId.TURNIP_A8XX_ADRENO_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.TURNIP_A8XX_ADRENO_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.TURNIP_A8XX_ADRENO_PACK) }
+        )
+
+        // 21. FEXCore ARM64EC / WoW64 PE DLL & .so Pack
+        WineAssetDownloadCard(
+            title = "FEXCore ARM64EC / WoW64 DLL Pack (libarm64ecfex.dll)",
+            subtitle = if (fexcoreDllInstalled) {
+                "Verified FEXCore ARM64EC / WoW64 DLLs & .so installed in wine_fexcore_dlls — auto-wired into system32"
+            } else {
+                "Required FEXCore translation DLLs & libraries for Proton 11 ARM64EC native ARM64 speed"
+            },
+            state = fexcoreDllState,
+            isInstalledOverride = fexcoreDllInstalled,
+            testTagPrefix = "wine_setup_fexcore_dlls",
+            onDownload = { onDownloadAsset(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.FEXCORE_ARM64EC_DLL_PACK) }
+        )
+
+        // 22. Wine Gecko 32-bit (x86) HTML Engine MSI
+        WineAssetDownloadCard(
+            title = "Wine Gecko 32-bit (x86) Web Engine MSI",
+            subtitle = if (geckoX86Installed) {
+                "Verified 32-bit Wine Gecko MSI wired into share/wine/gecko for WoW64 installers & launchers"
+            } else {
+                "Official WineHQ 32-bit x86 Gecko MSI — fixes blank embedded browser pages in 32-bit Windows apps"
+            },
+            state = geckoX86State,
+            isInstalledOverride = geckoX86Installed,
+            testTagPrefix = "wine_setup_gecko_x86",
+            onDownload = { onDownloadAsset(VmAssetId.WINE_GECKO_X86_PACKAGE) },
+            onCancel = { onCancelAssetDownload(VmAssetId.WINE_GECKO_X86_PACKAGE) },
+            onDelete = { onDeleteAsset(VmAssetId.WINE_GECKO_X86_PACKAGE) }
+        )
+
+        // 23. Core Windows Fonts Pack (Liberation / Carlito / Caladea)
+        WineAssetDownloadCard(
+            title = "Core Windows Fonts Pack (Arial / Times / Calibri Metrics)",
+            subtitle = if (coreFontsInstalled) {
+                "Verified Core Fonts installed in wine_core_fonts — auto-wired into drive_c/windows/Fonts & Fontconfig"
+            } else {
+                "Metric-compatible open-source Windows fonts preventing missing glyphs & clipped UI text"
+            },
+            state = coreFontsState,
+            isInstalledOverride = coreFontsInstalled,
+            testTagPrefix = "wine_setup_core_fonts",
+            onDownload = { onDownloadAsset(VmAssetId.WINE_CORE_FONTS_PACK) },
+            onCancel = { onCancelAssetDownload(VmAssetId.WINE_CORE_FONTS_PACK) },
+            onDelete = { onDeleteAsset(VmAssetId.WINE_CORE_FONTS_PACK) }
+        )
+
         // 5. Wine-Only Installed Binaries Inventory (Zero QEMU binaries)
         Column(
             modifier = Modifier
@@ -2048,7 +2396,7 @@ private fun WineBinariesTab(
             }
             if (wineBinaryInventory.isEmpty()) {
                 Text(
-                    text = "No Wine translator or runtime binaries installed yet. Tap Download above to install Box64 and Kron4ek Wine 9.21 WoW64.",
+                    text = "No Wine translator or runtime binaries installed yet. Tap Direct Download above or Guided Device Setup to install Box64/FEXCore and Bionic Vanilla Wine or Proton.",
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.textSecondary
                 )
@@ -2249,8 +2597,8 @@ private fun WineTranslatorDownloadCard(
         }
 
         if (isDownloading) {
-            val pct = state?.progressFraction?.coerceIn(0f, 1f) ?: 0f
-            val isIndeterminate = (state?.totalBytes ?: -1L) <= 0L && pct <= 0f
+            val pct = state.progressFraction.coerceIn(0f, 1f)
+            val isIndeterminate = state.totalBytes <= 0L && pct <= 0f
             if (isIndeterminate) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
@@ -2264,8 +2612,8 @@ private fun WineTranslatorDownloadCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val progressText = state?.statusMessage?.takeIf { it.isNotBlank() }
-                    ?: if (state?.phase == AssetDownloadPhase.VERIFYING_SHA256) {
+                val progressText = state.statusMessage?.takeIf { it.isNotBlank() }
+                    ?: if (state.phase == AssetDownloadPhase.VERIFYING_SHA256) {
                         "Extracting & verifying ARM64 ELF..."
                     } else {
                         "Downloading ${(pct * 100).toInt()}%..."
@@ -2397,8 +2745,8 @@ private fun WineAssetDownloadCard(
         }
 
         if (isDownloading) {
-            val pct = state?.progressFraction?.coerceIn(0f, 1f) ?: 0f
-            val isIndeterminate = (state?.totalBytes ?: -1L) <= 0L && pct <= 0f
+            val pct = state.progressFraction.coerceIn(0f, 1f)
+            val isIndeterminate = state.totalBytes <= 0L && pct <= 0f
             if (isIndeterminate) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
@@ -2412,8 +2760,8 @@ private fun WineAssetDownloadCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val progressText = state?.statusMessage?.takeIf { it.isNotBlank() }
-                    ?: if (state?.phase == AssetDownloadPhase.VERIFYING_SHA256) {
+                val progressText = state.statusMessage?.takeIf { it.isNotBlank() }
+                    ?: if (state.phase == AssetDownloadPhase.VERIFYING_SHA256) {
                         "Extracting & verifying ELF binaries..."
                     } else {
                         "Downloading ${(pct * 100).toInt()}%..."
@@ -2716,11 +3064,11 @@ private fun WineSettingsTab(
                 )
             }
             Text(
-                text = "• Wine 11 / 10 WoW64 / Proton 11 / 10 (Kron4ek, Valve & Winlator builds) — GNU LGPL-2.1-or-later\n" +
+                text = "• Vanilla Wine 11 / 10 & Proton 11 / 10 (Valve, WineHQ & Android Bionic Winlator WCP builds) — GNU LGPL-2.1-or-later\n" +
                     "• Box64 x86_64→ARM64 Dynarec — MIT License (ptitSeb)\n" +
-                    "• FEX-Emu / FEXCore — MIT License (FEX-Emu Contributors)\n" +
-                    "• DXVK & VKD3D-Proton — zlib/libpng & LGPL-2.1\n" +
-                    "• Mesa 3D Turnip / Zink Vulkan ICD — MIT License",
+                    "• FEX-Emu / FEXCore ARM64EC — MIT License (FEX-Emu Contributors)\n" +
+                    "• DXVK, DXVK-Sarek, D7VK & VKD3D-Proton — zlib/libpng & LGPL-2.1\n" +
+                    "• Mesa 3D Turnip (A7xx/A8xx) / Zink Vulkan ICD — MIT License",
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.textSecondary
             )

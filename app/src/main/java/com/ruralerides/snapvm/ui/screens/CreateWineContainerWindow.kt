@@ -38,8 +38,8 @@ import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -85,6 +85,17 @@ import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineDeviceAutoDetector
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material3.CircularProgressIndicator
+import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
+import com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix
+import com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup
+import com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.GuidedWorkloadGoal
+import com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack
+import com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption
+import com.ruralerides.snapvm.ui.components.SetupDownloadTierSection
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.cardShape
@@ -103,7 +114,7 @@ private val WINE_CREATE_FOCUS_TABS = listOf(
     WineCreateFocusTab("Identity & BG", Icons.Default.DesktopWindows, "wine_create_tab_general"),
     WineCreateFocusTab("Graphics & DX", Icons.Default.DisplaySettings, "wine_create_tab_graphics"),
     WineCreateFocusTab("Translator & CPU", Icons.Default.Memory, "wine_create_tab_translator"),
-    WineCreateFocusTab("Audio & Drives", Icons.Default.VolumeUp, "wine_create_tab_audio"),
+    WineCreateFocusTab("Audio & Drives", Icons.AutoMirrored.Filled.VolumeUp, "wine_create_tab_audio"),
     WineCreateFocusTab("Env Vars", Icons.Default.Code, "wine_create_tab_env")
 )
 
@@ -111,10 +122,11 @@ private val WINE_CREATE_FOCUS_TABS = listOf(
  * Dedicated standalone Create Wine Environment Container Window modeled on Winlator's
  * full Container Creation screen:
  * - Zero virtual disk images (environment-only prefix + dosdevices symlinks)
- * - Direct Kron4ek Wine 9.0 + Winlator glibc x86_64 Sysroot download controls
+ * - Direct Android Bionic Vanilla Wine / Proton + Bionic ARM64 Sysroot download & version picker controls
  * - Live two-tone blue/green custom background preview displaying the user's name
  * - Every setting category exposed together ("All Settings") or filterable by tab
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CreateWineContainerWindow(
     draftVm: VirtualMachineEntity,
@@ -129,7 +141,16 @@ fun CreateWineContainerWindow(
     onDownloadWineSoftware: (VirtualMachineEntity, VmSoftwarePackageId) -> Unit,
     onDownloadWineStarterPack: (VirtualMachineEntity, WineEnvironmentType) -> Unit,
     onDismiss: () -> Unit,
-    onCreate: (WineContainerConfig, VirtualMachineEntity, Boolean) -> Unit
+    onCreate: (WineContainerConfig, VirtualMachineEntity, Boolean) -> Unit,
+    managedAssets: Map<VmAssetId, ManagedVmAssetState> = emptyMap(),
+    selectedBionicRuntime: BionicWineRuntimeOption = BionicWineRuntimeOption.VANILLA_WINE,
+    liveVersions: List<WineProtonReleaseOption> = emptyList(),
+    isLoadingVersions: Boolean = false,
+    onRefreshVersions: () -> Unit = {},
+    onSelectBionicRuntime: (BionicWineRuntimeOption) -> Unit = {},
+    onDownloadSpecificVersion: (WineProtonReleaseOption) -> Unit = {},
+    onDownloadAsset: (VmAssetId) -> Unit = {},
+    onCancelAssetDownload: (VmAssetId) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -146,14 +167,39 @@ fun CreateWineContainerWindow(
             )
         )
     }
+    val initialGoal = remember(draftVm.wineEnvironmentType) {
+        when (WineEnvironmentType.fromId(draftVm.wineEnvironmentType)) {
+            WineEnvironmentType.GAMING -> GuidedWorkloadGoal.PC_GAMING_DX9_TO_DX12
+            WineEnvironmentType.SOFTWARE -> GuidedWorkloadGoal.WINDOWS_APPS
+            else -> GuidedWorkloadGoal.BALANCED_ALL_ROUND
+        }
+    }
+    var selectedGoal by remember(initialGoal) { mutableStateOf(initialGoal) }
+    val hwProfile = remember(hostSpecs) { UniversalCompatibilityMatrix.probeHostHardware(context) }
+    val guidedPlan = remember(hostSpecs, hwProfile, selectedGoal) {
+        WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(hostSpecs, hwProfile, selectedGoal)
+    }
+    var chosenSlot by remember(guidedPlan.recommendedSlot) { mutableStateOf(guidedPlan.recommendedSlot) }
+    var chosenRelease by remember { mutableStateOf<WineProtonReleaseOption?>(null) }
+    var selectedTrack by remember(guidedPlan.recommendedTrack) { mutableStateOf(guidedPlan.recommendedTrack) }
+    var selectedExtraAssets by remember(guidedPlan.goal) {
+        mutableStateOf(guidedPlan.recommendedDownloads.map { it.assetId }.toSet())
+    }
     var repairStatusMessage by remember { mutableStateOf<String?>(null) }
     var autoTuneStatusMessage by remember { mutableStateOf<String?>(null) }
     var activeFocusTab by remember { mutableIntStateOf(0) }
     val tabRowState = rememberLazyListState()
     val scrollState = rememberScrollState()
 
-    val isWineRuntimeInstalled = remember(wineDownloadState?.phase, context) {
-        Box64WineRootfsHelper.isWineRuntimeReady(context)
+    LaunchedEffect(Unit) {
+        if (liveVersions.isEmpty() && !isLoadingVersions) {
+            onRefreshVersions()
+        }
+    }
+
+    val isWineRuntimeInstalled = remember(wineDownloadState?.phase, managedAssets, chosenSlot, context) {
+        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, chosenSlot) ||
+            Box64WineRootfsHelper.isWineRuntimeReady(context)
     }
     val isSysrootInstalled = remember(winlatorSysrootState?.phase, context) {
         Box64WineRootfsHelper.isGlibcSysrootReady(context.filesDir)
@@ -168,9 +214,48 @@ fun CreateWineContainerWindow(
         scrollState.scrollTo(0)
     }
 
+    fun applyGoalAndRecommendation(goal: GuidedWorkloadGoal) {
+        selectedGoal = goal
+        val plan = WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(hostSpecs, hwProfile, goal)
+        chosenSlot = plan.recommendedSlot
+        selectedTrack = plan.recommendedTrack
+        chosenRelease = null
+        selectedExtraAssets = plan.recommendedDownloads.map { it.assetId }.toSet()
+        val mappedEnvType = when (goal) {
+            GuidedWorkloadGoal.PC_GAMING_DX9_TO_DX12 -> WineEnvironmentType.GAMING
+            GuidedWorkloadGoal.WINDOWS_APPS -> WineEnvironmentType.SOFTWARE
+            else -> config.environmentType
+        }
+        config = config.copy(
+            environmentType = mappedEnvType,
+            dxWrapper = plan.recommendedDxWrapper,
+            box64Preset = plan.recommendedBox64Preset,
+            screenSize = plan.recommendedResolution,
+            box64Mmap32 = if (plan.enable16KbPageSafety) false else plan.enable39BitVaGuard
+        )
+        autoTuneStatusMessage = "Recommended for ${plan.deviceTitle}: ${plan.recommendedSlot.label} + ${plan.recommendedDxWrapper.label}"
+    }
+
     fun commitCreation(launchNow: Boolean) {
-        val updatedEntity = WineContainerConfigStore.applyConfigToEntity(draftVm, config)
-        onCreate(config, updatedEntity, launchNow)
+        onSelectBionicRuntime(chosenSlot)
+        chosenRelease?.let { rel ->
+            if (!Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, rel.targetSlot)) {
+                onDownloadSpecificVersion(rel)
+            }
+        }
+        val resolvedVersionLabel = chosenRelease?.versionLabel
+            ?: Box64WineRootfsHelper.getInstalledVersionLabel(context, chosenSlot)
+            ?: ""
+        val pinnedConfig = config.copy(
+            preferredBionicRuntime = chosenSlot.id,
+            preferredRuntimeVersionLabel = resolvedVersionLabel
+        )
+        val updatedEntity = WineContainerConfigStore.applyConfigToEntity(draftVm, pinnedConfig).copy(
+            primaryImageName = resolvedVersionLabel.ifBlank { chosenSlot.label },
+            ramLimitMb = guidedPlan.recommendedRamMb,
+            cpuCores = guidedPlan.recommendedCpuCores
+        )
+        onCreate(pinnedConfig, updatedEntity, launchNow)
     }
 
     Dialog(
@@ -329,16 +414,320 @@ fun CreateWineContainerWindow(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
-                            WineSourcesDownloadCard(
-                                isWineInstalled = isWineRuntimeInstalled,
-                                wineState = wineDownloadState,
-                                isSysrootInstalled = isSysrootInstalled,
-                                sysrootState = winlatorSysrootState,
-                                onDownloadWine = { onDownloadAndAutoConfigureWine(config.environmentType) },
-                                onCancelWine = onCancelWineDownload,
-                                onDownloadSysroot = onDownloadSysroot,
-                                onCancelSysroot = onCancelSysrootDownload
-                            )
+                            // Goal-Based Recommendation + Wine / Proton Version Picker + 3-Tier Downloads
+                            Surface(
+                                shape = tokens.cardShape(),
+                                color = tokens.elevatedSurfaceColor,
+                                border = BorderStroke(1.dp, tokens.primaryAccent.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wine_create_goal_and_version_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = tokens.primaryAccent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = "Choose Purpose & Wine / Proton Version",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.textPrimary
+                                                )
+                                                Text(
+                                                    text = "${guidedPlan.deviceTitle} • ${guidedPlan.tierLabel}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textSecondary
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = onRefreshVersions,
+                                            modifier = Modifier.testTag("wine_create_refresh_versions_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = "Refresh live Wine and Proton builds",
+                                                tint = tokens.primaryAccent
+                                            )
+                                        }
+                                    }
+
+                                    // 1. What are you going to do with this Wine environment?
+                                    Text(
+                                        text = "What will you run in this environment?",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        GuidedWorkloadGoal.entries.forEach { goal ->
+                                            val active = selectedGoal == goal
+                                            FilterChip(
+                                                selected = active,
+                                                onClick = { applyGoalAndRecommendation(goal) },
+                                                label = { Text(goal.title.substringBefore(','), maxLines = 1) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("wine_create_goal_${goal.id.lowercase()}")
+                                            )
+                                        }
+                                    }
+
+                                    // 2. Recommendation Banner
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFF10B981).copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text(
+                                                text = "Recommended for ${selectedGoal.title}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF10B981)
+                                            )
+                                            Text(
+                                                text = guidedPlan.summaryHeadline,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tokens.textPrimary
+                                            )
+                                            Text(
+                                                text = guidedPlan.rationaleBullets.firstOrNull().orEmpty(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary
+                                            )
+                                        }
+                                    }
+
+                                    // 3. Pick any runtime slot (Vanilla Wine, Proton 10/9.0, Proton 11 x64, Proton 11 ARM64EC)
+                                    Text(
+                                        text = "Select Runtime Slot (or pick a specific live build below)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        BionicWineRuntimeOption.entries.forEach { slot ->
+                                            val isRec = slot == guidedPlan.recommendedSlot
+                                            val isSelected = chosenSlot == slot
+                                            val installed = Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, slot)
+                                            val shortName = when (slot) {
+                                                BionicWineRuntimeOption.VANILLA_WINE -> "Vanilla Wine"
+                                                BionicWineRuntimeOption.PROTON_9_0 -> "Proton 10/9.0"
+                                                BionicWineRuntimeOption.PROTON_11_X64 -> "Proton 11 x64"
+                                                BionicWineRuntimeOption.PROTON_11_ARM64EC -> "Proton 11 ARM64EC"
+                                            }
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    chosenSlot = slot
+                                                    chosenRelease = null
+                                                    onSelectBionicRuntime(slot)
+                                                    selectedTrack = when (slot) {
+                                                        BionicWineRuntimeOption.VANILLA_WINE -> RuntimeTrack.VANILLA_WINE
+                                                        BionicWineRuntimeOption.PROTON_11_ARM64EC -> RuntimeTrack.PROTON_ARM64EC
+                                                        else -> RuntimeTrack.PROTON_VANILLA
+                                                    }
+                                                },
+                                                label = {
+                                                    val badge = buildString {
+                                                        append(shortName)
+                                                        if (isRec) append(" ★")
+                                                        if (installed) append(" ✓")
+                                                    }
+                                                    Text(badge, maxLines = 1)
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("wine_create_slot_${slot.id.lowercase()}")
+                                            )
+                                        }
+                                    }
+
+                                    // 4. Specific live GitHub version list for the chosen track
+                                    if (isLoadingVersions) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Text(
+                                                text = "Fetching live ${selectedTrack.shortTitle} versions from GitHub...",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary
+                                            )
+                                        }
+                                    } else {
+                                        val trackReleases = remember(liveVersions, selectedTrack) {
+                                            liveVersions.filter { it.track == selectedTrack }.take(6)
+                                        }
+                                        if (trackReleases.isNotEmpty()) {
+                                            Text(
+                                                text = "Live ${selectedTrack.shortTitle} Releases",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.textPrimary
+                                            )
+                                            trackReleases.forEach { rel ->
+                                                val isRelSelected = chosenRelease?.downloadUrl == rel.downloadUrl
+                                                val dlState = managedAssets[rel.assetId]
+                                                val isDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isRelSelected) tokens.primaryAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        if (isRelSelected) tokens.primaryAccent else tokens.borderColor
+                                                    ),
+                                                    onClick = {
+                                                        chosenRelease = rel
+                                                        chosenSlot = rel.targetSlot
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("wine_create_rel_${rel.id}")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = rel.versionLabel + if (rel.isRecommended && rel.track == guidedPlan.recommendedTrack) "  •  Recommended" else "",
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = tokens.textPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "${rel.sourceRepo} • ${rel.formattedSize}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = tokens.textSecondary
+                                                            )
+                                                        }
+                                                        FilledTonalButton(
+                                                            onClick = {
+                                                                chosenRelease = rel
+                                                                chosenSlot = rel.targetSlot
+                                                                onDownloadSpecificVersion(rel)
+                                                            },
+                                                            enabled = !isDownloading,
+                                                            modifier = Modifier
+                                                                .heightIn(min = 48.dp)
+                                                                .testTag("wine_create_install_rel_${rel.id}")
+                                                        ) {
+                                                            Text(if (isDownloading) "Installing..." else "Install")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(color = tokens.borderColor)
+
+                                    // 5. Required, Recommended & Optional Downloads right inside Wine Creation
+                                    SetupDownloadTierSection(
+                                        title = "Required Downloads (${guidedPlan.requiredDownloads.size})",
+                                        subtitle = "Mandatory files needed to boot this Wine/Proton container",
+                                        badgeColor = Color(0xFFEF4444),
+                                        items = guidedPlan.requiredDownloads,
+                                        managedAssets = managedAssets,
+                                        isCheckable = false,
+                                        selectedIds = emptySet(),
+                                        onToggleSelect = {},
+                                        onDownloadAsset = onDownloadAsset,
+                                        onCancelAssetDownload = onCancelAssetDownload
+                                    )
+                                    SetupDownloadTierSection(
+                                        title = "Recommended Downloads (${guidedPlan.recommendedDownloads.size})",
+                                        subtitle = "Matched to your ${guidedPlan.tierLabel} & ${selectedGoal.title}",
+                                        badgeColor = Color(0xFF10B981),
+                                        items = guidedPlan.recommendedDownloads,
+                                        managedAssets = managedAssets,
+                                        isCheckable = true,
+                                        selectedIds = selectedExtraAssets,
+                                        onToggleSelect = { id ->
+                                            selectedExtraAssets = if (id in selectedExtraAssets) selectedExtraAssets - id else selectedExtraAssets + id
+                                        },
+                                        onDownloadAsset = onDownloadAsset,
+                                        onCancelAssetDownload = onCancelAssetDownload
+                                    )
+                                    SetupDownloadTierSection(
+                                        title = "Optional Downloads (${guidedPlan.optionalDownloads.size})",
+                                        subtitle = "Extra codecs, .NET/HTML runtimes & legacy helpers",
+                                        badgeColor = tokens.primaryAccent,
+                                        items = guidedPlan.optionalDownloads,
+                                        managedAssets = managedAssets,
+                                        isCheckable = true,
+                                        selectedIds = selectedExtraAssets,
+                                        onToggleSelect = { id ->
+                                            selectedExtraAssets = if (id in selectedExtraAssets) selectedExtraAssets - id else selectedExtraAssets + id
+                                        },
+                                        onDownloadAsset = onDownloadAsset,
+                                        onCancelAssetDownload = onCancelAssetDownload
+                                    )
+
+                                    Button(
+                                        onClick = {
+                                            val chosenRel = chosenRelease
+                                            if (chosenRel != null) {
+                                                onDownloadSpecificVersion(chosenRel)
+                                            }
+                                            val toQueue = LinkedHashSet<VmAssetId>().apply {
+                                                guidedPlan.requiredDownloads.forEach { add(it.assetId) }
+                                                selectedExtraAssets.forEach { add(it) }
+                                            }
+                                            toQueue.forEach { assetId ->
+                                                if (chosenRel != null && assetId == chosenRel.assetId) return@forEach
+                                                val ph = managedAssets[assetId]?.phase
+                                                if (ph != AssetDownloadPhase.VERIFIED_READY && ph != AssetDownloadPhase.DOWNLOADING) {
+                                                    onDownloadAsset(assetId)
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("wine_create_download_required_and_selected_btn")
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Download Required + ${selectedExtraAssets.size} Selected Packs")
+                                    }
+                                }
+                            }
                         }
 
                         if (activeFocusTab == 0 || activeFocusTab == 1) {
@@ -607,7 +996,7 @@ private fun DownloadSourceRow(
                 }
             }
         }
-        if (busy && state != null) {
+        if (busy) {
             val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
             LinearProgressIndicator(
                 progress = { state.progressFraction.coerceIn(0f, 1f) },

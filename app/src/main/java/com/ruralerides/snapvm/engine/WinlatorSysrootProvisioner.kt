@@ -2322,16 +2322,19 @@ object WinlatorSysrootProvisioner {
         "libxi", "libxfixes", "libxcomposite", "libxinerama", "libxdamage",
         "libxxf86vm", "libxshmfence", "libxmu", "libxss", "libxkbcommon",
         "libxft", "libxtst", "libxv", "libxcb", "libxau", "libxdmcp",
+        "libxcb-util", "libxcb-render-util", "libxcb-image", "libxcb-keysyms",
         "libsm", "libice", "libxt", "libandroid-shmem", "libandroid-sysv-semaphore",
         "freetype", "fontconfig", "libpng", "libjpeg-turbo", "libwebp", "libtiff",
         "libexpat", "zlib", "libbz2", "brotli", "zstd", "liblz4", "xz-utils",
         "libuuid", "libandroid-support", "libiconv", "harfbuzz", "glib", "pcre2", "libffi",
-        "libgcrypt", "libgpg-error", "libgnutls", "openssl", "libxml2", "libxslt",
-        "libcurl", "libsqlite", "libarchive", "libunwind",
+        "libgmp", "nettle", "libtasn1", "libidn2", "libunistring", "p11-kit", "ca-certificates",
+        "krb5", "libgcrypt", "libgpg-error", "libgnutls", "openssl", "libxml2", "libxslt",
+        "libcurl", "libsqlite", "libarchive", "libunwind", "libpcap",
         "vulkan-loader-generic", "libdrm", "libepoxy", "libwayland", "shaderc", "ocl-icd",
-        "pulseaudio", "alsa-lib", "openal-soft", "sdl2", "libusb",
+        "libglvnd", "mesa",
+        "pulseaudio", "alsa-lib", "openal-soft", "sdl2", "libusb", "libmpg123", "libv4l",
         "ffmpeg", "libplacebo", "libass", "libvpx", "libdav1d",
-        "gstreamer", "gst-plugins-base"
+        "gstreamer", "gst-plugins-base", "gst-plugins-good", "gst-plugins-bad", "gst-libav"
     )
 
     fun isBionicArm64SysrootInstalled(filesDir: File): Boolean {
@@ -2466,6 +2469,8 @@ object WinlatorSysrootProvisioner {
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
     <dir>/system/fonts</dir>
+    <dir>${File(filesDir, "wine_core_fonts").absolutePath}</dir>
+    <dir>${File(sysrootBase, "usr/share/fonts").absolutePath}</dir>
     <cachedir>${fontCacheDir.absolutePath}</cachedir>
 </fontconfig>
 """
@@ -2563,6 +2568,33 @@ object WinlatorSysrootProvisioner {
             "libmodplug.so.1" to "libmodplug.so",
             "libbrotlienc.so.1" to "libbrotlienc.so",
             "libnghttp3.so.9" to "libnghttp3.so",
+            "libtasn1.so.6" to "libtasn1.so",
+            "libidn2.so.0" to "libidn2.so",
+            "libunistring.so.5" to "libunistring.so",
+            "libp11-kit.so.0" to "libp11-kit.so",
+            "libkrb5.so.3" to "libkrb5.so",
+            "libgssapi_krb5.so.2" to "libgssapi_krb5.so",
+            "libpcap.so.1" to "libpcap.so",
+            "libmpg123.so.0" to "libmpg123.so",
+            "libv4l2.so.0" to "libv4l2.so",
+            "libGL.so.1" to "libGL.so",
+            "libEGL.so.1" to "libEGL.so",
+            "libGLESv2.so.2" to "libGLESv2.so",
+            "libvulkan.so.1" to "libvulkan.so",
+            "libxcb-util.so.1" to "libxcb-util.so",
+            "libxcb-image.so.0" to "libxcb-image.so",
+            "libxcb-keysyms.so.1" to "libxcb-keysyms.so",
+            "libxcb-render-util.so.0" to "libxcb-render-util.so",
+            "libgstreamer-1.0.so.0" to "libgstreamer-1.0.so",
+            "libgstbase-1.0.so.0" to "libgstbase-1.0.so",
+            "libgstvideo-1.0.so.0" to "libgstvideo-1.0.so",
+            "libgstapp-1.0.so.0" to "libgstapp-1.0.so",
+            "libSDL2-2.0.so.0" to "libSDL2-2.0.so",
+            "libusb-1.0.so.0" to "libusb-1.0.so",
+            "libpulse.so.0" to "libpulse.so",
+            "libasound.so.2" to "libasound.so",
+            "libdrm.so.2" to "libdrm.so",
+            "libepoxy.so.0" to "libepoxy.so",
             "libngtcp2.so.16" to "libngtcp2.so",
             "libxcb-shm.so.0" to "libxcb-shm.so",
             "libxcb-render.so.0" to "libxcb-render.so",

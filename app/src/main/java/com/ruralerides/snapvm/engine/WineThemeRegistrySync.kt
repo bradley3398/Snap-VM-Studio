@@ -29,7 +29,11 @@ object WineThemeRegistrySync {
         val hilight: String,
         val hilightText: String,
         val menuBg: String,
-        val menuText: String
+        val menuText: String,
+        val desktopBackground: String = "10 20 26",
+        val activeBorder: String = buttonFace,
+        val buttonHilight: String = "255 255 255",
+        val buttonShadow: String = "128 128 128"
     )
 
     fun resolveHighContrastPalette(era: SnapVmWindowDecorator.WindowsEraTheme): InteriorPalette {
@@ -37,58 +41,7 @@ object WineThemeRegistrySync {
             SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC -> InteriorPalette(
                 era = era,
                 activeTitle = "0 0 128",
-                titleText = "255 255 255",
-                buttonFace = "192 192 192",
-                buttonText = "0 0 0",
-                windowBg = "255 255 255",
-                windowText = "0 0 0",
-                hilight = "0 0 128",
-                hilightText = "255 255 255",
-                menuBg = "192 192 192",
-                menuText = "0 0 0"
-            )
-            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE -> InteriorPalette(
-                era = era,
-                activeTitle = "0 88 230",
-                titleText = "255 255 255",
-                buttonFace = "236 233 216",
-                buttonText = "0 0 0",
-                windowBg = "255 255 255",
-                windowText = "0 0 0",
-                hilight = "49 106 197",
-                hilightText = "255 255 255",
-                menuBg = "255 255 255",
-                menuText = "0 0 0"
-            )
-            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE -> InteriorPalette(
-                era = era,
-                activeTitle = "107 142 35",
-                titleText = "255 255 255",
-                buttonFace = "236 233 216",
-                buttonText = "0 0 0",
-                windowBg = "255 255 255",
-                windowText = "0 0 0",
-                hilight = "147 160 112",
-                hilightText = "255 255 255",
-                menuBg = "255 255 255",
-                menuText = "0 0 0"
-            )
-            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER -> InteriorPalette(
-                era = era,
-                activeTitle = "140 146 168",
-                titleText = "16 24 40",
-                buttonFace = "224 223 227",
-                buttonText = "0 0 0",
-                windowBg = "255 255 255",
-                windowText = "0 0 0",
-                hilight = "178 180 191",
-                hilightText = "0 0 0",
-                menuBg = "255 255 255",
-                menuText = "0 0 0"
-            )
-            SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC -> InteriorPalette(
-                era = era,
-                activeTitle = "10 36 106",
+                gradientActiveTitle = "16 132 208",
                 titleText = "255 255 255",
                 buttonFace = "212 208 200",
                 buttonText = "0 0 0",
@@ -97,11 +50,78 @@ object WineThemeRegistrySync {
                 hilight = "10 36 106",
                 hilightText = "255 255 255",
                 menuBg = "212 208 200",
-                menuText = "0 0 0"
+                menuText = "0 0 0",
+                desktopBackground = "58 110 165",
+                activeBorder = "212 208 200"
+            )
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE -> InteriorPalette(
+                era = era,
+                activeTitle = "0 84 227",
+                gradientActiveTitle = "61 149 255",
+                inactiveTitle = "122 150 223",
+                titleText = "255 255 255",
+                buttonFace = "236 233 216",
+                buttonText = "0 0 0",
+                windowBg = "255 255 255",
+                windowText = "0 0 0",
+                hilight = "49 106 197",
+                hilightText = "255 255 255",
+                menuBg = "255 255 255",
+                menuText = "0 0 0",
+                desktopBackground = "36 94 220",
+                activeBorder = "8 49 217",
+                buttonShadow = "172 168 153"
+            )
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE -> InteriorPalette(
+                era = era,
+                activeTitle = "107 142 35",
+                gradientActiveTitle = "164 186 103",
+                titleText = "255 255 255",
+                buttonFace = "236 233 216",
+                buttonText = "0 0 0",
+                windowBg = "255 255 255",
+                windowText = "0 0 0",
+                hilight = "147 160 112",
+                hilightText = "255 255 255",
+                menuBg = "255 255 255",
+                menuText = "0 0 0",
+                desktopBackground = "85 114 28"
+            )
+            SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER -> InteriorPalette(
+                era = era,
+                activeTitle = "140 146 168",
+                gradientActiveTitle = "197 201 216",
+                titleText = "16 24 40",
+                buttonFace = "224 223 227",
+                buttonText = "0 0 0",
+                windowBg = "255 255 255",
+                windowText = "0 0 0",
+                hilight = "178 180 191",
+                hilightText = "0 0 0",
+                menuBg = "255 255 255",
+                menuText = "0 0 0",
+                desktopBackground = "108 114 136"
+            )
+            SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC -> InteriorPalette(
+                era = era,
+                activeTitle = "10 36 106",
+                gradientActiveTitle = "166 202 240",
+                titleText = "255 255 255",
+                buttonFace = "212 208 200",
+                buttonText = "0 0 0",
+                windowBg = "255 255 255",
+                windowText = "0 0 0",
+                hilight = "10 36 106",
+                hilightText = "255 255 255",
+                menuBg = "212 208 200",
+                menuText = "0 0 0",
+                desktopBackground = "58 110 165",
+                activeBorder = "212 208 200"
             )
             SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO -> InteriorPalette(
                 era = era,
                 activeTitle = "27 43 52",
+                gradientActiveTitle = "47 79 90",
                 titleText = "255 255 255",
                 buttonFace = "240 240 240",
                 buttonText = "0 0 0",
@@ -110,33 +130,43 @@ object WineThemeRegistrySync {
                 hilight = "51 153 255",
                 hilightText = "255 255 255",
                 menuBg = "245 245 245",
-                menuText = "0 0 0"
+                menuText = "0 0 0",
+                desktopBackground = "27 56 77"
             )
             SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO -> InteriorPalette(
                 era = era,
-                activeTitle = "74 144 217",
-                titleText = "255 255 255",
+                activeTitle = "82 146 212",
+                gradientActiveTitle = "158 208 250",
+                inactiveTitle = "132 174 218",
+                titleText = "15 27 41",
                 buttonFace = "240 244 249",
                 buttonText = "15 23 42",
                 windowBg = "255 255 255",
                 windowText = "0 0 0",
                 hilight = "51 153 255",
                 hilightText = "255 255 255",
-                menuBg = "248 250 252",
-                menuText = "0 0 0"
+                menuBg = "240 244 249",
+                menuText = "0 0 0",
+                desktopBackground = "24 75 130",
+                activeBorder = "140 194 240"
             )
             SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO -> InteriorPalette(
                 era = era,
-                activeTitle = "0 120 215",
-                titleText = "255 255 255",
-                buttonFace = "242 242 242",
+                activeTitle = "223 172 76",
+                gradientActiveTitle = "223 172 76",
+                inactiveTitle = "235 235 235",
+                titleText = "17 17 17",
+                inactiveTitleText = "90 90 90",
+                buttonFace = "240 240 240",
                 buttonText = "0 0 0",
                 windowBg = "255 255 255",
                 windowText = "0 0 0",
-                hilight = "0 120 215",
+                hilight = "214 148 36",
                 hilightText = "255 255 255",
                 menuBg = "245 245 245",
-                menuText = "0 0 0"
+                menuText = "0 0 0",
+                desktopBackground = "230 162 26",
+                activeBorder = "223 172 76"
             )
             SnapVmWindowDecorator.WindowsEraTheme.WIN10_DARK,
             SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK -> InteriorPalette(
@@ -165,7 +195,8 @@ object WineThemeRegistrySync {
                 hilight = "0 120 212",
                 hilightText = "255 255 255",
                 menuBg = "255 255 255",
-                menuText = "15 23 42"
+                menuText = "15 23 42",
+                desktopBackground = "225 234 245"
             )
         }
     }
@@ -282,7 +313,11 @@ object WineThemeRegistrySync {
             appendLine("\"GradientInactiveTitle\"=\"${p.gradientInactiveTitle}\"")
             appendLine("\"TitleText\"=\"${p.titleText}\"")
             appendLine("\"InactiveTitleText\"=\"${p.inactiveTitleText}\"")
+            appendLine("\"ActiveBorder\"=\"${p.activeBorder}\"")
+            appendLine("\"Background\"=\"${p.desktopBackground}\"")
             appendLine("\"ButtonFace\"=\"${p.buttonFace}\"")
+            appendLine("\"ButtonHilight\"=\"${p.buttonHilight}\"")
+            appendLine("\"ButtonShadow\"=\"${p.buttonShadow}\"")
             appendLine("\"ButtonText\"=\"${p.buttonText}\"")
             appendLine("\"Window\"=\"${p.windowBg}\"")
             appendLine("\"WindowText\"=\"${p.windowText}\"")

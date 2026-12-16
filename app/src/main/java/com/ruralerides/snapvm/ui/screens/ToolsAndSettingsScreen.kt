@@ -3785,7 +3785,23 @@ private fun TrueOsThemePresetTile(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(10.dp)
+                        .background(Brush.horizontalGradient(presetTokens.headerGradientColors))
+                )
+            }
+            preset == OsVisualTheme.WINDOWS_81_METRO -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
                         .background(presetTokens.headerSolidColor)
+                )
+            }
+            preset == OsVisualTheme.WINDOWS_7_AERO -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .background(Brush.verticalGradient(presetTokens.headerGradientColors))
                 )
             }
             presetTokens.hasTrafficLights -> {

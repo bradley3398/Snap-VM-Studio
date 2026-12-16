@@ -44,17 +44,17 @@ object SnappyCloudClient {
     const val SPARK_PLAN_ONLY = true
     private const val GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
-    const val MODEL_GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"
     const val MODEL_GEMINI_3_FLASH_PREVIEW = "gemini-3-flash-preview"
+    const val MODEL_GEMINI_3_1_FLASH_LITE = "gemini-3.1-flash-lite"
 
     val MODEL_TIERS = listOf(
-        MODEL_GEMINI_3_1_FLASH_LITE,
-        MODEL_GEMINI_3_FLASH_PREVIEW
+        MODEL_GEMINI_3_FLASH_PREVIEW,
+        MODEL_GEMINI_3_1_FLASH_LITE
     )
 
     val SUPPORTED_MODELS = listOf(
-        MODEL_GEMINI_3_1_FLASH_LITE,
-        MODEL_GEMINI_3_FLASH_PREVIEW
+        MODEL_GEMINI_3_FLASH_PREVIEW,
+        MODEL_GEMINI_3_1_FLASH_LITE
     )
 
     enum class ReasoningDepth(
@@ -80,9 +80,9 @@ object SnappyCloudClient {
     )
 
     val SELECTABLE_MODEL_PROFILES = listOf(
-        ModelProfile("auto", "Auto Smart (Lite 3.1)", "Spark Free auto-failover: 3.1 Flash-Lite -> 3 Flash"),
-        ModelProfile(MODEL_GEMINI_3_1_FLASH_LITE, "3.1 Flash-Lite", "Spark Free Gemini 3.1 Flash-Lite ultra-fast co-pilot, vision & playbooks"),
-        ModelProfile(MODEL_GEMINI_3_FLASH_PREVIEW, "3 Flash (Preview)", "Spark Free Gemini 3 Flash multimodal fallback")
+        ModelProfile("auto", "Auto Smart (3 Flash Full)", "Full Gemini 3 Flash primary with automatic 3.1 Flash-Lite failover"),
+        ModelProfile(MODEL_GEMINI_3_FLASH_PREVIEW, "3 Flash (Full)", "Full Gemini 3 Flash model for deeper software, crash & config reasoning"),
+        ModelProfile(MODEL_GEMINI_3_1_FLASH_LITE, "3.1 Flash-Lite (Fast)", "Ultra-fast Gemini 3.1 Flash-Lite fallback")
     )
 
     const val QUERY_CACHE_TTL_MS: Long = 5 * 60 * 1000L
@@ -689,12 +689,12 @@ object SnappyCloudClient {
     }
 
     internal fun resolveEndpointUrl(model: String, apiKey: String, @Suppress("UNUSED_PARAMETER") useVertex: Boolean? = null): String {
-        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_3_1_FLASH_LITE else it }
+        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_3_FLASH_PREVIEW else it }
         return "$GEMINI_BASE_URL/$safeModel:generateContent"
     }
 
     private fun executeHttpAttempt(model: String, apiKey: String, payloadJson: String): HttpAttemptResult {
-        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_3_1_FLASH_LITE else it }
+        val safeModel = normalizePreferredModel(model).let { if (it == "auto") MODEL_GEMINI_3_FLASH_PREVIEW else it }
         val cleanKey = apiKey.trim().replace("\r", "").replace("\n", "")
         transportOverride?.let { return it(safeModel, apiKey, payloadJson) }
         return executeSingleAttempt(safeModel, cleanKey, payloadJson)

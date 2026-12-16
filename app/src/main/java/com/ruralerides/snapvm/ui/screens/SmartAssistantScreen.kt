@@ -112,6 +112,10 @@ fun SmartAssistantScreen(
     onAutoOptimizeVm: (VirtualMachineEntity) -> Unit = {},
     onUpdateVmEntity: (suspend (VirtualMachineEntity) -> Unit)? = null,
     onVmActionCallback: (suspend (SnappyAiOrchestrator.SnappyActionId, VirtualMachineEntity?) -> Pair<Boolean, String>)? = null,
+    onCreateFromNaturalLanguage: ((String) -> Unit)? = null,
+    onAnalyzeLiveScreen: ((VirtualMachineEntity?) -> Unit)? = null,
+    onStartVoiceCommand: ((VirtualMachineEntity?) -> Unit)? = null,
+    onExportDiagnosticReport: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalSnapVmThemeTokens.current
@@ -124,7 +128,8 @@ fun SmartAssistantScreen(
             }
             "WINE" -> containers.filter {
                 WineContainerConfigStore.isWineEnvironment(it) ||
-                    it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
+                    it.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+                    it.engineType == VirtualizationEngineType.BOX64_FEX
             }
             else -> containers
         }
@@ -175,6 +180,13 @@ fun SmartAssistantScreen(
                         onSelectTargetFilter = onSelectTargetFilter,
                         onSelectContainer = { vm -> onRefresh(vm) },
                         onRefresh = { onRefresh(selectedVm) }
+                    )
+                    com.ruralerides.snapvm.ui.components.SnappyProActionsStrip(
+                        selectedVm = selectedVm,
+                        onCreateFromNaturalLanguage = onCreateFromNaturalLanguage,
+                        onAnalyzeLiveScreen = onAnalyzeLiveScreen,
+                        onStartVoiceCommand = onStartVoiceCommand,
+                        onExportDiagnosticReport = onExportDiagnosticReport
                     )
                     SmartAssistantFeedbackBanner(state.lastFixFeedback)
                     SmartAssistantExpert30Panel(
@@ -241,6 +253,15 @@ fun SmartAssistantScreen(
                         onSelectTargetFilter = onSelectTargetFilter,
                         onSelectContainer = { vm -> onRefresh(vm) },
                         onRefresh = { onRefresh(selectedVm) }
+                    )
+                }
+                item(key = "snappy_pro_strip") {
+                    com.ruralerides.snapvm.ui.components.SnappyProActionsStrip(
+                        selectedVm = selectedVm,
+                        onCreateFromNaturalLanguage = onCreateFromNaturalLanguage,
+                        onAnalyzeLiveScreen = onAnalyzeLiveScreen,
+                        onStartVoiceCommand = onStartVoiceCommand,
+                        onExportDiagnosticReport = onExportDiagnosticReport
                     )
                 }
                 item(key = "feedback_banner") {
@@ -331,12 +352,16 @@ private fun SmartAssistantHeroHeader(
                 .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
-                        colors = if (tokens.headerGradientColors.size >= 2) {
-                            tokens.headerGradientColors
-                        } else {
+                        colors = if (tokens.isLightSurface) {
                             listOf(
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                Color.Transparent
+                                tokens.cardContainerColor
+                            )
+                        } else {
+                            // High-contrast tinted surface gradient (fixes Windows 11 Fluent cyan-on-cyan legibility)
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                tokens.elevatedSurfaceColor
                             )
                         }
                     )
@@ -492,10 +517,12 @@ private fun SmartAssistantHeroHeader(
                     }
                 }
 
-                // Scope Filter Chips: All / VMs / Wine
+                // Scope Filter Chips: All / VMs / Wine (horizontally scrollable so chips never squish)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                 ) {
                     listOf("ALL" to "All Targets", "VM" to "VMs (QEMU/AVF)", "WINE" to "Wine Containers").forEach { (key, label) ->
                         FilterChip(

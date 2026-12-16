@@ -2176,13 +2176,15 @@ object QemuCommandBuilder {
                 qemuBinarySupportsEglGl || qemuCapabilities.supportsEglHeadless || isExplicitVirglCard || (isWindowsArm64 && vm.virglOpenGlEs)
             }
         )
-        val useNativeSdlGlEarly = vm.displayBackend.equals(DISPLAY_SDL_NATIVE, ignoreCase = true) && qemuCapabilities.supportsNativeSdl
-        val canEmitGlDisplay = eglDisplayPermitted || useNativeSdlGlEarly
+        // On Android, QEMU has no native desktop SDL/OpenGL or GTK window surface and segfaults
+        // when launched with `-display sdl,gl=on`. Never enable SDL/GTK display backends on Android.
+        val useNativeSdlGlEarly = false
+        val canEmitGlDisplay = eglDisplayPermitted
         val effectiveSupportsEglGl = canEmitGlDisplay && (
             if (qemuCapabilities.probeSucceeded) {
-                qemuCapabilities.supportsEglHeadless || useNativeSdlGlEarly
+                qemuCapabilities.supportsEglHeadless
             } else {
-                qemuBinarySupportsEglGl || qemuCapabilities.supportsEglHeadless || useNativeSdlGlEarly
+                qemuBinarySupportsEglGl || qemuCapabilities.supportsEglHeadless
             }
         )
         val isDedicatedNonVirglWin7Gpu = vm.vgaCard in setOf(
@@ -3245,30 +3247,19 @@ object QemuCommandBuilder {
         }
 
         // Display Backend:
-        // - SDL_NATIVE: Full QEMU `-display sdl,gl=on` (Termux-X11 DISPLAY=:0) when `sdl` is supported by the binary;
-        //   automatically falls back cleanly to triple-buffered VNC SurfaceView on headless binaries!
-        // - SDL2: Hardware-accelerated Android Native SurfaceView (SDL-style direct GPU blit) over local unthrottled RFB
-        // - SPICE: Real libspice-server 60Hz (QXL + streaming-video + max-refresh-rate=60) paired with live in-app VNC preview
-        // - RDP: Live in-app Native SurfaceView + automatic TCP 3389 hostfwd for 60 FPS Windows RDP & Aero Desktop Composition
-        // - VNC: Standard RFB server (compatible with in-app renderer + external VNC clients)
+        // - Android has NO native desktop SDL/OpenGL or GTK window surface; emitting `-display sdl,gl=on`
+        //   or `-display gtk` causes immediate QEMU segfaults on Android.
+        // - ALL VNC-backed QEMU launches explicitly emit `-display none` (unless DRM-backed
+        //   `egl-headless,gl=on` was explicitly enabled on a host with an accessible DRM render node)
+        //   and NEVER emit `-display sdl`, `-display sdl,gl=on`, or `-display gtk`.
         val port = vm.displayPort.coerceIn(5900, 65535)
         val vncIdx = (port - 5900).coerceAtLeast(0)
         val backendUpper = vm.displayBackend.uppercase()
-        val useNativeSdlGl = backendUpper == DISPLAY_SDL_NATIVE && qemuCapabilities.supportsNativeSdl
 
-        if (useNativeSdlGl) {
-            // Replace any earlier egl-headless display arg so QEMU uses SDL+GL directly on Termux-X11
-            val eglIdx = args.indexOf("egl-headless,gl=on")
-            if (eglIdx > 0 && args[eglIdx - 1] == "-display") {
-                args[eglIdx] = "sdl,gl=on"
-            } else {
-                args.add("-display")
-                args.add("sdl,gl=on")
-            }
-            emittedEglHeadlessDisplay = true
-        } else if (usesHardwareGlInQemu && !emittedEglHeadlessDisplay) {
+        if (usesHardwareGlInQemu && !emittedEglHeadlessDisplay) {
             args.add("-display")
             args.add("egl-headless,gl=on")
+            emittedEglHeadlessDisplay = true
         }
 
         if (backendUpper == DISPLAY_SPICE) {
@@ -3277,13 +3268,17 @@ object QemuCommandBuilder {
             args.add("port=$spicePort,addr=127.0.0.1,disable-ticketing=on,image-compression=off,streaming-video=all,playback-compression=off,max-refresh-rate=60")
         }
 
-        val isHeadlessNoVnc = vm.headlessNoVnc && !lanVncBindAll && !useNativeSdlGl
+        val isHeadlessNoVnc = vm.headlessNoVnc && !lanVncBindAll
         if (isHeadlessNoVnc) {
             if (!usesHardwareGlInQemu && !emittedEglHeadlessDisplay) {
                 args.add("-display")
                 args.add("none")
             }
         } else {
+            if (!emittedEglHeadlessDisplay) {
+                args.add("-display")
+                args.add("none")
+            }
             val validUnixVncPath = vncUnixSocketPath?.takeIf { it.isNotBlank() }
             val useUnixVnc = !lanVncBindAll && vm.useUnixSocketVnc && validUnixVncPath != null
             val vncTarget = when {
@@ -3293,7 +3288,7 @@ object QemuCommandBuilder {
             }
             val vncOptions = when {
                 lanVncBindAll -> "$vncTarget,password=on,share=force-shared"
-                backendUpper == DISPLAY_SDL2 || (backendUpper == DISPLAY_SDL_NATIVE && !useNativeSdlGl) ->
+                backendUpper == DISPLAY_SDL2 || backendUpper == DISPLAY_SDL_NATIVE ->
                     "$vncTarget,share=force-shared,non-adaptive=on"
                 backendUpper == DISPLAY_SPICE || backendUpper == DISPLAY_RDP ->
                     "$vncTarget,share=force-shared"
@@ -3655,7 +3650,35 @@ object QemuCommandBuilder {
             args.add(safeLoadTag)
         }
 
-        return args
+        // Final safety strip: NEVER allow `-display sdl*` or `-display gtk*` on Android
+        // (including via customCliFlags), and ensure VNC launches always carry a `-display` flag.
+        val sanitizedArgs = mutableListOf<String>()
+        var idx = 0
+        while (idx < args.size) {
+            val token = args[idx]
+            if (token == "-display" && idx + 1 < args.size) {
+                val valLow = args[idx + 1].lowercase()
+                if (valLow.startsWith("sdl") || valLow.startsWith("gtk")) {
+                    idx += 2
+                    continue
+                }
+            } else if (token.startsWith("-display=", ignoreCase = true)) {
+                val valLow = token.substringAfter('=').lowercase()
+                if (valLow.startsWith("sdl") || valLow.startsWith("gtk")) {
+                    idx++
+                    continue
+                }
+            }
+            sanitizedArgs.add(token)
+            idx++
+        }
+        if (sanitizedArgs.contains("-vnc") && !sanitizedArgs.contains("-display")) {
+            val vncPos = sanitizedArgs.indexOf("-vnc")
+            sanitizedArgs.add(vncPos, "none")
+            sanitizedArgs.add(vncPos, "-display")
+        }
+
+        return sanitizedArgs
     }
 
     /**

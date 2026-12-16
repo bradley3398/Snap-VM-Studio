@@ -573,27 +573,27 @@ class WineRegressionGuardTest {
         val realVirtualError = "00c4:err:virtual:virtual_alloc_first_fit failed to reserve 1048576 bytes"
         val realModuleError = "00c4:err:module:import_dll Library d3d11.dll not found"
 
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(mapFixedLine))
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(zDriveLine))
-        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(realVirtualError))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBenignWineDiagnosticLine(mapFixedLine))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBenignWineDiagnosticLine(zDriveLine))
+        assertFalse(com.ruralerides.snapvm.engine.WineContainerProcessManager.isBenignWineDiagnosticLine(realVirtualError))
 
-        val mapFixedCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(mapFixedLine)
+        val mapFixedCls = com.ruralerides.snapvm.engine.WineContainerProcessManager.classifyWineDiagnosticLine(mapFixedLine)
         assertTrue(mapFixedCls.isBenign)
         assertFalse(mapFixedCls.isErrorLine)
         assertEquals(null, mapFixedCls.diagAlert)
 
-        val zDriveCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(zDriveLine)
+        val zDriveCls = com.ruralerides.snapvm.engine.WineContainerProcessManager.classifyWineDiagnosticLine(zDriveLine)
         assertTrue(zDriveCls.isBenign)
         assertFalse(zDriveCls.isErrorLine)
         assertEquals(null, zDriveCls.diagAlert)
 
-        val realVirtualCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(realVirtualError)
+        val realVirtualCls = com.ruralerides.snapvm.engine.WineContainerProcessManager.classifyWineDiagnosticLine(realVirtualError)
         assertFalse(realVirtualCls.isBenign)
         assertTrue(realVirtualCls.isErrorLine)
         assertNotNull(realVirtualCls.diagAlert)
         assertEquals("wine_core", realVirtualCls.diagAlert?.first)
 
-        val realModuleCls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(realModuleError)
+        val realModuleCls = com.ruralerides.snapvm.engine.WineContainerProcessManager.classifyWineDiagnosticLine(realModuleError)
         assertFalse(realModuleCls.isBenign)
         assertTrue(realModuleCls.isErrorLine)
         assertEquals("module", realModuleCls.diagAlert?.first)
@@ -775,7 +775,7 @@ class WineRegressionGuardTest {
         writeProc(2004, "${wineserverBin.absolutePath}\u0000-p", "WINEPREFIX=/tmp/other_prefix_vm_99")
 
         val killedPids = mutableListOf<Int>()
-        val count = com.ruralerides.snapvm.engine.QemuProcessManager.sweepOrphanWinePrefixProcesses(
+        val count = com.ruralerides.snapvm.engine.WineContainerProcessManager.sweepOrphanWinePrefixProcesses(
             prefixDir = prefixDir,
             procRoot = fakeProc,
             selfPid = 9999,
@@ -851,13 +851,13 @@ class WineRegressionGuardTest {
             "sh: lscpu: inaccessible or not found"
         )
         benignSamples.forEach { sample ->
-            val cls = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(sample)
+            val cls = com.ruralerides.snapvm.engine.WineContainerProcessManager.classifyWineDiagnosticLine(sample)
             assertTrue("Expected benign line: $sample", cls.isBenign)
             assertFalse("Must not classify benign line as error: $sample", cls.isErrorLine)
             assertEquals("Must not raise diagAlert for benign line: $sample", null, cls.diagAlert)
         }
 
-        val realError = com.ruralerides.snapvm.engine.QemuProcessManager.classifyWineDiagnosticLine(
+        val realError = com.ruralerides.snapvm.engine.WineContainerProcessManager.classifyWineDiagnosticLine(
             "0024:err:module:import_dll Library missing_foo.dll not found"
         )
         assertFalse(realError.isBenign)
@@ -1309,12 +1309,12 @@ class WineRegressionGuardTest {
             assertTrue(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
             systemReg.writeBytes(ByteArray(16_384) { 'R'.code.toByte() })
             assertTrue(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
-            assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldTriggerSystemRegRepair(systemReg.length()))
+            assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldTriggerSystemRegRepair(systemReg.length()))
 
             // Healthy >= 100 KB system.reg must NOT trigger repair
             systemReg.writeBytes(ByteArray(128_000) { 'R'.code.toByte() })
             assertFalse(WineContainerConfigStore.needsSystemRegRepair(prefixDir))
-            assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldTriggerSystemRegRepair(systemReg.length()))
+            assertFalse(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldTriggerSystemRegRepair(systemReg.length()))
 
             // Plant accidental uppercase dirs and non-symlink lowercase directories inside dosdevices/
             val dosDevices = File(prefixDir, "dosdevices").apply { mkdirs() }
@@ -1388,11 +1388,11 @@ class WineRegressionGuardTest {
 
     @Test
     fun `Manual Wine Shut Down suppresses code 143 and 137 red crash errors while real crashes still surface`() {
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = true))
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(137, userRequestedStop = true))
-        assertTrue(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(0, userRequestedStop = true))
-        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(143, userRequestedStop = false))
-        assertFalse(com.ruralerides.snapvm.engine.QemuProcessManager.shouldSuppressWineExitError(139, userRequestedStop = false))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(143, userRequestedStop = true))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(137, userRequestedStop = true))
+        assertTrue(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(0, userRequestedStop = true))
+        assertFalse(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(143, userRequestedStop = false))
+        assertFalse(com.ruralerides.snapvm.engine.WineContainerProcessManager.shouldSuppressWineExitError(139, userRequestedStop = false))
     }
 
     @Test
@@ -1993,7 +1993,7 @@ class WineRegressionGuardTest {
 
     @Test
     fun `Phase 4 - crash probe and diagnostic filter ignore ntdll_so, Using emulated, and VLC WinSCard misses`() {
-        val benignHeadline = com.ruralerides.snapvm.engine.QemuProcessManager.extractCrashProbeHeadline(
+        val benignHeadline = com.ruralerides.snapvm.engine.WineContainerProcessManager.extractCrashProbeHeadline(
             listOf(
                 "Using emulated /data/user/0/app/files/bionic_vanilla/lib/wine/x86_64-unix/ntdll.so",
                 "Using native(wrapped) libX11.so.6",
@@ -2003,16 +2003,16 @@ class WineRegressionGuardTest {
         )
         assertEquals("Wine/Box64 exited with code 1", benignHeadline)
         assertTrue(
-            com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.isBenignWineDiagnosticLine(
                 "0040:err:module:import_dll Library WinSCard.dll (which is needed by L\"C:\\\\Program Files\\\\VideoLAN\\\\VLC\\\\plugins\\\\foo.dll\") not found"
             )
         )
         assertTrue(
-            com.ruralerides.snapvm.engine.QemuProcessManager.isBenignWineDiagnosticLine(
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.isBenignWineDiagnosticLine(
                 "Using emulated libwine.so.1"
             )
         )
-        val realHeadline = com.ruralerides.snapvm.engine.QemuProcessManager.extractCrashProbeHeadline(
+        val realHeadline = com.ruralerides.snapvm.engine.WineContainerProcessManager.extractCrashProbeHeadline(
             listOf("0024:err:module:import_dll Library missing_custom_game_runtime.dll not found"),
             exitCode = 1
         )

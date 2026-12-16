@@ -885,7 +885,10 @@ private fun DisplayConsoleBody(
     val runtimeProcessManager = remember(context) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(context.applicationContext)
     }
-    val wineX11Frame by runtimeProcessManager.wineX11Framebuffer.collectAsStateWithLifecycle()
+    val runtimeWineProcessManager = remember(context) {
+        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(context.applicationContext)
+    }
+    val wineX11Frame by runtimeWineProcessManager.wineX11Framebuffer.collectAsStateWithLifecycle()
     val latestWineFrame by rememberUpdatedState(wineX11Frame)
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }

@@ -360,6 +360,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     private val procReader = ProcTelemetryReader(application)
     private val processManager = SnapVmRuntimeHost.getProcessManager(application)
     private val secondaryProcessManager = SnapVmRuntimeHost.getSecondaryProcessManager(application)
+    private val wineProcessManager = SnapVmRuntimeHost.getWineProcessManager(application)
     private val assetDownloadManager = VmAssetDownloadManager(application, viewModelScope)
     private val driverManager = VmDriverManager(application, viewModelScope)
     private val softwareManager = VmSoftwareManager(application, viewModelScope)
@@ -510,15 +511,56 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     val preFlightStatus: StateFlow<QemuPreFlightStatus> = processManager.preFlightStatus
     val processState: StateFlow<QemuProcessState> = processManager.processState
+    val qemuRuntimeState: StateFlow<QemuProcessState> = processManager.processState
     val activeVmId: StateFlow<Int?> = processManager.activeVmId
+    val activeQemuVmId: StateFlow<Int?> = processManager.activeVmId
     val activeEngineId: StateFlow<String> = processManager.activeEngineId
     val activeAccelStatus: StateFlow<String> = processManager.activeAccelStatus
     val activePid: StateFlow<Int?> = processManager.activePid
     val activeCommandLine: StateFlow<String> = processManager.activeCommandLine
     val lastError: StateFlow<String?> = processManager.lastError
+    val qemuErrorBanner: StateFlow<String?> = processManager.lastError
     val lastExitCode: StateFlow<Int?> = processManager.lastExitCode
+    val qemuLastExitCode: StateFlow<Int?> = processManager.lastExitCode
     val consoleLogs: StateFlow<List<ConsoleLogLine>> = processManager.consoleLogs
+    val qemuLogs: StateFlow<List<ConsoleLogLine>> = processManager.consoleLogs
     val vmRuntimeErrors: StateFlow<Map<Int, List<ConsoleLogLine>>> = processManager.vmRuntimeErrors
+
+    // Isolated Wine / Proton Container State Flows (ZERO sharing with QEMU VM flows)
+    val wineRuntimeState: StateFlow<QemuProcessState> = wineProcessManager.wineRuntimeState
+    val activeWineContainerId: StateFlow<Int?> = wineProcessManager.activeWineContainerId
+    val activeWineContainerName: StateFlow<String?> = wineProcessManager.activeWineContainerName
+    val wineActiveEngineId: StateFlow<String> = wineProcessManager.activeWineEngineId
+    val wineActiveAccelStatus: StateFlow<String> = wineProcessManager.activeWineAccelStatus
+    val wineActivePid: StateFlow<Int?> = wineProcessManager.activeWinePid
+    val wineActiveCommandLine: StateFlow<String> = wineProcessManager.activeWineCommandLine
+    val wineErrorBanner: StateFlow<String?> = wineProcessManager.wineErrorBanner
+    val wineLastExitCode: StateFlow<Int?> = wineProcessManager.wineLastExitCode
+    val wineLogs: StateFlow<List<ConsoleLogLine>> = wineProcessManager.wineLogs
+    val wineContainerErrors: StateFlow<Map<Int, List<ConsoleLogLine>>> = wineProcessManager.wineContainerErrors
+    val wineAudioMuted: StateFlow<Boolean> = wineProcessManager.wineAudioMuted
+
+    private val _compatibilityReport = MutableStateFlow<com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.UniversalCompatibilityReport?>(null)
+    val compatibilityReport: StateFlow<com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.UniversalCompatibilityReport?> =
+        _compatibilityReport.asStateFlow()
+
+    // Live Wine / Proton Vanilla / Proton ARM64EC version picker state
+    private val _liveRuntimeVersions = MutableStateFlow<List<com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption>>(emptyList())
+    val liveRuntimeVersions: StateFlow<List<com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption>> =
+        _liveRuntimeVersions.asStateFlow()
+    private val _isLoadingRuntimeVersions = MutableStateFlow(false)
+    val isLoadingRuntimeVersions: StateFlow<Boolean> = _isLoadingRuntimeVersions.asStateFlow()
+    private val _runtimeVersionsStatus = MutableStateFlow<String?>(null)
+    val runtimeVersionsStatus: StateFlow<String?> = _runtimeVersionsStatus.asStateFlow()
+
+    // Live Wine File Wiring Inspector & Custom .wcp / .so Importer state
+    private val _wineFileWiringReport = MutableStateFlow<com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.WineFileWiringReport?>(null)
+    val wineFileWiringReport: StateFlow<com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.WineFileWiringReport?> =
+        _wineFileWiringReport.asStateFlow()
+    private val _customImportStatus = MutableStateFlow<String?>(null)
+    val customImportStatus: StateFlow<String?> = _customImportStatus.asStateFlow()
+    private val _isCustomImportBusy = MutableStateFlow(false)
+    val isCustomImportBusy: StateFlow<Boolean> = _isCustomImportBusy.asStateFlow()
 
     // Dual-VM Slot 2 & Advanced Engine Flows
     private val _activeSlotIndex = MutableStateFlow(0)
@@ -559,61 +601,61 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val vncConnectionState: StateFlow<VncConnectionState> = vncClient.connectionState
     val secondaryVncConnectionState: StateFlow<VncConnectionState> = secondaryVncClient.connectionState
     val vncFramebuffer: StateFlow<ImageBitmap?> = vncClient.framebuffer
-    val wineX11Framebuffer: StateFlow<ImageBitmap?> = processManager.wineX11Framebuffer
-    val wineMappedWindowCount: StateFlow<Int> = processManager.wineMappedWindowCount
-    val wineMappedWindows: StateFlow<List<WineWindowSummary>> = processManager.wineMappedWindows
-    val wineAppExitTick: StateFlow<Long> = processManager.wineAppExitTick
-    val wineLivePerfMetrics: StateFlow<com.ruralerides.snapvm.engine.WineLivePerfMetrics> = processManager.wineLivePerfMetrics
-    val safeModeCrashPrompt: StateFlow<SafeModeCrashPrompt?> = processManager.safeModeCrashPrompt
+    val wineX11Framebuffer: StateFlow<ImageBitmap?> = wineProcessManager.wineX11Framebuffer
+    val wineMappedWindowCount: StateFlow<Int> = wineProcessManager.wineMappedWindowCount
+    val wineMappedWindows: StateFlow<List<WineWindowSummary>> = wineProcessManager.wineMappedWindows
+    val wineAppExitTick: StateFlow<Long> = wineProcessManager.wineAppExitTick
+    val wineLivePerfMetrics: StateFlow<com.ruralerides.snapvm.engine.WineLivePerfMetrics> = wineProcessManager.wineLivePerfMetrics
+    val safeModeCrashPrompt: StateFlow<SafeModeCrashPrompt?> = wineProcessManager.safeModeCrashPrompt
     val verifiedGpuTier: StateFlow<com.ruralerides.snapvm.engine.WineEngineFutureGuard.VerifiedGpuTier?> =
-        processManager.verifiedGpuTier
-    val detectedMissingDll: StateFlow<DetectedMissingDll?> = processManager.detectedMissingDll
-    val pendingDotNetMonoPrompt: StateFlow<Pair<Int, String>?> = processManager.pendingDotNetMonoPrompt
+        wineProcessManager.verifiedGpuTier
+    val detectedMissingDll: StateFlow<DetectedMissingDll?> = wineProcessManager.detectedMissingDll
+    val pendingDotNetMonoPrompt: StateFlow<Pair<Int, String>?> = wineProcessManager.pendingDotNetMonoPrompt
 
     fun focusWineWindow(windowId: Int) {
-        processManager.focusWineWindow(windowId)
+        wineProcessManager.focusWineWindow(windowId)
     }
 
     fun toggleMinimizeWineWindow(windowId: Int) {
-        processManager.toggleMinimizeWineWindow(windowId)
+        wineProcessManager.toggleMinimizeWineWindow(windowId)
     }
 
     fun toggleMaximizeWineWindow(windowId: Int) {
-        processManager.toggleMaximizeWineWindow(windowId)
+        wineProcessManager.toggleMaximizeWineWindow(windowId)
     }
 
     fun closeWineWindow(windowId: Int) {
-        processManager.closeWineWindow(windowId)
+        wineProcessManager.closeWineWindow(windowId)
     }
 
     fun snapWineWindowLeft(windowId: Int) {
-        processManager.snapWineWindowLeft(windowId)
+        wineProcessManager.snapWineWindowLeft(windowId)
     }
 
     fun snapWineWindowRight(windowId: Int) {
-        processManager.snapWineWindowRight(windowId)
+        wineProcessManager.snapWineWindowRight(windowId)
     }
 
     fun tileWineWindows() {
-        processManager.tileWineWindows()
+        wineProcessManager.tileWineWindows()
         _statusBanner.value = "Tiled open Wine windows"
     }
 
     fun cascadeWineWindows() {
-        processManager.cascadeWineWindows()
+        wineProcessManager.cascadeWineWindows()
         _statusBanner.value = "Cascaded open Wine windows"
     }
 
     fun minimizeAllWineWindows() {
-        processManager.minimizeAllWineWindows()
+        wineProcessManager.minimizeAllWineWindows()
     }
 
     fun toggleAlwaysOnTopWineWindow(windowId: Int) {
-        processManager.toggleAlwaysOnTopWineWindow(windowId)
+        wineProcessManager.toggleAlwaysOnTopWineWindow(windowId)
     }
 
     fun playWineTestSound(onComplete: ((Boolean, String) -> Unit)? = null) {
-        processManager.playWineTestSound { ok, msg ->
+        wineProcessManager.playWineTestSound { ok, msg ->
             viewModelScope.launch(Dispatchers.Main) {
                 _statusBanner.value = msg
                 onComplete?.invoke(ok, msg)
@@ -623,10 +665,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun restartWineExplorerDesktop(vm: VirtualMachineEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            val isRunning = (processManager.processState.value == QemuProcessState.RUNNING ||
-                processManager.processState.value == QemuProcessState.STARTING) &&
-                processManager.activeVmId.value == vm.id
-            if (isRunning && processManager.restartWineExplorerDesktop(vm)) {
+            val isRunning = (wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING ||
+                wineProcessManager.wineRuntimeState.value == QemuProcessState.STARTING) &&
+                wineProcessManager.activeWineContainerId.value == vm.id
+            if (isRunning && wineProcessManager.restartWineExplorerDesktop(vm)) {
                 _statusBanner.value = "Restarted Explorer desktop in '${vm.name}'"
             } else {
                 launchVm(vm)
@@ -640,7 +682,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         onComplete: ((Boolean, String) -> Unit)? = null
     ) {
         _statusBanner.value = "Terminating hung Wine apps via wineserver -k..."
-        processManager.forceKillHungWineAppsAndRestartDesktop(vm) { ok, msg ->
+        wineProcessManager.forceKillHungWineAppsAndRestartDesktop(vm) { ok, msg ->
             viewModelScope.launch(Dispatchers.Main) {
                 _statusBanner.value = msg
                 onComplete?.invoke(ok, msg)
@@ -657,25 +699,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     command
                 )
             }
-            val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
-                processManager.activeVmId.value == vm.id
-            if (isRunning && processManager.launchWineExecutableInActiveSession(command)) {
+            val isRunning = wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING &&
+                wineProcessManager.activeWineContainerId.value == vm.id
+            if (isRunning && wineProcessManager.launchWineExecutableInActiveSession(command)) {
                 _statusBanner.value = "Running $command in '${vm.name}'..."
                 return@launch
             }
-            if (processManager.activeVmId.value != vm.id ||
-                processManager.processState.value == QemuProcessState.STOPPED ||
-                processManager.processState.value == QemuProcessState.ERROR
+            if (wineProcessManager.activeWineContainerId.value != vm.id ||
+                wineProcessManager.wineRuntimeState.value == QemuProcessState.STOPPED ||
+                wineProcessManager.wineRuntimeState.value == QemuProcessState.ERROR
             ) {
                 withContext(Dispatchers.Main) { launchVm(vm) }
             }
             val startWait = System.currentTimeMillis()
             while (System.currentTimeMillis() - startWait < 25_000L) {
-                if (processManager.processState.value == QemuProcessState.RUNNING &&
-                    processManager.activeVmId.value == vm.id
+                if (wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING &&
+                    wineProcessManager.activeWineContainerId.value == vm.id
                 ) {
                     delay(800L)
-                    if (processManager.launchWineExecutableInActiveSession(command)) {
+                    if (wineProcessManager.launchWineExecutableInActiveSession(command)) {
                         _statusBanner.value = "Running $command in '${vm.name}'..."
                         return@launch
                     }
@@ -698,10 +740,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     filesDir = app.filesDir,
                     containerId = vm.id,
                     prefixDir = prefixDir
-                ) { stream, msg -> processManager.appendLog(stream, msg) }
+                ) { stream, msg -> wineProcessManager.appendLog(stream, msg) }
                 softwareManager.refreshVmSoftware(vm.id)
 
-                // Check if already installed (e.g., cached + manually installed before)
                 val existingBrowser = WineToolsLauncher.resolveInstalledWindowsBrowser(prefixDir)
                 if (existingBrowser != null && existingBrowser.exeName == "firefox.exe") {
                     WineAppCompatShims.injectFirefoxUserJs(prefixDir)
@@ -711,7 +752,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
-                // Locate Firefox 115 ESR installer inside E:\ (drive_c/SnapVM_Apps)
                 val appsDir = File(prefixDir, "drive_c/SnapVM_Apps")
                 val installerFile = appsDir.listFiles()?.firstOrNull {
                     it.isFile && (it.name.equals(VmSoftwarePackageId.FIREFOX_ESR_WIN7_X64.fileName, ignoreCase = true) ||
@@ -724,26 +764,25 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val installCmd = "E:\\${installerFile.name} /S"
                 _statusBanner.value = "Installing Firefox 115 ESR silently inside '${vm.name}'..."
-                val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
-                    processManager.activeVmId.value == vm.id
+                val isRunning = wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING &&
+                    wineProcessManager.activeWineContainerId.value == vm.id
                 if (isRunning) {
-                    processManager.launchWineExecutableInActiveSession(installCmd)
+                    wineProcessManager.launchWineExecutableInActiveSession(installCmd)
                 } else {
                     withContext(Dispatchers.Main) { launchVm(vm) }
                     val bootDeadline = System.currentTimeMillis() + 25_000L
                     while (System.currentTimeMillis() < bootDeadline) {
-                        if (processManager.processState.value == QemuProcessState.RUNNING &&
-                            processManager.activeVmId.value == vm.id
+                        if (wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING &&
+                            wineProcessManager.activeWineContainerId.value == vm.id
                         ) {
                             delay(900L)
-                            processManager.launchWineExecutableInActiveSession(installCmd)
+                            wineProcessManager.launchWineExecutableInActiveSession(installCmd)
                             break
                         }
                         delay(400L)
                     }
                 }
 
-                // Poll for installed firefox.exe up to 90s, then inject YouTube user.js and open targetUrl
                 val installDeadline = System.currentTimeMillis() + 90_000L
                 var resolved = WineToolsLauncher.resolveInstalledWindowsBrowser(prefixDir)
                 while (resolved?.exeName != "firefox.exe" && System.currentTimeMillis() < installDeadline) {
@@ -753,7 +792,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 if (resolved != null && resolved.exeName == "firefox.exe") {
                     WineAppCompatShims.injectFirefoxUserJs(prefixDir)
                     val launchCmd = "\"${resolved.guestExePath}\" \"$targetUrl\""
-                    processManager.launchWineExecutableInActiveSession(launchCmd)
+                    wineProcessManager.launchWineExecutableInActiveSession(launchCmd)
                     _statusBanner.value = "Firefox 115 ESR installed! Opening $targetUrl..."
                 } else {
                     _statusBanner.value = "Firefox installer started (${installerFile.name}). Tap YouTube again once setup finishes."
@@ -764,27 +803,27 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun repairWineRegistryAndShortcuts(vm: VirtualMachineEntity) {
         _statusBanner.value = "Repairing Windows COM registry & Start Menu shortcuts for ${vm.name}..."
-        processManager.repairWineRegistryAndShortcuts(vm) { _, message ->
+        wineProcessManager.repairWineRegistryAndShortcuts(vm) { _, message ->
             _statusBanner.value = message
         }
     }
 
     fun dismissSafeModeCrashPrompt() {
-        processManager.dismissSafeModeCrashPrompt()
+        wineProcessManager.dismissSafeModeCrashPrompt()
     }
 
     fun clearDetectedMissingDll() {
-        processManager.clearDetectedMissingDll()
+        wineProcessManager.clearDetectedMissingDll()
     }
 
     fun dismissPendingDotNetMonoPrompt() {
-        processManager.dismissPendingDotNetMonoPrompt()
+        wineProcessManager.dismissPendingDotNetMonoPrompt()
     }
 
     fun relaunchAppInSafeMode(vm: VirtualMachineEntity, prompt: SafeModeCrashPrompt) {
-        processManager.dismissSafeModeCrashPrompt()
+        wineProcessManager.dismissSafeModeCrashPrompt()
         _statusBanner.value = "Relaunching in Safe Mode (WineD3D, pure-interpreter)..."
-        processManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = true)
+        wineProcessManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = true)
     }
 
     fun saveSafeModeForApp(vm: VirtualMachineEntity, prompt: SafeModeCrashPrompt) {
@@ -792,7 +831,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val exeKey = WineAppProfileStore.normalizeExeKey(prompt.commandLine)
             val profile = WineAppProfileStore.buildSafeModeProfile(exeKey)
             WineAppProfileStore.saveProfile(getApplication<Application>().filesDir, vm.id, profile)
-            processManager.dismissSafeModeCrashPrompt()
+            wineProcessManager.dismissSafeModeCrashPrompt()
             withContext(Dispatchers.Main) {
                 _statusBanner.value = "Saved Safe Mode profile for '$exeKey'"
             }
@@ -805,12 +844,34 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val existing = WineContainerConfigStore.loadOrCreate(appCtx, vm)
             val updated = existing.copy(dxWrapper = com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL)
             WineContainerConfigStore.saveConfig(appCtx.filesDir, vm.id, updated)
-            processManager.dismissSafeModeCrashPrompt()
+            wineProcessManager.dismissSafeModeCrashPrompt()
             withContext(Dispatchers.Main) {
                 _statusBanner.value = "Switched '${vm.name}' to WineD3D OpenGL (bypassing broken Vulkan/DXVK)."
             }
             if (prompt != null && prompt.commandLine.isNotBlank()) {
-                processManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = true)
+                wineProcessManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = true)
+            }
+        }
+    }
+
+    fun applyWine16KbSafeRecovery(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val existing = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+            val updated = existing.copy(
+                dxWrapper = com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL,
+                box64Preset = com.ruralerides.snapvm.engine.WinlatorBox64Preset.COMPATIBILITY
+            )
+            WineContainerConfigStore.saveConfig(appCtx.filesDir, vm.id, updated)
+            com.ruralerides.snapvm.engine.WineContainerProcessManager.purgeBrokenBionicSysrootLibraries(appCtx.filesDir)
+            wineProcessManager.dismissSafeModeCrashPrompt()
+            wineProcessManager.appendLog(
+                "SYSTEM",
+                "[WINE-RECOVERY] Applied 16KB/SIGBUS Safe Mode (WineD3D OpenGL + Box64 Compatibility + sysroot check) for '${vm.name}'."
+            )
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Applied 16KB/SIGBUS Safe Recovery & relaunching '${vm.name}'..."
+                launchVm(vm)
             }
         }
     }
@@ -829,13 +890,113 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 config = existing,
                 hostExeFile = hostExe
             )
-            processManager.dismissSafeModeCrashPrompt()
-            processManager.appendLog("SYSTEM", "[WINE-DOCTOR] ${fix.summary}")
+            wineProcessManager.dismissSafeModeCrashPrompt()
+            wineProcessManager.appendLog("SYSTEM", "[WINE-DOCTOR] ${fix.summary}")
             withContext(Dispatchers.Main) {
                 _statusBanner.value = "Applied 39-Bit Memory Fix (BOX64_MMAP32=1 + low-memory snapvm.cfg) for '${vm.name}'."
             }
             if (prompt != null && prompt.commandLine.isNotBlank()) {
-                processManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = false)
+                wineProcessManager.launchWineExecutableInActiveSession(vm, prompt.commandLine, forceSafeMode = false)
+            }
+        }
+    }
+
+    fun stopActiveWineContainer(force: Boolean = false) {
+        wineProcessManager.stopActiveContainer(force = force) { msg ->
+            viewModelScope.launch(Dispatchers.Main) {
+                _statusBanner.value = msg
+            }
+        }
+        if (force) {
+            _isImmersiveFullscreen.value = false
+            if (_wineTab.value == WineWorkspaceTab.VIEWER) {
+                _wineTab.value = WineWorkspaceTab.CONTAINERS
+            }
+        }
+    }
+
+    fun clearWineLogs() {
+        wineProcessManager.clearLogs()
+    }
+
+    fun toggleWineAudioMute() {
+        val muted = wineProcessManager.toggleAudioMute()
+        _statusBanner.value = if (muted) "Wine container audio muted" else "Wine container audio active"
+    }
+
+    fun copyWineCrashLogsToClipboard(context: Context) {
+        val report = wineProcessManager.buildExportableWineCrashReport()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("SnapVM Wine Diagnostic Report", report))
+        _statusBanner.value = "Copied Wine diagnostic & crash report to clipboard"
+    }
+
+    fun shareWineCrashLogs(context: Context) {
+        val report = wineProcessManager.buildExportableWineCrashReport()
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "SnapVM Studio Wine Diagnostic Report")
+            putExtra(Intent.EXTRA_TEXT, report)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Export Wine Logs").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
+    fun refreshCompatibilityReport(
+        vm: VirtualMachineEntity?,
+        engineMode: com.ruralerides.snapvm.engine.EngineMode? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val mode = engineMode ?: when {
+                vm != null -> com.ruralerides.snapvm.engine.EngineModeRouter.resolve(vm)
+                _workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS ->
+                    com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER
+                else -> com.ruralerides.snapvm.engine.EngineMode.QEMU_VM
+            }
+            val report = com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.evaluateTarget(
+                context = app,
+                vm = vm,
+                engineMode = mode,
+                hostSpecs = _hostSpecs.value
+            )
+            _compatibilityReport.value = report
+        }
+    }
+
+    fun installCompatibilityDownload(
+        vm: VirtualMachineEntity?,
+        item: com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.CompatibilityDownloadItem
+    ) {
+        when (item.backend) {
+            com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.DownloadBackend.VM_ASSET -> {
+                val assetId = item.vmAssetId
+                if (assetId != null) {
+                    _statusBanner.value = "Fetching ${item.title}..."
+                    downloadVmAsset(assetId)
+                }
+            }
+            com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.DownloadBackend.VM_DRIVER_ISO -> {
+                val driverId = item.vmDriverPackageId
+                if (vm != null && driverId != null) {
+                    _statusBanner.value = "Downloading ${item.title} for '${vm.name}'..."
+                    downloadAndAutoPackageVmDriver(vm, driverId)
+                } else {
+                    _statusBanner.value = "Select a VM first to attach ${item.title}."
+                }
+            }
+            com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.DownloadBackend.WINE_MONO_GECKO -> {
+                if (vm != null) {
+                    if (item.id.contains("gecko", ignoreCase = true)) {
+                        installWineGeckoForContainer(vm)
+                    } else {
+                        installDotNetMonoForContainer(vm)
+                    }
+                } else {
+                    _statusBanner.value = "Select a Wine container first to install ${item.title}."
+                }
             }
         }
     }
@@ -979,9 +1140,14 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val liveGpu = runCatching {
                 com.ruralerides.snapvm.engine.TurnipDriverManager.readLiveGpuTelemetry(appCtx)
             }.getOrDefault(com.ruralerides.snapvm.engine.LiveGpuTelemetrySnapshot())
-            val rawLogLines = consoleLogs.value.map { it.text }
+            val isWineTarget = targetVm != null && com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(targetVm)
+            val rawLogLines = if (isWineTarget) {
+                wineLogs.value.map { it.text }
+            } else {
+                qemuLogs.value.map { it.text }
+            }
             val logAnomalies = com.ruralerides.snapvm.engine.SnappyVmFeaturePack.extractLogAnomalies(rawLogLines)
-            val activePrompt = safeModeCrashPrompt.value
+            val activePrompt = if (isWineTarget) safeModeCrashPrompt.value else null
 
             if (targetVm == null) {
                 val bottleneck = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.analyzeBottlenecks(
@@ -997,6 +1163,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     activeConfig = null,
                     activeGpuTier = null,
                     healthReport = null,
+                    recentCrashDiagnosis = null,
                     presetPreviews = emptyList(),
                     bottleneckReport = bottleneck,
                     vmHealthReport = null,
@@ -1008,16 +1175,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 return@launch
             }
 
-            val isWineTarget = WineContainerConfigStore.isWineEnvironment(targetVm) ||
-                targetVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
-                targetVm.engineType == VirtualizationEngineType.BOX64_FEX
-
             if (!isWineTarget) {
                 val preFlight = preFlightStatus.value
                 val vmHealth = VmBootHealthAdvisor.auditVm(targetVm, freshHostSpecs, preFlight)
                 val vmErrLines = vmRuntimeErrors.value[targetVm.id].orEmpty().map { it.text }
                 val combinedVmLogs = rawLogLines + vmErrLines
-                val exit = if (activeVmId.value == targetVm.id) (lastExitCode.value ?: 0) else 0
+                val exit = if (activeQemuVmId.value == targetVm.id) (qemuLastExitCode.value ?: 0) else 0
                 val vmCrash = if (exit != 0 || vmErrLines.isNotEmpty() || logAnomalies.isNotEmpty()) {
                     QemuCrashAnalyzer.analyze(combinedVmLogs, if (exit != 0) exit else 1)
                 } else {
@@ -1074,26 +1237,30 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 gpuTier = gpuTier,
                 checkTcp = true
             )
+            val wineErrLines = wineContainerErrors.value[targetVm.id].orEmpty().map { it.text }
+            val combinedWineLogs = rawLogLines + wineErrLines
             val crashDiag = if (activePrompt != null) {
                 com.ruralerides.snapvm.engine.SnapVmLocalDoctor.diagnoseAppCrash(
                     exeName = activePrompt.exeName,
                     exitCode = activePrompt.exitCode,
-                    logLines = rawLogLines + listOfNotNull(activePrompt.diagnosis?.lastErrLine),
+                    logLines = combinedWineLogs + listOfNotNull(activePrompt.diagnosis?.lastErrLine),
                     missingDllName = activePrompt.diagnosis?.missingDllName,
                     activeGpuTier = gpuTier
                 )
             } else {
                 val inferredCode = when {
-                    rawLogLines.any { it.contains("map_fixed_area", true) || it.contains("try_map_free_area", true) } -> 137
-                    rawLogLines.any { it.contains("code 84", true) } -> 84
-                    rawLogLines.any { it.contains("import_dll", true) } -> 53
-                    else -> lastExitCode.value ?: 0
+                    combinedWineLogs.any { it.contains("code 135", true) || it.contains("SIGBUS", true) } -> 135
+                    combinedWineLogs.any { it.contains("code 139", true) || it.contains("SIGSEGV", true) } -> 139
+                    combinedWineLogs.any { it.contains("map_fixed_area", true) || it.contains("try_map_free_area", true) } -> 137
+                    combinedWineLogs.any { it.contains("code 84", true) } -> 84
+                    combinedWineLogs.any { it.contains("import_dll", true) } -> 53
+                    else -> if (activeWineContainerId.value == targetVm.id) (wineLastExitCode.value ?: 0) else 0
                 }
-                if (inferredCode != 0 || rawLogLines.any { it.contains("winegstreamer_create_video_decoder", true) || it.contains("icd=none", true) }) {
+                if (inferredCode != 0 || combinedWineLogs.any { it.contains("winegstreamer_create_video_decoder", true) || it.contains("icd=none", true) }) {
                     com.ruralerides.snapvm.engine.SnapVmLocalDoctor.diagnoseAppCrash(
                         exeName = targetVm.name,
                         exitCode = if (inferredCode != 0) inferredCode else 1,
-                        logLines = rawLogLines,
+                        logLines = combinedWineLogs,
                         activeGpuTier = gpuTier
                     )
                 } else {
@@ -1107,7 +1274,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 liveGpu = liveGpu,
                 config = config,
                 gpuTier = gpuTier,
-                recentLogs = rawLogLines
+                recentLogs = combinedWineLogs
             )
             val discoveredExes = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.discoverContainerExecutables(prefixDir)
 
@@ -1135,18 +1302,16 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     ): VirtualMachineEntity? {
         val all = virtualMachines.value
         val scoped = when (filter.uppercase(java.util.Locale.ROOT)) {
-            "VM" -> all.filter {
-                !WineContainerConfigStore.isWineEnvironment(it) &&
-                    it.engineType != VirtualizationEngineType.FEX_WINE_DXVK &&
-                    it.engineType != VirtualizationEngineType.BOX64_FEX
-            }
-            "WINE" -> all.filter {
-                WineContainerConfigStore.isWineEnvironment(it) ||
-                    it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
-            }
+            "VM" -> all.filter { com.ruralerides.snapvm.engine.EngineModeRouter.isQemuVm(it) }
+            "WINE" -> all.filter { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
             else -> all
         }.ifEmpty { all }
-        val activeMatch = scoped.firstOrNull { it.id == activeVmId.value }
+        val activeMatch = when (filter.uppercase(java.util.Locale.ROOT)) {
+            "WINE" -> scoped.firstOrNull { it.id == activeWineContainerId.value }
+            "VM" -> scoped.firstOrNull { it.id == activeQemuVmId.value }
+            else -> scoped.firstOrNull { it.id == activeWineContainerId.value }
+                ?: scoped.firstOrNull { it.id == activeQemuVmId.value }
+        }
         return scoped.firstOrNull { it.id == preferredId }
             ?: activeMatch
             ?: scoped.firstOrNull { it.id == _selectedWineVmId.value }
@@ -1333,7 +1498,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         selectWineContainer(vm.id)
         selectWineTab(WineWorkspaceTab.VIEWER)
-        processManager.launchWineExecutableInActiveSession(vm, hostFile.absolutePath, forceSafeMode = false)
+        wineProcessManager.launchWineExecutableInActiveSession(vm, hostFile.absolutePath, forceSafeMode = false)
     }
 
     fun sendSmartAssistantQuery(vm: VirtualMachineEntity?, query: String) {
@@ -1346,15 +1511,16 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             body = trimmed
         )
         val state = _smartAssistantState.value
-        val logLines = consoleLogs.value.map { it.text }
+        val isWineTarget = vm != null && com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(vm)
+        val logLines = if (isWineTarget) wineLogs.value.map { it.text } else qemuLogs.value.map { it.text }
         val reply = com.ruralerides.snapvm.engine.SnapVmAssistantAdvisor.answerLiveQuery(
             query = trimmed,
             logLines = logLines,
             config = state.activeConfig,
             healthReport = state.healthReport,
             bottleneckReport = state.bottleneckReport,
-            lastCrash = safeModeCrashPrompt.value,
-            containerName = vm?.name ?: "Active Container"
+            lastCrash = if (isWineTarget) safeModeCrashPrompt.value else null,
+            containerName = vm?.name ?: "Active Target"
         )
         _smartAssistantState.value = state.copy(
             selectedSection = SmartAssistantSection.LOG_CHAT,
@@ -1367,12 +1533,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openSmartAssistantForCrash(vm: VirtualMachineEntity?, prompt: SafeModeCrashPrompt?) {
-        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+        val isWine = vm?.let { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
+            ?: (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS)
+        if (isWine) {
+            _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS
             _wineTab.value = WineWorkspaceTab.ASSISTANT
         } else {
+            _workspaceMode.value = SnapVmWorkspaceMode.VIRTUAL_MACHINES
             _selectedTab.value = AppTab.ASSISTANT
         }
         _smartAssistantState.value = _smartAssistantState.value.copy(
+            targetFilter = if (isWine) "WINE" else "VM",
             selectedContainerId = vm?.id ?: _smartAssistantState.value.selectedContainerId,
             selectedSection = SmartAssistantSection.HEALTH_CRASH
         )
@@ -1383,8 +1554,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun installRuntimePackageInWine(vm: VirtualMachineEntity, pkgId: VmSoftwarePackageId) {
-        processManager.clearDetectedMissingDll()
-        processManager.dismissSafeModeCrashPrompt()
+        wineProcessManager.clearDetectedMissingDll()
+        wineProcessManager.dismissSafeModeCrashPrompt()
         val appCtx = getApplication<Application>()
         val prefixDir = File(appCtx.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
 
@@ -1396,7 +1567,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     filesDir = appCtx.filesDir,
                     containerId = vm.id,
                     prefixDir = prefixDir
-                ) { stream, msg -> processManager.appendLog(stream, msg) }
+                ) { stream, msg -> wineProcessManager.appendLog(stream, msg) }
                 softwareManager.refreshVmSoftware(vm.id)
 
                 val cleanName = File(pkgId.fileName).name
@@ -1424,11 +1595,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
-                val isRunning = (processManager.processState.value == QemuProcessState.RUNNING ||
-                    processManager.processState.value == QemuProcessState.STARTING) &&
-                    processManager.activeVmId.value == vm.id
+                val isRunning = (wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING ||
+                    wineProcessManager.wineRuntimeState.value == QemuProcessState.STARTING) &&
+                    wineProcessManager.activeWineContainerId.value == vm.id
                 if (isRunning) {
-                    val ok = processManager.launchWineExecutableInActiveSession(vm, guestCmd)
+                    val ok = wineProcessManager.launchWineExecutableInActiveSession(vm, guestCmd)
                     withContext(Dispatchers.Main) {
                         _statusBanner.value = if (ok) {
                             "Executing ${pkgId.title} silently inside '${vm.name}'..."
@@ -1527,7 +1698,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 if (res.updatedConfig != null) {
                     WineContainerConfigStore.saveConfig(context.filesDir, vm.id, res.updatedConfig)
                 }
-                processManager.clearDetectedMissingDll()
+                wineProcessManager.clearDetectedMissingDll()
                 withContext(Dispatchers.Main) {
                     _statusBanner.value = res.summary
                     onComplete?.invoke(res)
@@ -1543,7 +1714,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun installDotNetMonoForContainer(vm: VirtualMachineEntity) {
-        processManager.dismissPendingDotNetMonoPrompt()
+        wineProcessManager.dismissPendingDotNetMonoPrompt()
         _statusBanner.value = "Preparing Wine Mono (.NET) for '${vm.name}'..."
         val app = getApplication<Application>()
         val prefixDir = File(app.filesDir, "wine_prefix_vm_${vm.id}")
@@ -1594,7 +1765,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun launchDotNetAppIgnoringMonoPrompt(vm: VirtualMachineEntity, guestCommand: String) {
-        processManager.dismissPendingDotNetMonoPrompt()
+        wineProcessManager.dismissPendingDotNetMonoPrompt()
         launchWindowsProgramInWine(vm, guestCommand)
     }
 
@@ -1665,7 +1836,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             val prefixDir = File(app.filesDir, "wine_prefix_vm_${vm.id}")
-            processManager.restartActiveWineserver(prefixDir)
+            wineProcessManager.restartActiveWineserver(prefixDir)
             _statusBanner.value = "Restarted wineserver for ${vm.name}. Re-launching Wine desktop…"
             launchVm(vm)
         }
@@ -2548,11 +2719,18 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         _workspaceMode.value = mode
         _isImmersiveFullscreen.value = false
         prefs.edit().putString("snapvm_workspace_mode", mode.name).apply()
+        val scopedFilter = if (mode == SnapVmWorkspaceMode.WINE_CONTAINERS) "WINE" else "VM"
+        if (_smartAssistantState.value.targetFilter != scopedFilter) {
+            _smartAssistantState.value = _smartAssistantState.value.copy(targetFilter = scopedFilter)
+        }
         _statusBanner.value = null
     }
 
     fun selectWineTab(tab: WineWorkspaceTab) {
         _wineTab.value = tab
+        if (tab == WineWorkspaceTab.ASSISTANT) {
+            setSmartAssistantTargetFilter("WINE")
+        }
         _statusBanner.value = null
     }
 
@@ -2586,12 +2764,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     _selectedBionicWineRuntime.value = Box64WineRootfsHelper.getSelectedBionicRuntime(app)
                     refreshPreFlight()
                     val msg = "Imported ${targetRuntime.label} at ${installedDir.name} — ready for Wine!"
-                    processManager.appendLog("SYSTEM", msg)
+                    wineProcessManager.appendLog("SYSTEM", msg)
                     _statusBanner.value = msg
                 },
                 onFailure = { err ->
                     val msg = "Wine .wcp import failed: ${err.message ?: "Invalid or incompatible Wine archive"}"
-                    processManager.appendLog("STDERR", msg)
+                    wineProcessManager.appendLog("STDERR", msg)
                     _statusBanner.value = msg
                 }
             )
@@ -2620,6 +2798,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
+        if (tab == AppTab.ASSISTANT) {
+            setSmartAssistantTargetFilter("VM")
+        }
         _statusBanner.value = null
     }
 
@@ -4379,6 +4560,28 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         if (_hapticsEnabled.value) {
             tactileHaptics.performVmBootPulse()
         }
+        val resolvedEngineMode = com.ruralerides.snapvm.engine.EngineModeRouter.resolve(launchTarget)
+        if (resolvedEngineMode == com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER) {
+            wineButtonMask = 0
+            vncClient.disconnect()
+            wineProcessManager.setAudioMuted(_startVmsMuted.value)
+            wineProcessManager.launchContainer(
+                vm = launchTarget,
+                sandboxSnapshotMode = sandboxSnapshotMode
+            )
+            _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS
+            _selectedWineVmId.value = launchTarget.id
+            _wineTab.value = WineWorkspaceTab.VIEWER
+            _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
+            if (sandboxSnapshotMode) {
+                _statusBanner.value = "Disposable Wine Sandbox active for '${launchTarget.name}' — changes isolated"
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                SnapVmPinnedWidget.refreshAll(getApplication())
+            }
+            return
+        }
+
         vncClient.setTargetFps(launchFps)
         vncClient.setTurboVideoMode(effectiveTurboVideo)
         vncClient.setRenderScale(launchTarget.displayRenderScale)
@@ -4389,17 +4592,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             sandboxSnapshotMode = sandboxSnapshotMode,
             luksPassphrase = luksPassphrase
         )
-        val isWineLaunch = WineContainerConfigStore.isWineEnvironment(launchTarget) ||
-            launchTarget.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
-            launchTarget.engineType == VirtualizationEngineType.BOX64_FEX
-        if (isWineLaunch) {
-            _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS
-            _selectedWineVmId.value = launchTarget.id
-            _wineTab.value = WineWorkspaceTab.VIEWER
-        } else {
-            _workspaceMode.value = SnapVmWorkspaceMode.VIRTUAL_MACHINES
-            _selectedTab.value = AppTab.DISPLAY_CONSOLE
-        }
+        _workspaceMode.value = SnapVmWorkspaceMode.VIRTUAL_MACHINES
+        _selectedTab.value = AppTab.DISPLAY_CONSOLE
         _isImmersiveFullscreen.value = _autoFullscreenOnLaunch.value
         when {
             sandboxSnapshotMode ->
@@ -4413,13 +4607,6 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch(Dispatchers.IO) {
             SnapVmPinnedWidget.refreshAll(getApplication())
-            if (com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(launchTarget) ||
-                launchTarget.engineType == VirtualizationEngineType.FEX_WINE_DXVK
-            ) {
-                wineButtonMask = 0
-                vncClient.disconnect()
-                return@launch
-            }
             if (launchTarget.headlessNoVnc &&
                 !launchTarget.displayBackend.equals(QemuCommandBuilder.DISPLAY_SDL_NATIVE, ignoreCase = true)
             ) {
@@ -4904,11 +5091,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 else -> winTarget
             }
-            val isRunning = (processManager.processState.value == QemuProcessState.RUNNING ||
-                processManager.processState.value == QemuProcessState.STARTING) &&
-                processManager.activeVmId.value == vm.id
+            val isRunning = (wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING ||
+                wineProcessManager.wineRuntimeState.value == QemuProcessState.STARTING) &&
+                wineProcessManager.activeWineContainerId.value == vm.id
             if (isRunning) {
-                val launched = processManager.launchWineExecutableInActiveSession(vm, guestCommand)
+                val launched = wineProcessManager.launchWineExecutableInActiveSession(vm, guestCommand)
                 _statusBanner.value = if (launched) {
                     "Running $cleanName inside active Wine session ($guestCommand)"
                 } else {
@@ -5946,10 +6133,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             val profile = DeviceHardwareProfiler.getOrProbeProfile(app)
             val selectedOpt = Box64WineRootfsHelper.getSelectedBionicRuntime(app)
             val existingWine = Box64WineRootfsHelper.findWineRootfsIn(app.filesDir, selectedOpt)
-            val targetAsset = if (selectedOpt == BionicWineRuntimeOption.VANILLA_WINE) {
-                VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
-            } else {
-                VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+            val targetAsset = when (selectedOpt) {
+                BionicWineRuntimeOption.VANILLA_WINE -> VmAssetId.WINE_VANILLA_BIONIC_ROOTFS
+                BionicWineRuntimeOption.PROTON_9_0 -> VmAssetId.WINE_BOX64_MINIMAL_ROOTFS
+                BionicWineRuntimeOption.PROTON_11_X64 -> VmAssetId.PROTON_11_X86_64_ROOTFS
+                BionicWineRuntimeOption.PROTON_11_ARM64EC -> VmAssetId.PROTON_11_ARM64EC_ROOTFS
             }
 
             if (existingWine != null && Box64WineRootfsHelper.hasRealWineElfBinaries(existingWine)) {
@@ -6102,10 +6290,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching {
                 com.ruralerides.snapvm.engine.SnappyVmFeaturePack.recordWineCmdHistory(app.filesDir, vm.id, executablePath)
             }
-            val isRunning = processManager.processState.value == QemuProcessState.RUNNING &&
-                processManager.activeVmId.value == vm.id
+            val isRunning = wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING &&
+                wineProcessManager.activeWineContainerId.value == vm.id
             if (isRunning) {
-                val launched = processManager.launchWineExecutableInActiveSession(executablePath)
+                val launched = wineProcessManager.launchWineExecutableInActiveSession(executablePath)
                 if (launched) {
                     _statusBanner.value = "Launched $executablePath in active Wine session"
                     return@launch
@@ -6345,28 +6533,28 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncPointer(buttonMask: Int, x: Int, y: Int) {
-        if (processManager.isWineSessionActive()) {
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
             wineButtonMask = buttonMask
-            processManager.sendWinePointerEvent(buttonMask, x, y)
+            wineProcessManager.sendWinePointerEvent(buttonMask, x, y)
             return
         }
         vncClient.sendPointerEvent(buttonMask, x, y)
     }
 
     fun sendWineMultiTouch(pointers: List<WinlatorXServer.TouchPointerSample>) {
-        if (processManager.isWineSessionActive()) {
-            processManager.sendWineMultiTouchEvent(pointers)
+        if (wineProcessManager.isWineSessionActive()) {
+            wineProcessManager.sendWineMultiTouchEvent(pointers)
         }
     }
 
     fun setVncPointerButtonState(buttonBit: Int, pressed: Boolean) {
-        if (processManager.isWineSessionActive()) {
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
             wineButtonMask = if (pressed) {
                 wineButtonMask or buttonBit
             } else {
                 wineButtonMask and buttonBit.inv()
             }
-            processManager.sendWinePointerButtonState(buttonBit, pressed)
+            wineProcessManager.sendWinePointerButtonState(buttonBit, pressed)
             return
         }
         vncClient.setPointerButtonState(buttonBit, pressed)
@@ -6382,7 +6570,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun handleHardwareVolumeMouseKey(keyCode: Int, isDown: Boolean, isRepeat: Boolean = false): Boolean {
         if (!_welcomeCompleted.value) return false
         val isWineViewer = _workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS &&
-            _wineTab.value == WineWorkspaceTab.VIEWER && processManager.isWineSessionActive()
+            _wineTab.value == WineWorkspaceTab.VIEWER && wineProcessManager.isWineSessionActive()
         val isDisplayConsole = _selectedTab.value == AppTab.DISPLAY_CONSOLE
         if (!isWineViewer && !isDisplayConsole) return false
         if (!volumeKeysMouseClicksEnabled.value) return false
@@ -6396,10 +6584,10 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         if (isWineViewer) {
             if (isDown) {
                 if (!isRepeat) {
-                    processManager.sendWinePointerButtonState(buttonBit, true)
+                    wineProcessManager.sendWinePointerButtonState(buttonBit, true)
                 }
             } else {
-                processManager.sendWinePointerButtonState(buttonBit, false)
+                wineProcessManager.sendWinePointerButtonState(buttonBit, false)
             }
         } else {
             if (isDown) {
@@ -6412,8 +6600,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncKey(keysym: Int, down: Boolean) {
-        if (processManager.isWineSessionActive()) {
-            processManager.sendWineKeyEvent(keysym, down)
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
+            wineProcessManager.sendWineKeyEvent(keysym, down)
             return
         }
         vncClient.sendKeyEvent(keysym, down)
@@ -6426,17 +6614,17 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         shift: Boolean,
         superWin: Boolean
     ) {
-        if (processManager.isWineSessionActive()) {
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
             viewModelScope.launch(Dispatchers.IO) {
-                if (ctrl) processManager.sendWineKeyEvent(0xFFE3, true)
-                if (alt) processManager.sendWineKeyEvent(0xFFE9, true)
-                if (shift) processManager.sendWineKeyEvent(0xFFE1, true)
-                processManager.sendWineKeyEvent(keysym, true)
+                if (ctrl) wineProcessManager.sendWineKeyEvent(0xFFE3, true)
+                if (alt) wineProcessManager.sendWineKeyEvent(0xFFE9, true)
+                if (shift) wineProcessManager.sendWineKeyEvent(0xFFE1, true)
+                wineProcessManager.sendWineKeyEvent(keysym, true)
                 delay(90L)
-                processManager.sendWineKeyEvent(keysym, false)
-                if (shift) processManager.sendWineKeyEvent(0xFFE1, false)
-                if (alt) processManager.sendWineKeyEvent(0xFFE9, false)
-                if (ctrl) processManager.sendWineKeyEvent(0xFFE3, false)
+                wineProcessManager.sendWineKeyEvent(keysym, false)
+                if (shift) wineProcessManager.sendWineKeyEvent(0xFFE1, false)
+                if (alt) wineProcessManager.sendWineKeyEvent(0xFFE9, false)
+                if (ctrl) wineProcessManager.sendWineKeyEvent(0xFFE3, false)
             }
             return
         }
@@ -6700,7 +6888,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncText(text: String) {
-        if (processManager.isWineSessionActive()) {
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
             viewModelScope.launch(Dispatchers.IO) {
                 for (ch in text) {
                     val keysym = when (ch) {
@@ -6708,9 +6896,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                         '\t' -> 0xFF09
                         else -> ch.code
                     }
-                    processManager.sendWineKeyEvent(keysym, true)
+                    wineProcessManager.sendWineKeyEvent(keysym, true)
                     delay(12L)
-                    processManager.sendWineKeyEvent(keysym, false)
+                    wineProcessManager.sendWineKeyEvent(keysym, false)
                 }
             }
             return
@@ -6724,7 +6912,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun sendVncCtrlAltDel() {
-        if (processManager.isWineSessionActive()) {
+        if (_workspaceMode.value == SnapVmWorkspaceMode.WINE_CONTAINERS && wineProcessManager.isWineSessionActive()) {
             sendVncKeyWithModifiers(0xFFFF, ctrl = true, alt = true, shift = false, superWin = false)
             return
         }
@@ -8853,6 +9041,593 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 _statusBanner.value = "Exported SnapDrivers-WDK-CloudKit.zip (${zipBytes.size / 1024} KB) — ready for GitHub Actions (x64/x86/ARM64)!"
             } catch (e: Exception) {
                 _statusBanner.value = "Cloud WDK ZIP export failed: ${e.message}"
+            }
+        }
+    }
+
+    // =========================================================================
+    // WINE PRO TOOLS, VM PRO TOOLS & SNAPPY HYBRID AI PRO ACTIONS
+    // =========================================================================
+
+    private val _wineLiveTasks = MutableStateFlow<List<com.ruralerides.snapvm.engine.WineProToolsEngine.LiveWineTask>>(emptyList())
+    val wineLiveTasks: StateFlow<List<com.ruralerides.snapvm.engine.WineProToolsEngine.LiveWineTask>> = _wineLiveTasks.asStateFlow()
+
+    private val _wineSafeRegEntries = MutableStateFlow<List<com.ruralerides.snapvm.engine.WineProToolsEngine.SafeRegEntry>>(emptyList())
+    val wineSafeRegEntries: StateFlow<List<com.ruralerides.snapvm.engine.WineProToolsEngine.SafeRegEntry>> = _wineSafeRegEntries.asStateFlow()
+
+    private val _wineSafeRegHealthy = MutableStateFlow(false)
+    val wineSafeRegHealthy: StateFlow<Boolean> = _wineSafeRegHealthy.asStateFlow()
+
+    private val _winePrefixBackups = MutableStateFlow<List<com.ruralerides.snapvm.engine.WineProToolsEngine.PrefixBackupInfo>>(emptyList())
+    val winePrefixBackups: StateFlow<List<com.ruralerides.snapvm.engine.WineProToolsEngine.PrefixBackupInfo>> = _winePrefixBackups.asStateFlow()
+
+    private val _wineShaderCacheStats = MutableStateFlow(com.ruralerides.snapvm.engine.WineProToolsEngine.ShaderCacheStats(0L, 0, emptyList()))
+    val wineShaderCacheStats: StateFlow<com.ruralerides.snapvm.engine.WineProToolsEngine.ShaderCacheStats> = _wineShaderCacheStats.asStateFlow()
+
+    private val _winePerAppProfiles = MutableStateFlow<List<com.ruralerides.snapvm.engine.WineAppProfileOverride>>(emptyList())
+    val winePerAppProfiles: StateFlow<List<com.ruralerides.snapvm.engine.WineAppProfileOverride>> = _winePerAppProfiles.asStateFlow()
+
+    fun refreshWineProTools(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val filesDir = getApplication<Application>().filesDir
+            val prefixDir = com.ruralerides.snapvm.engine.EngineModeRouter.winePrefixDir(filesDir, vm.id)
+            val tasks = com.ruralerides.snapvm.engine.WineProToolsEngine.scanLiveWineTasks(
+                containerId = vm.id,
+                mappedWindows = wineMappedWindows.value,
+                activeWinePid = wineActivePid.value
+            )
+            val (regHealthy, regEntries) = com.ruralerides.snapvm.engine.WineProToolsEngine.readSafeRegistryEntries(prefixDir)
+            val backups = com.ruralerides.snapvm.engine.WineProToolsEngine.listPrefixBackups(filesDir, vm.id)
+            val shaderStats = com.ruralerides.snapvm.engine.WineProToolsEngine.inspectShaderCache(filesDir, vm.id)
+            val appProfiles = com.ruralerides.snapvm.engine.WineAppProfileStore.loadProfiles(filesDir, vm.id)
+
+            _wineLiveTasks.value = tasks
+            _wineSafeRegHealthy.value = regHealthy
+            _wineSafeRegEntries.value = regEntries
+            _winePrefixBackups.value = backups
+            _wineShaderCacheStats.value = shaderStats
+            _winePerAppProfiles.value = appProfiles
+        }
+    }
+
+    fun killWineTask(vm: VirtualMachineEntity, task: com.ruralerides.snapvm.engine.WineProToolsEngine.LiveWineTask) {
+        val pid = task.pid ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val killed = com.ruralerides.snapvm.engine.WineProToolsEngine.terminateWinePid(pid)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = if (killed) {
+                    "Terminated Wine process ${task.name} (PID $pid)."
+                } else {
+                    "Could not terminate PID $pid (may have already exited)."
+                }
+            }
+            refreshWineProTools(vm)
+        }
+    }
+
+    fun updateWineSafeRegEntry(
+        vm: VirtualMachineEntity,
+        section: String,
+        key: String,
+        value: String,
+        isDword: Boolean = false
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val filesDir = getApplication<Application>().filesDir
+            val prefixDir = com.ruralerides.snapvm.engine.EngineModeRouter.winePrefixDir(filesDir, vm.id)
+            val result = com.ruralerides.snapvm.engine.WineProToolsEngine.upsertSafeRegistryEntry(
+                containerId = vm.id,
+                prefixDir = prefixDir,
+                section = section,
+                key = key,
+                value = value,
+                isDword = isDword
+            )
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = result.message
+            }
+            refreshWineProTools(vm)
+        }
+    }
+
+    fun createWinePrefixBackup(vm: VirtualMachineEntity, label: String = "manual") {
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Compressing Wine prefix backup for '${vm.name}'..."
+            }
+            val filesDir = getApplication<Application>().filesDir
+            val result = com.ruralerides.snapvm.engine.WineProToolsEngine.createPrefixBackup(filesDir, vm.id, label)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = result.message
+            }
+            refreshWineProTools(vm)
+        }
+    }
+
+    fun restoreWinePrefixBackup(vm: VirtualMachineEntity, backupFile: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Restoring Wine prefix backup '${backupFile.name}'..."
+            }
+            val filesDir = getApplication<Application>().filesDir
+            val result = com.ruralerides.snapvm.engine.WineProToolsEngine.restorePrefixBackup(filesDir, vm.id, backupFile)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = result.message
+            }
+            refreshWineProTools(vm)
+        }
+    }
+
+    fun clearWineShaderCache(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val filesDir = getApplication<Application>().filesDir
+            val summary = com.ruralerides.snapvm.engine.WineProToolsEngine.clearShaderCache(filesDir, vm.id)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = summary
+            }
+            refreshWineProTools(vm)
+        }
+    }
+
+    fun savePerAppWineProfile(vm: VirtualMachineEntity, profile: com.ruralerides.snapvm.engine.WineAppProfileOverride) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val filesDir = getApplication<Application>().filesDir
+            com.ruralerides.snapvm.engine.WineAppProfileStore.saveProfile(filesDir, vm.id, profile)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Saved per-app Wine profile for '${profile.displayName}'."
+            }
+            refreshWineProTools(vm)
+        }
+    }
+
+    fun deletePerAppWineProfile(vm: VirtualMachineEntity, exeKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val filesDir = getApplication<Application>().filesDir
+            com.ruralerides.snapvm.engine.WineAppProfileStore.deleteProfile(filesDir, vm.id, exeKey)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Removed per-app profile '$exeKey'."
+            }
+            refreshWineProTools(vm)
+        }
+    }
+
+    fun updateWineDllOverrides(vm: VirtualMachineEntity, overridesText: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val existing = WineContainerConfigStore.loadOrCreate(appCtx, vm)
+            val parsed = com.ruralerides.snapvm.engine.WineProToolsEngine.parseDllOverrides(overridesText)
+            WineContainerConfigStore.saveConfig(
+                appCtx.filesDir,
+                vm.id,
+                existing.copy(customDllOverrides = parsed)
+            )
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Updated WINEDLLOVERRIDES (${parsed.size} rules) for '${vm.name}'."
+            }
+        }
+    }
+
+    fun switchWineProtonRuntimeAndRefresh(option: BionicWineRuntimeOption, vm: VirtualMachineEntity? = null) {
+        selectBionicWineRuntime(option)
+        if (vm != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val appCtx = getApplication<Application>()
+                val installedVer = Box64WineRootfsHelper.getInstalledVersionLabel(appCtx, option).orEmpty()
+                val cfg = WineContainerConfigStore.loadOrCreate(appCtx, vm).copy(
+                    preferredBionicRuntime = option.id,
+                    preferredRuntimeVersionLabel = installedVer
+                )
+                WineContainerConfigStore.save(appCtx.filesDir, cfg)
+                val updatedVm = vm.copy(
+                    primaryImageName = installedVer.ifBlank { option.label }
+                )
+                repository.updateVm(updatedVm)
+                refreshCompatibilityReport(updatedVm, com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER)
+            }
+        }
+    }
+
+    fun quickCreateVmCheckpoint(vm: VirtualMachineEntity) {
+        val tag = "snap_${System.currentTimeMillis() / 1000L}"
+        createSnapshot(vm.id, tag, "Quick live checkpoint for ${vm.name}")
+    }
+
+    fun applyGuidedOsPresetToVm(vm: VirtualMachineEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val specs = hostSpecs.value
+            val profile = com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.matchQemuGuestProfile(
+                osHint = "${vm.name} ${vm.osFamily} ${vm.primaryImageName}",
+                hostRamMb = specs.totalRamMb,
+                hostCpuCores = specs.cpuCoreCount
+            )
+            val bootloader = if (profile.recommendedBootloader.contains("UEFI", ignoreCase = true)) {
+                "UEFI_EDK2"
+            } else {
+                "SEABIOS_LEGACY"
+            }
+            val storageBus = when (profile.recommendedDiskBus.lowercase()) {
+                "virtio" -> "virtio-blk"
+                "sata" -> "ahci"
+                else -> profile.recommendedDiskBus
+            }
+            val nic = when (profile.recommendedNic.lowercase()) {
+                "virtio-net" -> "virtio-net-pci"
+                else -> profile.recommendedNic
+            }
+            val updated = vm.copy(
+                vgaCard = profile.recommendedVga,
+                bootloaderMode = bootloader,
+                tpm2Enabled = profile.needsTpm2,
+                nicModel = nic,
+                storageController = storageBus,
+                ramLimitMb = profile.recommendedRamMb,
+                cpuCores = profile.recommendedCores,
+                displayBackend = QemuCommandBuilder.DISPLAY_VNC,
+                useUnixSocketVnc = true
+            )
+            repository.updateVm(updated)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Applied ${profile.osFamilyLabel} guided preset (${profile.recommendedVga}, $bootloader, ${profile.recommendedRamMb}MB)."
+            }
+            refreshCompatibilityReport(updated, com.ruralerides.snapvm.engine.EngineMode.QEMU_VM)
+        }
+    }
+
+    fun createEnvironmentFromNaturalLanguage(prompt: String, autoLaunch: Boolean = false) {
+        val clean = prompt.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val hostProfile = com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.probeHostHardware(appCtx)
+            val specs = hostSpecs.value
+            val blueprint = com.ruralerides.snapvm.engine.SnappyProCapabilities.parseNaturalLanguageSetup(
+                prompt = clean,
+                hostProfile = hostProfile,
+                hostRamMb = specs.totalRamMb,
+                hostCpuCores = specs.cpuCoreCount
+            )
+            val newId = repository.insertVm(blueprint.vmEntity).toInt()
+            val saved = blueprint.vmEntity.copy(id = newId)
+            if (blueprint.engineMode == com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER) {
+                val baseCfg = WineContainerConfigStore.loadOrCreate(appCtx, saved)
+                val pinnedOpt = blueprint.preferredProtonRuntime
+                val pinnedVer = pinnedOpt?.let { Box64WineRootfsHelper.getInstalledVersionLabel(appCtx, it) }.orEmpty()
+                val tunedCfg = baseCfg.copy(
+                    dxWrapper = blueprint.wineDxWrapper ?: baseCfg.dxWrapper,
+                    box64Preset = blueprint.wineBox64Preset ?: baseCfg.box64Preset,
+                    screenSize = blueprint.resolution,
+                    preferredBionicRuntime = pinnedOpt?.id ?: baseCfg.preferredBionicRuntime,
+                    preferredRuntimeVersionLabel = pinnedVer.ifBlank { baseCfg.preferredRuntimeVersionLabel }
+                )
+                WineContainerConfigStore.saveConfig(appCtx.filesDir, newId, tunedCfg)
+                pinnedOpt?.let {
+                    Box64WineRootfsHelper.setSelectedBionicRuntime(appCtx, it, explicitUserChoice = true)
+                    _selectedBionicWineRuntime.value = it
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Snappy AI created '${saved.name}': ${blueprint.summary}"
+                if (autoLaunch) {
+                    launchVm(saved)
+                }
+            }
+        }
+    }
+
+    fun analyzeActiveScreenWithSnappy(vm: VirtualMachineEntity?) {
+        val isWine = vm != null && com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(vm)
+        val frame = if (isWine) wineX11Framebuffer.value else vncFramebuffer.value
+        val capture = com.ruralerides.snapvm.engine.SnappyProCapabilities.captureFramebufferForVision(frame)
+        if (capture == null) {
+            _statusBanner.value = "No live framebuffer active yet — start a VM or Wine session first to inspect its screen."
+            return
+        }
+        val bmp = runCatching {
+            android.graphics.BitmapFactory.decodeByteArray(capture.jpegBytes, 0, capture.jpegBytes.size)
+        }.getOrNull()
+        _statusBanner.value = "Snappy Vision (${capture.width}x${capture.height}): ${capture.offlineVisualHint}"
+        inspectLiveScreenWithVision(vm, bmp)
+    }
+
+    fun executeSnappyVoiceCommand(vm: VirtualMachineEntity?, transcript: String) {
+        val intent = com.ruralerides.snapvm.engine.SnappyProCapabilities.routeVoiceCommand(transcript)
+        voiceAutoTunerEngine.ensureTtsInitialized()
+        voiceAutoTunerEngine.speakSummary(intent.spokenConfirmation)
+        when (intent.action) {
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.TAKE_VM_SNAPSHOT -> {
+                if (vm != null && !com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(vm)) {
+                    quickCreateVmCheckpoint(vm)
+                } else if (vm != null) {
+                    createWinePrefixBackup(vm, "voice")
+                }
+            }
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.AUTO_FIX_CRASH -> {
+                if (vm != null) {
+                    if (com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(vm)) {
+                        applyWine16KbSafeRecovery(vm)
+                    } else {
+                        autoOptimizeVm(vm)
+                    }
+                }
+            }
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.ANALYZE_LIVE_SCREEN -> {
+                analyzeActiveScreenWithSnappy(vm)
+            }
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.TOGGLE_AUDIO_MUTE -> {
+                if (vm != null && com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(vm)) {
+                    toggleWineAudioMute()
+                } else {
+                    toggleAudioMute()
+                }
+            }
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.CLEAR_SHADER_CACHE -> {
+                if (vm != null) clearWineShaderCache(vm)
+            }
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.NATURAL_LANGUAGE_SETUP -> {
+                createEnvironmentFromNaturalLanguage(intent.payloadText, autoLaunch = false)
+            }
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.LAUNCH_ACTIVE_TARGET -> {
+                if (vm != null) launchVm(vm)
+            }
+            com.ruralerides.snapvm.engine.SnappyProCapabilities.VoiceActionType.STOP_ACTIVE_TARGET -> {
+                if (vm != null && com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(vm)) {
+                    stopActiveWineContainer()
+                } else {
+                    stopActiveVm()
+                }
+            }
+            else -> {
+                sendSmartAssistantQuery(vm, intent.payloadText)
+            }
+        }
+    }
+
+    fun refreshLiveRuntimeVersions() {
+        if (_isLoadingRuntimeVersions.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isLoadingRuntimeVersions.value = true
+            _runtimeVersionsStatus.value = "Fetching live Vanilla Wine, Proton x86_64 & Proton ARM64EC builds from GitHub..."
+            val result = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.fetchLiveRuntimeVersions()
+            _liveRuntimeVersions.value = result.releases
+            _runtimeVersionsStatus.value = when {
+                result.releases.isNotEmpty() ->
+                    "Loaded ${result.releases.size} live builds from ${result.queriedSources.joinToString(", ")}"
+                else ->
+                    result.errorMessage ?: "Could not load upstream builds (check network)"
+            }
+            _isLoadingRuntimeVersions.value = false
+        }
+    }
+
+    fun downloadSpecificRuntimeVersion(
+        release: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption
+    ) {
+        val app = getApplication<Application>()
+        _statusBanner.value = "Downloading ${release.versionLabel} into ${release.targetSlot.label}..."
+        wineProcessManager.appendLog("SYSTEM", "[RUNTIME-CATALOG] Starting live download: ${release.versionLabel} (${release.sourceRepo})")
+        assetDownloadManager.downloadRuntimeReleaseVersion(release) { state ->
+            viewModelScope.launch(Dispatchers.Main) {
+                if (state.phase == AssetDownloadPhase.VERIFIED_READY) {
+                    _selectedBionicWineRuntime.value = release.targetSlot
+                    refreshPreFlight()
+                    _statusBanner.value = "Installed & activated ${release.versionLabel} (${release.targetSlot.label})."
+                } else if (state.phase == AssetDownloadPhase.ERROR) {
+                    _statusBanner.value = "Download failed for ${release.versionLabel}: ${state.errorMessage ?: "Unknown error"}"
+                }
+            }
+        }
+    }
+
+    fun applyGuidedDeviceSetup(
+        goal: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.GuidedWorkloadGoal,
+        chosenRelease: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption? = null,
+        targetVm: VirtualMachineEntity? = null,
+        autoDownloadMissing: Boolean = true,
+        selectedExtraAssets: Set<VmAssetId> = emptySet()
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val specs = hostSpecs.value
+            val hwProfile = com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix.probeHostHardware(appCtx)
+            val plan = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.buildGuidedSetupPlan(
+                hostSpecs = specs,
+                hwProfile = hwProfile,
+                goal = goal
+            )
+            val effectiveSlot = chosenRelease?.targetSlot ?: plan.recommendedSlot
+            Box64WineRootfsHelper.setSelectedBionicRuntime(appCtx, effectiveSlot, explicitUserChoice = true)
+            _selectedBionicWineRuntime.value = effectiveSlot
+
+            // Tune existing Wine container or create a fresh hardware-matched container
+            val existingWineVm = targetVm?.takeIf { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
+                ?: virtualMachines.value.firstOrNull { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
+
+            val tunedVm = if (existingWineVm != null) {
+                val updated = existingWineVm.copy(
+                    ramLimitMb = plan.recommendedRamMb,
+                    cpuCores = plan.recommendedCpuCores,
+                    primaryImageName = chosenRelease?.versionLabel ?: effectiveSlot.label,
+                    gpuAccelMode = if (plan.recommendedDxWrapper == com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL) "SW_OPENGL" else "TURNIP_ZINK_DXVK"
+                )
+                repository.updateVm(updated)
+                updated
+            } else {
+                val created = VirtualMachineEntity(
+                    name = "Wine • ${goal.title.substringBefore(',')}",
+                    osFamily = "Windows",
+                    engineType = VirtualizationEngineType.FEX_WINE_DXVK,
+                    architecture = QemuCommandBuilder.ARCH_AARCH64,
+                    bootloaderMode = "WINE_USER_SPACE",
+                    gpuAccelMode = if (plan.recommendedDxWrapper == com.ruralerides.snapvm.engine.WineDxWrapperOption.WINED3D_OPENGL) "SW_OPENGL" else "TURNIP_ZINK_DXVK",
+                    cpuCores = plan.recommendedCpuCores,
+                    ramLimitMb = plan.recommendedRamMb,
+                    primaryImageUri = "",
+                    primaryImageName = chosenRelease?.versionLabel ?: effectiveSlot.label,
+                    primaryImageFormat = "ROOTFS",
+                    primaryImageSizeBytes = 0L,
+                    vmFolderTag = "Wine Containers"
+                )
+                val id = repository.insertVm(created).toInt()
+                created.copy(id = id)
+            }
+
+            val baseCfg = WineContainerConfigStore.loadOrCreate(appCtx, tunedVm)
+            val resolvedVersionLabel = chosenRelease?.versionLabel
+                ?: Box64WineRootfsHelper.getInstalledVersionLabel(appCtx, effectiveSlot)
+                ?: ""
+            val tunedCfg = baseCfg.copy(
+                dxWrapper = plan.recommendedDxWrapper,
+                box64Preset = plan.recommendedBox64Preset,
+                screenSize = plan.recommendedResolution,
+                box64Mmap32 = if (plan.enable16KbPageSafety) false else plan.enable39BitVaGuard,
+                preferredBionicRuntime = effectiveSlot.id,
+                preferredRuntimeVersionLabel = resolvedVersionLabel
+            )
+            WineContainerConfigStore.save(appCtx.filesDir, tunedCfg)
+            _selectedWineVmId.value = tunedVm.id
+
+            var startedDownloads = 0
+            if (autoDownloadMissing) {
+                val managed = assetDownloadManager.assetsState.value
+                if (chosenRelease != null) {
+                    assetDownloadManager.downloadRuntimeReleaseVersion(chosenRelease)
+                    startedDownloads++
+                }
+                // Always download all REQUIRED files, plus any user-checked RECOMMENDED / OPTIONAL files
+                val queueIds = LinkedHashSet<VmAssetId>().apply {
+                    plan.requiredDownloads.forEach { add(it.assetId) }
+                    selectedExtraAssets.forEach { add(it) }
+                }
+                queueIds.forEach { assetId ->
+                    if (chosenRelease != null && assetId == chosenRelease.assetId) return@forEach
+                    val phase = managed[assetId]?.phase
+                    val alreadyInstalled = phase == AssetDownloadPhase.VERIFIED_READY ||
+                        phase == AssetDownloadPhase.DOWNLOADING
+                    if (!alreadyInstalled) {
+                        assetDownloadManager.downloadAsset(assetId)
+                        startedDownloads++
+                    }
+                }
+            }
+
+            refreshPreFlight()
+            refreshCompatibilityReport(tunedVm, com.ruralerides.snapvm.engine.EngineMode.WINE_CONTAINER)
+            refreshWineFileWiringReport(tunedVm)
+            withContext(Dispatchers.Main) {
+                val dlSuffix = if (startedDownloads > 0) " • downloading $startedDownloads pack(s) live" else " • all selected packs ready"
+                _statusBanner.value = "Guided Setup applied for ${plan.deviceTitle}: ${chosenRelease?.versionLabel ?: effectiveSlot.label} + ${plan.recommendedDxWrapper.label}$dlSuffix"
+            }
+        }
+    }
+
+    fun refreshWineFileWiringReport(vm: VirtualMachineEntity? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val targetVm = vm ?: virtualMachines.value.firstOrNull { it.id == _selectedWineVmId.value }
+                ?: virtualMachines.value.firstOrNull { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
+            val cfg = targetVm?.let { WineContainerConfigStore.loadOrCreate(appCtx, it) }
+            val prefixDir = targetVm?.let { File(appCtx.filesDir, "wine_prefix_vm_${it.id}") }
+            val report = com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.auditWineFileWiring(
+                filesDir = appCtx.filesDir,
+                nativeLibraryDir = appCtx.applicationInfo.nativeLibraryDir ?: "",
+                prefixDir = prefixDir,
+                config = cfg,
+                globalSelectedSlot = Box64WineRootfsHelper.getSelectedBionicRuntime(appCtx),
+                installedVersionLabelProvider = { slot ->
+                    Box64WineRootfsHelper.getInstalledVersionLabel(appCtx, slot)
+                }
+            )
+            _wineFileWiringReport.value = report
+        }
+    }
+
+    fun autoWireActiveWineContainer(vm: VirtualMachineEntity? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val targetVm = vm ?: virtualMachines.value.firstOrNull { it.id == _selectedWineVmId.value }
+                ?: virtualMachines.value.firstOrNull { com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(it) }
+            val cfg = targetVm?.let { WineContainerConfigStore.loadOrCreate(appCtx, it) }
+                ?: com.ruralerides.snapvm.engine.WineContainerConfig(containerId = 0, name = "Global Wine Stack")
+            val prefixDir = targetVm?.let { File(appCtx.filesDir, "wine_prefix_vm_${it.id}") }
+                ?: File(appCtx.filesDir, "wine_prefix_default")
+            val resolved = Box64WineRootfsHelper.resolveRuntimeForContainer(appCtx, cfg)
+            val result = com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                filesDir = appCtx.filesDir,
+                nativeLibraryDir = appCtx.applicationInfo.nativeLibraryDir ?: "",
+                prefixDir = prefixDir,
+                config = cfg,
+                resolvedRuntime = resolved
+            )
+            wineProcessManager.appendLog("SYSTEM", result.logSummary)
+            assetDownloadManager.refreshLocalAssetInventory()
+            refreshPreFlight()
+            refreshWineFileWiringReport(targetVm)
+            withContext(Dispatchers.Main) {
+                _statusBanner.value = "Auto-wired ${result.runtimeSlotLabel}: ${result.stagedDxDllCount} DX DLLs, ${result.stagedFexDllCount} FEX files, ${result.stagedFontCount} fonts, ${result.monoGeckoMirroredCount} Mono/Gecko MSIs."
+            }
+        }
+    }
+
+    fun importCustomWineUrl(
+        rawUrl: String,
+        target: com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.CustomImportTarget
+    ) {
+        if (_isCustomImportBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            _isCustomImportBusy.value = true
+            _customImportStatus.value = "Starting HTTPS import..."
+            val outcome = com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.importFromCustomUrl(
+                context = appCtx,
+                rawUrl = rawUrl,
+                target = target,
+                onProgress = { msg -> _customImportStatus.value = msg }
+            )
+            _isCustomImportBusy.value = false
+            outcome.onSuccess { summary ->
+                _customImportStatus.value = summary
+                wineProcessManager.appendLog("SYSTEM", "[CUSTOM-IMPORT] $summary")
+                assetDownloadManager.refreshLocalAssetInventory()
+                refreshPreFlight()
+                refreshWineFileWiringReport()
+                withContext(Dispatchers.Main) { _statusBanner.value = summary }
+            }.onFailure { err ->
+                val msg = "Import failed: ${err.message ?: "Unknown network or file error"}"
+                _customImportStatus.value = msg
+                wineProcessManager.appendLog("WARN", "[CUSTOM-IMPORT] $msg")
+                withContext(Dispatchers.Main) { _statusBanner.value = msg }
+            }
+        }
+    }
+
+    fun importLocalWineCustomFile(
+        uri: android.net.Uri,
+        target: com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.CustomImportTarget
+    ) {
+        if (_isCustomImportBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            _isCustomImportBusy.value = true
+            _customImportStatus.value = "Reading local file..."
+            val outcome = com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.importFromLocalUri(
+                context = appCtx,
+                uri = uri,
+                target = target,
+                onProgress = { msg -> _customImportStatus.value = msg }
+            )
+            _isCustomImportBusy.value = false
+            outcome.onSuccess { summary ->
+                _customImportStatus.value = summary
+                wineProcessManager.appendLog("SYSTEM", "[LOCAL-IMPORT] $summary")
+                assetDownloadManager.refreshLocalAssetInventory()
+                refreshPreFlight()
+                refreshWineFileWiringReport()
+                withContext(Dispatchers.Main) { _statusBanner.value = summary }
+            }.onFailure { err ->
+                val msg = "Local import failed: ${err.message ?: "Invalid or unsupported file"}"
+                _customImportStatus.value = msg
+                wineProcessManager.appendLog("WARN", "[LOCAL-IMPORT] $msg")
+                withContext(Dispatchers.Main) { _statusBanner.value = msg }
             }
         }
     }

@@ -397,7 +397,7 @@ enum class WineDesktopThemeOption(
     WIN_8(
         id = "WIN_8",
         label = "Windows 8.1 Metro",
-        subtitle = "Vibrant flat Metro modern tile chrome + clean purple & blue accents"
+        subtitle = "Warm Amber Gold flat Metro frame + crisp white window chrome"
     ),
     WIN_10(
         id = "WIN_10",
@@ -499,35 +499,35 @@ enum class WineDesktopThemeOption(
             captionHeight = -360
         )
         WIN_7 -> WineThemePalette(
-            activeTitle = "74 112 139",
-            gradientActiveTitle = "30 58 90",
-            inactiveTitle = "100 120 140",
-            buttonFace = "217 228 241",
-            buttonText = "20 30 45",
+            activeTitle = "82 146 212",
+            gradientActiveTitle = "158 208 250",
+            inactiveTitle = "132 174 218",
+            buttonFace = "240 244 249",
+            buttonText = "15 27 41",
             highlight = "51 153 255",
             highlightText = "255 255 255",
-            background = "24 55 95",
+            background = "24 75 130",
             window = "255 255 255",
             windowText = "0 0 0",
-            windowFrame = "74 112 139",
-            menu = "240 240 240",
+            windowFrame = "140 194 240",
+            menu = "240 244 249",
             menuText = "0 0 0",
             isLight = true,
             spoofVersion = "win7",
             captionHeight = -360
         )
         WIN_8 -> WineThemePalette(
-            activeTitle = "0 120 215",
-            gradientActiveTitle = "0 120 215",
-            inactiveTitle = "200 200 200",
+            activeTitle = "223 172 76",
+            gradientActiveTitle = "223 172 76",
+            inactiveTitle = "235 235 235",
             buttonFace = "240 240 240",
-            buttonText = "0 0 0",
-            highlight = "0 120 215",
+            buttonText = "17 17 17",
+            highlight = "214 148 36",
             highlightText = "255 255 255",
-            background = "104 33 122",
+            background = "230 162 26",
             window = "255 255 255",
             windowText = "0 0 0",
-            windowFrame = "0 120 215",
+            windowFrame = "223 172 76",
             menu = "245 245 245",
             menuText = "0 0 0",
             isLight = true,
@@ -917,8 +917,14 @@ data class WineContainerConfig(
     val suppressCrashDialog: Boolean = true,
     val bypassAllShims: Boolean = false,
     val mediaBackend: String = "AUTO",
-    val autoHighDpiScaling: Boolean = true
+    val autoHighDpiScaling: Boolean = true,
+    // Per-container Wine/Proton runtime pinning (empty = follow global selected slot)
+    val preferredBionicRuntime: String = "",
+    val preferredRuntimeVersionLabel: String = ""
 ) {
+    fun resolvedPinnedRuntimeOption(): BionicWineRuntimeOption? =
+        preferredBionicRuntime.trim().takeIf { it.isNotEmpty() }?.let { BionicWineRuntimeOption.fromId(it) }
+
     fun resolveEffectiveDpiScale(context: Context? = null): Int {
         if (!autoHighDpiScaling || context == null) {
             return dpiScale.coerceIn(96, 240)
@@ -1873,6 +1879,8 @@ data class WineContainerConfig(
         put("bypassAllShims", bypassAllShims)
         put("mediaBackend", mediaBackend)
         put("autoHighDpiScaling", autoHighDpiScaling)
+        put("preferredBionicRuntime", preferredBionicRuntime)
+        put("preferredRuntimeVersionLabel", preferredRuntimeVersionLabel)
     }
 }
 
@@ -3202,7 +3210,9 @@ object WineContainerConfigStore {
             suppressCrashDialog = obj.optBoolean("suppressCrashDialog", true),
             bypassAllShims = obj.optBoolean("bypassAllShims", false),
             mediaBackend = obj.optString("mediaBackend", "AUTO"),
-            autoHighDpiScaling = obj.optBoolean("autoHighDpiScaling", true)
+            autoHighDpiScaling = obj.optBoolean("autoHighDpiScaling", true),
+            preferredBionicRuntime = obj.optString("preferredBionicRuntime", ""),
+            preferredRuntimeVersionLabel = obj.optString("preferredRuntimeVersionLabel", "")
         )
     }
 
@@ -3240,7 +3250,10 @@ object WineContainerConfigStore {
                 WineGraphicsDriverOption.MALI_PANVK_ZINK
             ),
             primaryImageUri = config.launchExecutablePath.trim().ifBlank { vm.primaryImageUri },
-            primaryImageName = config.launchExecutablePath.trim().ifBlank { "Android Bionic Proton 11 / 10 (x86_64)" },
+            primaryImageName = config.launchExecutablePath.trim().ifBlank {
+                config.preferredRuntimeVersionLabel.trim()
+                    .ifBlank { config.resolvedPinnedRuntimeOption()?.label ?: "Android Bionic Vanilla Wine / Proton" }
+            },
             primaryImageFormat = "ROOTFS",
             vmFolderTag = "Wine Containers"
         )

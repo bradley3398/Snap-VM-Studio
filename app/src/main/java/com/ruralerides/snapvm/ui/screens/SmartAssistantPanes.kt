@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -75,10 +76,15 @@ internal fun HealthAndCrashPane(
     onAutoOptimizeVm: (VirtualMachineEntity) -> Unit = {}
 ) {
     val tokens = LocalSnapVmThemeTokens.current
+    val isWineVm = selectedVm != null && (
+        WineContainerConfigStore.isWineEnvironment(selectedVm) ||
+            selectedVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK ||
+            selectedVm.engineType == VirtualizationEngineType.BOX64_FEX
+        )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Active / Recent Crash Doctor Diagnosis
+        // Active / Recent Wine Crash Doctor Diagnosis (strictly scoped to Wine containers)
         val crash = state.recentCrashDiagnosis
-        if (crash != null) {
+        if (crash != null && (selectedVm == null || isWineVm)) {
             Surface(
                 shape = RoundedCornerShape(tokens.cardTopCornerRadius),
                 color = CoralError.copy(alpha = 0.12f),
@@ -117,32 +123,46 @@ internal fun HealthAndCrashPane(
                         MonospaceLogBox(lines = listOf(crash.matchedLogLine))
                     }
                     if (selectedVm != null && (crash.fixAction != null || crash.secondaryFixAction != null)) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             crash.fixAction?.let { action ->
                                 Button(
                                     onClick = { onApplyFix(selectedVm, action) },
                                     enabled = !state.isApplyingFix,
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = CoralError,
                                         contentColor = Color.White
                                     ),
                                     modifier = Modifier
-                                        .height(48.dp)
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                         .testTag("smart_assistant_crash_primary_fix")
                                 ) {
-                                    Text(action.label, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = action.label,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             crash.secondaryFixAction?.let { sec ->
                                 OutlinedButton(
                                     onClick = { onApplyFix(selectedVm, sec) },
                                     enabled = !state.isApplyingFix,
-                                    modifier = Modifier.height(48.dp)
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                 ) {
-                                    Text(sec.label)
+                                    Text(
+                                        text = sec.label,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -151,9 +171,9 @@ internal fun HealthAndCrashPane(
             }
         }
 
-        // VM Boot / QEMU Crash Diagnosis Card (non-Wine VMs)
+        // VM Boot / QEMU Crash Diagnosis Card (strictly scoped to non-Wine VMs)
         val vmCrash = state.vmBootCrashDiagnosis
-        if (vmCrash != null && selectedVm != null) {
+        if (vmCrash != null && selectedVm != null && !isWineVm) {
             Surface(
                 shape = RoundedCornerShape(tokens.cardTopCornerRadius),
                 color = CoralError.copy(alpha = 0.12f),
@@ -194,16 +214,22 @@ internal fun HealthAndCrashPane(
                     Button(
                         onClick = { onAutoOptimizeVm(selectedVm) },
                         enabled = !state.isApplyingFix,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CoralError,
                             contentColor = Color.White
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("smart_assistant_vm_crash_autofix_btn")
                     ) {
-                        Text(vmCrash.category.autoFixLabel, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = vmCrash.category.autoFixLabel,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -240,11 +266,6 @@ internal fun HealthAndCrashPane(
                 }
             }
         }
-
-        val isWineVm = selectedVm != null && (
-            WineContainerConfigStore.isWineEnvironment(selectedVm) ||
-                selectedVm.engineType == VirtualizationEngineType.FEX_WINE_DXVK
-            )
 
         if (selectedVm != null && !isWineVm) {
             val vmReport = state.vmHealthReport

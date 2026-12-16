@@ -271,115 +271,246 @@ fun SnapVmWindowHeaderStrip(
         }
 
         OsVisualTheme.WINDOWS_XP_LUNA -> {
-            Row(
+            Box(
                 modifier = modifier
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xFF4795FF),
-                                Color(0xFF245EDC),
+                                Color(0xFF3D95FF),
                                 Color(0xFF0054E3),
-                                Color(0xFF0046C7)
+                                Color(0xFF0042CC)
                             )
                         )
                     )
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.onHeaderText,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .background(Color.White.copy(alpha = 0.48f))
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.9f),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    // Iconic glossy red XP Close square
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Brush.verticalGradient(listOf(Color(0xFFF37A65), Color(0xFFD93B25))))
-                            .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(3.dp)),
-                        contentAlignment = Alignment.Center
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.onHeaderText,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "×",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFF4C9DFE), Color(0xFF0048CC))))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(3.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(modifier = Modifier.padding(top = 4.dp).size(width = 6.dp, height = 1.5.dp).background(Color.White))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFF4C9DFE), Color(0xFF0048CC))))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(3.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(modifier = Modifier.size(7.dp).border(1.2.dp, Color.White))
+                        }
+                        // Iconic glossy red XP Close square
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFFF37A65), Color(0xFFD93B25))))
+                                .border(1.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(3.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "×",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }
         }
 
         OsVisualTheme.WINDOWS_7_AERO -> {
-            Row(
+            Box(
                 modifier = modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(tokens.headerGradientColors))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                // Upper Aero glass specular gleam
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.04f))
+                            )
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFA8DCFF))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.8f), CircleShape)
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.onHeaderText,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(1.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFE8F4FD),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(end = 6.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(18.dp)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(bottomStart = 3.dp))
+                                .background(Color.White.copy(alpha = 0.24f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(bottomStart = 3.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(modifier = Modifier.size(width = 6.dp, height = 1.5.dp).background(Color.White))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(18.dp)
+                                .height(14.dp)
+                                .background(Color.White.copy(alpha = 0.24f))
+                                .border(0.6.dp, Color.White.copy(alpha = 0.5f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(modifier = Modifier.size(6.dp).border(1.dp, Color.White))
+                        }
+                        // Iconic Aero crimson glass close pill
+                        Box(
+                            modifier = Modifier
+                                .width(26.dp)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(bottomEnd = 3.dp))
+                                .background(Brush.verticalGradient(listOf(Color(0xFFE35B4D), Color(0xFFB51F16))))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(bottomEnd = 3.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "×",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        OsVisualTheme.WINDOWS_81_METRO -> {
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .background(tokens.headerSolidColor)
+                    .padding(start = 10.dp, end = 0.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onHeaderText,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(vertical = 6.dp)
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(tokens.primaryAccent)
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = tokens.onHeaderText,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     if (!subtitle.isNullOrBlank()) {
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            color = tokens.primaryAccent,
+                            color = tokens.textMutedColorOrSecondary(),
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            modifier = Modifier.padding(end = 8.dp)
                         )
                     }
-                    // Iconic Aero crimson glass close pill
+                    Box(
+                        modifier = Modifier.size(width = 22.dp, height = 20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(modifier = Modifier.size(width = 7.dp, height = 1.2.dp).background(Win81TextBlack))
+                    }
+                    Box(
+                        modifier = Modifier.size(width = 22.dp, height = 20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(modifier = Modifier.size(7.dp).border(1.1.dp, Win81TextBlack))
+                    }
                     Box(
                         modifier = Modifier
-                            .width(22.dp)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Brush.verticalGradient(listOf(Color(0xFFE87066), Color(0xFFB3281E))))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(3.dp)),
+                            .size(width = 28.dp, height = 20.dp)
+                            .background(Win81CloseRed),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -593,3 +724,5 @@ fun snapVmSwitchColors(tokens: SnapVmThemeTokens): SwitchColors {
 }
 
 fun snapVmButtonContentPadding(): PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+
+private fun SnapVmThemeTokens.textMutedColorOrSecondary(): Color = textSecondary

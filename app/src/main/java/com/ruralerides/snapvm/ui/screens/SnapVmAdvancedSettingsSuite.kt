@@ -221,7 +221,7 @@ fun SnapVmAdvancedSettingsSuite(
                         onClick = {
                             selectedEra = era
                             SnapVmWindowDecorator.saveSelectedEra(context, era)
-                            QemuProcessManager.setWineEraTheme(era)
+                            com.ruralerides.snapvm.engine.WineContainerProcessManager.setWineEraTheme(era)
                             if (prefixDir != null) {
                                 scope.launch(Dispatchers.IO) {
                                     val synced = WineThemeRegistrySync.syncThemeToRegistry(prefixDir, era.id)

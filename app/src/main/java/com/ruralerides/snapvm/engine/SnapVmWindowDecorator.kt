@@ -79,10 +79,10 @@ object SnapVmWindowDecorator {
         WIN95_CLASSIC(
             id = "WIN95_CLASSIC",
             eraGroup = "95",
-            displayName = "Windows 95 Classic",
+            displayName = "Windows 95/98 Classic",
             topCornerRadiusDp = 0,
             borderWidthDp = 2,
-            titleGradientColors = listOf(0xFF000080, 0xFF000080),
+            titleGradientColors = listOf(0xFF000080, 0xFF1084D0),
             inactiveTitleColor = 0xFF808080,
             borderColorArgb = 0xFFC0C0C0,
             titleTextColorArgb = 0xFFFFFFFF,
@@ -96,12 +96,12 @@ object SnapVmWindowDecorator {
             displayName = "Windows XP Luna (Blue)",
             topCornerRadiusDp = 8,
             borderWidthDp = 3,
-            titleGradientColors = listOf(0xFF0058E6, 0xFF3A93FF, 0xFF0046D5),
+            titleGradientColors = listOf(0xFF0054E3, 0xFF3D95FF, 0xFF0042CC),
             inactiveTitleColor = 0xFF7A96DF,
             borderColorArgb = 0xFF0831D9,
             titleTextColorArgb = 0xFFFFFFFF,
-            closeButtonColorArgb = 0xFFE0422A,
-            captionButtonBgArgb = 0xFF2874EE,
+            closeButtonColorArgb = 0xFFE84D28,
+            captionButtonBgArgb = 0xFF2B73EC,
             hasTitleShadow = true,
             spoofWinVersion = "winxp"
         ),
@@ -115,7 +115,7 @@ object SnapVmWindowDecorator {
             inactiveTitleColor = 0xFF9CAF78,
             borderColorArgb = 0xFF4F6B1C,
             titleTextColorArgb = 0xFFFFFFFF,
-            closeButtonColorArgb = 0xFFE0422A,
+            closeButtonColorArgb = 0xFFE84D28,
             captionButtonBgArgb = 0xFF7B9B3B,
             hasTitleShadow = true,
             spoofWinVersion = "winxp"
@@ -130,14 +130,14 @@ object SnapVmWindowDecorator {
             inactiveTitleColor = 0xFFB8BCCB,
             borderColorArgb = 0xFF6C7288,
             titleTextColorArgb = 0xFF101828,
-            closeButtonColorArgb = 0xFFE0422A,
+            closeButtonColorArgb = 0xFFE84D28,
             captionButtonBgArgb = 0xFFA3A8BD,
             spoofWinVersion = "winxp"
         ),
         XP_CLASSIC(
             id = "XP_CLASSIC",
             eraGroup = "XP",
-            displayName = "Windows XP Classic",
+            displayName = "Windows XP/2000 Classic",
             topCornerRadiusDp = 0,
             borderWidthDp = 2,
             titleGradientColors = listOf(0xFF0A246A, 0xFFA6CAF0),
@@ -170,12 +170,12 @@ object SnapVmWindowDecorator {
             displayName = "Windows 7 Aero Sky Glass",
             topCornerRadiusDp = 6,
             borderWidthDp = 2,
-            titleGradientColors = listOf(0xCC4A90D9, 0xB874B6F0, 0xCC3A78BD),
-            inactiveTitleColor = 0x997CA9D4,
-            borderColorArgb = 0xAA9ED0FA,
-            titleTextColorArgb = 0xFFFFFFFF,
-            closeButtonColorArgb = 0xFFD8432E,
-            captionButtonBgArgb = 0x66437CB8,
+            titleGradientColors = listOf(0xDDAED8FA, 0xCC68ACE6, 0xCC4B8ED2),
+            inactiveTitleColor = 0xAA9CC4EA,
+            borderColorArgb = 0xDDE8F4FD,
+            titleTextColorArgb = 0xFF0F1B29,
+            closeButtonColorArgb = 0xFFE04338,
+            captionButtonBgArgb = 0x55FFFFFF,
             isGlassAero = true,
             hasTitleShadow = true,
             spoofWinVersion = "win7"
@@ -183,15 +183,15 @@ object SnapVmWindowDecorator {
         WIN81_METRO(
             id = "WIN81_METRO",
             eraGroup = "8.1",
-            displayName = "Windows 8.1 Metro Flat",
+            displayName = "Windows 8.1 Metro (Amber)",
             topCornerRadiusDp = 0,
             borderWidthDp = 2,
-            titleGradientColors = listOf(0xFF0078D7, 0xFF0078D7),
-            inactiveTitleColor = 0xFF6B7785,
-            borderColorArgb = 0xFF0078D7,
-            titleTextColorArgb = 0xFFFFFFFF,
+            titleGradientColors = listOf(0xFFDFAC4C, 0xFFDFAC4C),
+            inactiveTitleColor = 0xFFEBEBEB,
+            borderColorArgb = 0xFFDFAC4C,
+            titleTextColorArgb = 0xFF14110B,
             closeButtonColorArgb = 0xFFC75050,
-            captionButtonBgArgb = 0xFF0064B5,
+            captionButtonBgArgb = 0xFFDFAC4C,
             centerTitle = true,
             spoofWinVersion = "win81"
         ),
@@ -320,8 +320,11 @@ object SnapVmWindowDecorator {
     ) {
         var snapMenuOpen by remember { mutableStateOf(false) }
         val shape = RoundedCornerShape(topStart = era.topCornerRadiusDp.dp, topEnd = era.topCornerRadiusDp.dp)
+        val isClassicHorizontal = era == WindowsEraTheme.WIN95_CLASSIC || era == WindowsEraTheme.XP_CLASSIC
         val bgBrush = if (isActive) {
-            if (era.titleGradientColors.size >= 2) {
+            if (isClassicHorizontal && era.titleGradientColors.size >= 2) {
+                Brush.horizontalGradient(era.titleGradientColors.map { Color(it) })
+            } else if (era.titleGradientColors.size >= 2) {
                 Brush.verticalGradient(era.titleGradientColors.map { Color(it) })
             } else {
                 val c = Color(era.titleGradientColors.first())
@@ -334,9 +337,9 @@ object SnapVmWindowDecorator {
 
         val titlebarHeight = when (era.eraGroup) {
             "95" -> 26.dp
-            "XP" -> 30.dp
+            "XP" -> if (era == WindowsEraTheme.XP_CLASSIC) 26.dp else 30.dp
             "Vista", "7" -> 32.dp
-            "8.1" -> 32.dp
+            "8.1" -> 30.dp
             "10" -> 32.dp
             "11" -> 36.dp
             else -> 32.dp
@@ -365,7 +368,7 @@ object SnapVmWindowDecorator {
                             .height(titlebarHeight / 2)
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.04f))
+                                    listOf(Color.White.copy(alpha = 0.44f), Color.White.copy(alpha = 0.06f))
                                 )
                             )
                     )
@@ -381,7 +384,7 @@ object SnapVmWindowDecorator {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = if (era.eraGroup == "10" || era.eraGroup == "11" || era.eraGroup == "7") 8.dp else 4.dp, end = 0.dp),
+                        .padding(start = if (era.eraGroup == "10" || era.eraGroup == "11" || era.eraGroup == "7") 8.dp else 6.dp, end = 0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -392,40 +395,48 @@ object SnapVmWindowDecorator {
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         // Era-appropriate window icon
-                        Icon(
-                            imageVector = when (era.eraGroup) {
-                                "95" -> Icons.Default.DesktopWindows
-                                "XP" -> Icons.Default.Apps
-                                "Vista", "7" -> Icons.Default.ViewQuilt
-                                else -> Icons.Default.DesktopWindows
-                            },
-                            contentDescription = null,
-                            tint = when (era.eraGroup) {
-                                "95" -> Color(0xFF00FFFF)
-                                "XP" -> Color(0xFFFFD700)
-                                "Vista", "7" -> Color(0xFF80D8FF)
-                                else -> Color(era.titleTextColorArgb)
-                            },
-                            modifier = Modifier.size(if (era.eraGroup == "95") 14.dp else 16.dp)
-                        )
+                        if (!era.centerTitle) {
+                            Icon(
+                                imageVector = when (era.eraGroup) {
+                                    "95" -> Icons.Default.DesktopWindows
+                                    "XP" -> Icons.Default.Apps
+                                    "Vista", "7" -> Icons.Default.ViewQuilt
+                                    else -> Icons.Default.DesktopWindows
+                                },
+                                contentDescription = null,
+                                tint = when {
+                                    era.eraGroup == "95" || era == WindowsEraTheme.XP_CLASSIC -> Color(0xFF8CD5FF)
+                                    era.eraGroup == "XP" -> Color(0xFFFFD700)
+                                    era == WindowsEraTheme.WIN7_AERO -> Color(0xFF1F6CC4)
+                                    era.eraGroup == "Vista" -> Color(0xFF80D8FF)
+                                    else -> Color(era.titleTextColorArgb)
+                                },
+                                modifier = Modifier.size(if (era.eraGroup == "95" || era == WindowsEraTheme.XP_CLASSIC) 14.dp else 16.dp)
+                            )
+                        }
 
                         Text(
                             text = title.ifBlank { "Windows App" },
                             style = TextStyle(
                                 color = Color(era.titleTextColorArgb),
-                                fontSize = if (era.eraGroup == "95") 12.sp else 13.sp,
+                                fontSize = if (era.eraGroup == "95" || era == WindowsEraTheme.XP_CLASSIC) 12.sp else 13.sp,
                                 fontWeight = when (era.eraGroup) {
                                     "95", "XP" -> FontWeight.Bold
-                                    "10" -> FontWeight.Normal
+                                    "10", "8.1" -> FontWeight.Medium
                                     else -> FontWeight.SemiBold
                                 },
                                 shadow = if (era.hasTitleShadow) {
-                                    Shadow(Color.Black.copy(alpha = 0.75f), Offset(1f, 1f), 2f)
+                                    if (era == WindowsEraTheme.WIN7_AERO) {
+                                        Shadow(Color.White.copy(alpha = 0.85f), Offset(0f, 0f), 4f)
+                                    } else {
+                                        Shadow(Color.Black.copy(alpha = 0.75f), Offset(1f, 1f), 2f)
+                                    }
                                 } else null
                             ),
                             textAlign = if (era.centerTitle) TextAlign.Center else TextAlign.Start,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (era.centerTitle) Modifier.fillMaxWidth() else Modifier
                         )
                     }
 
@@ -438,6 +449,7 @@ object SnapVmWindowDecorator {
                             LunaCaptionButtons(era, onMinimize, onMaximize, onClose)
                         }
                         "Vista", "7" -> AeroCaptionButtons(onMinimize, onMaximize, onClose)
+                        "8.1" -> Windows81CaptionButtons(era, onMinimize, onMaximize, onClose)
                         "10" -> Windows10CaptionButtons(era, onMinimize, onMaximize, onClose)
                         else -> Windows11CaptionButtons(
                             era = era,
@@ -691,6 +703,59 @@ object SnapVmWindowDecorator {
                     contentDescription = "Close window",
                     tint = Color.White,
                     modifier = Modifier.size(13.dp)
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun Windows81CaptionButtons(
+        era: WindowsEraTheme,
+        onMinimize: () -> Unit,
+        onMaximize: () -> Unit,
+        onClose: () -> Unit
+    ) {
+        val fgColor = Color(era.titleTextColorArgb)
+        Row(
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier
+                .height(30.dp)
+                .padding(end = 4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 30.dp, height = 22.dp)
+                    .clickable(onClick = onMinimize)
+                    .testTag("window_btn_minimize"),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(modifier = Modifier.size(width = 9.dp, height = 1.5.dp).background(fgColor))
+            }
+            Box(
+                modifier = Modifier
+                    .size(width = 30.dp, height = 22.dp)
+                    .clickable(onClick = onMaximize)
+                    .testTag("window_btn_maximize"),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(9.dp)) {
+                    drawRect(color = fgColor, size = this.size, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4f))
+                    drawRect(color = fgColor, size = androidx.compose.ui.geometry.Size(this.size.width, 2.2f))
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(width = 44.dp, height = 22.dp)
+                    .background(Color(era.closeButtonColorArgb))
+                    .clickable(onClick = onClose)
+                    .testTag("window_btn_close"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Close window",
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp)
                 )
             }
         }

@@ -74,14 +74,27 @@ enum class BionicWineRuntimeOption(
     ),
     PROTON_9_0(
         id = "PROTON_9_0",
-        label = "Android Bionic Proton 11 / 10 (x86_64)",
+        label = "Android Bionic Proton 10 / 9.0 (x86_64)",
         dirName = "bionic_proton_x86_64"
+    ),
+    PROTON_11_X64(
+        id = "PROTON_11_X64",
+        label = "Android Bionic Proton 11 (x86_64)",
+        dirName = "bionic_proton_11_x86_64"
+    ),
+    PROTON_11_ARM64EC(
+        id = "PROTON_11_ARM64EC",
+        label = "Android Bionic Proton 11 ARM64EC (Native FEXCore)",
+        dirName = "bionic_proton_11_arm64ec"
     );
 
     companion object {
         fun fromId(raw: String?): BionicWineRuntimeOption? {
             val clean = raw?.trim() ?: return null
-            if (clean.equals("PROTON_11", ignoreCase = true) || clean.equals("PROTON_10", ignoreCase = true)) {
+            if (clean.equals("PROTON_11", ignoreCase = true)) {
+                return PROTON_11_X64
+            }
+            if (clean.equals("PROTON_10", ignoreCase = true)) {
                 return PROTON_9_0
             }
             return entries.firstOrNull { it.id.equals(clean, ignoreCase = true) }
@@ -101,6 +114,8 @@ object Box64WineRootfsHelper {
 
     private val CANDIDATE_ROOTFS_DIRS = listOf(
         "wine_rootfs/bionic_vanilla_wine_x86_64",
+        "wine_rootfs/bionic_proton_11_arm64ec",
+        "wine_rootfs/bionic_proton_11_x86_64",
         "wine_rootfs/bionic_proton_x86_64",
         "wine_rootfs",
         "rootfs/wine",
@@ -108,24 +123,151 @@ object Box64WineRootfsHelper {
         "wine"
     )
 
+    data class ResolvedContainerRuntime(
+        val slot: BionicWineRuntimeOption,
+        val rootfsDir: File,
+        val didFallback: Boolean = false,
+        val requestedSlot: BionicWineRuntimeOption? = null,
+        val warningMessage: String? = null
+    )
+
     fun runtimeDir(filesDir: File, option: BionicWineRuntimeOption): File =
         File(File(filesDir, "wine_rootfs"), option.dirName)
 
-    fun isRuntimeInstalled(filesDir: File, option: BionicWineRuntimeOption): Boolean {
+    fun findExactRuntimeRootfs(filesDir: File, option: BionicWineRuntimeOption): File? {
         val dir = runtimeDir(filesDir, option)
-        if (!dir.isDirectory) return false
+        if (!dir.isDirectory) return null
         if (hasRealWineElfBinaries(dir) && WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(dir) == null) {
-            return true
+            return dir
         }
-        return dir.listFiles()?.any { child ->
-            child.isDirectory &&
-                hasRealWineElfBinaries(child) &&
-                WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(child) == null
-        } == true
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                if (hasRealWineElfBinaries(child) && WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(child) == null) {
+                    return child
+                }
+                child.listFiles()?.forEach { grand ->
+                    if (grand.isDirectory && hasRealWineElfBinaries(grand) && WineRuntimeElfValidator.detectIncompatibleGlibcInterpreter(grand) == null) {
+                        return grand
+                    }
+                }
+            }
+        }
+        return null
     }
+
+    fun isRuntimeInstalled(filesDir: File, option: BionicWineRuntimeOption): Boolean =
+        findExactRuntimeRootfs(filesDir, option) != null
+
+    /**
+     * Resolves the Wine/Proton runtime rootfs for a specific container:
+     * 1. If the container pins a slot (`pinnedRuntimeId`) and that slot is installed, returns it.
+     * 2. If the pinned slot is missing, automatically falls back to `globalSelectedSlot` or any
+     *    other installed Bionic slot with `didFallback = true` and a clear warning message.
+     * 3. If unpinned, uses `globalSelectedSlot` (or any installed slot).
+     */
+    fun resolveRuntimeForContainer(
+        filesDir: File,
+        pinnedRuntimeId: String?,
+        globalSelectedSlot: BionicWineRuntimeOption,
+        pinnedVersionLabel: String? = null
+    ): ResolvedContainerRuntime? {
+        val pinnedSlot = pinnedRuntimeId?.trim()?.takeIf { it.isNotEmpty() }?.let { BionicWineRuntimeOption.fromId(it) }
+        val fallbackOrder = linkedSetOf(
+            globalSelectedSlot,
+            BionicWineRuntimeOption.VANILLA_WINE,
+            BionicWineRuntimeOption.PROTON_11_ARM64EC,
+            BionicWineRuntimeOption.PROTON_11_X64,
+            BionicWineRuntimeOption.PROTON_9_0
+        )
+
+        if (pinnedSlot != null) {
+            findExactRuntimeRootfs(filesDir, pinnedSlot)?.let { exactDir ->
+                return ResolvedContainerRuntime(
+                    slot = pinnedSlot,
+                    rootfsDir = exactDir,
+                    didFallback = false,
+                    requestedSlot = pinnedSlot,
+                    warningMessage = null
+                )
+            }
+            val requestedLabel = pinnedVersionLabel?.trim()?.takeIf { it.isNotEmpty() } ?: pinnedSlot.label
+            for (candidateSlot in fallbackOrder) {
+                if (candidateSlot == pinnedSlot) continue
+                findExactRuntimeRootfs(filesDir, candidateSlot)?.let { fallbackDir ->
+                    return ResolvedContainerRuntime(
+                        slot = candidateSlot,
+                        rootfsDir = fallbackDir,
+                        didFallback = true,
+                        requestedSlot = pinnedSlot,
+                        warningMessage = "Pinned runtime '$requestedLabel' is not installed — auto-switched to installed ${candidateSlot.label}."
+                    )
+                }
+            }
+            findWineRootfsIn(filesDir, globalSelectedSlot)?.let { legacyDir ->
+                return ResolvedContainerRuntime(
+                    slot = globalSelectedSlot,
+                    rootfsDir = legacyDir,
+                    didFallback = true,
+                    requestedSlot = pinnedSlot,
+                    warningMessage = "Pinned runtime '$requestedLabel' is not installed — auto-switched to available Wine rootfs (${legacyDir.name})."
+                )
+            }
+            return null
+        }
+
+        for (candidateSlot in fallbackOrder) {
+            findExactRuntimeRootfs(filesDir, candidateSlot)?.let { dir ->
+                return ResolvedContainerRuntime(
+                    slot = candidateSlot,
+                    rootfsDir = dir,
+                    didFallback = false,
+                    requestedSlot = null,
+                    warningMessage = null
+                )
+            }
+        }
+        return findWineRootfsIn(filesDir, globalSelectedSlot)?.let { dir ->
+            ResolvedContainerRuntime(
+                slot = globalSelectedSlot,
+                rootfsDir = dir,
+                didFallback = false,
+                requestedSlot = null,
+                warningMessage = null
+            )
+        }
+    }
+
+    fun resolveRuntimeForContainer(
+        context: Context,
+        config: WineContainerConfig?
+    ): ResolvedContainerRuntime? = resolveRuntimeForContainer(
+        filesDir = context.filesDir,
+        pinnedRuntimeId = config?.preferredBionicRuntime,
+        globalSelectedSlot = getSelectedBionicRuntime(context),
+        pinnedVersionLabel = config?.preferredRuntimeVersionLabel
+    )
 
     fun deleteInstalledRuntime(filesDir: File, option: BionicWineRuntimeOption) {
         runCatching { runtimeDir(filesDir, option).deleteRecursively() }
+    }
+
+    private const val KEY_INSTALLED_VERSION_PREFIX = "installed_bionic_wine_version_"
+
+    fun getInstalledVersionLabel(context: Context, option: BionicWineRuntimeOption): String? {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("$KEY_INSTALLED_VERSION_PREFIX${option.id}", null)
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun setInstalledVersionLabel(context: Context, option: BionicWineRuntimeOption, versionLabel: String?) {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        val key = "$KEY_INSTALLED_VERSION_PREFIX${option.id}"
+        if (versionLabel.isNullOrBlank()) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, versionLabel.trim())
+        }
+        editor.apply()
     }
 
     fun getSelectedBionicRuntime(context: Context): BionicWineRuntimeOption {
@@ -133,16 +275,25 @@ object Box64WineRootfsHelper {
         val saved = BionicWineRuntimeOption.fromId(prefs.getString(KEY_SELECTED_BIONIC_RUNTIME, null))
         val explicit = prefs.getBoolean(KEY_SELECTED_BIONIC_RUNTIME_EXPLICIT, false)
         val filesDir = context.filesDir
+
+        // Honor any explicitly chosen runtime slot (Vanilla Wine, Proton 10/9.0, Proton 11 x86_64,
+        // or Proton 11 ARM64EC) whenever that slot is installed.
+        if (explicit && saved != null && isRuntimeInstalled(filesDir, saved)) {
+            return saved
+        }
         val vanillaInstalled = isRuntimeInstalled(filesDir, BionicWineRuntimeOption.VANILLA_WINE)
+        val proton11Arm64EcInstalled = isRuntimeInstalled(filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC)
+        val proton11X64Installed = isRuntimeInstalled(filesDir, BionicWineRuntimeOption.PROTON_11_X64)
         val protonInstalled = isRuntimeInstalled(filesDir, BionicWineRuntimeOption.PROTON_9_0)
 
-        // Only route to Proton 9.0 when the user explicitly chose Proton in Wine -> Binaries
-        // and Proton is installed; otherwise strictly prioritize Full Android Bionic Vanilla Wine.
-        if (explicit && saved == BionicWineRuntimeOption.PROTON_9_0 && protonInstalled) {
-            return BionicWineRuntimeOption.PROTON_9_0
-        }
         if (vanillaInstalled) {
             return BionicWineRuntimeOption.VANILLA_WINE
+        }
+        if (proton11Arm64EcInstalled) {
+            return BionicWineRuntimeOption.PROTON_11_ARM64EC
+        }
+        if (proton11X64Installed) {
+            return BionicWineRuntimeOption.PROTON_11_X64
         }
         if (protonInstalled) {
             return BionicWineRuntimeOption.PROTON_9_0
@@ -211,11 +362,19 @@ object Box64WineRootfsHelper {
                 n.contains("vanilla") ||
                 (n.contains("wine") && !n.contains("proton") && !pathLow.contains(BionicWineRuntimeOption.PROTON_9_0.dirName))
             val isProtonMatch = pathLow.contains(BionicWineRuntimeOption.PROTON_9_0.dirName) || n.contains("proton")
+            val isProton11X64Match = pathLow.contains(BionicWineRuntimeOption.PROTON_11_X64.dirName) ||
+                (n.contains("proton") && n.contains("11") && !n.contains("arm64ec"))
+            val isProton11Arm64EcMatch = pathLow.contains(BionicWineRuntimeOption.PROTON_11_ARM64EC.dirName) ||
+                (n.contains("proton") && n.contains("arm64ec"))
             val preferredBonus = when (effectivePreferred) {
                 BionicWineRuntimeOption.VANILLA_WINE ->
                     if (isVanillaMatch) 200_000L else 0L
                 BionicWineRuntimeOption.PROTON_9_0 ->
-                    if (isProtonMatch) 200_000L else if (isVanillaMatch) 10_000L else 0L
+                    if (isProtonMatch && !isProton11X64Match && !isProton11Arm64EcMatch) 200_000L else if (isProtonMatch) 100_000L else if (isVanillaMatch) 10_000L else 0L
+                BionicWineRuntimeOption.PROTON_11_X64 ->
+                    if (isProton11X64Match) 200_000L else if (isProtonMatch) 100_000L else if (isVanillaMatch) 10_000L else 0L
+                BionicWineRuntimeOption.PROTON_11_ARM64EC ->
+                    if (isProton11Arm64EcMatch) 200_000L else if (isProton11X64Match) 120_000L else if (isProtonMatch) 80_000L else 10_000L
             }
             val vanillaPriorityBonus = if (isVanillaMatch) 5_000L else 0L
             val bionicBonus = if (pathLow.contains("bionic") || n.contains("proton") || n.contains("bionic")) 2000L else 0L
@@ -351,18 +510,15 @@ object NativeProcessEnvironment {
     ): MutableMap<String, String> {
         cacheDir.mkdirs()
         filesDir.mkdirs()
-        val bionicArmLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
-        val ldPath = listOfNotNull(
-            nativeLibraryDir,
-            bionicArmLib.takeIf { it.isDirectory }?.absolutePath
-        ).joinToString(":")
-        return mutableMapOf(
-            "LD_LIBRARY_PATH" to ldPath,
-            "VIRGL_RENDER_SERVER_PATH" to File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath,
-            "TMPDIR" to cacheDir.absolutePath,
-            "HOME" to filesDir.absolutePath,
-            "PATH" to "$nativeLibraryDir:/apex/com.android.virt/bin:/system/bin:/vendor/bin",
-            "TERM" to "xterm-256color"
+        return EngineModeRouter.buildCleanQemuEnvironment(
+            nativeLibraryDir = nativeLibraryDir,
+            cacheDir = cacheDir,
+            filesDir = filesDir,
+            extraEnv = mapOf(
+                "VIRGL_RENDER_SERVER_PATH" to File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath,
+                "PATH" to "$nativeLibraryDir:/apex/com.android.virt/bin:/system/bin:/vendor/bin",
+                "TERM" to "xterm-256color"
+            )
         )
     }
 
@@ -375,12 +531,8 @@ object NativeProcessEnvironment {
     ) {
         val gpuMode = vm.gpuAccelMode
         val renderServerPath = File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath
-        val bionicArmLib = context?.filesDir?.let { File(it, "bionic_arm64_sysroot/usr/lib") }
-        val ldPath = listOfNotNull(
-            nativeLibraryDir,
-            bionicArmLib?.takeIf { it.isDirectory }?.absolutePath
-        ).joinToString(":")
-        env["LD_LIBRARY_PATH"] = ldPath
+        // Strictly preserve clean QEMU LD_LIBRARY_PATH (NEVER mix bionic_arm64_sysroot or wine_rootfs).
+        env["LD_LIBRARY_PATH"] = EngineModeRouter.qemuCleanLdLibraryPath(nativeLibraryDir)
         env["VIRGL_RENDER_SERVER_PATH"] = renderServerPath
 
         val shaderRoot = cacheDir ?: env["TMPDIR"]?.takeIf { it.isNotBlank() }?.let { File(it) }
@@ -393,43 +545,20 @@ object NativeProcessEnvironment {
         env["MESA_DISK_CACHE_SINGLE_FILE"] = "1"
         env["MESA_SHADER_CACHE_MAX_SIZE"] = "256M"
 
-        if (gpuMode == "ZINK_TURNIP" || vm.turnipZinkEnabled || vm.useCustomTurnipDriver) {
-            env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+        if (gpuMode == "ZINK_TURNIP" || vm.turnipZinkEnabled) {
             env["GALLIUM_DRIVER"] = "zink"
-            env["ZINK_DESCRIPTORS"] = "lazy"
+            env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+            env["MESA_GL_VERSION_OVERRIDE"] = "4.6"
+            env["MESA_GLSL_VERSION_OVERRIDE"] = "460"
             env["TU_DEBUG"] = "noconform"
         }
-        if (gpuMode == "VULKAN_VENUS" || gpuMode == "RUTABAGA_VULKAN" || gpuMode == "ZINK_TURNIP" || vm.useCustomTurnipDriver) {
-            env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
-            val freedrenoIcd = File(nativeLibraryDir, "freedreno_icd.aarch64.json")
-            val vendorAdrenoJson = File("/vendor/etc/vulkan/icd.d/adreno_icd.json")
-            when (vm.vulkanIcdMode) {
-                "ADRENO_TURNIP" -> {
-                    if (freedrenoIcd.exists()) env["VK_ICD_FILENAMES"] = freedrenoIcd.absolutePath
-                }
-                "ANDROID_SYSTEM" -> {
-                    if (vendorAdrenoJson.exists()) env["VK_ICD_FILENAMES"] = vendorAdrenoJson.absolutePath
-                }
-                else -> {
-                    if (freedrenoIcd.exists()) env["VK_ICD_FILENAMES"] = freedrenoIcd.absolutePath
-                }
-            }
-        }
-        if (gpuMode == "VIRGL_OPENGL_ES" || gpuMode == "VIRGL_HOST_BLOBS" || gpuMode == "VULKAN_VENUS" || gpuMode == "ZINK_TURNIP" ||
+        if (gpuMode == "VIRGL_OPENGL_ES" || gpuMode == "VIRGL_HOST_BLOBS" ||
             vm.virglOpenGlEs || vm.vgaCard == "virtio-gpu-gl-pci" || vm.vgaCard == "virtio-vga-gl"
         ) {
             env["MESA_GL_VERSION_OVERRIDE"] = "4.6"
             env["MESA_GLES_VERSION_OVERRIDE"] = "3.2"
             env["LIBGL_ALWAYS_SOFTWARE"] = "0"
             env["VIRGL_DEBUG"] = "verbose"
-        }
-        if (context != null && vm.useCustomTurnipDriver) {
-            val turnipEnv = VulkanDriverManager.buildCustomDriverLaunchEnv(
-                context = context,
-                nativeLibraryDir = nativeLibraryDir,
-                useCustomTurnip = true
-            )
-            env.putAll(turnipEnv)
         }
     }
 }
@@ -664,26 +793,24 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             lanVncBindAll = lanVncBindAll,
             pcapOutputPath = pcapPath
         )
-        val env = NativeProcessEnvironment.buildBaseEnvironment(
+        val extraQemuEnv = linkedMapOf<String, String>()
+        if (args.any { it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga") }) {
+            val virglSock = File(EngineModeRouter.qemuVmDir(context.filesDir, vm.id), "virgl_vm_${vm.id}.sock")
+            extraQemuEnv["VTEST_SOCKET_NAME"] = virglSock.absolutePath
+            extraQemuEnv["VTEST_USE_EGL_SURFACE"] = "1"
+            extraQemuEnv["GALLIUM_DRIVER"] = "virpipe"
+        }
+        val env = EngineModeRouter.buildCleanQemuEnvironment(
             nativeLibraryDir = nativeLibraryDir,
             cacheDir = context.cacheDir,
-            filesDir = context.filesDir
+            filesDir = context.filesDir,
+            extraEnv = extraQemuEnv + mapOf(
+                "VIRGL_RENDER_SERVER_PATH" to File(nativeLibraryDir, "libvirgl_render_server.so").absolutePath,
+                "PATH" to "$nativeLibraryDir:/apex/com.android.virt/bin:/system/bin:/vendor/bin",
+                "TERM" to "xterm-256color"
+            )
         )
         NativeProcessEnvironment.applyGpuAndVulkanEnv(env, vm, nativeLibraryDir, context.cacheDir, context)
-        if (args.any { it.startsWith("sdl") && it.contains("gl=on") }) {
-            env.putIfAbsent("DISPLAY", ":0")
-            env.putIfAbsent("XDG_RUNTIME_DIR", context.cacheDir.absolutePath)
-            env.putIfAbsent("SDL_VIDEODRIVER", "x11")
-        }
-        if (args.any { it.startsWith("pa,id=") }) {
-            env.putIfAbsent("PULSE_SERVER", "127.0.0.1:4713")
-        }
-        if (args.any { it.contains("virtio-gpu-gl") || it.contains("virtio-gpu-rutabaga") }) {
-            val virglSock = File(File(context.filesDir, "virgl").apply { mkdirs() }, "virgl_vm_${vm.id}.sock")
-            env["VTEST_SOCKET_NAME"] = virglSock.absolutePath
-            env["VTEST_USE_EGL_SURFACE"] = "1"
-            env["GALLIUM_DRIVER"] = "virpipe"
-        }
         return EngineLaunchPlan(
             engineId = engineId,
             binaryPath = args.first(),
@@ -1352,11 +1479,19 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         lanVncBindAll: Boolean
     ): EngineLaunchPlan {
         val wineConfig = WineContainerConfigStore.loadOrCreate(context, vm)
+        val resolvedRuntime = Box64WineRootfsHelper.resolveRuntimeForContainer(context, wineConfig)
+        val wineRootfs = resolvedRuntime?.rootfsDir ?: Box64WineRootfsHelper.findReadyWineRootfs(context)
+        val isArm64EcSlot = resolvedRuntime?.slot == BionicWineRuntimeOption.PROTON_11_ARM64EC
+        val effectiveTranslatorPref = if (isArm64EcSlot && wineConfig.translatorEngine == WineTranslatorOption.AUTO) {
+            WineTranslatorOption.FEX_EMU
+        } else {
+            wineConfig.translatorEngine
+        }
         val forceBundledUserspace = vm.customCliFlags.contains("--snapvm-force-userspace-x86", ignoreCase = true)
         val resolved = WineUserspaceTranslatorPipeline.resolveTranslator(
             nativeLibraryDir = nativeLibraryDir,
             filesDir = context.filesDir,
-            preference = wineConfig.translatorEngine,
+            preference = effectiveTranslatorPref,
             forceBundledUserspace = forceBundledUserspace
         ) ?: throw IllegalStateException(
             "No runnable ARM64 x86_64 userspace translator found (checked Box64, FEX-Emu, and bundled libqemu-x86_64.so)."
@@ -1373,7 +1508,6 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             File(context.filesDir, "bionic_arm64_sysroot")
         }
         val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
-        val wineRootfs = Box64WineRootfsHelper.findReadyWineRootfs(context)
 
         val env = buildTurnipZinkBox64Env(
             nativeLibraryDir = nativeLibraryDir,
@@ -1469,7 +1603,12 @@ class Box64FexTranslationEngine : VirtualizationEngine {
 
             env["FEX_ROOTFS"] = sysrootDir.absolutePath
             env["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
-            env["SNAPVM_WINE_TRANSLATOR_KIND"] = resolved.kind.name
+            env["SNAPVM_WINE_TRANSLATOR_KIND"] = if (isWineBinArm64 && isArm64EcSlot) {
+                WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU.name
+            } else {
+                resolved.kind.name
+            }
+            resolvedRuntime?.slot?.let { env["SNAPVM_WINE_RUNTIME_SLOT"] = it.id }
             val tunedWineEnv = wineConfig.buildRuntimeEnvironment(
                 baseEnv = env,
                 cacheDir = context.cacheDir,
@@ -1492,7 +1631,7 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             )
             return EngineLaunchPlan(
                 engineId = engineId,
-                binaryPath = binaryPath,
+                binaryPath = effectiveBinary,
                 commandArgs = args,
                 environmentVars = env
             )

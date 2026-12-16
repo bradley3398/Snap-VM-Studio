@@ -91,10 +91,35 @@ class WinlatorXServer(
     val tcpPort: Int = 6000 + displayNumber
     val displayEnvValue: String = "127.0.0.1:$displayNumber"
 
+    internal interface AbstractUnixX11Handle : java.io.Closeable {
+        val localServerSocket: LocalServerSocket?
+        fun acceptClient(): LocalSocket?
+    }
+
+    private class RealLocalServerSocketHandle(
+        override val localServerSocket: LocalServerSocket
+    ) : AbstractUnixX11Handle {
+        override fun acceptClient(): LocalSocket = localServerSocket.accept()
+        override fun close() {
+            localServerSocket.close()
+        }
+    }
+
+    internal var abstractUnixSocketFactory: (String) -> AbstractUnixX11Handle = { name ->
+        RealLocalServerSocketHandle(LocalServerSocket(name))
+    }
+
     private val running = AtomicBoolean(false)
+    private val socketLifecycleLock = Any()
     private var serverScope: CoroutineScope? = null
+    @Volatile
     private var tcpServerSocket: ServerSocket? = null
+    @Volatile
     private var abstractUnixSocket: LocalServerSocket? = null
+    @Volatile
+    private var abstractUnixHandle: AbstractUnixX11Handle? = null
+    private val activeLocalClientSockets = CopyOnWriteArrayList<LocalSocket>()
+    private val activeTcpClientSockets = CopyOnWriteArrayList<java.net.Socket>()
     private var tcpAcceptJob: Job? = null
     private var unixAcceptJob: Job? = null
     private var inputEventChannel: Channel<() -> Unit>? = null
@@ -304,6 +329,12 @@ class WinlatorXServer(
     fun isTcpListening(): Boolean =
         running.get() && tcpServerSocket?.let { it.isBound && !it.isClosed } == true
 
+    fun isAbstractUnixListening(): Boolean =
+        running.get() && (abstractUnixHandle != null || abstractUnixSocket != null)
+
+    internal fun hasActiveSocketHandles(): Boolean =
+        tcpServerSocket != null || abstractUnixSocket != null || abstractUnixHandle != null
+
     private val _mappedWindowCount = MutableStateFlow(0)
     val mappedWindowCountFlow: StateFlow<Int> = _mappedWindowCount.asStateFlow()
 
@@ -334,7 +365,7 @@ class WinlatorXServer(
         framebuffer.copy(Bitmap.Config.ARGB_8888, false)
     }
 
-    fun start(): Boolean {
+    fun start(): Boolean = synchronized(socketLifecycleLock) {
         if (!running.compareAndSet(false, true)) return true
         val x11ExceptionHandler = CoroutineExceptionHandler { _, throwable ->
             onLog("STDERR", "[SNAPVM-X11] Caught X11 coroutine exception: ${throwable.message ?: throwable.javaClass.simpleName}")
@@ -359,16 +390,20 @@ class WinlatorXServer(
             tcpServerSocket = srv
             tcpBound = true
             onLog("SYSTEM", "[SNAPVM-X11] Embedded X11R6 Display Server listening on $displayEnvValue (TCP 127.0.0.1:$tcpPort, ${framebuffer.width}x${framebuffer.height})")
-            tcpAcceptJob = scope.launch {
+            tcpAcceptJob = scope.launch(Dispatchers.IO) {
                 while (running.get() && isActive) {
                     try {
                         val sock = srv.accept()
                         sock.tcpNoDelay = true
+                        activeTcpClientSockets.add(sock)
                         val client = X11ClientSession(
                             clientId = nextClientId.getAndIncrement(),
                             input = BufferedInputStream(sock.getInputStream(), 65536),
                             output = BufferedOutputStream(sock.getOutputStream(), 65536),
-                            closeAction = { runCatching { sock.close() } },
+                            closeAction = {
+                                activeTcpClientSockets.remove(sock)
+                                runCatching { sock.close() }
+                            },
                             transportLabel = "TCP 127.0.0.1:$tcpPort"
                         )
                         launch { handleClient(client) }
@@ -381,65 +416,118 @@ class WinlatorXServer(
             onLog("STDERR", "[SNAPVM-X11] TCP port $tcpPort bind warning: ${e.message}")
         }
 
-        // 2. Bind Linux Abstract Unix Domain Socket "/tmp/.X11-unix/X0" for DISPLAY=:0 (exact Winlator XServer transport)
-        try {
-            val abstractName = "/tmp/.X11-unix/X$displayNumber"
-            val lss = LocalServerSocket(abstractName)
-            abstractUnixSocket = lss
+        // 2. Bind Linux Abstract Unix Domain Socket "@/tmp/.X11-unix/X0" for DISPLAY=:0
+        // Retry up to 3 times (100ms backoff) on Address already in use before falling back to TCP.
+        val abstractName = "/tmp/.X11-unix/X$displayNumber"
+        var boundHandle: AbstractUnixX11Handle? = null
+        var lastUnixBindError: Exception? = null
+        val maxBindAttempts = 4
+        for (attempt in 1..maxBindAttempts) {
+            try {
+                boundHandle = abstractUnixSocketFactory(abstractName)
+                lastUnixBindError = null
+                break
+            } catch (e: Exception) {
+                lastUnixBindError = e
+                val isAddrInUse = e.message?.contains("Address already in use", ignoreCase = true) == true
+                if (isAddrInUse && attempt < maxBindAttempts) {
+                    onLog(
+                        "SYSTEM",
+                        "[SNAPVM-X11] Abstract Unix socket @$abstractName busy (retry $attempt/3 in 100ms)..."
+                    )
+                    runCatching { Thread.sleep(100L) }
+                } else {
+                    break
+                }
+            }
+        }
+
+        if (boundHandle != null) {
+            abstractUnixHandle = boundHandle
+            abstractUnixSocket = boundHandle.localServerSocket
             onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix X11 socket bound: @$abstractName (DISPLAY=:$displayNumber)")
-            unixAcceptJob = scope.launch {
+            unixAcceptJob = scope.launch(Dispatchers.IO) {
                 while (running.get() && isActive) {
                     try {
-                        val localSock: LocalSocket = lss.accept()
+                        val localSock: LocalSocket = boundHandle.acceptClient() ?: break
+                        activeLocalClientSockets.add(localSock)
                         val client = X11ClientSession(
                             clientId = nextClientId.getAndIncrement(),
                             input = BufferedInputStream(localSock.inputStream, 65536),
                             output = BufferedOutputStream(localSock.outputStream, 65536),
-                            closeAction = { runCatching { localSock.close() } },
+                            closeAction = {
+                                activeLocalClientSockets.remove(localSock)
+                                runCatching { localSock.close() }
+                            },
                             transportLabel = "Unix @$abstractName"
                         )
                         launch { handleClient(client) }
                     } catch (_: IOException) {
                         if (!running.get()) break
+                    } catch (_: Exception) {
+                        if (!running.get()) break
                     }
                 }
             }
-        } catch (e: Exception) {
-            // Abstract Unix sockets may be unavailable on JVM unit tests; TCP 127.0.0.1:6000 remains active.
-            onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix socket skipped (${e.message}); using TCP $displayEnvValue")
+        } else if (lastUnixBindError != null) {
+            // Abstract Unix sockets may be unavailable on JVM unit tests or busy; TCP 127.0.0.1:6000 remains active.
+            onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix socket skipped (${lastUnixBindError.message}); using TCP $displayEnvValue")
         }
 
         notifyFrameListeners()
-        return tcpBound || abstractUnixSocket != null
+        return tcpBound || abstractUnixHandle != null || abstractUnixSocket != null
     }
 
+    fun shutdown() = stop()
+
     fun stop() {
-        if (!running.compareAndSet(true, false)) return
-        inputEventChannel?.close()
-        inputEventChannel = null
-        inputDispatchJob?.cancel()
-        inputDispatchJob = null
-        tcpAcceptJob?.cancel()
-        unixAcceptJob?.cancel()
-        clients.forEach { it.close() }
-        clients.clear()
-        connectedClientCount = 0
-        windowsMappedLogged.set(0)
-        _mappedWindowCount.value = 0
-        _mappedWindows.value = emptyList()
-        runCatching { tcpServerSocket?.close() }
-        runCatching { abstractUnixSocket?.close() }
-        tcpServerSocket = null
-        abstractUnixSocket = null
-        serverScope?.cancel()
-        serverScope = null
-        synchronized(fbLock) {
-            cachedWallpaperBitmap?.let { bmp ->
-                if (!bmp.isRecycled) bmp.recycle()
+        synchronized(socketLifecycleLock) {
+            val wasRunning = running.compareAndSet(true, false)
+            if (!wasRunning && tcpServerSocket == null && abstractUnixSocket == null && abstractUnixHandle == null) {
+                return
             }
-            cachedWallpaperBitmap = null
+            try {
+                inputEventChannel?.close()
+                inputEventChannel = null
+                inputDispatchJob?.cancel()
+                inputDispatchJob = null
+                tcpAcceptJob?.cancel()
+                tcpAcceptJob = null
+                unixAcceptJob?.cancel()
+                unixAcceptJob = null
+
+                clients.forEach { runCatching { it.close() } }
+                clients.clear()
+                activeLocalClientSockets.forEach { runCatching { it.close() } }
+                activeLocalClientSockets.clear()
+                activeTcpClientSockets.forEach { runCatching { it.close() } }
+                activeTcpClientSockets.clear()
+
+                connectedClientCount = 0
+                windowsMappedLogged.set(0)
+                _mappedWindowCount.value = 0
+                _mappedWindows.value = emptyList()
+            } finally {
+                // Explicitly close BOTH LocalServerSocket (abstract Unix handle) and TCP ServerSocket
+                // before clearing references so repeat container launches never hit Address already in use.
+                runCatching { abstractUnixHandle?.close() }
+                runCatching { abstractUnixSocket?.close() }
+                runCatching { tcpServerSocket?.close() }
+                abstractUnixHandle = null
+                abstractUnixSocket = null
+                tcpServerSocket = null
+
+                serverScope?.cancel()
+                serverScope = null
+                synchronized(fbLock) {
+                    cachedWallpaperBitmap?.let { bmp ->
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                    cachedWallpaperBitmap = null
+                }
+            }
+            onLog("SYSTEM", "[SNAPVM-X11] Embedded X11 Display Server stopped (TCP port $tcpPort & abstract Unix socket released).")
         }
-        onLog("SYSTEM", "[SNAPVM-X11] Embedded X11 Display Server stopped (port $tcpPort released).")
     }
 
     private fun enqueueInputEvent(block: () -> Unit) {
@@ -1525,7 +1613,7 @@ class WinlatorXServer(
         when (activeEraTheme) {
             SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC,
             SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC ->
-                drawClassic95Titlebar(win, barLeft, barTop, barRight, barBottom, isFocused)
+                drawClassic95Titlebar(win, barLeft, barTop, barRight, barBottom, isFocused, activeEraTheme)
             SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE,
             SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE,
             SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER ->
@@ -1543,9 +1631,28 @@ class WinlatorXServer(
         }
     }
 
-    private fun drawClassic95Titlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean) {
+    private fun drawClassic95Titlebar(
+        win: XWindow,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        isFocused: Boolean,
+        era: SnapVmWindowDecorator.WindowsEraTheme = SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC
+    ) {
+        val isXpClassic = era == SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC
         val bgPaint = Paint().apply {
-            color = if (isFocused) Color.rgb(0, 0, 128) else Color.rgb(128, 128, 128)
+            if (isFocused) {
+                val leftColor = if (isXpClassic) Color.rgb(10, 36, 106) else Color.rgb(0, 0, 128)
+                val rightColor = if (isXpClassic) Color.rgb(166, 202, 240) else Color.rgb(16, 132, 208)
+                shader = android.graphics.LinearGradient(
+                    left, top, right, top,
+                    leftColor, rightColor,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+            } else {
+                color = Color.rgb(128, 128, 128)
+            }
             style = Paint.Style.FILL
         }
         fbCanvas.drawRect(left, top, right, bottom, bgPaint)
@@ -1553,25 +1660,26 @@ class WinlatorXServer(
         // Title text
         val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Application" }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isFocused) Color.WHITE else Color.rgb(192, 192, 192)
+            color = if (isFocused) Color.WHITE else Color.rgb(212, 208, 200)
             textSize = 12f
             isFakeBoldText = true
         }
         // Classic 14x14 3D window icon
         val iconLeft = left + 4f
         val iconTop = top + 4f
-        val iconPaint = Paint().apply { color = Color.rgb(0, 255, 255); style = Paint.Style.FILL }
+        val faceRgb = if (isXpClassic) Color.rgb(212, 208, 200) else Color.rgb(192, 192, 192)
+        val iconPaint = Paint().apply { color = Color.rgb(140, 213, 255); style = Paint.Style.FILL }
         fbCanvas.drawRect(iconLeft, iconTop, iconLeft + 12f, iconTop + 10f, iconPaint)
-        val iconBasePaint = Paint().apply { color = Color.rgb(192, 192, 192); style = Paint.Style.FILL }
+        val iconBasePaint = Paint().apply { color = faceRgb; style = Paint.Style.FILL }
         fbCanvas.drawRect(iconLeft - 1f, iconTop + 10f, iconLeft + 13f, iconTop + 13f, iconBasePaint)
 
         val btnW = 16f
         val btnH = 14f
-        val btnTop = top + 2f
-        val closeLeft = right - btnW - 2f
+        val btnTop = top + 4f
+        val closeLeft = right - btnW - 3f
 
         fun draw3DBeveledButton(btnL: Float, glyphType: Int) {
-            val facePaint = Paint().apply { color = Color.rgb(192, 192, 192); style = Paint.Style.FILL }
+            val facePaint = Paint().apply { color = faceRgb; style = Paint.Style.FILL }
             fbCanvas.drawRect(btnL, btnTop, btnL + btnW, btnTop + btnH, facePaint)
             val whitePaint = Paint().apply { color = Color.WHITE; strokeWidth = 1f }
             fbCanvas.drawLine(btnL, btnTop, btnL + btnW - 1f, btnTop, whitePaint)
@@ -1608,13 +1716,13 @@ class WinlatorXServer(
         }
 
         draw3DBeveledButton(closeLeft, 0)
-        var reservedRight = btnW + 4f
+        var reservedRight = btnW + 5f
         if (!win.isDialogWindow && win.width >= 120) {
             val maxLeft = closeLeft - btnW - 2f
             val minLeft = maxLeft - btnW
             draw3DBeveledButton(maxLeft, 1)
             draw3DBeveledButton(minLeft, 2)
-            reservedRight = btnW * 3f + 8f
+            reservedRight = btnW * 3f + 9f
         }
 
         val maxChars = ((win.width - reservedRight - 28) / 7.5f).toInt().coerceAtLeast(4)
@@ -1742,13 +1850,14 @@ class WinlatorXServer(
 
     private fun drawAeroTitlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean, era: SnapVmWindowDecorator.WindowsEraTheme) {
         val barH = bottom - top
+        val isWin7 = era != SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO
         val (bgTop, bgMid, bgBot) = when (era) {
             SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO ->
                 if (isFocused) Triple(Color.rgb(27, 43, 52), Color.rgb(47, 79, 90), Color.rgb(19, 32, 39))
                 else Triple(Color.rgb(53, 75, 86), Color.rgb(53, 75, 86), Color.rgb(53, 75, 86))
-            else -> // WIN7_AERO
-                if (isFocused) Triple(Color.rgb(59, 130, 216), Color.rgb(104, 174, 232), Color.rgb(46, 110, 190))
-                else Triple(Color.rgb(124, 169, 212), Color.rgb(124, 169, 212), Color.rgb(124, 169, 212))
+            else -> // WIN7_AERO Sky Glass
+                if (isFocused) Triple(Color.rgb(174, 216, 250), Color.rgb(104, 172, 230), Color.rgb(75, 142, 210))
+                else Triple(Color.rgb(156, 196, 234), Color.rgb(156, 196, 234), Color.rgb(156, 196, 234))
         }
 
         val bgPaint = Paint().apply {
@@ -1768,15 +1877,15 @@ class WinlatorXServer(
         if (isFocused) {
             val glassStreak = Paint().apply {
                 shader = android.graphics.LinearGradient(
-                    left, top, left, top + barH * 0.5f,
-                    Color.argb(140, 255, 255, 255), Color.argb(25, 255, 255, 255),
+                    left, top, left, top + barH * 0.52f,
+                    Color.argb(165, 255, 255, 255), Color.argb(30, 255, 255, 255),
                     android.graphics.Shader.TileMode.CLAMP
                 )
                 style = Paint.Style.FILL
             }
-            fbCanvas.drawRect(left, top, right, top + barH * 0.5f, glassStreak)
+            fbCanvas.drawRect(left, top, right, top + barH * 0.52f, glassStreak)
             val bottomReflect = Paint().apply {
-                color = Color.argb(65, 255, 255, 255)
+                color = Color.argb(120, 255, 255, 255)
                 strokeWidth = 1f
             }
             fbCanvas.drawLine(left, bottom - 1f, right, bottom - 1f, bottomReflect)
@@ -1785,34 +1894,35 @@ class WinlatorXServer(
         // Title with authentic white luminous glow halo
         val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Windows App" }
         val titleHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(175, 255, 255, 255)
+            color = Color.argb(215, 255, 255, 255)
             textSize = 13f
             isFakeBoldText = true
         }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isFocused) Color.WHITE else Color.rgb(240, 244, 249)
+            color = if (isWin7) Color.rgb(15, 27, 41) else if (isFocused) Color.WHITE else Color.rgb(240, 244, 249)
             textSize = 13f
             isFakeBoldText = true
         }
 
         val closeW = 46f
         val closeH = 20f
-        val closeLeft = right - closeW - 1f
-        val btnTop = top
+        val closeLeft = right - closeW - 4f
+        val btnTop = top + 1f
 
         // Aero Crimson Glass Close Button
         val closeShader = android.graphics.LinearGradient(
             closeLeft, btnTop, closeLeft, btnTop + closeH,
-            Color.rgb(232, 64, 38), Color.rgb(165, 25, 8),
+            Color.rgb(227, 91, 77), Color.rgb(181, 31, 22),
             android.graphics.Shader.TileMode.CLAMP
         )
         val closePaint = Paint().apply { shader = closeShader; style = Paint.Style.FILL }
         fbCanvas.drawRect(closeLeft, btnTop, closeLeft + closeW, btnTop + closeH, closePaint)
-        val closeAmberGlass = Paint().apply {
-            color = Color.argb(135, 255, 230, 200)
-            strokeWidth = 1.5f
+        val closeRimPaint = Paint().apply {
+            color = Color.argb(185, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
         }
-        fbCanvas.drawLine(closeLeft, btnTop + 1f, closeLeft + closeW, btnTop + 1f, closeAmberGlass)
+        fbCanvas.drawRect(closeLeft, btnTop, closeLeft + closeW, btnTop + closeH, closeRimPaint)
         val closeIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 12f
@@ -1821,17 +1931,17 @@ class WinlatorXServer(
         }
         fbCanvas.drawText("✕", closeLeft + closeW / 2f, btnTop + closeH * 0.72f, closeIconPaint)
 
-        var reservedRight = closeW + 6f
+        var reservedRight = closeW + 8f
         if (!win.isDialogWindow && win.width >= 170) {
             val btnW = 28f
             val maxLeft = closeLeft - btnW
             val minLeft = maxLeft - btnW
             val glassTabPaint = Paint().apply {
-                color = Color.argb(55, 255, 255, 255)
+                color = Color.argb(82, 255, 255, 255)
                 style = Paint.Style.FILL
             }
             val tabBorder = Paint().apply {
-                color = Color.argb(85, 255, 255, 255)
+                color = Color.argb(145, 255, 255, 255)
                 style = Paint.Style.STROKE
                 strokeWidth = 1f
             }
@@ -1841,7 +1951,7 @@ class WinlatorXServer(
             fbCanvas.drawRect(minLeft, btnTop, maxLeft, btnTop + closeH, tabBorder)
             fbCanvas.drawText(if (win.isMaximized) "❐" else "□", (maxLeft + closeLeft) / 2f, btnTop + closeH * 0.72f, closeIconPaint)
             fbCanvas.drawText("—", (minLeft + maxLeft) / 2f, btnTop + closeH * 0.72f, closeIconPaint)
-            reservedRight = closeW + btnW * 2f + 8f
+            reservedRight = closeW + btnW * 2f + 10f
         }
 
         val maxChars = ((win.width - reservedRight - 28) / 8f).toInt().coerceAtLeast(4)
@@ -1858,41 +1968,45 @@ class WinlatorXServer(
 
     private fun drawMetro8Titlebar(win: XWindow, left: Float, top: Float, right: Float, bottom: Float, isFocused: Boolean) {
         val bgPaint = Paint().apply {
-            color = if (isFocused) Color.rgb(0, 120, 215) else Color.rgb(107, 119, 133)
+            color = if (isFocused) Color.rgb(223, 172, 76) else Color.rgb(235, 235, 235)
             style = Paint.Style.FILL
         }
         fbCanvas.drawRect(left, top, right, bottom, bgPaint)
 
-        val btnW = 36f
-        val closeLeft = right - btnW
+        val btnW = 40f
+        val btnH = (bottom - top) - 4f
+        val closeLeft = right - btnW - 2f
         val closePaint = Paint().apply { color = Color.rgb(199, 80, 80); style = Paint.Style.FILL }
-        fbCanvas.drawRect(closeLeft, top, right, bottom, closePaint)
+        fbCanvas.drawRect(closeLeft, top, right - 2f, top + btnH, closePaint)
 
-        val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val closeIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 12f
             textAlign = Paint.Align.CENTER
         }
-        fbCanvas.drawText("✕", (closeLeft + right) / 2f, top + (bottom - top) * 0.68f, iconPaint)
+        fbCanvas.drawText("✕", (closeLeft + right - 2f) / 2f, top + btnH * 0.70f, closeIconPaint)
 
-        var reservedRight = btnW
+        val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(20, 17, 11)
+            textSize = 12f
+            textAlign = Paint.Align.CENTER
+        }
+        var reservedRight = btnW + 4f
         if (!win.isDialogWindow && win.width >= 160) {
-            val maxLeft = closeLeft - btnW
-            val minLeft = maxLeft - btnW
-            val subBtn = Paint().apply { color = Color.rgb(0, 100, 181); style = Paint.Style.FILL }
-            fbCanvas.drawRect(maxLeft, top, closeLeft, bottom, subBtn)
-            fbCanvas.drawRect(minLeft, top, maxLeft, bottom, subBtn)
-            fbCanvas.drawText(if (win.isMaximized) "❐" else "□", (maxLeft + closeLeft) / 2f, top + (bottom - top) * 0.68f, iconPaint)
-            fbCanvas.drawText("—", (minLeft + maxLeft) / 2f, top + (bottom - top) * 0.68f, iconPaint)
-            reservedRight = btnW * 3f
+            val subW = 30f
+            val maxLeft = closeLeft - subW
+            val minLeft = maxLeft - subW
+            fbCanvas.drawText(if (win.isMaximized) "❐" else "□", (maxLeft + closeLeft) / 2f, top + btnH * 0.70f, glyphPaint)
+            fbCanvas.drawText("—", (minLeft + maxLeft) / 2f, top + btnH * 0.70f, glyphPaint)
+            reservedRight = btnW + subW * 2f + 6f
         }
 
         val titleLabel = win.title.trim().ifBlank { if (win.isDialogWindow) "Dialog" else "Windows App" }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 13f
+            color = Color.rgb(20, 17, 11)
+            textSize = 12.5f
             textAlign = Paint.Align.CENTER
-            isFakeBoldText = true
+            isFakeBoldText = false
         }
         fbCanvas.drawText(titleLabel, (left + right - reservedRight) / 2f, top + (bottom - top) * 0.68f, titlePaint)
     }
@@ -2072,18 +2186,22 @@ class WinlatorXServer(
             }
             "Vista", "7" -> {
                 val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (activeEraTheme == SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO) Color.argb(170, 111, 162, 184) else Color.argb(170, 158, 208, 250)
+                    color = if (activeEraTheme == SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO) {
+                        Color.argb(170, 111, 162, 184)
+                    } else {
+                        Color.argb(220, 232, 244, 253)
+                    }
                     style = Paint.Style.STROKE
-                    strokeWidth = 2f
+                    strokeWidth = 2.5f
                 }
                 val rect = RectF(frameLeft, frameTop, frameRight, frameBottom)
                 fbCanvas.drawRoundRect(rect, 6f, 6f, borderPaint)
             }
             "8.1" -> {
                 val borderPaint = Paint().apply {
-                    color = Color.rgb(0, 120, 215)
+                    color = Color.rgb(223, 172, 76)
                     style = Paint.Style.STROKE
-                    strokeWidth = 2f
+                    strokeWidth = 3f
                 }
                 fbCanvas.drawRect(frameLeft, frameTop, frameRight, frameBottom, borderPaint)
             }

@@ -72,11 +72,25 @@ object ProtonRuntimeAuditor {
 
     private val REQUIRED_UNIX_LIBS = listOf(
         "ntdll.so",
-        "winex11.drv.so",
         "winevulkan.so",
         "opengl32.so"
     )
-    private val AUDIO_UNIX_LIBS = listOf("winepulse.drv.so", "winealsa.drv.so")
+    private val X11_UNIX_LIBS = listOf("winex11.so", "winex11.drv.so")
+    private val AUDIO_UNIX_LIBS = listOf(
+        "winepulse.so",
+        "winepulse.drv.so",
+        "winealsa.so",
+        "winealsa.drv.so"
+    )
+
+    private val UNIX_LIB_ALIASES: Map<String, List<String>> = mapOf(
+        "winex11.drv.so" to X11_UNIX_LIBS,
+        "winex11.so" to X11_UNIX_LIBS,
+        "winepulse.drv.so" to listOf("winepulse.so", "winepulse.drv.so"),
+        "winepulse.so" to listOf("winepulse.so", "winepulse.drv.so"),
+        "winealsa.drv.so" to listOf("winealsa.so", "winealsa.drv.so"),
+        "winealsa.so" to listOf("winealsa.so", "winealsa.drv.so")
+    )
 
     val VANILLA_REQUIRED_WINDOWS_DLLS: List<String> = listOf(
         "kernel32.dll",
@@ -164,15 +178,23 @@ object ProtonRuntimeAuditor {
             f.isFile && f.length() > 0L
         }
 
+        fun findUnixOrAlias(name: String): Boolean {
+            val candidates = UNIX_LIB_ALIASES[name] ?: listOf(name)
+            return candidates.any { findUnix(it) }
+        }
+
         val missingUnix = mutableListOf<String>()
         REQUIRED_UNIX_LIBS.forEach { lib ->
             if (!findUnix(lib)) missingUnix += lib
         }
+        if (X11_UNIX_LIBS.none { findUnix(it) }) {
+            missingUnix += "winex11.so / winex11.drv.so"
+        }
         if (AUDIO_UNIX_LIBS.none { findUnix(it) }) {
-            missingUnix += "winepulse.drv.so / winealsa.drv.so"
+            missingUnix += "winepulse.so / winealsa.so"
         }
         val hasGstreamer = findUnix("winegstreamer.so")
-        val presentUnixCount = FULL_UNIX_SO_MANIFEST.count { findUnix(it) }
+        val presentUnixCount = FULL_UNIX_SO_MANIFEST.count { findUnixOrAlias(it) }
 
         val win64Dirs = listOf(
             File(libBase, "x86_64-windows"),
@@ -199,7 +221,7 @@ object ProtonRuntimeAuditor {
         val missingProtonOnly = mutableListOf<String>()
         if (isProtonKind) {
             PROTON_EXCLUSIVE_WINDOWS_DLLS.forEach { dll ->
-                if (win64Dir == null || !File(win64Dir, dll).exists()) {
+                if (win64Dirs.isEmpty() || !findWin64Dll(dll)) {
                     missingProtonOnly += dll
                 }
             }
@@ -213,7 +235,7 @@ object ProtonRuntimeAuditor {
             missingShare += "share/wine/nls/"
         }
 
-        val hasWinedmo = win64Dir != null && File(win64Dir, "winedmo.dll").exists()
+        val hasWinedmo = win64Dirs.isNotEmpty() && findWin64Dll("winedmo.dll")
         val hasMfAndDmo = "mfplat.dll" !in missing64 && (!isProtonKind || hasWinedmo)
         val healthy = wineBin != null &&
             serverBin != null &&

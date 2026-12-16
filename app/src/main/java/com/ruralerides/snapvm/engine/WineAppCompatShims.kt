@@ -158,7 +158,50 @@ object WineAppCompatShims {
                 extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
                 extraEnv["MESA_GL_VERSION_OVERRIDE"] = "4.6"
                 extraEnv["MESA_GLSL_VERSION_OVERRIDE"] = "460"
-                extraEnv["_JAVA_OPTIONS"] = "-Dsun.java2d.d3d=false -Dsun.java2d.noddraw=true"
+                val vaBits = runCatching { if (VirtualAddressSpaceProber.probe().is39BitKernel) 39 else 48 }.getOrDefault(48)
+                val pageSize = WineContainerProcessManager.detectHostPageSizeBytes()
+                extraEnv["_JAVA_OPTIONS"] = if (vaBits <= 39 || pageSize >= 16384L) {
+                    "-Dsun.java2d.d3d=false -Dsun.java2d.noddraw=true -XX:-UseCompressedOops -Xmx1024m"
+                } else {
+                    "-Dsun.java2d.d3d=false -Dsun.java2d.noddraw=true -Xmx2048m"
+                }
+            }
+
+            lowName == "python.exe" || lowName == "pythonw.exe" ||
+                lowName == "py.exe" || lowName == "pip.exe" ||
+                lowName == "conda.exe" -> {
+                profileName = "Python Developer Runtime"
+                extraEnv["PYTHONIOENCODING"] = "utf-8"
+                extraEnv["PYTHONUTF8"] = "1"
+                extraEnv["PYTHONNOUSERSITE"] = "1"
+                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                if (!caBundlePath.isNullOrBlank()) {
+                    extraEnv["SSL_CERT_FILE"] = caBundlePath
+                    extraEnv["REQUESTS_CA_BUNDLE"] = caBundlePath
+                }
+            }
+
+            lowName == "soffice.exe" || lowName == "swriter.exe" || lowName == "scalc.exe" ||
+                lowName == "winword.exe" || lowName == "excel.exe" || lowName == "powerpnt.exe" ||
+                lowName == "notepad++.exe" || lowName == "sumatrapdf.exe" -> {
+                profileName = "Productivity & Office Suite"
+                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                extraEnv["SAL_USE_VCLPLUGIN"] = "gen"
+                extraEnv["WINE_D3D_CONFIG"] = "renderer=gl"
+            }
+
+            lowName == "diablo.exe" || lowName == "diablo ii.exe" || lowName == "game.exe" ||
+                lowName == "starcraft.exe" || lowName == "ra2.exe" || lowName == "yuri.exe" ||
+                lowName == "empires2.exe" || lowName == "age2_x1.exe" || lowName == "war3.exe" ||
+                lowName == "hl.exe" || lowName == "quake2.exe" || lowName == "quake3.exe" ||
+                detectRetroDirectDrawDirectory(exeName, prefixDir) -> {
+                profileName = "Classic 32-bit Retro DirectX 1–8"
+                extraEnv["WINE_LARGE_ADDRESS_AWARE"] = "1"
+                extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                extraEnv["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                    extraEnv["WINEDLLOVERRIDES"],
+                    "ddraw,d3d8=n,b"
+                )
             }
 
             lowName.endsWith("win64-shipping.exe") || lowName.endsWith("win32-shipping.exe") ||
@@ -167,6 +210,7 @@ object WineAppCompatShims {
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 extraEnv["BOX64_DYNAREC_WEAKBARRIER"] = "1"
                 extraEnv["DXVK_ASYNC"] = "1"
+                extraEnv["DXVK_STATE_CACHE"] = "1"
                 extraEnv["VKD3D_CONFIG"] = "dxr"
                 if (!existingArgs.contains("-dx11") && !existingArgs.contains("-dx12")) {
                     extraArgs.add("-dx11")
@@ -179,6 +223,7 @@ object WineAppCompatShims {
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 extraEnv["BOX64_DYNAREC_BIGBLOCK"] = "0"
                 extraEnv["DXVK_ASYNC"] = "1"
+                extraEnv["DXVK_STATE_CACHE"] = "1"
                 if (!existingArgs.contains("-force-d3d11") && !existingArgs.contains("-force-vulkan")) {
                     extraArgs.add("-force-d3d11")
                 }
@@ -205,6 +250,21 @@ object WineAppCompatShims {
 
         val logLine = profileName?.let { "[WINE-SHIM] Applied $it workaround for $cleanExeName" }
         return ShimResult(extraArgs, extraEnv, profileName, logLine)
+    }
+
+    private fun detectRetroDirectDrawDirectory(exeName: String, prefixDir: File): Boolean {
+        val normalized = exeName.trim().removeSurrounding("\"")
+        val resolvedDir = when {
+            normalized.startsWith("C:\\", ignoreCase = true) || normalized.startsWith("c:/", ignoreCase = true) -> {
+                val rel = normalized.substring(3).replace('\\', '/')
+                File(File(prefixDir, "drive_c"), rel).parentFile
+            }
+            normalized.startsWith("/") -> File(normalized).parentFile
+            else -> null
+        } ?: return false
+        return File(resolvedDir, "ddraw.dll").isFile ||
+            File(resolvedDir, "d3d8.dll").isFile ||
+            File(resolvedDir, "cnc-ddraw.ini").isFile
     }
 
     private fun detectUnityEngineBinary(exeName: String, prefixDir: File): Boolean {

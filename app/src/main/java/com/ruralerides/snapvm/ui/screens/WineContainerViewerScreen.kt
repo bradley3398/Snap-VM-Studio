@@ -3,6 +3,7 @@ package com.ruralerides.snapvm.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import com.ruralerides.snapvm.engine.QemuProcessManager
 import androidx.compose.animation.AnimatedVisibility
@@ -112,6 +113,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -301,6 +303,17 @@ fun WineContainerViewerScreen(
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
     val scope = rememberCoroutineScope()
+    var selectedEra by remember { mutableStateOf(SnapVmWindowDecorator.loadSelectedEra(context)) }
+    DisposableEffect(context) {
+        val prefs = context.getSharedPreferences("snapvm_era_theme_prefs", Context.MODE_PRIVATE)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            selectedEra = SnapVmWindowDecorator.loadSelectedEra(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
     val fpsSamples = remember(activeVm.id) { mutableStateListOf<Float>() }
     LaunchedEffect(wineLivePerfMetrics.fps) {
         if (wineLivePerfMetrics.fps > 0f) {
@@ -790,7 +803,6 @@ fun WineContainerViewerScreen(
             }
 
             // 1b. Period-Accurate Windows Era Active Titlebar (Managed / Reparented Mode)
-            val selectedEra = SnapVmWindowDecorator.loadSelectedEra(context)
             val activeTitle = wineMappedWindows.firstOrNull { it.isFocused }?.title?.ifBlank { null }
                 ?: wineMappedWindows.firstOrNull()?.title?.ifBlank { null }
                 ?: activeVm.name
@@ -1781,6 +1793,7 @@ fun WineContainerViewerScreen(
                     if (!isImmersiveFullscreen || showFullscreenTaskbar) {
                         WineDesktopTaskbar(
                             startMenuOpen = showStartMenu,
+                            eraTheme = selectedEra,
                             mappedWindows = wineMappedWindows,
                             showSoftKeyboardBar = showSoftKeyboardBar,
                             cursorMode = cursorMode,
@@ -3245,11 +3258,11 @@ data class WindowsThemeQuickItem(
 
 val WINDOWS_THEMES_LIST: List<WindowsThemeQuickItem> = listOf(
     WindowsThemeQuickItem("WIN_95", "Windows 95", "Classic Teal & 3D Grey", Color(0xFF008080), Color(0xFFC0C0C0), "theme_win_95.reg", "🪟"),
-    WindowsThemeQuickItem("WIN_98", "Windows 98 SE", "Dual Cerulean Gradient", Color(0xFF1084D0), Color(0xFF008080), "theme_win_98.reg", "🪟"),
-    WindowsThemeQuickItem("WIN_2000", "Windows 2000", "Cobalt Pro Workstation", Color(0xFF0A246A), Color(0xFFD4D0C8), "theme_win_2000.reg", "🪟"),
-    WindowsThemeQuickItem("WIN_XP", "Windows XP", "Luna Royal Blue & Bliss", Color(0xFF0055EA), Color(0xFFECE9D8), "theme_win_xp.reg", "🪟"),
-    WindowsThemeQuickItem("WIN_7", "Windows 7", "Aero Glass Translucent", Color(0xFF4A708B), Color(0xFF3399FF), "theme_win_7.reg", "🪟"),
-    WindowsThemeQuickItem("WIN_8", "Windows 8.1", "Modern Metro Purple", Color(0xFF68217A), Color(0xFF0078D7), "theme_win_8.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_98", "Windows 98 SE", "Cerulean Gradient & Grey", Color(0xFF1084D0), Color(0xFF008080), "theme_win_98.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_2000", "Windows 2000", "Classic Cobalt & 3D Grey", Color(0xFF0A246A), Color(0xFFD4D0C8), "theme_win_2000.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_XP", "Windows XP", "Luna Royal Blue & Cream", Color(0xFF0054E3), Color(0xFFECE9D8), "theme_win_xp.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_7", "Windows 7", "Aero Sky Glass", Color(0xFF5B9BD5), Color(0xFFA8DCFF), "theme_win_7.reg", "🪟"),
+    WindowsThemeQuickItem("WIN_8", "Windows 8.1", "Amber Gold Flat Metro", Color(0xFFDFAC4C), Color(0xFFC75050), "theme_win_8.reg", "🪟"),
     WindowsThemeQuickItem("WIN_10", "Windows 10", "Fluent Dark Acrylic", Color(0xFF0078D4), Color(0xFF2B2B2B), "theme_win_10.reg", "🪟"),
     WindowsThemeQuickItem("WIN_11", "Windows 11", "Mica Dark & Cyan Bloom", Color(0xFF60CDFF), Color(0xFF202020), "theme_win_11.reg", "🪟"),
     WindowsThemeQuickItem("SNAPVM_CYBER", "SnapVM Cyber", "Obsidian & Electric Cyan", Color(0xFF00E5FF), Color(0xFF0A0E17), "theme_snapvm_cyber.reg", "⚡"),
@@ -3602,7 +3615,8 @@ private fun WindowsAppsQuickLaunchSheet(
                                     .clickable {
                                         appliedThemeName = theme.name
                                         val matchedEra = when (theme.id) {
-                                            "WIN_95", "WIN_98", "WIN_2000" -> SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC
+                                            "WIN_95", "WIN_98" -> SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC
+                                            "WIN_2000" -> SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC
                                             "WIN_XP" -> SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE
                                             "WIN_7" -> SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO
                                             "WIN_8" -> SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO
@@ -3611,7 +3625,7 @@ private fun WindowsAppsQuickLaunchSheet(
                                             else -> SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK
                                         }
                                         SnapVmWindowDecorator.saveSelectedEra(context, matchedEra)
-                                        QemuProcessManager.setWineEraTheme(matchedEra)
+                                        com.ruralerides.snapvm.engine.WineContainerProcessManager.setWineEraTheme(matchedEra)
                                         onLaunchApp("regedit.exe /S C:\\SnapVM_Software\\${theme.regFileName}")
                                     }
                                     .heightIn(min = 52.dp)
@@ -4075,6 +4089,7 @@ private fun scanInstalledWineStartMenuApps(prefixDir: File): List<StartMenuDisco
 @Composable
 private fun WineDesktopTaskbar(
     startMenuOpen: Boolean,
+    eraTheme: SnapVmWindowDecorator.WindowsEraTheme = SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK,
     mappedWindows: List<WineWindowSummary>,
     showSoftKeyboardBar: Boolean,
     cursorMode: CursorInputMode,
@@ -4107,9 +4122,38 @@ private fun WineDesktopTaskbar(
         }
     }
 
+    val isClassic = eraTheme == SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC ||
+        eraTheme == SnapVmWindowDecorator.WindowsEraTheme.XP_CLASSIC
+    val isXpLuna = eraTheme == SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE ||
+        eraTheme == SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_OLIVE ||
+        eraTheme == SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_SILVER
+    val isWin7Aero = eraTheme == SnapVmWindowDecorator.WindowsEraTheme.WIN7_AERO ||
+        eraTheme == SnapVmWindowDecorator.WindowsEraTheme.VISTA_AERO
+    val isWin81 = eraTheme == SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO
+
+    val barBg = when {
+        isClassic -> Color(0xFFD4D0C8)
+        isXpLuna -> Color(0xFF245EDC)
+        isWin7Aero -> Color(0xE025588E)
+        isWin81 -> Color(0xEB987840)
+        else -> Color(0xFF0B1220)
+    }
+    val barBorder = when {
+        isClassic -> Color.White
+        isXpLuna -> Color(0xFF3F8CF3)
+        isWin7Aero -> Color(0xB3A8DCFF)
+        isWin81 -> Color(0xFFDFAC4C)
+        else -> Color(0xFF1E293B)
+    }
+    val trayIconDefaultTint = when {
+        isClassic -> Color(0xFF111111)
+        isXpLuna || isWin7Aero || isWin81 -> Color.White
+        else -> Color(0xFFCBD5E1)
+    }
+
     Surface(
-        color = Color(0xFF0B1220),
-        border = BorderStroke(1.dp, Color(0xFF1E293B)),
+        color = barBg,
+        border = BorderStroke(1.dp, barBorder),
         modifier = Modifier
             .fillMaxWidth()
             .height(36.dp)
@@ -4118,25 +4162,42 @@ private fun WineDesktopTaskbar(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = if (isClassic || isXpLuna || isWin81) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            // Left: Branded Start Button
+            // Left: Period-Accurate Branded Start Button
+            val startShape = when {
+                isClassic || isWin81 -> RoundedCornerShape(0.dp)
+                isXpLuna -> RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp, topStart = 2.dp, bottomStart = 2.dp)
+                isWin7Aero -> CircleShape
+                else -> RoundedCornerShape(7.dp)
+            }
+            val startBg = when {
+                isClassic -> Color(0xFFD4D0C8)
+                isXpLuna -> if (startMenuOpen) Color(0xFF2E852A) else Color(0xFF3D9E38)
+                isWin7Aero -> if (startMenuOpen) Color(0xFF2E8FE8) else Color(0xFF1F6CC4)
+                isWin81 -> if (startMenuOpen) Color.White.copy(alpha = 0.25f) else Color.Transparent
+                else -> if (startMenuOpen) Color(0xFF0E7490) else Color(0xFF132033)
+            }
+            val startBorderColor = when {
+                isClassic -> Color(0xFF404040)
+                isXpLuna -> Color(0xFF83D47E)
+                isWin7Aero -> Color(0xCCA8DCFF)
+                isWin81 -> Color.Transparent
+                else -> if (startMenuOpen) Color(0xFF22D3EE) else Color(0xFF00B4D8).copy(alpha = 0.65f)
+            }
             Surface(
-                shape = RoundedCornerShape(7.dp),
-                color = if (startMenuOpen) Color(0xFF0E7490) else Color(0xFF132033),
-                border = BorderStroke(
-                    1.dp,
-                    if (startMenuOpen) Color(0xFF22D3EE) else Color(0xFF00B4D8).copy(alpha = 0.65f)
-                ),
+                shape = startShape,
+                color = startBg,
+                border = if (startBorderColor != Color.Transparent) BorderStroke(1.dp, startBorderColor) else null,
                 modifier = Modifier
                     .height(28.dp)
                     .clickable(onClick = onToggleStartMenu)
                     .testTag("wine_taskbar_start_btn")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier.padding(horizontal = if (isWin7Aero) 6.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -4145,15 +4206,18 @@ private fun WineDesktopTaskbar(
                         contentDescription = "SnapVM Start Icon",
                         modifier = Modifier
                             .size(16.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(if (isClassic || isWin81) RoundedCornerShape(0.dp) else RoundedCornerShape(4.dp))
                     )
-                    Text(
-                        text = "Start",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1
-                    )
+                    if (!isWin7Aero && !isWin81) {
+                        Text(
+                            text = if (isXpLuna) "start" else "Start",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            fontStyle = if (isXpLuna) FontStyle.Italic else FontStyle.Normal,
+                            color = if (isClassic) Color.Black else Color.White,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
 
@@ -4169,20 +4233,34 @@ private fun WineDesktopTaskbar(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 visibleWindowTabs.forEach { win ->
+                    val pillShape = if (isClassic || isWin81) RoundedCornerShape(0.dp) else RoundedCornerShape(if (isXpLuna) 4.dp else 7.dp)
                     val pillBg = when {
+                        isClassic -> if (win.isFocused && !win.isMinimized) Color(0xFFEAE8E3) else Color(0xFFD4D0C8)
+                        isXpLuna -> if (win.isFocused && !win.isMinimized) Color(0xFF1941A5) else Color(0xFF3A7BF2)
+                        isWin7Aero -> if (win.isFocused && !win.isMinimized) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.14f)
+                        isWin81 -> if (win.isFocused && !win.isMinimized) Color.White.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.10f)
                         win.isFocused && !win.isMinimized -> Color(0xFF132C44)
                         win.isMinimized -> Color(0xFF0F172A)
                         else -> Color(0xFF162032)
                     }
                     val pillBorder = when {
                         win.isAlwaysOnTop -> Color(0xFFFBBF24)
+                        isClassic -> if (win.isFocused && !win.isMinimized) Color(0xFF404040) else Color.White
+                        isXpLuna -> Color(0xFF69A4F9)
+                        isWin7Aero -> Color.White.copy(alpha = 0.55f)
+                        isWin81 -> Color.White.copy(alpha = 0.35f)
                         win.isFocused && !win.isMinimized -> Color(0xFF00B4D8)
                         win.isMinimized -> Color(0xFF334155)
                         else -> Color(0xFF475569)
                     }
+                    val pillTextColor = when {
+                        isClassic -> Color.Black
+                        win.isMinimized && !isXpLuna && !isWin7Aero && !isWin81 -> Color(0xFF94A3B8)
+                        else -> Color.White
+                    }
                     Box {
                         Surface(
-                            shape = RoundedCornerShape(7.dp),
+                            shape = pillShape,
                             color = pillBg,
                             border = BorderStroke(1.dp, pillBorder),
                             modifier = Modifier
@@ -4206,7 +4284,7 @@ private fun WineDesktopTaskbar(
                                     Box(
                                         modifier = Modifier
                                             .size(6.dp)
-                                            .clip(CircleShape)
+                                            .clip(if (isClassic || isWin81) RoundedCornerShape(0.dp) else CircleShape)
                                             .background(
                                                 when {
                                                     win.isFocused && !win.isMinimized -> Color(0xFF10B981)
@@ -4228,7 +4306,7 @@ private fun WineDesktopTaskbar(
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (win.isFocused && !win.isMinimized) FontWeight.Bold else FontWeight.Medium,
                                         fontStyle = if (win.isMinimized) FontStyle.Italic else FontStyle.Normal,
-                                        color = if (win.isMinimized) Color(0xFF94A3B8) else Color(0xFFF1F5F9),
+                                        color = pillTextColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.widthIn(min = 56.dp, max = 148.dp)
@@ -4331,6 +4409,7 @@ private fun WineDesktopTaskbar(
                     icon = Icons.Default.Keyboard,
                     contentDescription = "Toggle On-Screen Keyboard",
                     active = showSoftKeyboardBar,
+                    defaultTint = trayIconDefaultTint,
                     testTag = "wine_taskbar_tray_keyboard_btn",
                     onClick = onToggleKeyboard
                 )
@@ -4338,6 +4417,7 @@ private fun WineDesktopTaskbar(
                     icon = if (cursorMode == CursorInputMode.DIRECT_TOUCH) Icons.Default.TouchApp else Icons.Default.Mouse,
                     contentDescription = if (cursorMode == CursorInputMode.DIRECT_TOUCH) "Touch Mode" else "Trackpad Mode",
                     active = cursorMode == CursorInputMode.TRACKPAD_RELATIVE,
+                    defaultTint = trayIconDefaultTint,
                     testTag = "wine_taskbar_tray_cursor_btn",
                     onClick = onToggleCursorMode
                 )
@@ -4345,6 +4425,7 @@ private fun WineDesktopTaskbar(
                     icon = Icons.Default.Terminal,
                     contentDescription = "Console Logs",
                     active = showLogsView,
+                    defaultTint = trayIconDefaultTint,
                     testTag = "wine_taskbar_tray_logs_btn",
                     onClick = onOpenLogs
                 )
@@ -4353,12 +4434,21 @@ private fun WineDesktopTaskbar(
                     contentDescription = if (audioMuted) "Unmute Audio" else "Mute Audio",
                     active = audioMuted,
                     activeTint = Color(0xFFF87171),
+                    defaultTint = trayIconDefaultTint,
                     testTag = "wine_taskbar_tray_audio_btn",
                     onClick = onToggleAudioMute
                 )
+                val clockBg = when {
+                    isClassic -> Color(0xFFD4D0C8)
+                    isXpLuna -> Color(0xFF1290E8)
+                    isWin7Aero -> Color.White.copy(alpha = 0.16f)
+                    isWin81 -> Color.Transparent
+                    else -> Color(0xFF111827)
+                }
+                val clockFg = if (isClassic) Color.Black else Color.White
                 Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = Color(0xFF111827),
+                    shape = if (isClassic || isWin81) RoundedCornerShape(0.dp) else RoundedCornerShape(6.dp),
+                    color = clockBg,
                     modifier = Modifier
                         .padding(start = 2.dp)
                         .testTag("wine_taskbar_clock")
@@ -4368,7 +4458,7 @@ private fun WineDesktopTaskbar(
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFE2E8F0),
+                        color = clockFg,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
@@ -4384,6 +4474,7 @@ private fun TaskbarTrayIconButton(
     active: Boolean,
     testTag: String,
     activeTint: Color = Color(0xFF00B4D8),
+    defaultTint: Color = Color(0xFFCBD5E1),
     onClick: () -> Unit
 ) {
     Surface(
@@ -4398,7 +4489,7 @@ private fun TaskbarTrayIconButton(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = if (active) activeTint else Color(0xFFCBD5E1),
+                tint = if (active) activeTint else defaultTint,
                 modifier = Modifier.size(16.dp)
             )
         }

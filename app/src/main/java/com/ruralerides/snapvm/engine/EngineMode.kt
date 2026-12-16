@@ -1,0 +1,180 @@
+package com.ruralerides.snapvm.engine
+
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import java.io.File
+
+/**
+ * Explicit runtime discriminator guaranteeing zero shared process pipeline,
+ * environment variables, storage paths, or UI error banners between
+ * QEMU Virtual Machines and Wine/Proton Containers.
+ */
+enum class EngineMode {
+    QEMU_VM,
+    WINE_CONTAINER
+}
+
+object EngineModeRouter {
+
+    private val FORBIDDEN_QEMU_ENV_PREFIXES = listOf(
+        "WINE",
+        "BOX64",
+        "FEX",
+        "PROTON_",
+        "DXVK_",
+        "VKD3D_",
+        "VK_ICD",
+        "VK_DRIVER",
+        "MESA_VK",
+        "PULSE_",
+        "GALLIUM_",
+        "MESA_LOADER_",
+        "MESA_GL_",
+        "MESA_GLES_",
+        "LIBGL_",
+        "ZINK_",
+        "TU_DEBUG",
+        "SDL_",
+        "FONTCONFIG_",
+        "XDG_",
+        "HODLL",
+        "STEAM_",
+        "MOZ_",
+        "SNAPVM_WINE"
+    )
+
+    private val FORBIDDEN_QEMU_ENV_KEYS = setOf(
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "LIBASOUND_PLUGIN_DIR",
+        "ALSA_CONFIG_PATH",
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SCANNER"
+    )
+
+    private val FORBIDDEN_QEMU_PATH_TOKENS = listOf(
+        "wine_rootfs",
+        "bionic_arm64_sysroot",
+        "bionic_vanilla_wine",
+        "bionic_proton",
+        "vulkan_khronos",
+        "wine_prefix",
+        "wine_prefixes",
+        "winlator_sysroot"
+    )
+
+    /**
+     * Deterministically resolves whether an entity belongs to the isolated
+     * [EngineMode.WINE_CONTAINER] pipeline or the isolated [EngineMode.QEMU_VM] pipeline.
+     */
+    fun resolve(vm: VirtualMachineEntity): EngineMode {
+        val isDiskOrIsoTarget = vm.primaryImageFormat.uppercase() in setOf(
+            "QCOW2", "ISO", "IMG", "RAW", "VMDK", "VHDX"
+        ) || vm.primaryImageUri.lowercase().let { p ->
+            p.endsWith(".qcow2") || p.endsWith(".iso") || p.endsWith(".img") ||
+                p.endsWith(".raw") || p.endsWith(".vmdk") || p.endsWith(".vhdx")
+        }
+
+        if (WineContainerConfigStore.isWineEnvironment(vm)) {
+            return EngineMode.WINE_CONTAINER
+        }
+        if (vm.engineType == VirtualizationEngineType.FEX_WINE_DXVK) {
+            return EngineMode.WINE_CONTAINER
+        }
+        if (vm.engineType == VirtualizationEngineType.BOX64_FEX) {
+            return if (isDiskOrIsoTarget && vm.wineEnvironmentType.isBlank()) {
+                EngineMode.QEMU_VM
+            } else {
+                EngineMode.WINE_CONTAINER
+            }
+        }
+        if (vm.wineEnvironmentType.isNotBlank()) {
+            return EngineMode.WINE_CONTAINER
+        }
+        if (vm.primaryImageFormat.equals("ROOTFS", ignoreCase = true) &&
+            vm.engineType != VirtualizationEngineType.PROOT_LINUX &&
+            vm.engineType != VirtualizationEngineType.AVF_MICRODROID_EL2 &&
+            vm.engineType != VirtualizationEngineType.AVF_CROSVM &&
+            vm.engineType != VirtualizationEngineType.AVF_FERROCHROME
+        ) {
+            return EngineMode.WINE_CONTAINER
+        }
+        return EngineMode.QEMU_VM
+    }
+
+    fun isWineContainer(vm: VirtualMachineEntity): Boolean =
+        resolve(vm) == EngineMode.WINE_CONTAINER
+
+    fun isQemuVm(vm: VirtualMachineEntity): Boolean =
+        resolve(vm) == EngineMode.QEMU_VM
+
+    /**
+     * Storage root for QEMU VMs ONLY (`files/vms/vm_<id>/`).
+     * Never creates or touches any `wine_prefix*` or `wine_prefixes/` folder.
+     */
+    fun qemuVmDir(filesDir: File, vmId: Int): File =
+        File(File(filesDir, "vms"), "vm_$vmId")
+
+    /**
+     * Storage root for QEMU virtual disks (`files/disks/`).
+     */
+    fun qemuDisksDir(filesDir: File): File =
+        File(filesDir, "disks")
+
+    /**
+     * Storage root for Wine/Proton container prefixes (`files/wine_prefixes/container_<id>/`).
+     * Preserves read/write compatibility with legacy `files/wine_prefix_vm_<id>/` prefixes
+     * if they already exist on disk, while keeping all Wine state strictly outside `files/vms/`.
+     */
+    fun winePrefixDir(filesDir: File, containerId: Int): File {
+        val legacyDir = File(filesDir, "wine_prefix_vm_$containerId")
+        if (legacyDir.isDirectory) {
+            return legacyDir
+        }
+        return File(File(filesDir, "wine_prefixes"), "container_$containerId")
+    }
+
+    /**
+     * Strict QEMU-only `LD_LIBRARY_PATH`: ONLY `<nativeLibraryDir>`.
+     * Never includes `/vendor/lib64`, `wine_rootfs/`, `bionic_arm64_sysroot/`, or `vulkan_khronos/`.
+     */
+    fun qemuCleanLdLibraryPath(nativeLibraryDir: String): String =
+        nativeLibraryDir.trim()
+
+    /**
+     * Builds a sanitized, strictly QEMU-only process environment map.
+     * Any Wine, Box64, FEXCore, X11 DISPLAY, PulseAudio, or Vulkan ICD entries are stripped.
+     */
+    fun buildCleanQemuEnvironment(
+        nativeLibraryDir: String,
+        cacheDir: File,
+        filesDir: File,
+        extraEnv: Map<String, String> = emptyMap()
+    ): MutableMap<String, String> {
+        val clean = linkedMapOf<String, String>()
+        for ((k, v) in extraEnv) {
+            if (isAllowedQemuEnvEntry(k, v)) {
+                clean[k] = v
+            }
+        }
+        clean["LD_LIBRARY_PATH"] = qemuCleanLdLibraryPath(nativeLibraryDir)
+        clean["TMPDIR"] = cacheDir.absolutePath
+        clean["HOME"] = filesDir.absolutePath
+        clean["PATH"] = listOf(nativeLibraryDir.trim(), "/system/bin", "/vendor/bin")
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(":")
+        clean["TERM"] = "xterm-256color"
+        return clean
+    }
+
+    fun isAllowedQemuEnvEntry(key: String, value: String): Boolean {
+        val upperKey = key.uppercase()
+        if (upperKey in FORBIDDEN_QEMU_ENV_KEYS) return false
+        if (FORBIDDEN_QEMU_ENV_PREFIXES.any { upperKey.startsWith(it) }) return false
+        val lowerVal = value.lowercase()
+        if (FORBIDDEN_QEMU_PATH_TOKENS.any { lowerVal.contains(it) }) return false
+        return true
+    }
+}

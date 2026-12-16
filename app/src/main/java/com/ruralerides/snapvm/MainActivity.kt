@@ -107,6 +107,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.layout.ContentScale
@@ -1879,7 +1880,9 @@ private fun SnapVmDisplayTabHost(
     val pointerSpeedScale by vmViewModel.pointerSpeedScale.collectAsStateWithLifecycle()
     val touchCalibration by vmViewModel.touchCalibration.collectAsStateWithLifecycle()
     val showPerfHudByDefault by vmViewModel.showPerfHudByDefault.collectAsStateWithLifecycle()
+    var showVmProTools by remember { mutableStateOf(false) }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     DisplayAndConsoleScreen(
         activeVm = activeVm,
         processState = processState,
@@ -2059,6 +2062,51 @@ private fun SnapVmDisplayTabHost(
         },
         onOpenVmDeepInspector = { activeVm?.let(onOpenDeepInspector) }
     )
+
+    if (!isImmersiveFullscreen && activeVm != null) {
+        SmallFloatingActionButton(
+            onClick = { showVmProTools = true },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 16.dp)
+                .testTag("open_vm_pro_tools_fab")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = "Open VM Power Workbench"
+            )
+        }
+    }
+
+    if (showVmProTools && activeVm != null) {
+        val currentVm = activeVm
+        com.ruralerides.snapvm.ui.components.VmProToolsSheet(
+            vm = currentVm,
+            lanStreamingActive = lanStreamState.enabled,
+            webcamActive = webcamState.isStreaming,
+            onDismiss = { showVmProTools = false },
+            onQuickSnapshot = { vmViewModel.quickCreateVmCheckpoint(currentVm) },
+            onWarmBootSave = { vmViewModel.saveWarmBootAndExit(currentVm) },
+            onReclaimRamBalloon = { vmViewModel.reclaimGuestRamViaQmpBalloon() },
+            onRefreshQmpInspector = { vmViewModel.refreshLiveInspector() },
+            onPasteHostClipboard = { vmViewModel.pasteAndroidClipboardToVm(context) },
+            onPickIsoToMount = {
+                showVmProTools = false
+                onHotSwapIsoClick()
+            },
+            onPickUsbToHotPlug = {
+                showVmProTools = false
+                onMountDiskClick()
+            },
+            onToggleLanStreaming = { enable -> vmViewModel.toggleLanVncStreaming(enable) },
+            onToggleWebcamBridge = { enable -> vmViewModel.toggleWebcamBridge(enable, lifecycleOwner) },
+            onPingGuestAgent = { vmViewModel.pingGuestAgent() },
+            onSyncGuestClock = { vmViewModel.syncGuestAgentClock() },
+            onApplyGuidedOsPreset = { vmViewModel.applyGuidedOsPresetToVm(currentVm) },
+            onAcpiPowerdown = { vmViewModel.acpiPowerdownViaQmp() }
+        )
+    }
+    }
 }
 
 @Composable
@@ -2342,7 +2390,7 @@ private fun SnapVmTopAppBar(
     val activeOsTheme = LocalOsVisualTheme.current
     val tokens = LocalSnapVmThemeTokens.current
     val topBarBg = when (activeOsTheme) {
-        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC112035)
+        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC1E4F82)
         else -> MaterialTheme.colorScheme.surface
     }
     Column(
@@ -2372,6 +2420,14 @@ private fun SnapVmTopAppBar(
                         .fillMaxWidth()
                         .height(2.5.dp)
                         .background(tokens.primaryAccent)
+                )
+            }
+            OsVisualTheme.WINDOWS_81_METRO -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .background(tokens.headerSolidColor)
                 )
             }
             OsVisualTheme.WINDOWS_7_AERO -> {
@@ -2720,7 +2776,7 @@ private fun SnapVmBottomNavigation(
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     val navBg = when (tokens.theme) {
-        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC112035)
+        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC1E4F82)
         else -> tokens.surfaceColor
     }
     val itemColors = NavigationBarItemDefaults.colors(
@@ -2858,7 +2914,7 @@ private fun SnapVmNavigationRail(
         unselectedTextColor = tokens.textSecondary
     )
     NavigationRail(
-        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC112035) else tokens.surfaceColor,
+        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC1E4F82) else tokens.surfaceColor,
         modifier = Modifier.fillMaxHeight()
     ) {
         NavigationRailItem(
@@ -2919,7 +2975,7 @@ private fun SnapVmWineBottomNavigation(
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     val navBg = when (tokens.theme) {
-        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC112035)
+        OsVisualTheme.WINDOWS_7_AERO -> Color(0xCC1E4F82)
         else -> tokens.surfaceColor
     }
     val itemColors = NavigationBarItemDefaults.colors(
@@ -3040,7 +3096,7 @@ private fun SnapVmWineNavigationRail(
         unselectedTextColor = tokens.textSecondary
     )
     NavigationRail(
-        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC112035) else tokens.surfaceColor,
+        containerColor = if (tokens.theme == OsVisualTheme.WINDOWS_7_AERO) Color(0xCC1E4F82) else tokens.surfaceColor,
         modifier = Modifier.fillMaxHeight()
     ) {
         NavigationRailItem(
@@ -3106,19 +3162,32 @@ private fun WineWorkspaceHost(
     onOpenAiAdvisor: () -> Unit = {},
     onCaptureWineScreenshot: (android.graphics.Bitmap?, String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     val selectedWineVmId by vmViewModel.selectedWineVmId.collectAsStateWithLifecycle()
-    val activeVmId by vmViewModel.activeVmId.collectAsStateWithLifecycle()
-    val processState by vmViewModel.processState.collectAsStateWithLifecycle()
-    val activePid by vmViewModel.activePid.collectAsStateWithLifecycle()
-    val activeAccelStatus by vmViewModel.activeAccelStatus.collectAsStateWithLifecycle()
-    val lastError by vmViewModel.lastError.collectAsStateWithLifecycle()
-    val lastExitCode by vmViewModel.lastExitCode.collectAsStateWithLifecycle()
-    val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+    val activeVmId by vmViewModel.activeWineContainerId.collectAsStateWithLifecycle()
+    val processState by vmViewModel.wineRuntimeState.collectAsStateWithLifecycle()
+    val activePid by vmViewModel.wineActivePid.collectAsStateWithLifecycle()
+    val activeAccelStatus by vmViewModel.wineActiveAccelStatus.collectAsStateWithLifecycle()
+    val lastError by vmViewModel.wineErrorBanner.collectAsStateWithLifecycle()
+    val lastExitCode by vmViewModel.wineLastExitCode.collectAsStateWithLifecycle()
+    val consoleLogs by vmViewModel.wineLogs.collectAsStateWithLifecycle()
     val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
     val wineMappedWindowCount by vmViewModel.wineMappedWindowCount.collectAsStateWithLifecycle()
     val wineMappedWindows by vmViewModel.wineMappedWindows.collectAsStateWithLifecycle()
     val wineAppExitTick by vmViewModel.wineAppExitTick.collectAsStateWithLifecycle()
-    val audioMuted by vmViewModel.audioMuted.collectAsStateWithLifecycle()
+    val audioMuted by vmViewModel.wineAudioMuted.collectAsStateWithLifecycle()
+    val wineLiveTasks by vmViewModel.wineLiveTasks.collectAsStateWithLifecycle()
+    val wineSafeRegEntries by vmViewModel.wineSafeRegEntries.collectAsStateWithLifecycle()
+    val wineSafeRegHealthy by vmViewModel.wineSafeRegHealthy.collectAsStateWithLifecycle()
+    val winePrefixBackups by vmViewModel.winePrefixBackups.collectAsStateWithLifecycle()
+    val wineShaderCacheStats by vmViewModel.wineShaderCacheStats.collectAsStateWithLifecycle()
+    val winePerAppProfiles by vmViewModel.winePerAppProfiles.collectAsStateWithLifecycle()
+    val liveRuntimeVersions by vmViewModel.liveRuntimeVersions.collectAsStateWithLifecycle()
+    val isLoadingRuntimeVersions by vmViewModel.isLoadingRuntimeVersions.collectAsStateWithLifecycle()
+    val runtimeVersionsStatus by vmViewModel.runtimeVersionsStatus.collectAsStateWithLifecycle()
+    var showWineProTools by remember { mutableStateOf(false) }
+    var showGuidedDeviceSetup by remember { mutableStateOf(false) }
+    var showVersionPicker by remember { mutableStateOf(false) }
     val managedAssets by vmViewModel.managedAssets.collectAsStateWithLifecycle()
     val vmSoftwareStates by vmViewModel.vmSoftwareStates.collectAsStateWithLifecycle()
     val scalingMode by vmViewModel.scalingMode.collectAsStateWithLifecycle()
@@ -3137,7 +3206,32 @@ private fun WineWorkspaceHost(
     val detectedMissingDll by vmViewModel.detectedMissingDll.collectAsStateWithLifecycle()
     val pendingDotNetMonoPrompt by vmViewModel.pendingDotNetMonoPrompt.collectAsStateWithLifecycle()
     val verifiedGpuTier by vmViewModel.verifiedGpuTier.collectAsStateWithLifecycle()
+    val wineFileWiringReport by vmViewModel.wineFileWiringReport.collectAsStateWithLifecycle()
+    val customImportStatus by vmViewModel.customImportStatus.collectAsStateWithLifecycle()
+    val isCustomImportBusy by vmViewModel.isCustomImportBusy.collectAsStateWithLifecycle()
 
+    var pendingCustomImportTarget by remember {
+        mutableStateOf(com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.CustomImportTarget.AUTO_DETECT)
+    }
+    val localCustomWineFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vmViewModel.importLocalWineCustomFile(uri, pendingCustomImportTarget)
+        }
+    }
+
+    val focusedWineVm = remember(wineContainers, activeVmId, selectedWineVmId) {
+        wineContainers.firstOrNull { it.id == activeVmId }
+            ?: wineContainers.firstOrNull { it.id == selectedWineVmId }
+            ?: wineContainers.firstOrNull()
+    }
+
+    LaunchedEffect(focusedWineVm?.id, managedAssets, selectedBionicWineRuntime) {
+        vmViewModel.refreshWineFileWiringReport(focusedWineVm)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     WineWorkspaceScreen(
         selectedTab = wineTab,
         wineContainers = wineContainers,
@@ -3170,7 +3264,7 @@ private fun WineWorkspaceHost(
         onSelectWineTab = { vmViewModel.selectWineTab(it) },
         onSelectWineContainer = { vmViewModel.selectWineContainer(it) },
         onLaunchWine = { vmViewModel.launchVm(it) },
-        onStopWine = { vmViewModel.stopActiveVm() },
+        onStopWine = { vmViewModel.stopActiveWineContainer() },
         onDeleteWine = { vmViewModel.deleteVm(it) },
         onCreateWineEnvironment = { cfg, entity, launchNow ->
             vmViewModel.createWineEnvironment(cfg, entity, launchNow)
@@ -3212,7 +3306,7 @@ private fun WineWorkspaceHost(
             vmViewModel.sendVncKeyWithModifiers(keysym, ctrl, alt, shift, superWin)
         },
         onTypeTextToWine = { text -> vmViewModel.sendVncText(text) },
-        onClearLogs = { vmViewModel.clearConsoleLogs() },
+        onClearLogs = { vmViewModel.clearWineLogs() },
         onEnterPipMode = onEnterPipMode,
         onLaunchWindowsApp = { appPath ->
             val targetVm = wineContainers.firstOrNull { it.id == activeVmId }
@@ -3226,7 +3320,7 @@ private fun WineWorkspaceHost(
         onFocusWineWindow = { wid -> vmViewModel.focusWineWindow(wid) },
         onToggleMinimizeWineWindow = { wid -> vmViewModel.toggleMinimizeWineWindow(wid) },
         onToggleMaximizeWineWindow = { wid -> vmViewModel.toggleMaximizeWineWindow(wid) },
-        onToggleAudioMute = { vmViewModel.toggleAudioMute() },
+        onToggleAudioMute = { vmViewModel.toggleWineAudioMute() },
         onToggleOrientation = onToggleOrientation,
         wineLivePerfMetrics = wineLivePerfMetrics,
         telemetryCpuPercent = processTelemetry.cpuPercent,
@@ -3308,35 +3402,154 @@ private fun WineWorkspaceHost(
             vmViewModel.installRuntimePackageInWine(targetVm, pkg)
         },
         onOpenAiAdvisor = onOpenAiAdvisor,
+        onOpenGuidedDeviceSetup = {
+            vmViewModel.refreshLiveRuntimeVersions()
+            showGuidedDeviceSetup = true
+        },
+        onOpenVersionPicker = {
+            vmViewModel.refreshLiveRuntimeVersions()
+            showVersionPicker = true
+        },
+        liveRuntimeVersions = liveRuntimeVersions,
+        isLoadingRuntimeVersions = isLoadingRuntimeVersions,
+        onRefreshLiveRuntimeVersions = { vmViewModel.refreshLiveRuntimeVersions() },
+        onDownloadSpecificRuntimeVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
+        wineFileWiringReport = wineFileWiringReport,
+        customImportStatus = customImportStatus,
+        isCustomImportBusy = isCustomImportBusy,
+        onRefreshWineWiringAudit = { vmViewModel.refreshWineFileWiringReport(focusedWineVm) },
+        onAutoWireAllWineFiles = { vmViewModel.autoWireActiveWineContainer(focusedWineVm) },
+        onImportCustomWineUrl = { url, target -> vmViewModel.importCustomWineUrl(url, target) },
+        onPickLocalCustomWineFile = { target ->
+            pendingCustomImportTarget = target
+            localCustomWineFileLauncher.launch(arrayOf("*/*"))
+        },
         onCaptureWineScreenshot = onCaptureWineScreenshot,
         smartAssistantContent = {
             SmartAssistantTabHost(vmViewModel = vmViewModel)
         }
     )
+
+    if (!isImmersiveFullscreen && focusedWineVm != null && wineTab == WineWorkspaceTab.CONTAINERS) {
+        SmallFloatingActionButton(
+            onClick = {
+                vmViewModel.refreshWineProTools(focusedWineVm)
+                showWineProTools = true
+            },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 16.dp)
+                .testTag("open_wine_pro_tools_fab")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = "Open Wine & Proton Pro Studio"
+            )
+        }
+    }
+
+    if (showWineProTools && focusedWineVm != null) {
+        val currentCfg = remember(focusedWineVm.id, showWineProTools) {
+            com.ruralerides.snapvm.engine.WineContainerConfigStore.loadOrCreate(context, focusedWineVm)
+        }
+        com.ruralerides.snapvm.ui.components.WineProToolsSheet(
+            vm = focusedWineVm,
+            selectedRuntime = selectedBionicWineRuntime,
+            currentDllOverrides = com.ruralerides.snapvm.engine.WineProToolsEngine.formatDllOverrides(currentCfg.customDllOverrides),
+            liveTasks = wineLiveTasks,
+            regEntries = wineSafeRegEntries,
+            regHealthy = wineSafeRegHealthy,
+            backups = winePrefixBackups,
+            shaderStats = wineShaderCacheStats,
+            appProfiles = winePerAppProfiles,
+            onDismiss = { showWineProTools = false },
+            onRefresh = { vmViewModel.refreshWineProTools(focusedWineVm) },
+            onSelectRuntime = { opt -> vmViewModel.switchWineProtonRuntimeAndRefresh(opt, focusedWineVm) },
+            onSaveDllOverrides = { overrides -> vmViewModel.updateWineDllOverrides(focusedWineVm, overrides) },
+            onKillTask = { task -> vmViewModel.killWineTask(focusedWineVm, task) },
+            onUpdateRegEntry = { sec, k, v, isDw -> vmViewModel.updateWineSafeRegEntry(focusedWineVm, sec, k, v, isDw) },
+            onCreateBackup = { label -> vmViewModel.createWinePrefixBackup(focusedWineVm, label) },
+            onRestoreBackup = { file -> vmViewModel.restoreWinePrefixBackup(focusedWineVm, file) },
+            onClearShaderCache = { vmViewModel.clearWineShaderCache(focusedWineVm) },
+            onSaveAppProfile = { prof -> vmViewModel.savePerAppWineProfile(focusedWineVm, prof) },
+            onDeleteAppProfile = { key -> vmViewModel.deletePerAppWineProfile(focusedWineVm, key) },
+            onOpenVersionPicker = {
+                showWineProTools = false
+                vmViewModel.refreshLiveRuntimeVersions()
+                showVersionPicker = true
+            }
+        )
+    }
+
+    if (showGuidedDeviceSetup) {
+        com.ruralerides.snapvm.ui.components.GuidedDeviceSetupSheet(
+            hostSpecs = hostSpecs,
+            selectedRuntime = selectedBionicWineRuntime,
+            managedAssets = managedAssets,
+            liveVersions = liveRuntimeVersions,
+            isLoadingVersions = isLoadingRuntimeVersions,
+            versionsStatus = runtimeVersionsStatus,
+            onRefreshVersions = { vmViewModel.refreshLiveRuntimeVersions() },
+            onSelectInstalledSlot = { opt -> vmViewModel.switchWineProtonRuntimeAndRefresh(opt, focusedWineVm) },
+            onDownloadSpecificVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
+            onDownloadAsset = { id -> vmViewModel.downloadVmAsset(id) },
+            onCancelAssetDownload = { id -> vmViewModel.cancelVmAssetDownload(id) },
+            onApplyGuidedSetup = { goal, chosenRel, autoDl, extraAssets ->
+                vmViewModel.applyGuidedDeviceSetup(
+                    goal = goal,
+                    chosenRelease = chosenRel,
+                    targetVm = focusedWineVm,
+                    autoDownloadMissing = autoDl,
+                    selectedExtraAssets = extraAssets
+                )
+            },
+            onDismiss = { showGuidedDeviceSetup = false }
+        )
+    }
+
+    if (showVersionPicker) {
+        com.ruralerides.snapvm.ui.components.WineProtonVersionPickerSheet(
+            selectedRuntime = selectedBionicWineRuntime,
+            managedAssets = managedAssets,
+            liveVersions = liveRuntimeVersions,
+            isLoadingVersions = isLoadingRuntimeVersions,
+            versionsStatus = runtimeVersionsStatus,
+            onRefreshVersions = { vmViewModel.refreshLiveRuntimeVersions() },
+            onSelectInstalledSlot = { opt -> vmViewModel.switchWineProtonRuntimeAndRefresh(opt, focusedWineVm) },
+            onDownloadSpecificVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
+            onDismiss = { showVersionPicker = false }
+        )
+    }
+    }
 }
 
 @Composable
 private fun SmartAssistantTabHost(
     vmViewModel: VmManagerViewModel
 ) {
+    val context = LocalContext.current
     val assistantState by vmViewModel.smartAssistantState.collectAsStateWithLifecycle()
     val allVms by vmViewModel.virtualMachines.collectAsStateWithLifecycle()
-    val consoleLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+    val qemuLogs by vmViewModel.consoleLogs.collectAsStateWithLifecycle()
+    val wineLogs by vmViewModel.wineLogs.collectAsStateWithLifecycle()
     val apiStatus by vmViewModel.snappyApiStatus.collectAsStateWithLifecycle()
     val hostSpecs by vmViewModel.hostSpecs.collectAsStateWithLifecycle()
-    val lastExitCode by vmViewModel.lastExitCode.collectAsStateWithLifecycle()
+    val qemuExitCode by vmViewModel.lastExitCode.collectAsStateWithLifecycle()
+    val wineExitCode by vmViewModel.wineLastExitCode.collectAsStateWithLifecycle()
     val vncCurrentFps by vmViewModel.vncCurrentFps.collectAsStateWithLifecycle()
     val wineLivePerfMetrics by vmViewModel.wineLivePerfMetrics.collectAsStateWithLifecycle()
-    val wineX11Framebuffer by vmViewModel.wineX11Framebuffer.collectAsStateWithLifecycle()
 
-    val logStrings = remember(consoleLogs.size) {
-        consoleLogs.takeLast(80).map { "[${it.stream}] ${it.text}" }
+    val isWineScope = assistantState.targetFilter.equals("WINE", ignoreCase = true)
+    val scopedLogs = if (isWineScope) wineLogs else qemuLogs
+    val scopedExitCode = if (isWineScope) wineExitCode else qemuExitCode
+    val logStrings = remember(scopedLogs.size, isWineScope) {
+        scopedLogs.takeLast(80).map { "[${it.stream}] ${it.text}" }
     }
 
     SmartAssistantScreen(
         state = assistantState,
         containers = allVms,
-        liveLogCount = consoleLogs.size,
+        liveLogCount = scopedLogs.size,
         onSelectSection = { section -> vmViewModel.selectSmartAssistantSection(section) },
         onRefresh = { targetVm -> vmViewModel.refreshSmartAssistant(targetVm) },
         onApplyFix = { targetVm, action -> vmViewModel.applySmartAssistantFix(targetVm, action) },
@@ -3351,16 +3564,31 @@ private fun SmartAssistantTabHost(
         onCheckApiStatus = { vmViewModel.checkSnappyApiOnlineStatus() },
         onSelectTargetFilter = { filter -> vmViewModel.setSmartAssistantTargetFilter(filter) },
         recentLogLines = logStrings,
-        lastExitCode = lastExitCode,
-        liveFps = if (vncCurrentFps > 0) vncCurrentFps.toFloat() else wineLivePerfMetrics.fps,
+        lastExitCode = scopedExitCode,
+        liveFps = if (isWineScope) wineLivePerfMetrics.fps else vncCurrentFps.toFloat(),
         hostSpecs = hostSpecs,
         captureViewerBitmap = {
-            vmViewModel.displayVncClient.latestNativeBitmap()
-                ?: vmViewModel.wineX11Framebuffer.value?.asAndroidBitmap()
+            if (isWineScope) {
+                vmViewModel.wineX11Framebuffer.value?.asAndroidBitmap()
+            } else {
+                vmViewModel.displayVncClient.latestNativeBitmap()
+            }
         },
         onAutoOptimizeVm = { targetVm -> vmViewModel.autoOptimizeVm(targetVm) },
         onUpdateVmEntity = { updated -> vmViewModel.updateVmEntityFromAi(updated) },
-        onVmActionCallback = { actionId, targetVm -> vmViewModel.handleVmAiAction(actionId, targetVm) }
+        onVmActionCallback = { actionId, targetVm -> vmViewModel.handleVmAiAction(actionId, targetVm) },
+        onCreateFromNaturalLanguage = { prompt -> vmViewModel.createEnvironmentFromNaturalLanguage(prompt) },
+        onAnalyzeLiveScreen = { targetVm -> vmViewModel.analyzeActiveScreenWithSnappy(targetVm) },
+        onStartVoiceCommand = { targetVm ->
+            vmViewModel.startVoiceCopilotForEntity(targetVm) {
+                if (targetVm != null && com.ruralerides.snapvm.engine.EngineModeRouter.isWineContainer(targetVm)) {
+                    vmViewModel.wineX11Framebuffer.value?.asAndroidBitmap()
+                } else {
+                    vmViewModel.displayVncClient.latestNativeBitmap()
+                }
+            }
+        },
+        onExportDiagnosticReport = { vmViewModel.exportFullSystemDiagnostic(context) }
     )
 }
 
