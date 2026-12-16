@@ -273,6 +273,9 @@ object QemuFirmwareManager {
             }
         }
         val bundled = File(shareDir, candidateName)
+        if (candidateName.equals("bios-256k.bin", ignoreCase = true)) {
+            return resolveValidatedSeaBiosInShareDir(shareDir, candidateName)
+        }
         if (bundled.exists() && bundled.length() > 0L) {
             return bundled.absolutePath
         }
@@ -281,6 +284,24 @@ object QemuFirmwareManager {
             if (f.exists() && f.length() > 0L) return f.absolutePath
         }
         return null
+    }
+
+    fun resolveValidatedSeaBiosInShareDir(
+        shareDir: File,
+        candidateName: String = "bios-256k.bin"
+    ): String? {
+        val primary = File(shareDir, candidateName)
+        if (candidateName.equals("bios-256k.bin", ignoreCase = true)) {
+            if (primary.exists() && primary.length() == 262_144L) {
+                return primary.absolutePath
+            }
+            val fallback128 = File(shareDir, "bios.bin")
+            if (fallback128.exists() && fallback128.length() == 131_072L) {
+                return fallback128.absolutePath
+            }
+            return null
+        }
+        return primary.takeIf { it.exists() && it.length() > 0L }?.absolutePath
     }
 
     /**

@@ -533,18 +533,50 @@ object WineLaunchSpecBuilder {
             }
         }
 
+        val appTmpDir = File(filesDir, "tmp").apply {
+            mkdirs()
+            setReadable(true, false)
+            setWritable(true, false)
+            setExecutable(true, false)
+        }
         val shortTmp = shortTmpDir(filesDir)
-        val existingTmp = env["TMPDIR"]?.takeIf {
-            !isLegacyGlibcPath(it) && !it.contains("wine_prefix_")
+        val existingTmp = env["TMPDIR"]?.trim()?.takeIf { candidate ->
+            candidate.isNotEmpty() &&
+                !isLegacyGlibcPath(candidate) &&
+                !candidate.contains("wine_prefix_") &&
+                File(candidate).let { f -> (f.isDirectory || f.mkdirs()) && f.canWrite() }
         }
         val resolvedTmp = existingTmp ?: shortTmp.absolutePath
+        File(resolvedTmp).apply {
+            mkdirs()
+            setReadable(true, false)
+            setWritable(true, false)
+            setExecutable(true, false)
+        }
+        File(resolvedTmp, ".X11-unix").apply {
+            mkdirs()
+            setReadable(true, false)
+            setWritable(true, false)
+            setExecutable(true, false)
+        }
+        File(appTmpDir, ".X11-unix").apply {
+            mkdirs()
+            setReadable(true, false)
+            setWritable(true, false)
+            setExecutable(true, false)
+        }
         env["TMPDIR"] = resolvedTmp
         env["TMP"] = resolvedTmp
         env["TEMP"] = resolvedTmp
         env["XDG_RUNTIME_DIR"] = resolvedTmp
 
         if (prefixDir != null) {
-            File(prefixDir, "tmp").apply { mkdirs() }
+            File(prefixDir, "tmp").apply {
+                mkdirs()
+                setReadable(true, false)
+                setWritable(true, false)
+                setExecutable(true, false)
+            }
             val prefixHome = File(prefixDir, "home").apply { mkdirs() }
             val existingHome = env["HOME"]?.takeIf { !isLegacyGlibcPath(it) }
             val resolvedHome = existingHome ?: prefixHome.absolutePath

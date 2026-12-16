@@ -264,7 +264,8 @@ object WineAudioBridgeServer {
         val dsoundHeader = "[Software\\\\Wine\\\\DirectSound]"
         return runCatching {
             val content = userReg.readText(Charsets.UTF_8)
-            var updated = upsertSectionValue(content, driversHeader, "Audio", cleanDriver)
+            var updated = upsertSectionValue(content, driversHeader, "Graphics", "x11")
+            updated = upsertSectionValue(updated, driversHeader, "Audio", cleanDriver)
             updated = upsertSectionValue(updated, dsoundHeader, "DefaultSampleRate", sampleRateHz.toString())
             updated = upsertSectionValue(updated, dsoundHeader, "SpeakerConfig", speakerConfig)
             ContainerLockManager.unlinkBeforeWrite(userReg)

@@ -353,37 +353,43 @@ class AvfAndEnginesUnitTest {
         assertTrue("Win10 x64 should include Hyper-V enlightenments", win10X64[win10X64.indexOf("-cpu") + 1].contains("hv-time"))
         assertTrue("Win10 x64 should attach nvme-ns", x64Joined.contains("nvme-ns"))
 
-        val win10I386 = QemuCommandBuilder.buildCommand(
-            vm = VirtualMachineEntity(
-                name = "Windows 10 x86 32-bit",
-                osFamily = "Windows",
-                engineType = VirtualizationEngineType.QEMU,
-                architecture = QemuCommandBuilder.ARCH_I386,
-                cpuCores = 4,
-                ramLimitMb = 2048,
-                primaryImageUri = "/data/files/disks/win10_x86.qcow2",
-                primaryImageName = "win10_x86.qcow2",
-                primaryImageFormat = "QCOW2",
-                primaryImageSizeBytes = 32_000_000_000L,
-                bootloaderMode = "SEABIOS_LEGACY",
-                storageController = "ide",
-                cpuModel = "core2duo",
-                vgaCard = "std",
-                nicModel = "e1000",
-                nativeSpeedMode = true
-            ),
-            nativeLibraryDir = "/data/app/lib/arm64",
-            kvmAccessible = false,
-            primaryImagePath = "/data/files/disks/win10_x86.qcow2",
-            driverIsoPath = "/data/files/isos/win10_x86.iso",
-            uefiBiosPath = "/data/files/qemu-share/bios-256k.bin",
-            qemuShareDirPath = "/data/files/qemu-share",
-            availableHostRamMb = 12288
-        )
-        val i386Joined = win10I386.joinToString(" ")
-        assertTrue("Win10 i386 should use pc (i440FX) machine", win10I386[win10I386.indexOf("-machine") + 1].startsWith("pc"))
-        assertTrue("Win10 i386 should use core2duo CPU", win10I386[win10I386.indexOf("-cpu") + 1].startsWith("core2duo"))
-        assertTrue("Win10 i386 should use SeaBIOS", i386Joined.contains("bios-256k.bin"))
+        val tempShareDir = java.nio.file.Files.createTempDirectory("snapvm_avf_bios_test").toFile()
+        val tempBios256 = java.io.File(tempShareDir, "bios-256k.bin").apply { writeBytes(ByteArray(262_144)) }
+        try {
+            val win10I386 = QemuCommandBuilder.buildCommand(
+                vm = VirtualMachineEntity(
+                    name = "Windows 10 x86 32-bit",
+                    osFamily = "Windows",
+                    engineType = VirtualizationEngineType.QEMU,
+                    architecture = QemuCommandBuilder.ARCH_I386,
+                    cpuCores = 4,
+                    ramLimitMb = 2048,
+                    primaryImageUri = "/data/files/disks/win10_x86.qcow2",
+                    primaryImageName = "win10_x86.qcow2",
+                    primaryImageFormat = "QCOW2",
+                    primaryImageSizeBytes = 32_000_000_000L,
+                    bootloaderMode = "SEABIOS_LEGACY",
+                    storageController = "ide",
+                    cpuModel = "core2duo",
+                    vgaCard = "std",
+                    nicModel = "e1000",
+                    nativeSpeedMode = true
+                ),
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = false,
+                primaryImagePath = "/data/files/disks/win10_x86.qcow2",
+                driverIsoPath = "/data/files/isos/win10_x86.iso",
+                uefiBiosPath = tempBios256.absolutePath,
+                qemuShareDirPath = tempShareDir.absolutePath,
+                availableHostRamMb = 12288
+            )
+            val i386Joined = win10I386.joinToString(" ")
+            assertTrue("Win10 i386 should use pc (i440FX) machine", win10I386[win10I386.indexOf("-machine") + 1].startsWith("pc"))
+            assertTrue("Win10 i386 should use core2duo CPU", win10I386[win10I386.indexOf("-cpu") + 1].startsWith("core2duo"))
+            assertTrue("Win10 i386 should use SeaBIOS", i386Joined.contains("bios-256k.bin"))
+        } finally {
+            tempShareDir.deleteRecursively()
+        }
 
         assertTrue(
             "Uefi CD boot prompt detector should recognize Press any key prompt",

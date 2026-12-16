@@ -3,6 +3,8 @@ package com.ruralerides.snapvm
 import android.os.PowerManager
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuFirmwareManager
+import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.AdrenoToolsDriverManager
 import com.ruralerides.snapvm.engine.AppInstallDiffTracker
 import com.ruralerides.snapvm.engine.AppSelfHealLauncher
@@ -57,6 +59,7 @@ import com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport
 import com.ruralerides.snapvm.engine.WineMissingDllDetector
 import com.ruralerides.snapvm.engine.WineSoftwareHubCatalog
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
+import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.engine.ZeroSpofRedundancyManager
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -3000,6 +3003,257 @@ class EngineAndAssistantLogicTest {
         assertEquals("proton-10.0-arm64ec", groups[1].latest.versionLabel)
         assertEquals(0, groups[1].olderBuilds.size)
     }
+
+    @Test
+    fun `SEABIOS_LEGACY hardens splash, NIC romfile, bios-256k validation, safe i386 CPU flags, and safe retry profile`() {
+        val tempDir = Files.createTempDirectory("snapvm_seabios_hardening").toFile()
+        try {
+            val shareDir = File(tempDir, "qemu-share").apply { mkdirs() }
+            val validBios256 = File(shareDir, "bios-256k.bin").apply { writeBytes(ByteArray(262_144)) }
+            val validBios128 = File(shareDir, "bios.bin").apply { writeBytes(ByteArray(131_072)) }
+            val corruptBios256 = File(tempDir, "corrupt/bios-256k.bin").apply {
+                parentFile?.mkdirs()
+                writeBytes(ByteArray(12_345))
+            }
+            val corruptShareDir = corruptBios256.parentFile!!
+
+            val vmX64E1000 = VirtualMachineEntity(
+                name = "Win7 x64 SeaBIOS",
+                osFamily = "Windows",
+                engineType = VirtualizationEngineType.QEMU,
+                architecture = QemuCommandBuilder.ARCH_X86_64,
+                cpuCores = 4,
+                ramLimitMb = 3072,
+                primaryImageUri = "/sdcard/win7.qcow2",
+                primaryImageName = "win7.qcow2",
+                primaryImageFormat = "QCOW2",
+                primaryImageSizeBytes = 32_000_000_000L,
+                bootloaderMode = "SEABIOS_LEGACY",
+                cpuModel = "AUTO_FAST",
+                nicModel = "e1000",
+                audioDevice = "AC97",
+                vgaCard = "vmware-svga",
+                bootSplashImagePath = "/sdcard/splash.bmp",
+                ioThreadEnabled = true
+            )
+
+            // 1. SEABIOS_LEGACY omits splash=/splash-time=, adds ,romfile= to e1000, validates 262144B bios-256k.bin, and uses qemu64
+            val cmdValidBios = QemuCommandBuilder.buildCommand(
+                vm = vmX64E1000,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = false,
+                primaryImagePath = "/sdcard/win7.qcow2",
+                uefiBiosPath = validBios256.absolutePath,
+                qemuShareDirPath = shareDir.absolutePath
+            )
+            assertFalse("SEABIOS_LEGACY must never emit splash=", cmdValidBios.any { it.contains("splash=", ignoreCase = true) })
+            assertFalse("SEABIOS_LEGACY must never emit splash-time=", cmdValidBios.any { it.contains("splash-time=", ignoreCase = true) })
+            assertTrue("SEABIOS_LEGACY e1000 must suppress PXE option ROM", cmdValidBios.contains("e1000,netdev=net0,romfile="))
+            assertTrue("Valid 262144B bios-256k.bin should be passed to -bios", cmdValidBios.contains(validBios256.absolutePath))
+            val x64CpuArg = cmdValidBios[cmdValidBios.indexOf("-cpu") + 1]
+            assertTrue("Expected qemu64 base CPU in $x64CpuArg", x64CpuArg == "qemu64" || x64CpuArg.startsWith("qemu64,"))
+            assertFalse("SEABIOS_LEGACY must omit l3-cache=on", x64CpuArg.contains("l3-cache=on"))
+
+            // 2. Corrupt bios-256k.bin falls back to bios.bin (131072B) or omits -bios if neither exists
+            val resolvedFallback = QemuFirmwareManager.resolveValidatedSeaBiosInShareDir(shareDir, "bios-256k.bin")
+            assertEquals(validBios256.absolutePath, resolvedFallback)
+
+            validBios256.writeBytes(ByteArray(100)) // Corrupt size
+            val resolvedTo128 = QemuFirmwareManager.resolveValidatedSeaBiosInShareDir(shareDir, "bios-256k.bin")
+            assertEquals(validBios128.absolutePath, resolvedTo128)
+
+            val cmdCorruptWithFallback = QemuCommandBuilder.buildCommand(
+                vm = vmX64E1000,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = false,
+                primaryImagePath = "/sdcard/win7.qcow2",
+                uefiBiosPath = validBios256.absolutePath,
+                qemuShareDirPath = shareDir.absolutePath
+            )
+            assertTrue(cmdCorruptWithFallback.contains(validBios128.absolutePath))
+            assertFalse(cmdCorruptWithFallback.contains(validBios256.absolutePath))
+
+            val cmdNoBios = QemuCommandBuilder.buildCommand(
+                vm = vmX64E1000,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = false,
+                primaryImagePath = "/sdcard/win7.qcow2",
+                uefiBiosPath = corruptBios256.absolutePath,
+                qemuShareDirPath = corruptShareDir.absolutePath
+            )
+            assertFalse("Corrupt bios without bios.bin must omit -bios", cmdNoBios.contains("-bios"))
+
+            // 3. i386 Legacy BIOS never emits l3-cache=on,migratable=off and rtl8139 gets ,romfile=
+            val vmI386Xp = vmX64E1000.copy(
+                name = "Windows XP SP3",
+                architecture = QemuCommandBuilder.ARCH_I386,
+                cpuModel = "X86_ARM64_DYNAREC",
+                nicModel = "rtl8139"
+            )
+            val cmdI386 = QemuCommandBuilder.buildCommand(
+                vm = vmI386Xp,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = false,
+                primaryImagePath = "/sdcard/xp.qcow2",
+                qemuShareDirPath = corruptShareDir.absolutePath
+            )
+            assertFalse("i386 must NOT emit l3-cache=on,migratable=off", cmdI386.any { it.contains("l3-cache=on") || it.contains("migratable=off") })
+            assertEquals("pentium3", cmdI386[cmdI386.indexOf("-cpu") + 1])
+            assertTrue("rtl8139 must suppress PXE option ROM", cmdI386.contains("rtl8139,netdev=net0,romfile="))
+
+            // 4. applyMinimalSafeSeaBiosProfile rewrites to -machine pc, -cpu qemu64/qemu32, -vga std, stripping -bios, splash=, iothread, and AC97
+            val safeX64 = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(cmdValidBios, QemuCommandBuilder.ARCH_X86_64)
+            assertFalse(safeX64.contains("-bios"))
+            assertFalse(safeX64.any { it.contains("splash=", ignoreCase = true) })
+            assertFalse(safeX64.any { it.startsWith("iothread") })
+            assertFalse(safeX64.any { it.startsWith("AC97", ignoreCase = true) })
+            assertEquals("pc", safeX64[safeX64.indexOf("-machine") + 1])
+            assertEquals("qemu64", safeX64[safeX64.indexOf("-cpu") + 1])
+            assertEquals("std", safeX64[safeX64.indexOf("-vga") + 1])
+
+            val safeI386 = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(cmdI386, QemuCommandBuilder.ARCH_I386)
+            assertEquals("qemu32", safeI386[safeI386.indexOf("-cpu") + 1])
+        } finally {
+            deleteDirectoryNoFollow(tempDir)
+        }
+    }
+
+    @Test
+    fun `ensureWineDriversAndCleanX11Reg respects hasHealthyWin64SystemReg guard and enforces Graphics x11`() {
+        val tempDir = Files.createTempDirectory("snapvm_wine_x11_reg").toFile()
+        try {
+            val prefixDir = File(tempDir, "prefix").apply { mkdirs() }
+            val userReg = File(prefixDir, "user.reg")
+            val brokenUserContent = """
+                WINE REGISTRY Version 2
+
+                #arch=win64
+
+                [Software\\Wine\\Drivers] 1700000000
+                "Audio"="pulse"
+                "Graphics"="null"
+
+                [Software\\Wine\\X11 Driver] 1700000000
+                "Managed"="Y"
+                "UseXRandR"="N"
+                "DisplayDevices"="broken-override"
+                "Desktop"="1280x720"
+                "Resolution"="800x600"
+            """.trimIndent() + "\n"
+            userReg.writeText(brokenUserContent)
+
+            // 1. Without a healthy >= 50KB win64 system.reg, ensureWineDriversAndCleanX11Reg must skip
+            assertFalse(WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir))
+            assertFalse(WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir))
+            assertTrue(userReg.readText().contains("\"Graphics\"=\"null\""))
+
+            // 2. With a healthy >= 50KB #arch=win64 system.reg, it enforces Graphics=x11 and strips broken overrides while preserving UseXRandR=N
+            val systemReg = File(prefixDir, "system.reg")
+            val padding = "; " + "A".repeat(60_000)
+            systemReg.writeText("WINE REGISTRY Version 2\n#arch=win64\n$padding\n")
+            assertTrue(WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir))
+
+            assertTrue(WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir))
+            val repaired = userReg.readText()
+            assertTrue("Expected Graphics=x11 in $repaired", repaired.contains("\"Graphics\"=\"x11\""))
+            assertTrue("Expected Audio=pulse preserved in $repaired", repaired.contains("\"Audio\"=\"pulse\""))
+            assertFalse("Stale Graphics=null must be removed", repaired.contains("\"Graphics\"=\"null\""))
+            assertTrue("UseXRandR=N contract must be preserved", repaired.contains("\"UseXRandR\"=\"N\""))
+            assertTrue("Managed=Y contract must be preserved", repaired.contains("\"Managed\"=\"Y\""))
+            assertFalse("Broken DisplayDevices override must be removed", repaired.contains("\"DisplayDevices\"="))
+            assertFalse("Broken Desktop override must be removed", repaired.contains("\"Desktop\"="))
+            assertFalse("Broken Resolution override must be removed", repaired.contains("\"Resolution\"="))
+        } finally {
+            deleteDirectoryNoFollow(tempDir)
+        }
+    }
+
+    @Test
+    fun `auditAndRepairWineX11Driver and cleanupStaleX11SocketsAndLocks repair missing slots and clean stale locks`() {
+        val tempDir = Files.createTempDirectory("snapvm_winex11_audit").toFile()
+        try {
+            fun makeElf64Bytes(eMachine: Int, totalSize: Int = 2048): ByteArray {
+                val buf = ByteArray(totalSize)
+                buf[0] = 0x7F.toByte()
+                buf[1] = 'E'.code.toByte()
+                buf[2] = 'L'.code.toByte()
+                buf[3] = 'F'.code.toByte()
+                buf[4] = 2 // ELF64
+                buf[5] = 1 // Little endian
+                buf[6] = 1
+                buf[18] = (eMachine and 0xFF).toByte()
+                buf[19] = ((eMachine ushr 8) and 0xFF).toByte()
+                return buf
+            }
+
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val activeRoot = File(filesDir, "wine_rootfs/bionic_proton_9_x86_64").apply { mkdirs() }
+            File(activeRoot, "bin").mkdirs()
+            File(activeRoot, "bin/wine").writeBytes(makeElf64Bytes(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            val activeUnixDir = File(activeRoot, "lib/wine/x86_64-unix").apply { mkdirs() }
+            File(activeUnixDir, "winex11.so").writeBytes(ByteArray(0)) // Broken 0-byte stub
+            File(activeRoot, "lib/wine/x86_64-windows").mkdirs()
+
+            val backupRoot = File(filesDir, "wine_rootfs/bionic_vanilla_9_x86_64").apply { mkdirs() }
+            File(backupRoot, "bin").mkdirs()
+            File(backupRoot, "bin/wine").writeBytes(makeElf64Bytes(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            val backupUnixDir = File(backupRoot, "lib/wine/x86_64-unix").apply { mkdirs() }
+            File(backupUnixDir, "winex11.so").writeBytes(makeElf64Bytes(WineEngineFutureGuard.ELF_MACHINE_X86_64, 4096))
+            fun makePe64Bytes(peMachine: Int, totalSize: Int = 4096): ByteArray {
+                val buf = ByteArray(totalSize)
+                buf[0] = 'M'.code.toByte()
+                buf[1] = 'Z'.code.toByte()
+                buf[0x3C] = 0x40
+                buf[0x40] = 'P'.code.toByte()
+                buf[0x41] = 'E'.code.toByte()
+                buf[0x42] = 0
+                buf[0x43] = 0
+                buf[0x44] = (peMachine and 0xFF).toByte()
+                buf[0x45] = ((peMachine ushr 8) and 0xFF).toByte()
+                return buf
+            }
+
+            val backupWinDir = File(backupRoot, "lib/wine/x86_64-windows").apply { mkdirs() }
+            File(backupWinDir, "winex11.drv").writeBytes(makePe64Bytes(WineEngineFutureGuard.PE_MACHINE_AMD64, 4096))
+
+            val prefixDir = File(filesDir, "wine_prefixes/vm_1").apply { mkdirs() }
+            val sys32Dir = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+            File(sys32Dir, "winex11.drv").writeBytes(ByteArray(0)) // Broken 0-byte stub
+
+            val audit = WinlatorSysrootProvisioner.auditAndRepairWineX11Driver(filesDir, activeRoot, prefixDir)
+            assertEquals("x86_64", audit.targetArch)
+            assertTrue("Expected winex11.drv repaired: ${audit.logLine}", audit.hasWindowsDrv)
+            assertTrue("Expected winex11.so repaired: ${audit.logLine}", audit.hasUnixSo)
+            assertTrue(audit.brokenOrZeroPaths.size >= 2)
+            assertTrue(File(sys32Dir, "winex11.drv").length() == 4096L)
+            assertTrue(File(activeUnixDir, "winex11.so").length() == 4096L)
+
+            val debugLine = WinlatorSysrootProvisioner.buildWineX11DebugDiagnostic(
+                wineRootfs = activeRoot,
+                prefixDir = prefixDir,
+                sysrootDir = File(filesDir, "bionic_arm64_sysroot"),
+                triggerLine = "nodrv_CreateWindow"
+            )
+            assertTrue(debugLine.startsWith("[WINE-X11-DEBUG]"))
+            assertTrue(debugLine.contains("sys32_winex11.drv=exists(4096B"))
+            assertTrue(debugLine.contains("rt_winex11.so=exists(4096B"))
+
+            // Verify stale X11 socket & lock cleanup
+            val customTmp = File(tempDir, "x11_tmp").apply { mkdirs() }
+            val staleLock = File(customTmp, ".X0-lock").apply { writeText("99999\n") }
+            val staleSockDir = File(customTmp, ".X11-unix").apply { mkdirs() }
+            val staleSock = File(staleSockDir, "X0").apply { writeText("stale") }
+            val cleaned = WinlatorXServer.cleanupStaleX11SocketsAndLocks(0, listOf(customTmp))
+            assertTrue(cleaned.contains(staleLock.absolutePath))
+            assertTrue(cleaned.contains(staleSock.absolutePath))
+            assertFalse(staleLock.exists())
+            assertFalse(staleSock.exists())
+            assertTrue(staleSockDir.isDirectory)
+        } finally {
+            deleteDirectoryNoFollow(tempDir)
+        }
+    }
 }
+
 
 

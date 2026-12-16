@@ -82,7 +82,8 @@ class WinlatorXServer(
     private val onClientConnected: ((Int) -> Unit)? = null,
     private val onZeroMappedWindowsWarning: ((clientId: Int, elapsedSec: Int) -> Unit)? = null,
     private val clipboardTextProvider: () -> String? = { null },
-    private val onClipboardTextCopied: (String) -> Unit = {}
+    private val onClipboardTextCopied: (String) -> Unit = {},
+    private val tmpDirsForSocketCleanup: List<File> = emptyList()
 ) {
     fun interface FrameListener {
         fun onFrameUpdated(bitmap: Bitmap, width: Int, height: Int)
@@ -423,9 +424,13 @@ class WinlatorXServer(
             onLog("STDERR", "[SNAPVM-X11] TCP port $tcpPort bind warning: ${e.message}")
         }
 
-        // 2. Bind Linux Abstract Unix Domain Socket "@/tmp/.X11-unix/X0" for DISPLAY=:0
-        // Retry up to 3 times (100ms backoff) on Address already in use before falling back to TCP.
+        // 2. Clean up any stale X11 filesystem sockets/locks, then bind Linux Abstract Unix Domain Socket
+        // "@/tmp/.X11-unix/X0" for DISPLAY=:0. Retry up to 3 times (100ms backoff) on Address already in use.
         val abstractName = "/tmp/.X11-unix/X$displayNumber"
+        val preCleaned = cleanupStaleX11SocketsAndLocks(displayNumber, tmpDirsForSocketCleanup)
+        if (preCleaned.isNotEmpty()) {
+            onLog("SYSTEM", "[SNAPVM-X11] Cleaned ${preCleaned.size} stale X11 socket/lock file(s): ${preCleaned.joinToString(", ")}")
+        }
         var boundHandle: AbstractUnixX11Handle? = null
         var lastUnixBindError: Exception? = null
         val maxBindAttempts = 4
@@ -438,9 +443,11 @@ class WinlatorXServer(
                 lastUnixBindError = e
                 val isAddrInUse = e.message?.contains("Address already in use", ignoreCase = true) == true
                 if (isAddrInUse && attempt < maxBindAttempts) {
+                    val retryCleaned = cleanupStaleX11SocketsAndLocks(displayNumber, tmpDirsForSocketCleanup)
+                    val cleanNote = if (retryCleaned.isNotEmpty()) " (removed ${retryCleaned.size} stale lock/socket)" else ""
                     onLog(
                         "SYSTEM",
-                        "[SNAPVM-X11] Abstract Unix socket @$abstractName busy (retry $attempt/3 in 100ms)..."
+                        "[SNAPVM-X11] Abstract Unix socket @$abstractName busy (retry $attempt/3 in 100ms)$cleanNote..."
                     )
                     runCatching { Thread.sleep(100L) }
                 } else {
@@ -480,6 +487,14 @@ class WinlatorXServer(
             // Abstract Unix sockets may be unavailable on JVM unit tests or busy; TCP 127.0.0.1:6000 remains active.
             onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix socket skipped (${lastUnixBindError.message}); using TCP $displayEnvValue")
         }
+
+        val fsSocketFile = File("/tmp/.X11-unix/X$displayNumber")
+        val fsSocketExists = runCatching { fsSocketFile.exists() }.getOrDefault(false)
+        val activeDisplayLog = if (boundHandle != null) ":$displayNumber / $displayEnvValue" else displayEnvValue
+        onLog(
+            "SYSTEM",
+            "[SNAPVM-X11] Display bind summary: activeDISPLAY=$activeDisplayLog | tcp=$tcpBound (127.0.0.1:$tcpPort) | abstractUnix=${boundHandle != null} (@$abstractName) | ${fsSocketFile.absolutePath} exists=$fsSocketExists"
+        )
 
         notifyFrameListeners()
         return tcpBound || abstractUnixHandle != null || abstractUnixSocket != null
@@ -4815,6 +4830,48 @@ class WinlatorXServer(
                         File(dir, "usr/lib/x86_64-linux-gnu/libc.so.6").exists()
                     )
             }
+        }
+
+        /**
+         * Safely cleans up stale filesystem X11 Unix socket files (`.X11-unix/X<n>`) and X lock files
+         * (`.X<n>-lock`) before X11 startup or on `Address already in use` retries, and ensures
+         * `.X11-unix` exists inside app-owned tmp directories.
+         */
+        @JvmStatic
+        fun cleanupStaleX11SocketsAndLocks(
+            displayNumber: Int = 0,
+            tmpDirs: List<File> = emptyList()
+        ): List<String> {
+            val removed = mutableListOf<String>()
+            val candidateBases = (tmpDirs + File("/tmp")).distinctBy { dir ->
+                runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            }
+            for (baseDir in candidateBases) {
+                val lockFile = File(baseDir, ".X$displayNumber-lock")
+                val lockPath = lockFile.toPath()
+                if (runCatching { lockFile.exists() || java.nio.file.Files.isSymbolicLink(lockPath) }.getOrDefault(false)) {
+                    if (runCatching { java.nio.file.Files.deleteIfExists(lockPath) }.getOrDefault(false)) {
+                        removed += lockFile.absolutePath
+                    }
+                }
+                val x11Dir = File(baseDir, ".X11-unix")
+                val x11SocketFile = File(x11Dir, "X$displayNumber")
+                val sockPath = x11SocketFile.toPath()
+                if (runCatching { x11SocketFile.exists() || java.nio.file.Files.isSymbolicLink(sockPath) }.getOrDefault(false)) {
+                    if (runCatching { java.nio.file.Files.deleteIfExists(sockPath) }.getOrDefault(false)) {
+                        removed += x11SocketFile.absolutePath
+                    }
+                }
+                if (tmpDirs.any { it.absolutePath == baseDir.absolutePath }) {
+                    runCatching {
+                        x11Dir.mkdirs()
+                        x11Dir.setReadable(true, false)
+                        x11Dir.setWritable(true, false)
+                        x11Dir.setExecutable(true, false)
+                    }
+                }
+            }
+            return removed
         }
     }
 }

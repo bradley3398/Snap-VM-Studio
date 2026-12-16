@@ -459,7 +459,8 @@ class QemuProcessManager(
         lanVncBindAll: Boolean = false,
         disableAudioFallback: Boolean = false,
         overrideRamLimitMb: Int? = null,
-        recoveryAttemptCount: Int = 0
+        recoveryAttemptCount: Int = 0,
+        safeSeaBiosMinimalFallback: Boolean = false
     ) {
         scope.launch(Dispatchers.IO) {
             if (EngineModeRouter.isWineContainer(vm)) {
@@ -808,7 +809,7 @@ class QemuProcessManager(
             } else {
                 baseEffectiveVm.displayBackend
             }
-            val effectiveVm = if (disableGlAndSdlFallback) {
+            val baseAdjustedVm = if (disableGlAndSdlFallback) {
                 val safeVga = when (baseEffectiveVm.vgaCard) {
                     "virtio-vga-gl", "virtio-vga-venus", "win7-aero-virgl" -> "virtio-vga"
                     "virtio-gpu-gl-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga" -> "virtio-gpu-pci"
@@ -829,6 +830,29 @@ class QemuProcessManager(
                 )
             } else {
                 baseEffectiveVm.copy(displayBackend = safeBaseDisplay)
+            }
+            val effectiveVm = if (safeSeaBiosMinimalFallback) {
+                val safeCpu = if (baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_I386) "qemu32" else "qemu64"
+                val omitAc97 = baseAdjustedVm.audioDevice.equals("AC97", ignoreCase = true)
+                baseAdjustedVm.copy(
+                    bootloaderMode = if (baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_AARCH64) {
+                        baseAdjustedVm.bootloaderMode
+                    } else {
+                        "SEABIOS_LEGACY"
+                    },
+                    biosFirmwareOption = "NONE",
+                    bootSplashImagePath = null,
+                    ioThreadEnabled = false,
+                    cpuModel = safeCpu,
+                    cpuExtraFlags = "",
+                    vgaCard = "std",
+                    enable3dAcceleration = false,
+                    virglOpenGlEs = false,
+                    audioDevice = if (omitAc97) "none" else baseAdjustedVm.audioDevice,
+                    audioBackend = if (omitAc97) "none" else baseAdjustedVm.audioBackend
+                )
+            } else {
+                baseAdjustedVm
             }
             val audioStreamWavPath = if (wantsLiveWavAudio) audioWavFile.absolutePath else null
             val parsedAudioMode = try {
@@ -951,6 +975,15 @@ class QemuProcessManager(
                     _processState.value = QemuProcessState.ERROR
                     return@launch
                 }
+            }
+
+            if (safeSeaBiosMinimalFallback) {
+                plan = plan.copy(
+                    commandArgs = QemuCommandBuilder.applyMinimalSafeSeaBiosProfile(
+                        commandArgs = plan.commandArgs,
+                        architecture = effectiveVm.architecture
+                    )
+                )
             }
 
             // Prevent QEMU exit code 1 when hostfwd ports (e.g. tcp::3389-:3389) are busy or in TIME_WAIT
@@ -1532,6 +1565,46 @@ class QemuProcessManager(
                                 lanVncBindAll = lanVncBindAll
                             )
                             return@launch
+                        }
+                        val isSigbusOrSigsegvEarly = (exitCode == 135 || exitCode == 139) &&
+                            elapsedMs < 3_000L &&
+                            VirtualizationEngineType.isQemuBackedRuntime(engine.engineId)
+                        if (isSigbusOrSigsegvEarly) {
+                            val probeResult = runQemuSigbusVersionProbe(
+                                binaryFile = binaryFile,
+                                qemuShareDirPath = preFlight.qemuShareDir,
+                                qemuEnv = cleanQemuEnv,
+                                activeVgaRomName = gpuProfile.romFileName
+                            )
+                            appendLog("SYSTEM", probeResult.summaryLogLine)
+                            val isX86LegacyBios = effectiveVm.architecture in setOf(
+                                QemuCommandBuilder.ARCH_X86_64,
+                                QemuCommandBuilder.ARCH_I386
+                            ) && !SnapRealFirmwareEngine.isUefiMode(effectiveVm.bootloaderMode, effectiveVm.architecture)
+                            if (!safeSeaBiosMinimalFallback &&
+                                probeResult.versionExitCode == 0 &&
+                                isX86LegacyBios
+                            ) {
+                                appendLog(
+                                    "SYSTEM",
+                                    "[QEMU-SIGBUS-PROBE] Binary healthy — retrying with minimal Safe SeaBIOS profile"
+                                )
+                                _lastError.value = null
+                                cleanupAfterExit(preserveActiveStateForRecovery = true)
+                                launchVmInternal(
+                                    vm = vm,
+                                    disableGlAndSdlFallback = true,
+                                    bypassWarmBoot = true,
+                                    sandboxSnapshotMode = sandboxSnapshotMode,
+                                    luksPassphrase = luksPassphrase,
+                                    lanVncBindAll = lanVncBindAll,
+                                    disableAudioFallback = disableAudioFallback,
+                                    overrideRamLimitMb = overrideRamLimitMb,
+                                    recoveryAttemptCount = recoveryAttemptCount + 1,
+                                    safeSeaBiosMinimalFallback = true
+                                )
+                                return@launch
+                            }
                         }
                         val hasExplicitGlError = fullStderrLow.contains("egl") ||
                             fullStderrLow.contains("render node") ||
@@ -2667,6 +2740,61 @@ class QemuProcessManager(
             }
             openStorageTargets.clear()
         }
+    }
+
+    private data class QemuSigbusProbeResult(
+        val versionExitCode: Int,
+        val summaryLogLine: String
+    )
+
+    private fun runQemuSigbusVersionProbe(
+        binaryFile: File,
+        qemuShareDirPath: String,
+        qemuEnv: Map<String, String>,
+        activeVgaRomName: String
+    ): QemuSigbusProbeResult {
+        var versionExit = -1
+        var stdoutText = ""
+        var stderrText = ""
+        try {
+            val probePb = ProcessBuilder(binaryFile.absolutePath, "--version")
+            probePb.directory(context.filesDir)
+            val pEnv = probePb.environment()
+            pEnv.clear()
+            pEnv.putAll(qemuEnv)
+            val probeProc = probePb.start()
+            val finished = probeProc.waitFor(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (finished) {
+                versionExit = probeProc.exitValue()
+                stdoutText = runCatching {
+                    probeProc.inputStream.bufferedReader().use { it.readText() }
+                }.getOrDefault("").replace('\n', ' ').replace('\r', ' ').trim()
+                stderrText = runCatching {
+                    probeProc.errorStream.bufferedReader().use { it.readText() }
+                }.getOrDefault("").replace('\n', ' ').replace('\r', ' ').trim()
+            } else {
+                probeProc.destroyForcibly()
+                stderrText = "probe timed out after 3000ms"
+            }
+        } catch (e: Throwable) {
+            stderrText = "${e.javaClass.simpleName}: ${e.message}"
+        }
+
+        val shareDir = qemuShareDirPath.takeIf { it.isNotBlank() }?.let { File(it) }
+        fun romByteSize(fileName: String): String {
+            val f = shareDir?.let { File(it, fileName) }
+            return if (f != null && f.exists()) "${f.length()} bytes" else "missing"
+        }
+        val romNames = linkedSetOf("bios-256k.bin", "vgabios-stdvga.bin", "vgabios-vmware.bin")
+        if (activeVgaRomName.isNotBlank()) {
+            romNames.add(activeVgaRomName)
+        }
+        val romSizesSummary = romNames.joinToString(" | ") { name -> "$name=${romByteSize(name)}" }
+        val summary = "[QEMU-SIGBUS-PROBE] ${binaryFile.name} --version exit=$versionExit | stdout='${stdoutText.take(200)}' | stderr='${stderrText.take(200)}' | $romSizesSummary"
+        return QemuSigbusProbeResult(
+            versionExitCode = versionExit,
+            summaryLogLine = summary
+        )
     }
 
     private fun extractChildPid(process: Process): Int? {

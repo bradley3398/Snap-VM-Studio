@@ -242,38 +242,45 @@ class ExampleUnitTest {
             cpuExtraFlags = ""
         )
 
-        val kvmCmd = QemuCommandBuilder.buildCommand(
-            vm = x86SeaBiosVm,
-            nativeLibraryDir = "/data/app/lib/arm64",
-            kvmAccessible = true,
-            primaryImagePath = "/sdcard/alpine.iso",
-            uefiBiosPath = "/data/files/assets/bios-256k.bin",
-            kernelPath = "/sdcard/vmlinuz",
-            initrdPath = "/sdcard/initramfs.gz",
-            dtbPath = "/sdcard/board.dtb"
-        )
+        val tempBiosDir = java.nio.file.Files.createTempDirectory("snapvm_bios_256k_test").toFile()
+        val tempBiosFile = java.io.File(tempBiosDir, "bios-256k.bin").apply { writeBytes(ByteArray(262_144)) }
+        try {
+            val kvmCmd = QemuCommandBuilder.buildCommand(
+                vm = x86SeaBiosVm,
+                nativeLibraryDir = "/data/app/lib/arm64",
+                kvmAccessible = true,
+                primaryImagePath = "/sdcard/alpine.iso",
+                uefiBiosPath = tempBiosFile.absolutePath,
+                kernelPath = "/sdcard/vmlinuz",
+                initrdPath = "/sdcard/initramfs.gz",
+                dtbPath = "/sdcard/board.dtb"
+            )
 
-        assertTrue(kvmCmd[0].endsWith("libqemu-system-x86_64.so"))
-        assertTrue(kvmCmd.contains("kvm,kernel-irqchip=on"))
-        assertTrue(kvmCmd.contains("q35,hpet=off"))
-        assertTrue(kvmCmd.contains("-bios"))
-        assertTrue(kvmCmd.contains("/data/files/assets/bios-256k.bin"))
-        assertTrue(kvmCmd.contains("-boot"))
-        assertTrue(kvmCmd.contains("order=dc,menu=on,splash-time=3000"))
-        assertTrue(kvmCmd.contains("-kernel"))
-        assertTrue(kvmCmd.contains("/sdcard/vmlinuz"))
-        assertTrue(kvmCmd.contains("-initrd"))
-        assertTrue(kvmCmd.contains("/sdcard/initramfs.gz"))
-        assertTrue(kvmCmd.contains("-dtb"))
-        assertTrue(kvmCmd.contains("/sdcard/board.dtb"))
-        assertTrue(kvmCmd.contains("-append"))
-        assertTrue(kvmCmd.contains("console=ttyS0 quiet"))
-        assertTrue(kvmCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=1920,yres=1080"))
-        assertTrue(kvmCmd.contains("none,id=snd0"))
-        assertTrue(kvmCmd.contains("intel-hda"))
-        assertFalse(kvmCmd.contains("virtio-net-pci,netdev=net0"))
-        assertEquals("libqemu-system-x86_64.so", QemuCommandBuilder.binaryFileNameForArch("x86_64"))
-        assertEquals("libqemu-system-i386.so", QemuCommandBuilder.binaryFileNameForArch("i386"))
+            assertTrue(kvmCmd[0].endsWith("libqemu-system-x86_64.so"))
+            assertTrue(kvmCmd.contains("kvm,kernel-irqchip=on"))
+            assertTrue(kvmCmd.contains("q35,hpet=off"))
+            assertTrue(kvmCmd.contains("-bios"))
+            assertTrue(kvmCmd.contains(tempBiosFile.absolutePath))
+            assertTrue(kvmCmd.contains("-boot"))
+            assertTrue(kvmCmd.contains("order=dc,menu=on"))
+            assertFalse(kvmCmd.any { it.contains("splash-time=") || it.contains("splash=") })
+            assertTrue(kvmCmd.contains("-kernel"))
+            assertTrue(kvmCmd.contains("/sdcard/vmlinuz"))
+            assertTrue(kvmCmd.contains("-initrd"))
+            assertTrue(kvmCmd.contains("/sdcard/initramfs.gz"))
+            assertTrue(kvmCmd.contains("-dtb"))
+            assertTrue(kvmCmd.contains("/sdcard/board.dtb"))
+            assertTrue(kvmCmd.contains("-append"))
+            assertTrue(kvmCmd.contains("console=ttyS0 quiet"))
+            assertTrue(kvmCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=1920,yres=1080"))
+            assertTrue(kvmCmd.contains("none,id=snd0"))
+            assertTrue(kvmCmd.contains("intel-hda"))
+            assertFalse(kvmCmd.contains("virtio-net-pci,netdev=net0"))
+            assertEquals("libqemu-system-x86_64.so", QemuCommandBuilder.binaryFileNameForArch("x86_64"))
+            assertEquals("libqemu-system-i386.so", QemuCommandBuilder.binaryFileNameForArch("i386"))
+        } finally {
+            tempBiosDir.deleteRecursively()
+        }
 
         val winX64Vm = VirtualMachineEntity(
             name = "Windows 10 x64 Speed",
@@ -460,7 +467,8 @@ class ExampleUnitTest {
             kvmAccessible = false,
             primaryImagePath = "/sdcard/win32.qcow2"
         )
-        assertTrue(i386Cmd.any { it.contains("max,l3-cache=on,migratable=off") })
+        assertTrue(i386Cmd.contains("qemu32"))
+        assertFalse(i386Cmd.any { it.contains("l3-cache=on") || it.contains("migratable=off") })
         assertTrue(i386Cmd.contains("PIIX4_PM.disable_s3=1"))
     }
 
@@ -1566,7 +1574,7 @@ class ExampleUnitTest {
         assertTrue(xpX64Cmd.contains("core2duo"))
         assertTrue(xpX64Cmd.contains("ide-hd,drive=drive0,bootindex=2"))
         assertTrue(xpX64Cmd.contains("ide-cd,drive=cdrom0,id=scsi_cdrom0,bootindex=1"))
-        assertTrue(xpX64Cmd.contains("rtl8139,netdev=net0"))
+        assertTrue(xpX64Cmd.contains("rtl8139,netdev=net0,romfile="))
         assertTrue(xpX64Cmd.contains("AC97,audiodev=snd0"))
         assertTrue(xpX64Cmd.contains("piix3-usb-uhci,id=uhci"))
         assertFalse(xpX64Cmd.any { it.contains("hv-time") })

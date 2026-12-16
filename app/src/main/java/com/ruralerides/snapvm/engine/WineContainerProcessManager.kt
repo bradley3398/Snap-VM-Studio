@@ -392,6 +392,7 @@ class WineContainerProcessManager(
             }
             if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
                 WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
+                WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir)
                 WineAudioBridgeServer.syncWineAudioDriverRegistry(prefixDir, wineCfg)
             }
             val healthy = WineNetworkBridgeManager.ensureWineComRegistryHealthy(prefixDir)
@@ -645,6 +646,12 @@ class WineContainerProcessManager(
             )
             appendLog("SYSTEM", wireResult.logSummary)
         }
+        val x11DrvAudit = WinlatorSysrootProvisioner.auditAndRepairWineX11Driver(
+            filesDir = context.filesDir,
+            wineRootfs = readyWineRootfs,
+            prefixDir = prefixDir
+        )
+        appendLog(if (x11DrvAudit.missingCritical.isEmpty()) "SYSTEM" else "STDERR", x11DrvAudit.logLine)
 
         var fileAudit = WinlatorSysrootProvisioner.auditWineRuntimeFiles(
             filesDir = context.filesDir,
@@ -742,7 +749,12 @@ class WineContainerProcessManager(
                         clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("SnapVM Wine", text))
                     }
                 }
-            }
+            },
+            tmpDirsForSocketCleanup = listOf(
+                WineLaunchSpecBuilder.shortTmpDir(context.filesDir),
+                File(context.filesDir, "tmp"),
+                File(context.filesDir, "bionic_arm64_sysroot/tmp")
+            )
         )
         xServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
         xServer.addFrameListener { bmp, _, _ ->
@@ -1051,7 +1063,12 @@ class WineContainerProcessManager(
         appendLog("CMD", "WINEVERPATH=${env["WINEVERPATH"]} | WINELOADER=${env["WINELOADER"]} | WINESERVER=${env["WINESERVER"]} | WINEDLLPATH=${env["WINEDLLPATH"]}")
         appendLog("CMD", "LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]}")
         appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]} | BOX64_PATH=${env["BOX64_PATH"]} | HODLL=${env["HODLL"]}")
-        appendLog("CMD", "DISPLAY=${env["DISPLAY"]}")
+        val fsSocketPath = "/tmp/.X11-unix/X${xServer.displayNumber}"
+        val fsSocketExists = runCatching { File(fsSocketPath).exists() }.getOrDefault(false)
+        appendLog(
+            "CMD",
+            "DISPLAY=${env["DISPLAY"]} (unix:${xServer.isAbstractUnixListening()}, tcp:${xServer.isTcpListening()}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
+        )
 
         // Hardware-level 16KB page-size / 39-bit VA / SIGBUS (135) guard before wineboot & process start
         val hostPageSize = detectHostPageSizeBytes()
@@ -1082,6 +1099,9 @@ class WineContainerProcessManager(
             baseEnv = env,
             activeSandbox = activeSandbox
         )
+        if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir)
+        }
 
         env["WINEDEBUG"] = WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT
         env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
@@ -1158,6 +1178,17 @@ class WineContainerProcessManager(
                                     appendLog("STDERR", alert.second)
                                     _wineErrorBanner.value = alert.second
                                 }
+                            }
+                            if ((low.contains("nodrv_createwindow") || low.contains("the explorer process failed to start")) &&
+                                reportedDiagCategories.add("x11_debug_files")
+                            ) {
+                                val x11DebugLine = WinlatorSysrootProvisioner.buildWineX11DebugDiagnostic(
+                                    wineRootfs = readyWineRootfs,
+                                    prefixDir = prefixDir,
+                                    sysrootDir = wineSysrootDir,
+                                    triggerLine = clean
+                                )
+                                appendLog("STDERR", x11DebugLine)
                             }
                         }
                     }
@@ -1803,6 +1834,17 @@ class WineContainerProcessManager(
                                 ) {
                                     lastErrLine = trimmed
                                 }
+                                if (lowLine.contains("nodrv_createwindow") ||
+                                    lowLine.contains("the explorer process failed to start")
+                                ) {
+                                    val x11DebugLine = WinlatorSysrootProvisioner.buildWineX11DebugDiagnostic(
+                                        wineRootfs = readyWineRootfs,
+                                        prefixDir = prefixDir,
+                                        sysrootDir = File(context.filesDir, "bionic_arm64_sysroot"),
+                                        triggerLine = trimmed
+                                    )
+                                    appendLog("STDERR", x11DebugLine)
+                                }
                                 WineMissingDllDetector.parseLine(line)?.let { missing ->
                                     _detectedMissingDll.value = missing
                                     lastMissingDll = missing.dllName
@@ -2394,6 +2436,7 @@ class WineContainerProcessManager(
                     low.contains("error initializing native") ->
                     "linker" to "[WINE-DIAG-ERROR] Native Bionic/Box64 linker failure: $clean"
                 low.contains("nodrv_createwindow") ||
+                    low.contains("the explorer process failed to start") ||
                     low.contains("cannot open display") ||
                     low.contains("failed to create desktop") ||
                     low.contains("err:x11drv:") ||

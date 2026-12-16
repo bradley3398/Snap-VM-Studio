@@ -3128,6 +3128,245 @@ object WinlatorSysrootProvisioner {
         )
     }
 
+    data class WineX11DriverAuditResult(
+        val targetArch: String,
+        val hasWindowsDrv: Boolean,
+        val hasUnixSo: Boolean,
+        val winex11DrvPaths: List<String>,
+        val winex11SoPaths: List<String>,
+        val brokenOrZeroPaths: List<String>,
+        val repairedActions: List<String>,
+        val missingCritical: List<String>,
+        val logLine: String
+    )
+
+    /**
+     * Audits `winex11.drv` (`x86_64-windows`, `aarch64-windows`, `system32`) and `winex11.so` /
+     * `winex11.drv.so` (`x86_64-unix`, `aarch64-unix`, `bionic_arm64_sysroot/usr/lib`),
+     * removing broken symlinks/0-byte stubs and arch-safely repairing missing driver slots from
+     * compatible installed runtimes/sysroot when present.
+     */
+    fun auditAndRepairWineX11Driver(
+        filesDir: File,
+        wineRootfs: File,
+        prefixDir: File? = null
+    ): WineX11DriverAuditResult {
+        val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+        val wineMachine = wineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+        val isArm64 = wineMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64 ||
+            (wineMachine == 0 && wineRootfs.name.contains("arm64", ignoreCase = true))
+        val targetArch = if (isArm64) "aarch64" else "x86_64"
+        val expectedElfMachine = if (isArm64) WineEngineFutureGuard.ELF_MACHINE_AARCH64 else WineEngineFutureGuard.ELF_MACHINE_X86_64
+
+        val brokenOrZero = mutableListOf<String>()
+        val repaired = mutableListOf<String>()
+
+        fun cleanBrokenOrZero(file: File): Boolean {
+            val path = file.toPath()
+            val isSymlink = runCatching { Files.isSymbolicLink(path) }.getOrDefault(false)
+            val brokenLink = isSymlink && !file.exists()
+            val zeroFile = file.exists() && file.isFile && file.length() == 0L
+            if (brokenLink || zeroFile) {
+                brokenOrZero += file.absolutePath
+                runCatching { Files.deleteIfExists(path) }
+                return true
+            }
+            return false
+        }
+
+        val winRelDirs = if (isArm64) {
+            listOf("lib/wine/aarch64-windows", "lib64/wine/aarch64-windows", "lib/wine/x86_64-windows", "lib64/wine/x86_64-windows")
+        } else {
+            listOf("lib/wine/x86_64-windows", "lib64/wine/x86_64-windows")
+        }
+        val unixRelDirs = if (isArm64) {
+            listOf("lib/wine/aarch64-unix", "lib64/wine/aarch64-unix")
+        } else {
+            listOf("lib/wine/x86_64-unix", "lib64/wine/x86_64-unix")
+        }
+
+        val sys32Drv = prefixDir?.let { File(it, "drive_c/windows/system32/winex11.drv") }
+        sys32Drv?.let { cleanBrokenOrZero(it) }
+        for (rel in winRelDirs) {
+            cleanBrokenOrZero(File(wineRootfs, "$rel/winex11.drv"))
+        }
+        for (rel in unixRelDirs) {
+            cleanBrokenOrZero(File(wineRootfs, "$rel/winex11.so"))
+            cleanBrokenOrZero(File(wineRootfs, "$rel/winex11.drv.so"))
+        }
+
+        val sysrootLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        listOf("winex11.so", "winex11.drv.so").forEach { name ->
+            cleanBrokenOrZero(File(sysrootLibDir, name))
+        }
+
+        val allWineRoots = buildList {
+            add(wineRootfs)
+            File(filesDir, "wine_rootfs").listFiles()
+                ?.filter { it.isDirectory && it.absolutePath != wineRootfs.absolutePath }
+                ?.forEach { root ->
+                    val otherBin = WineEngineFutureGuard.resolveWineBinary(root)
+                    val otherMachine = otherBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+                    if (otherMachine == expectedElfMachine || expectedElfMachine == 0) {
+                        add(root)
+                    }
+                }
+        }
+
+        // Find best matching winex11.drv (PE DLL)
+        val expectedPeMachine = if (isArm64) null else WineEngineFutureGuard.PE_MACHINE_AMD64
+        fun isUsableWinDrv(f: File): Boolean {
+            if (!f.isFile || f.length() <= 1024L) return false
+            if (expectedPeMachine == null) return true
+            val pe = WineEngineFutureGuard.inspectPeMachine(f)
+            return pe == expectedPeMachine || pe == 0
+        }
+
+        val bestWinDrvSource: File? = allWineRoots.asSequence()
+            .flatMap { r -> winRelDirs.asSequence().map { rel -> File(r, "$rel/winex11.drv") } }
+            .firstOrNull { isUsableWinDrv(it) }
+            ?: sys32Drv?.takeIf { isUsableWinDrv(it) }
+
+        if (bestWinDrvSource != null) {
+            val primaryWinRel = if (isArm64 && File(wineRootfs, "lib/wine/aarch64-windows").isDirectory) {
+                "lib/wine/aarch64-windows"
+            } else {
+                "lib/wine/x86_64-windows"
+            }
+            val runtimeWinDir = File(wineRootfs, primaryWinRel)
+            if (runtimeWinDir.isDirectory) {
+                val targetRuntimeDrv = File(runtimeWinDir, "winex11.drv")
+                if (!targetRuntimeDrv.isFile || targetRuntimeDrv.length() == 0L) {
+                    if (runCatching { bestWinDrvSource.copyTo(targetRuntimeDrv, overwrite = true); targetRuntimeDrv.setReadable(true, false); true }.getOrDefault(false)) {
+                        repaired += "$primaryWinRel/winex11.drv<-${bestWinDrvSource.parentFile?.name}"
+                    }
+                }
+            }
+            if (sys32Drv != null && sys32Drv.parentFile?.isDirectory == true && (!sys32Drv.isFile || sys32Drv.length() == 0L)) {
+                if (runCatching { bestWinDrvSource.copyTo(sys32Drv, overwrite = true); sys32Drv.setReadable(true, false); true }.getOrDefault(false)) {
+                    repaired += "system32/winex11.drv<-${bestWinDrvSource.parentFile?.name}"
+                }
+            }
+        }
+
+        // Find best matching winex11.so / winex11.drv.so (ELF)
+        fun isMatchingUnixElf(f: File): Boolean {
+            if (!f.isFile || f.length() <= 1024L) return false
+            val m = WineEngineFutureGuard.getElfMachine(f)
+            return m == expectedElfMachine || m == 0
+        }
+
+        val activeUnixDir = unixRelDirs
+            .map { File(wineRootfs, it) }
+            .firstOrNull { it.isDirectory }
+            ?: File(wineRootfs, unixRelDirs.first()).apply { mkdirs() }
+
+        val bestUnixSource: File? = allWineRoots.asSequence()
+            .flatMap { r ->
+                unixRelDirs.asSequence().flatMap { rel ->
+                    sequenceOf(File(r, "$rel/winex11.so"), File(r, "$rel/winex11.drv.so"))
+                }
+            }
+            .firstOrNull { isMatchingUnixElf(it) }
+            ?: if (isArm64) {
+                sequenceOf(File(sysrootLibDir, "winex11.so"), File(sysrootLibDir, "winex11.drv.so"))
+                    .firstOrNull { isMatchingUnixElf(it) }
+            } else {
+                null
+            }
+
+        if (bestUnixSource != null) {
+            val targetSo = File(activeUnixDir, "winex11.so")
+            val targetDrvSo = File(activeUnixDir, "winex11.drv.so")
+            if (!isMatchingUnixElf(targetSo) && !isMatchingUnixElf(targetDrvSo)) {
+                val dst = File(activeUnixDir, bestUnixSource.name)
+                if (runCatching { bestUnixSource.copyTo(dst, overwrite = true); dst.setReadable(true, false); dst.setExecutable(true, false); true }.getOrDefault(false)) {
+                    repaired += "${activeUnixDir.name}/${dst.name}<-${bestUnixSource.parentFile?.parentFile?.name}/${bestUnixSource.name}"
+                }
+            }
+        }
+
+        val foundDrvPaths = buildList {
+            winRelDirs.forEach { rel ->
+                val f = File(wineRootfs, "$rel/winex11.drv")
+                if (f.isFile && f.length() > 0L) add("$rel/winex11.drv(${f.length()}B)")
+            }
+            if (sys32Drv != null && sys32Drv.isFile && sys32Drv.length() > 0L) {
+                add("system32/winex11.drv(${sys32Drv.length()}B)")
+            }
+        }
+        val foundSoPaths = buildList {
+            unixRelDirs.forEach { rel ->
+                listOf("winex11.so", "winex11.drv.so").forEach { n ->
+                    val f = File(wineRootfs, "$rel/$n")
+                    if (isMatchingUnixElf(f)) add("$rel/$n(${f.length()}B)")
+                }
+            }
+            if (isArm64) {
+                listOf("winex11.so", "winex11.drv.so").forEach { n ->
+                    val f = File(sysrootLibDir, n)
+                    if (isMatchingUnixElf(f)) add("sysroot/$n(${f.length()}B)")
+                }
+            }
+        }
+
+        val missingCritical = buildList {
+            if (foundDrvPaths.isEmpty()) add("winex11.drv")
+            if (foundSoPaths.isEmpty()) add("winex11.so/winex11.drv.so")
+        }
+        val logLine = "[WINE-X11-DRV-AUDIT] arch=$targetArch drv=${if (foundDrvPaths.isNotEmpty()) "OK[${foundDrvPaths.joinToString(",")}]" else "MISSING"} | unix=${if (foundSoPaths.isNotEmpty()) "OK[${foundSoPaths.joinToString(",")}]" else "MISSING"} | brokenCleaned=${brokenOrZero.size} | repaired=${repaired.size}${if (repaired.isNotEmpty()) "(${repaired.joinToString(",")})" else ""}"
+        return WineX11DriverAuditResult(
+            targetArch = targetArch,
+            hasWindowsDrv = foundDrvPaths.isNotEmpty(),
+            hasUnixSo = foundSoPaths.isNotEmpty(),
+            winex11DrvPaths = foundDrvPaths,
+            winex11SoPaths = foundSoPaths,
+            brokenOrZeroPaths = brokenOrZero,
+            repairedActions = repaired,
+            missingCritical = missingCritical,
+            logLine = logLine
+        )
+    }
+
+    /**
+     * Emits a concise 1-line `[WINE-X11-DEBUG]` diagnostic when `nodrv_CreateWindow` or
+     * `The explorer process failed to start` occurs, listing on-disk existence and byte sizes of
+     * `winex11.drv`, `winex11.so` / `winex11.drv.so`, and `libX11.so.6`.
+     */
+    fun buildWineX11DebugDiagnostic(
+        wineRootfs: File?,
+        prefixDir: File?,
+        sysrootDir: File?,
+        triggerLine: String = ""
+    ): String {
+        val sys32Drv = prefixDir?.let { File(it, "drive_c/windows/system32/winex11.drv") }
+        val rtWinDrv = wineRootfs?.let { root ->
+            listOf(
+                File(root, "lib/wine/aarch64-windows/winex11.drv"),
+                File(root, "lib/wine/x86_64-windows/winex11.drv"),
+                File(root, "lib64/wine/x86_64-windows/winex11.drv")
+            ).firstOrNull { it.isFile }
+        }
+        val rtUnixSo = wineRootfs?.let { root ->
+            listOf(
+                File(root, "lib/wine/aarch64-unix/winex11.so"),
+                File(root, "lib/wine/aarch64-unix/winex11.drv.so"),
+                File(root, "lib/wine/x86_64-unix/winex11.so"),
+                File(root, "lib/wine/x86_64-unix/winex11.drv.so"),
+                File(root, "lib64/wine/x86_64-unix/winex11.so"),
+                File(root, "lib64/wine/x86_64-unix/winex11.drv.so")
+            ).firstOrNull { it.isFile }
+        }
+        val sysLibX11 = sysrootDir?.let { File(it, "usr/lib/libX11.so.6") }
+        fun fmt(label: String, f: File?): String = when {
+            f == null -> "$label=n/a"
+            f.isFile -> "$label=exists(${f.length()}B:${f.parentFile?.name}/${f.name})"
+            else -> "$label=MISSING"
+        }
+        val cleanTrigger = triggerLine.replace("\n", " ").trim().take(72)
+        return "[WINE-X11-DEBUG] trigger=\"$cleanTrigger\" | ${fmt("sys32_winex11.drv", sys32Drv)} | ${fmt("rt_winex11.drv", rtWinDrv)} | ${fmt("rt_winex11.so", rtUnixSo)} | ${fmt("libX11.so.6", sysLibX11)}"
+    }
+
     private fun createAbsoluteSymlinkOrCopy(linkFile: File, targetFile: File): Boolean {
         runCatching { Files.deleteIfExists(linkFile.toPath()) }
         val symlinked = runCatching {

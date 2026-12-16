@@ -2628,6 +2628,7 @@ object WineContainerConfigStore {
                 WineAudioDriverOption.ALSA -> "alsa"
                 WineAudioDriverOption.DISABLED -> ""
             }
+            appendLine("\"Graphics\"=\"x11\"")
             appendLine("\"Audio\"=\"$audioVal\"")
             appendLine()
             if (config.customDllOverrides.isNotEmpty()) {
@@ -3012,6 +3013,103 @@ object WineContainerConfigStore {
         ContainerLockManager.unlinkBeforeWrite(userRegFile)
         ContainerLockManager.atomicWriteText(userRegFile, output, Charsets.UTF_8)
         return userRegFile
+    }
+
+    /**
+     * Ensures `HKCU\Software\Wine\Drivers` has `"Graphics"="x11"` (never `"null"` or empty) and
+     * removes stale/broken display mode override keys from `HKCU\Software\Wine\X11 Driver` that
+     * trigger `lock_display_devices Failed to read display config` (while preserving `UseXRandR=N`,
+     * `Managed=Y`, `Decorated=Y`, and `UseTakeFocus=Y`). Strictly guarded by
+     * [WineEngineFutureGuard.hasHealthyWin64SystemReg].
+     */
+    fun ensureWineDriversAndCleanX11Reg(prefixDir: File): Boolean {
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            return false
+        }
+        val userRegFile = File(prefixDir, "user.reg")
+        val initialText = if (userRegFile.isFile && userRegFile.length() > 0L) {
+            runCatching { userRegFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        } else {
+            ""
+        }
+        val baseText = initialText.ifBlank {
+            "WINE REGISTRY Version 2\n;; SnapVM Studio\n\n#arch=win64\n"
+        }
+
+        val brokenX11DisplayKeys = setOf(
+            "displaydevices",
+            "desktop",
+            "resolution",
+            "mode",
+            "screenwidth",
+            "screenheight",
+            "screendepth",
+            "primarydisplay",
+            "monitor",
+            "displayconfig"
+        )
+
+        val lines = baseText.lines().toMutableList()
+        var inDriversSection = false
+        var inX11DriverSection = false
+        var foundDriversSection = false
+        var driversInsertIdx = -1
+        var hasGraphicsKey = false
+
+        var i = 0
+        while (i < lines.size) {
+            val trimmed = lines[i].trim()
+            if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                if (inDriversSection && !hasGraphicsKey) {
+                    lines.add(i, "\"Graphics\"=\"x11\"")
+                    hasGraphicsKey = true
+                    i++
+                }
+                val secName = trimmed.substringAfter("[").substringBefore("]").trim().lowercase(Locale.ROOT)
+                inDriversSection = secName == "software\\\\wine\\\\drivers" || secName == "software\\wine\\drivers"
+                inX11DriverSection = secName == "software\\\\wine\\\\x11 driver" || secName == "software\\wine\\x11 driver"
+                if (inDriversSection) {
+                    foundDriversSection = true
+                    driversInsertIdx = i + 1
+                }
+                i++
+                continue
+            }
+
+            if (inDriversSection) {
+                if (trimmed.startsWith("\"graphics\"=", ignoreCase = true)) {
+                    lines[i] = "\"Graphics\"=\"x11\""
+                    hasGraphicsKey = true
+                } else if (trimmed.isNotEmpty()) {
+                    driversInsertIdx = i + 1
+                }
+            } else if (inX11DriverSection && trimmed.startsWith("\"") && trimmed.contains("=")) {
+                val keyName = trimmed.substringAfter("\"").substringBefore("\"").trim().lowercase(Locale.ROOT)
+                if (keyName in brokenX11DisplayKeys) {
+                    lines.removeAt(i)
+                    continue
+                }
+            }
+            i++
+        }
+
+        if (inDriversSection && !hasGraphicsKey) {
+            val insertAt = driversInsertIdx.coerceIn(0, lines.size)
+            lines.add(insertAt, "\"Graphics\"=\"x11\"")
+            hasGraphicsKey = true
+        }
+        if (!foundDriversSection) {
+            if (lines.lastOrNull()?.isNotBlank() == true) {
+                lines.add("")
+            }
+            val epochSec = System.currentTimeMillis() / 1000L
+            lines.add("[Software\\\\Wine\\\\Drivers] $epochSec")
+            lines.add("\"Graphics\"=\"x11\"")
+        }
+
+        val updatedText = lines.joinToString("\n").trimEnd() + "\n"
+        ContainerLockManager.unlinkBeforeWrite(userRegFile)
+        return ContainerLockManager.atomicWriteText(userRegFile, updatedText, Charsets.UTF_8)
     }
 
     data class WinePrefixRepairReport(

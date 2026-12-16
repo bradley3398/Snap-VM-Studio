@@ -2346,6 +2346,19 @@ object QemuCommandBuilder {
                 cleanExtraCpuFlags.contains("pauth", ignoreCase = true)
             )
 
+        val isSeaBiosLegacy = vm.bootloaderMode == "SEABIOS_LEGACY"
+        val vmHintLower = "${vm.name} ${primaryImagePath} ${driverIsoPath.orEmpty()}".lowercase()
+        val isWin95Or98 = vm.osFamily.equals("Windows", ignoreCase = true) && listOf(
+            "win95", "win 95", "windows 95", "win98", "win 98", "windows 98",
+            "winme", "win me", "windows me", "millennium"
+        ).any { vmHintLower.contains(it) }
+        val isPreVistaWindows = isWin95Or98 || (vm.osFamily.equals("Windows", ignoreCase = true) && listOf(
+            "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
+            "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
+            "armpx", "crmpx", "armsx", "crmsx", "win2000", "win 2000", "windows 2000",
+            "nt4", "windows nt"
+        ).any { vmHintLower.contains(it) })
+
         val resolvedBaseCpu = when {
             isArm64 && !useKvm && vm.arm64Aarch64Off -> "max"
             isArm64 && !useKvm && arm64VectorFlag.isNotEmpty() -> "max"
@@ -2353,6 +2366,21 @@ object QemuCommandBuilder {
             winArm64NeedsMaxPauth -> "max"
             useKvm && (vm.cpuModel == "AUTO_FAST" || vm.cpuModel == "host" || snapdragonProfile != null) -> "host"
             snapdragonProfile != null -> snapdragonProfile.tcgCpuModel
+            vm.architecture == ARCH_I386 -> when {
+                vm.cpuModel in setOf("pentium3", "athlon", "core2duo", "qemu32") -> vm.cpuModel
+                isPreVistaWindows -> "pentium3"
+                else -> "qemu32"
+            }
+            vm.architecture == ARCH_X86_64 && isSeaBiosLegacy -> when {
+                vm.cpuModel == "AUTO_FAST" || (vm.cpuModel == "host" && !useKvm) -> "qemu64"
+                vm.cpuModel == "X86_ARM64_DYNAREC" -> "max"
+                vm.cpuModel in setOf(
+                    "max", "qemu64", "GraniteRapids", "SapphireRapids", "Icelake-Client",
+                    "Skylake-Client", "Haswell", "Broadwell", "Nehalem", "core2duo",
+                    "EPYC-Genoa", "EPYC-Milan", "EPYC-Rome", "EPYC", "athlon", "pentium3"
+                ) -> vm.cpuModel
+                else -> "qemu64"
+            }
             vm.cpuModel == "X86_ARM64_DYNAREC" -> "max"
             vm.cpuModel == "host" && !useKvm -> if (isArm64) "cortex-a76" else "max"
             vm.cpuModel == "AUTO_FAST" -> if (isArm64) "cortex-a76" else "max"
@@ -2382,10 +2410,14 @@ object QemuCommandBuilder {
             else -> ""
         }
 
-        // On x86_64 / i386 translated to ARM64 via MTTCG JIT, enable L3 cache modeling & non-migratable
-        // full host-translated SIMD/vector extensions for significantly faster x86/i386 -> ARM64 performance
-        val x86ToArm64JitFlags = if (isX86Family && !useKvm && (vm.nativeSpeedMode || vm.cpuModel == "X86_ARM64_DYNAREC") &&
-            resolvedBaseCpu == "max" && !cleanExtraCpuFlags.contains("l3-cache")
+        // On x86_64 UEFI translated to ARM64 via MTTCG JIT, enable L3 cache modeling & non-migratable
+        // extensions; strictly omit l3-cache=on,migratable=off for i386 and SEABIOS_LEGACY to avoid SIGBUS.
+        val x86ToArm64JitFlags = if (vm.architecture == ARCH_X86_64 &&
+            !isSeaBiosLegacy &&
+            !useKvm &&
+            (vm.nativeSpeedMode || vm.cpuModel == "X86_ARM64_DYNAREC") &&
+            resolvedBaseCpu == "max" &&
+            !cleanExtraCpuFlags.contains("l3-cache")
         ) {
             "l3-cache=on,migratable=off"
         } else {
@@ -2421,18 +2453,6 @@ object QemuCommandBuilder {
             isArm64 && resolvedBaseCpu in setOf("cortex-a76", "cortex-a72", "cortex-a57") && cleanExtraCpuFlags == "pmu=off" -> "pmu=off"
             else -> cleanExtraCpuFlags
         }
-
-        val vmHintLower = "${vm.name} ${primaryImagePath} ${driverIsoPath.orEmpty()}".lowercase()
-        val isWin95Or98 = vm.osFamily.equals("Windows", ignoreCase = true) && listOf(
-            "win95", "win 95", "windows 95", "win98", "win 98", "windows 98",
-            "winme", "win me", "windows me", "millennium"
-        ).any { vmHintLower.contains(it) }
-        val isPreVistaWindows = isWin95Or98 || (vm.osFamily.equals("Windows", ignoreCase = true) && listOf(
-            "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
-            "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
-            "armpx", "crmpx", "armsx", "crmsx", "win2000", "win 2000", "windows 2000",
-            "nt4", "windows nt"
-        ).any { vmHintLower.contains(it) })
 
         val hyperVFlags = if (vm.architecture == ARCH_X86_64 &&
             vm.osFamily.equals("Windows", ignoreCase = true) &&
@@ -2601,6 +2621,30 @@ object QemuCommandBuilder {
                 args.add("if=pflash,format=raw,${unit0}readonly=on,file=${escapeQemuOpt(uefiBiosPath)}")
                 args.add("-drive")
                 args.add("if=pflash,format=raw,${unit1}file=${escapeQemuOpt(varsFile.absolutePath)}")
+            } else if (codeFile.name.equals("bios-256k.bin", ignoreCase = true)) {
+                // Only pass -bios .../bios-256k.bin if verified on disk as exact 256 KB (262144 bytes);
+                // otherwise fall back to bios.bin (131072 bytes) or omit -bios so QEMU uses -L <qemu-share>.
+                if (codeFile.exists() && codeFile.length() == 262_144L) {
+                    args.add("-bios")
+                    args.add(uefiBiosPath)
+                } else {
+                    val shareFallback128 = qemuShareDirPath
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { File(it, "bios.bin") }
+                        ?.takeIf { it.exists() && it.length() == 131_072L }
+                        ?: codeFile.parentFile
+                            ?.let { File(it, "bios.bin") }
+                            ?.takeIf { it.exists() && it.length() == 131_072L }
+                    if (shareFallback128 != null) {
+                        args.add("-bios")
+                        args.add(shareFallback128.absolutePath)
+                    }
+                }
+            } else if (isSeaBiosLegacy && codeFile.name.equals("bios.bin", ignoreCase = true)) {
+                if (codeFile.exists() && codeFile.length() == 131_072L) {
+                    args.add("-bios")
+                    args.add(uefiBiosPath)
+                }
             } else {
                 args.add("-bios")
                 args.add(uefiBiosPath)
@@ -2624,9 +2668,13 @@ object QemuCommandBuilder {
         ) {
             args.add("-nodefaults")
         }
-        val splashPath = vm.bootSplashImagePath?.trim()?.takeIf { it.isNotEmpty() }
+        val splashPath = if (isSeaBiosLegacy) null else vm.bootSplashImagePath?.trim()?.takeIf { it.isNotEmpty() }
         val splashSuffix = if (splashPath != null) ",splash=${escapeQemuOpt(splashPath)}" else ""
-        if (isX86Family || isLegacyBiosMode) {
+        if (isSeaBiosLegacy) {
+            // SEABIOS_LEGACY strictly omits splash-time= and splash= to prevent fw_cfg BMP unaligned access / SIGBUS.
+            args.add("-boot")
+            args.add(if (vm.bootMenuEnabled) "order=$safeBootOrder,menu=on" else "order=$safeBootOrder")
+        } else if (isX86Family || isLegacyBiosMode) {
             args.add("-boot")
             val splashTimeMs = if (SnapRealFirmwareEngine.isUefiMode(vm.bootloaderMode, vm.architecture) || splashPath != null) 3500 else 3000
             args.add(
@@ -3362,8 +3410,14 @@ object QemuCommandBuilder {
             if (safeNic == "usb-net" && usbBusName != null) {
                 args.add("usb-net,netdev=net0,bus=$usbBusName")
             } else {
-                // Disable X64 PXE Option ROM loading on ARM64 UEFI so EDK2 doesn't stall with "Image type X64 can't be loaded"
-                val romSuffix = if (isArm64 && safeNic != "virtio-net-pci") ",romfile=" else ""
+                // Disable PXE Option ROM mmap/loading for legacy NICs (e1000, rtl8139), SEABIOS_LEGACY,
+                // and non-virtio ARM64 UEFI NICs unless PXE_NETWORK_BOOT is explicitly requested.
+                val suppressRom = vm.bootloaderMode != "PXE_NETWORK_BOOT" && (
+                    (isArm64 && safeNic != "virtio-net-pci") ||
+                        safeNic in setOf("e1000", "rtl8139") ||
+                        isSeaBiosLegacy
+                    )
+                val romSuffix = if (suppressRom) ",romfile=" else ""
                 args.add("$safeNic,netdev=net0$romSuffix")
             }
 
@@ -3911,6 +3965,111 @@ object QemuCommandBuilder {
         return cmd.joinToString(" ") { token ->
             if (token.contains(" ") || token.contains("\"")) "\"$token\"" else token
         }
+    }
+
+    /**
+     * Rewrites an x86_64/i386 command into the minimal Safe SeaBIOS profile
+     * (`-machine pc`, `-cpu qemu64/qemu32`, `-vga std`, omitting `-bios`, `splash=`, `iothread`, and `AC97`)
+     * used for the 1-shot `[QEMU-SIGBUS-PROBE]` recovery launch.
+     */
+    fun applyMinimalSafeSeaBiosProfile(commandArgs: List<String>, architecture: String): List<String> {
+        val safeCpu = if (architecture == ARCH_I386) "qemu32" else "qemu64"
+        val out = mutableListOf<String>()
+        var idx = 0
+        var sawMachine = false
+        var sawCpu = false
+        var sawVga = false
+        while (idx < commandArgs.size) {
+            val tok = commandArgs[idx]
+            when {
+                tok == "-bios" && idx + 1 < commandArgs.size -> {
+                    idx += 2
+                }
+                tok == "-machine" && idx + 1 < commandArgs.size -> {
+                    out.add("-machine")
+                    out.add("pc")
+                    sawMachine = true
+                    idx += 2
+                }
+                tok == "-cpu" && idx + 1 < commandArgs.size -> {
+                    out.add("-cpu")
+                    out.add(safeCpu)
+                    sawCpu = true
+                    idx += 2
+                }
+                tok == "-global" && idx + 1 < commandArgs.size && commandArgs[idx + 1].startsWith("ICH9-LPC.disable_s3") -> {
+                    out.add("-global")
+                    out.add("PIIX4_PM.disable_s3=1")
+                    idx += 2
+                }
+                tok == "-vga" && idx + 1 < commandArgs.size -> {
+                    out.add("-vga")
+                    out.add("std")
+                    sawVga = true
+                    idx += 2
+                }
+                tok == "-boot" && idx + 1 < commandArgs.size -> {
+                    val cleanedBoot = commandArgs[idx + 1]
+                        .split(",")
+                        .filterNot { part ->
+                            part.startsWith("splash=", ignoreCase = true) ||
+                                part.startsWith("splash-time=", ignoreCase = true)
+                        }
+                        .joinToString(",")
+                        .ifBlank { "order=dc,menu=on" }
+                    out.add("-boot")
+                    out.add(cleanedBoot)
+                    idx += 2
+                }
+                tok == "-object" && idx + 1 < commandArgs.size && commandArgs[idx + 1].startsWith("iothread") -> {
+                    idx += 2
+                }
+                tok == "-device" && idx + 1 < commandArgs.size -> {
+                    val dev = commandArgs[idx + 1]
+                    val devLow = dev.lowercase()
+                    if (devLow.startsWith("ac97")) {
+                        idx += 2
+                    } else if (devLow.startsWith("virtio-vga") ||
+                        devLow.startsWith("virtio-gpu") ||
+                        devLow.startsWith("qxl") ||
+                        devLow.startsWith("vmware-svga") ||
+                        devLow.startsWith("cirrus-vga") ||
+                        devLow.startsWith("ati-vga") ||
+                        devLow.startsWith("bochs-display") ||
+                        devLow.startsWith("secondary-vga") ||
+                        devLow.startsWith("vga,")
+                    ) {
+                        idx += 2
+                    } else {
+                        val cleanedDev = dev
+                            .split(",")
+                            .filterNot { it.startsWith("iothread=", ignoreCase = true) }
+                            .joinToString(",")
+                        out.add("-device")
+                        out.add(cleanedDev)
+                        idx += 2
+                    }
+                }
+                else -> {
+                    out.add(tok)
+                    idx++
+                }
+            }
+        }
+        val insertPos = if (out.isNotEmpty()) 1 else 0
+        if (!sawMachine) {
+            out.add(insertPos, "pc")
+            out.add(insertPos, "-machine")
+        }
+        if (!sawCpu) {
+            out.add(insertPos, safeCpu)
+            out.add(insertPos, "-cpu")
+        }
+        if (!sawVga) {
+            out.add("-vga")
+            out.add("std")
+        }
+        return out
     }
 
     /**
