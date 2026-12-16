@@ -3253,6 +3253,60 @@ class EngineAndAssistantLogicTest {
             deleteDirectoryNoFollow(tempDir)
         }
     }
+
+    @Test
+    fun `Box86 URL mirrors live resolution and DirectX wrappers auto-staging into prefix`() {
+        val box86 = VmAssetId.BOX86_ARM32_WOW64_BINARY
+        assertFalse("Box86 defaultUrl must not point to dead Pi-Apps-Coders mirror", box86.defaultUrl.contains("Pi-Apps-Coders"))
+        assertFalse("Box86 fallbackUrl must not point to dead ryanfortner mirror", box86.fallbackUrl?.contains("ryanfortner/box86-debs") == true)
+        assertTrue("Box86 defaultUrl must be valid URL", box86.defaultUrl.startsWith("https://"))
+
+        val tempDir = Files.createTempDirectory("snapvm_wiring_test").toFile()
+        try {
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val prefixDir = File(filesDir, "wine_prefix_vm_1").apply { mkdirs() }
+            File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+
+            // Synthetic DXVK GPLAsync pack with PE DLLs
+            val dxPack = File(filesDir, "wine_dxvk_gplasync").apply { mkdirs() }
+            fun makeSyntheticPe(machine: Int, size: Int = 4096): ByteArray {
+                val buf = ByteArray(size)
+                buf[0] = 'M'.code.toByte()
+                buf[1] = 'Z'.code.toByte()
+                buf[0x3C] = 0x40
+                buf[0x40] = 'P'.code.toByte()
+                buf[0x41] = 'E'.code.toByte()
+                buf[0x44] = (machine and 0xFF).toByte()
+                buf[0x45] = ((machine ushr 8) and 0xFF).toByte()
+                return buf
+            }
+            File(dxPack, "d3d11.dll").writeBytes(makeSyntheticPe(WineEngineFutureGuard.PE_MACHINE_AMD64))
+            File(dxPack, "dxgi.dll").writeBytes(makeSyntheticPe(WineEngineFutureGuard.PE_MACHINE_AMD64))
+            File(dxPack, "d3d9.dll").writeBytes(makeSyntheticPe(WineEngineFutureGuard.PE_MACHINE_AMD64))
+
+            val cfg = WineContainerConfig(
+                containerId = 1,
+                name = "TestContainer",
+                dxWrapper = WineDxWrapperOption.DXVK_GPLASYNC
+            )
+
+            val report = WineFileWiringAndCustomImport.auditWineFileWiring(
+                filesDir = filesDir,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                config = cfg
+            )
+            val dxCheck = report.checks.firstOrNull { it.id == "dx_wrappers" }
+            assertNotNull("dx_wrappers check must exist", dxCheck)
+            assertEquals("DirectX wrappers must be WIRED after auto-staging", WineFileWiringAndCustomImport.WiringStatus.WIRED, dxCheck?.status)
+            assertTrue("Prefix must contain core DX DLLs: ${dxCheck?.detail}", dxCheck?.detail?.contains("core DX DLL(s) staged in prefix") == true)
+            assertTrue("d3d11.dll must be staged into prefix", File(prefixDir, "drive_c/windows/system32/d3d11.dll").exists())
+            assertTrue("dxgi.dll must be staged into prefix", File(prefixDir, "drive_c/windows/system32/dxgi.dll").exists())
+            assertTrue("d3d9.dll must be staged into prefix", File(prefixDir, "drive_c/windows/system32/d3d9.dll").exists())
+        } finally {
+            deleteDirectoryNoFollow(tempDir)
+        }
+    }
 }
 
 

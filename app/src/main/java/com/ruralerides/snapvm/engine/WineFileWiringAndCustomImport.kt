@@ -480,6 +480,13 @@ object WineFileWiringAndCustomImport {
             WineDxWrapperOption.WINED3D_VULKAN,
             WineDxWrapperOption.WINED3D_OPENGL -> Unit
         }
+        // Fallback to any installed DXVK pack if wrapper-specific staging staged 0 DLLs
+        if (stagedDx == 0 && config.dxWrapper != WineDxWrapperOption.WINED3D_OPENGL && config.dxWrapper != WineDxWrapperOption.WINED3D_VULKAN) {
+            val fallbackDxDirs = listOf("wine_dxvk_gplasync", "wine_dxvk_sarek", "wine_dxvk", "wine_dxvk_legacy", "wine_vkd3d", "wine_d7vk", "wine_d8vk_ddraw")
+            fallbackDxDirs.forEach { name ->
+                stagedDx += WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, name), prefixDir)
+            }
+        }
         // Stage D7VK automatically when installed and container uses DXVK-Sarek or custom ddraw/d3d7 overrides
         val wantsD7vk = config.dxWrapper == WineDxWrapperOption.DXVK_SAREK ||
             config.customDllOverrides.keys.any { it.equals("ddraw", true) || it.equals("d3d7", true) }
@@ -645,7 +652,7 @@ object WineFileWiringAndCustomImport {
         nativeLibraryDir: String,
         prefixDir: File?,
         config: WineContainerConfig?,
-        globalSelectedSlot: BionicWineRuntimeOption,
+        globalSelectedSlot: BionicWineRuntimeOption = BionicWineRuntimeOption.PROTON_11_X64,
         installedVersionLabelProvider: (BionicWineRuntimeOption) -> String? = { null }
     ): WineFileWiringReport {
         val resolved = Box64WineRootfsHelper.resolveRuntimeForContainer(
@@ -777,19 +784,79 @@ object WineFileWiringAndCustomImport {
         val installedDxPacks = dxDirs.count { name ->
             File(filesDir, name).let { d -> d.isDirectory && d.walkTopDown().any { it.isFile && it.name.endsWith(".dll", true) } }
         }
-        val prefixDxCount = if (prefixDir != null && prefixDir.isDirectory) {
+        val isWineD3d = config?.dxWrapper == WineDxWrapperOption.WINED3D_OPENGL ||
+            config?.dxWrapper == WineDxWrapperOption.WINED3D_VULKAN
+        var prefixDxCount = if (prefixDir != null && prefixDir.isDirectory) {
             val s32 = File(prefixDir, "drive_c/windows/system32")
             listOf("d3d9.dll", "d3d11.dll", "dxgi.dll", "d3d12.dll", "ddraw.dll").count { File(s32, it).exists() }
         } else 0
+
+        // Auto-stage installed DirectX wrappers into prefix when prefix exists but has 0 staged DX DLLs
+        if (prefixDir != null && prefixDir.isDirectory && prefixDxCount == 0 && installedDxPacks >= 1 && !isWineD3d) {
+            runCatching {
+                val effectiveWrapper = config?.dxWrapper ?: WineDxWrapperOption.DXVK_GPLASYNC
+                when (effectiveWrapper) {
+                    WineDxWrapperOption.DXVK_SAREK -> {
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_sarek"), prefixDir)
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_legacy"), prefixDir)
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
+                    }
+                    WineDxWrapperOption.DXVK_GPLASYNC -> {
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_gplasync"), prefixDir)
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
+                    }
+                    WineDxWrapperOption.DXVK_STANDARD -> {
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
+                    }
+                    WineDxWrapperOption.VKD3D_PROTON -> {
+                        val c1 = WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_gplasync"), prefixDir)
+                        if (c1 == 0) {
+                            WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
+                        }
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_vkd3d"), prefixDir)
+                    }
+                    WineDxWrapperOption.CNC_DDRAW,
+                    WineDxWrapperOption.DGVOODOO2_WRAPPER -> {
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_d7vk"), prefixDir)
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_d8vk_ddraw"), prefixDir)
+                    }
+                    else -> Unit
+                }
+                val s32Check = File(prefixDir, "drive_c/windows/system32")
+                val stagedCheck = listOf("d3d9.dll", "d3d11.dll", "dxgi.dll").count { File(s32Check, it).exists() }
+                if (stagedCheck == 0) {
+                    dxDirs.forEach { name ->
+                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, name), prefixDir)
+                    }
+                }
+                if (File(filesDir, "wine_d7vk").isDirectory) {
+                    WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_d7vk"), prefixDir)
+                }
+                if (File(filesDir, "wine_dxvk_nvapi").isDirectory) {
+                    WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_nvapi"), prefixDir)
+                }
+            }
+            val s32 = File(prefixDir, "drive_c/windows/system32")
+            prefixDxCount = listOf("d3d9.dll", "d3d11.dll", "dxgi.dll", "d3d12.dll", "ddraw.dll").count { File(s32, it).exists() }
+        }
+
+        val dxStatus = when {
+            isWineD3d -> WiringStatus.WIRED
+            installedDxPacks >= 1 && (prefixDir == null || prefixDxCount >= 1) -> WiringStatus.WIRED
+            installedDxPacks >= 1 -> WiringStatus.PARTIAL
+            else -> WiringStatus.MISSING
+        }
+        val dxDetail = when {
+            isWineD3d -> "$installedDxPacks pack(s) installed • WineD3D native route active"
+            prefixDir != null -> "$installedDxPacks pack(s) installed • $prefixDxCount core DX DLL(s) staged in prefix"
+            else -> "$installedDxPacks pack(s) installed"
+        }
+
         checks += WiringSubsystemCheck(
             id = "dx_wrappers",
             title = "DirectX Wrappers (DXVK / Sarek / VKD3D / D7VK)",
-            status = when {
-                installedDxPacks >= 1 && (prefixDir == null || prefixDxCount >= 1) -> WiringStatus.WIRED
-                installedDxPacks >= 1 -> WiringStatus.PARTIAL
-                else -> WiringStatus.MISSING
-            },
-            detail = "$installedDxPacks pack(s) installed" + if (prefixDir != null) " • $prefixDxCount core DX DLL(s) staged in prefix" else "",
+            status = dxStatus,
+            detail = dxDetail,
             fileCount = installedDxPacks,
             suggestedAssetId = if (installedDxPacks == 0) {
                 if (config?.dxWrapper == WineDxWrapperOption.DXVK_SAREK) VmAssetId.DXVK_SAREK_PACK else VmAssetId.DXVK_GPLASYNC_PACK

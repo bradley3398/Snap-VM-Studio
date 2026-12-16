@@ -414,6 +414,8 @@ fun SnapVmStudioApp(
     val selectedTab by vmViewModel.selectedTab.collectAsStateWithLifecycle()
     val preFlightStatus by vmViewModel.preFlightStatus.collectAsStateWithLifecycle()
     val processState by vmViewModel.processState.collectAsStateWithLifecycle()
+    val wineRuntimeState by vmViewModel.wineRuntimeState.collectAsStateWithLifecycle()
+    val activeWinePid by vmViewModel.wineActivePid.collectAsStateWithLifecycle()
     val activeVmId by vmViewModel.activeVmId.collectAsStateWithLifecycle()
     val activeEngineId by vmViewModel.activeEngineId.collectAsStateWithLifecycle()
     val activePid by vmViewModel.activePid.collectAsStateWithLifecycle()
@@ -1115,10 +1117,17 @@ fun SnapVmStudioApp(
                         vmCount = vmOnlyList.size,
                         wineCount = wineContainers.size,
                         onSelectWorkspaceMode = { mode -> vmViewModel.setWorkspaceMode(mode) },
-                        processState = processState,
-                        activeEngineId = activeEngineId,
-                        activePid = activePid,
+                        processState = if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) wineRuntimeState else processState,
+                        activeEngineId = if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) "WINE" else activeEngineId,
+                        activePid = if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) activeWinePid else activePid,
                         primaryAbi = hostSpecs.supportedAbis.firstOrNull() ?: "arm64-v8a",
+                        onClearProcessError = {
+                            if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                                vmViewModel.clearWineRuntimeError()
+                            } else {
+                                vmViewModel.clearProcessError()
+                            }
+                        },
                         bannerMessage = bannerMessage,
                         onDismissBanner = { vmViewModel.clearBanner() },
                         onOpenSettings = { vmViewModel.openSettingsDirectly() },
@@ -2408,7 +2417,8 @@ private fun SnapVmTopAppBar(
     onJumpToLiveDisplay: (() -> Unit)? = null,
     appUpdateState: AppUpdateUiState? = null,
     showUpdateBanner: Boolean = false,
-    onDismissUpdateBanner: () -> Unit = {}
+    onDismissUpdateBanner: () -> Unit = {},
+    onClearProcessError: (() -> Unit)? = null
 ) {
     val activeOsTheme = LocalOsVisualTheme.current
     val tokens = LocalSnapVmThemeTokens.current
@@ -2541,6 +2551,10 @@ private fun SnapVmTopAppBar(
                                         Modifier
                                             .clickable { onJumpToLiveDisplay() }
                                             .testTag("topbar_jump_live_display_pill")
+                                    } else if (processState == QemuProcessState.ERROR && onClearProcessError != null) {
+                                        Modifier
+                                            .clickable { onClearProcessError() }
+                                            .testTag("topbar_clear_error_pill")
                                     } else {
                                         Modifier
                                     }

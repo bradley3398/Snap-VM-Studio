@@ -1581,7 +1581,18 @@ class QemuProcessManager(
                                 QemuCommandBuilder.ARCH_X86_64,
                                 QemuCommandBuilder.ARCH_I386
                             ) && !SnapRealFirmwareEngine.isUefiMode(effectiveVm.bootloaderMode, effectiveVm.architecture)
-                            if (!safeSeaBiosMinimalFallback &&
+                            if (probeResult.versionExitCode == 135 || probeResult.versionExitCode == 139) {
+                                appendLog(
+                                    "SYSTEM",
+                                    "[QEMU-SIGBUS-BINARY] ${effectiveVm.architecture} shared library crashed with SIGBUS (exit=${probeResult.versionExitCode}) on --version (likely 4KB vs 16KB page-alignment on Android 15/16/17; aarch64 QEMU remains supported)"
+                                )
+                                if (probeResult.externalFallbackBinary != null) {
+                                    appendLog(
+                                        "SYSTEM",
+                                        "[QEMU-SIGBUS-BINARY] Found external fallback executable binary: ${probeResult.externalFallbackBinary.absolutePath}"
+                                    )
+                                }
+                            } else if (!safeSeaBiosMinimalFallback &&
                                 probeResult.versionExitCode == 0 &&
                                 isX86LegacyBios
                             ) {
@@ -2742,12 +2753,13 @@ class QemuProcessManager(
         }
     }
 
-    private data class QemuSigbusProbeResult(
+    internal data class QemuSigbusProbeResult(
         val versionExitCode: Int,
-        val summaryLogLine: String
+        val summaryLogLine: String,
+        val externalFallbackBinary: File? = null
     )
 
-    private fun runQemuSigbusVersionProbe(
+    internal fun runQemuSigbusVersionProbe(
         binaryFile: File,
         qemuShareDirPath: String,
         qemuEnv: Map<String, String>,
@@ -2790,10 +2802,35 @@ class QemuProcessManager(
             romNames.add(activeVgaRomName)
         }
         val romSizesSummary = romNames.joinToString(" | ") { name -> "$name=${romByteSize(name)}" }
+
+        val arch = when {
+            binaryFile.name.contains("x86_64") -> QemuCommandBuilder.ARCH_X86_64
+            binaryFile.name.contains("i386") -> QemuCommandBuilder.ARCH_I386
+            binaryFile.name.contains("aarch64") -> QemuCommandBuilder.ARCH_AARCH64
+            else -> ""
+        }
+        val externalCandidates = when (arch) {
+            QemuCommandBuilder.ARCH_X86_64 -> listOf(
+                File("/data/data/com.termux/files/usr/bin/qemu-system-x86_64"),
+                File(context.filesDir, "qemu-system-x86_64")
+            )
+            QemuCommandBuilder.ARCH_I386 -> listOf(
+                File("/data/data/com.termux/files/usr/bin/qemu-system-i386"),
+                File(context.filesDir, "qemu-system-i386")
+            )
+            QemuCommandBuilder.ARCH_AARCH64 -> listOf(
+                File("/data/data/com.termux/files/usr/bin/qemu-system-aarch64"),
+                File(context.filesDir, "qemu-system-aarch64")
+            )
+            else -> emptyList()
+        }
+        val externalMatch = externalCandidates.firstOrNull { it.exists() && it.canExecute() }
+
         val summary = "[QEMU-SIGBUS-PROBE] ${binaryFile.name} --version exit=$versionExit | stdout='${stdoutText.take(200)}' | stderr='${stderrText.take(200)}' | $romSizesSummary"
         return QemuSigbusProbeResult(
             versionExitCode = versionExit,
-            summaryLogLine = summary
+            summaryLogLine = summary,
+            externalFallbackBinary = externalMatch
         )
     }
 
@@ -2817,6 +2854,13 @@ class QemuProcessManager(
 
     fun clearErrorsForVm(vmId: Int) {
         _vmRuntimeErrors.value = _vmRuntimeErrors.value + (vmId to emptyList())
+    }
+
+    fun clearProcessError() {
+        _lastError.value = null
+        if (_processState.value == QemuProcessState.ERROR) {
+            _processState.value = QemuProcessState.STOPPED
+        }
     }
 
     fun appendLog(stream: String, text: String) {

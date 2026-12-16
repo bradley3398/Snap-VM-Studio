@@ -792,11 +792,11 @@ enum class VmAssetId(
         fileName = "box86-arm32-android.deb",
         title = "Box86 ARM32 Legacy x86 Helper",
         subtitle = "32-bit x86 translator package for legacy 32-bit Win32 compatibility",
-        defaultUrl = "https://Pi-Apps-Coders.github.io/box86-debs/debian/pool/box86-android.deb",
-        fallbackUrl = "https://github.com/ryanfortner/box86-debs/releases/download/weekly-box86-debs/box86-android.deb",
+        defaultUrl = "https://raw.githubusercontent.com/xDoge26/proot-setup/main/Packages/box86-android_0.3.0-1_armhf.deb",
+        fallbackUrl = "https://github.com/xDoge26/proot-setup/raw/main/Packages/box86-android_0.3.0-1_armhf.deb",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "arm",
-        approximateSizeLabel = "~2 MB"
+        approximateSizeLabel = "~3 MB"
     ),
     WINE_MONO_PACKAGE(
         fileName = "wine-mono-11.3.0-x86.msi",
@@ -1164,7 +1164,12 @@ class VmAssetDownloadManager(
                 updated[assetId] = existing
                 continue
             }
-            val savedUrl = prefs.getString("url_${assetId.name}", null)?.takeIf { it.isNotBlank() } ?: assetId.defaultUrl
+            val rawSavedUrl = prefs.getString("url_${assetId.name}", null)?.takeIf { it.isNotBlank() } ?: assetId.defaultUrl
+            val savedUrl = if (rawSavedUrl.contains("Pi-Apps-Coders.github.io", ignoreCase = true) ||
+                rawSavedUrl.contains("ryanfortner/box86-debs", ignoreCase = true)
+            ) {
+                assetId.defaultUrl
+            } else rawSavedUrl
             val savedSha = prefs.getString("sha_${assetId.name}", null) ?: assetId.expectedSha256
             val targetFile = File(assetsDir, assetId.fileName)
             val partFile = File(assetsDir, "${assetId.fileName}.part")
@@ -1345,12 +1350,17 @@ class VmAssetDownloadManager(
         activeJobs.remove(assetId)?.cancel()
         val targetFile = File(assetsDir, assetId.fileName)
         val partFile = File(assetsDir, "${assetId.fileName}.part")
-        val current = _assetsState.value[assetId] ?: ManagedVmAssetState(
+        val rawCurrent = _assetsState.value[assetId] ?: ManagedVmAssetState(
             assetId = assetId,
             localFilePath = targetFile.absolutePath,
             downloadUrl = assetId.defaultUrl,
             expectedSha256 = assetId.expectedSha256
         )
+        val current = if (rawCurrent.downloadUrl.contains("Pi-Apps-Coders.github.io", ignoreCase = true) ||
+            rawCurrent.downloadUrl.contains("ryanfortner/box86-debs", ignoreCase = true)
+        ) {
+            rawCurrent.copy(downloadUrl = assetId.defaultUrl)
+        } else rawCurrent
 
         updateState(
             assetId,
@@ -1804,6 +1814,27 @@ class VmAssetDownloadManager(
                         }
                         (listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl) + live).distinct()
                     }
+                    VmAssetId.BOX86_ARM32_WOW64_BINARY -> {
+                        updateState(
+                            assetId,
+                            current.copy(
+                                phase = AssetDownloadPhase.DOWNLOADING,
+                                errorMessage = null,
+                                statusMessage = "Resolving Box86 ARM32 package mirrors..."
+                            )
+                        )
+                        val candidates = listOfNotNull(
+                            "https://raw.githubusercontent.com/xDoge26/proot-setup/main/Packages/box86-android_0.3.0-1_armhf.deb",
+                            "https://github.com/xDoge26/proot-setup/raw/main/Packages/box86-android_0.3.0-1_armhf.deb",
+                            assetId.defaultUrl,
+                            assetId.fallbackUrl
+                        ).filter { url ->
+                            url.isNotBlank() &&
+                                !url.contains("Pi-Apps-Coders.github.io", ignoreCase = true) &&
+                                !url.contains("ryanfortner/box86-debs", ignoreCase = true)
+                        }.distinct()
+                        candidates
+                    }
                     VmAssetId.WINE_MONO_PACKAGE -> {
                         val live = resolveWineMonoLiveUrls()
                         (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
@@ -1930,7 +1961,12 @@ class VmAssetDownloadManager(
                         (live + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl)).distinct()
                     }
                     else -> buildList {
-                        val primary = current.downloadUrl.ifBlank { assetId.defaultUrl }
+                        val rawPrimary = current.downloadUrl.ifBlank { assetId.defaultUrl }
+                        val primary = if (rawPrimary.contains("Pi-Apps-Coders.github.io", ignoreCase = true) ||
+                            rawPrimary.contains("ryanfortner/box86-debs", ignoreCase = true)
+                        ) {
+                            assetId.defaultUrl
+                        } else rawPrimary
                         add(primary)
                         assetId.fallbackUrl?.takeIf { it.isNotBlank() && it != primary }?.let { add(it) }
                     }

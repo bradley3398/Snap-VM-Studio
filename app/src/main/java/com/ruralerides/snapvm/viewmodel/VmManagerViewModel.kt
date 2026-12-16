@@ -586,6 +586,14 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearVmRuntimeErrors(vmId: Int) {
         processManager.clearErrorsForVm(vmId)
     }
+
+    fun clearProcessError() {
+        processManager.clearProcessError()
+    }
+
+    fun clearWineRuntimeError() {
+        wineProcessManager.clearWineRuntimeError()
+    }
     val serialConsoleText: StateFlow<String> = processManager.serialConsoleText
     val liveInspector: StateFlow<QmpLiveInspectorSnapshot?> = processManager.liveInspector
 
@@ -6272,6 +6280,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 context = app,
                 wineConfig = finalConfig
             )
+            val resolved = com.ruralerides.snapvm.engine.Box64WineRootfsHelper.resolveRuntimeForContainer(app, finalConfig)
+            com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                filesDir = app.filesDir,
+                nativeLibraryDir = app.applicationInfo.nativeLibraryDir ?: "",
+                prefixDir = prefixDir,
+                config = finalConfig,
+                resolvedRuntime = resolved
+            )
+            refreshWineFileWiringReport(insertedVm)
             softwareManager.refreshVmSoftware(insertedId)
             _selectedWineVmId.value = insertedId
             _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS

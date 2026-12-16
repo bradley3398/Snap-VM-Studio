@@ -231,6 +231,13 @@ class WineContainerProcessManager(
         _wineErrorBanner.value = null
     }
 
+    fun clearWineRuntimeError() {
+        _wineErrorBanner.value = null
+        if (_wineRuntimeState.value == QemuProcessState.ERROR) {
+            _wineRuntimeState.value = QemuProcessState.STOPPED
+        }
+    }
+
     fun appendLog(stream: String, text: String) {
         if (isBox64DynarecNoise(text)) return
         val entry = ConsoleLogLine(
