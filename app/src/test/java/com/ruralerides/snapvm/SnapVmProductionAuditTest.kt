@@ -1909,6 +1909,176 @@ class SnapVmProductionAuditTest {
         assertEquals(4096, tab6Opt.recommendedGuestRamMb)
     }
 
+    @Test
+    fun `pre-existing win64 system reg with detached Attach ToDesktop and NOEDID stub is repaired`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("snapvm_disp_repair_test").toFile()
+        try {
+            val prefixDir = File(tempRoot, "wine_prefix_vm_13").apply { mkdirs() }
+            val sysReg = File(prefixDir, "system.reg")
+            val userReg = File(prefixDir, "user.reg")
+            val poisonedSysReg = buildString {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine(";; All keys relative to \\\\Machine")
+                appendLine()
+                appendLine("#arch=win64")
+                appendLine()
+                appendLine("[System\\\\ControlSet001\\\\Control\\\\Video\\\\{11111111-1111-1111-1111-111111111111}\\\\0000] 1700000000")
+                appendLine("\"Attach.ToDesktop\"=dword:00000000")
+                appendLine("\"DefaultSettings.XResolution\"=dword:00000000")
+                appendLine()
+                appendLine("[System\\\\ControlSet001\\\\Control\\\\GraphicsDrivers\\\\Configuration\\\\NOEDID_1414_0000] 1700000000")
+                appendLine("\"SetId\"=\"NOEDID\"")
+                appendLine()
+                appendLine("[Software\\\\Wine\\\\Drivers] 1700000000")
+                appendLine("\"Graphics\"=\"null\"")
+                appendLine()
+                appendLine("[Software\\\\Wine\\\\DllOverrides] 1700000000")
+                appendLine("\"winevulkan\"=\"\"")
+                appendLine("\"winex11.drv\"=\"d\"")
+                appendLine()
+                // Pad above MIN_HEALTHY_SYSTEM_REG_BYTES (50KB) to mirror real 1.2MB wine_prefix_vm_13 system.reg
+                appendLine("[Software\\\\Classes\\\\SnapVmPadding] 1700000000")
+                repeat(1200) { idx ->
+                    appendLine("\"PadKey$idx\"=\"0123456789abcdef0123456789abcdef0123456789abcdef\"")
+                }
+            }
+            sysReg.writeText(poisonedSysReg, Charsets.UTF_8)
+            userReg.writeText(
+                """
+                WINE REGISTRY Version 2
+                ;; SnapVM Test
+                #arch=win64
+
+                [Software\\Wine\\Drivers] 1700000000
+                "Graphics"="x11"
+
+                [Software\\Wine\\DllOverrides] 1700000000
+                "*winevulkan"="d"
+                """.trimIndent() + "\n",
+                Charsets.UTF_8
+            )
+
+            assertTrue(WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir))
+            val audit = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(prefixDir, "1280x720")
+
+            assertTrue(audit.healthySystemReg)
+            assertFalse("Detached Attach.ToDesktop=0 must not count as healthy ControlVideo", audit.hadControlVideo)
+            assertFalse("Empty NOEDID stub without 00/00\\00 must not count as valid GraphicsDriversCfg", audit.hadGraphicsDriversCfg)
+            assertEquals(1, audit.detachedDesktopCount)
+            assertTrue(audit.repaired)
+            assertTrue(audit.needsWinebootUpdate)
+
+            val repairedSys = sysReg.readText(Charsets.UTF_8)
+            val repairedUser = userReg.readText(Charsets.UTF_8)
+            assertFalse(repairedSys.contains("\"Attach.ToDesktop\"=dword:00000000"))
+            assertFalse(repairedSys.contains("\"DefaultSettings.XResolution\"=dword:00000000"))
+            assertTrue(repairedSys.contains("System\\\\CurrentControlSet\\\\Control\\\\Video\\\\{00000000-0000-0000-0000-000000000000}\\\\0000"))
+            assertTrue(repairedSys.contains("\"Attach.ToDesktop\"=dword:00000001"))
+            assertTrue(repairedSys.contains("\"Graphics\"=\"x11\""))
+            assertFalse(repairedSys.contains("\"winevulkan\"=\"\""))
+            assertFalse(repairedSys.contains("\"winex11.drv\"=\"d\""))
+            assertFalse(repairedUser.contains("\"*winevulkan\"=\"d\""))
+
+            val postCheck = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(prefixDir, "1280x720")
+            assertTrue(postCheck.hadControlVideo)
+            assertTrue(postCheck.hadHardwareProfileVideo)
+            assertTrue(postCheck.hadGraphicsDriversCfg)
+            assertEquals(0, postCheck.detachedDesktopCount)
+            assertFalse(postCheck.repaired)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ARM64EC Proton env preserves Vulkan ICD LD_LIBRARY_PATH trace_system and strips winevulkan_d`() {
+        val tempRoot = kotlin.io.path.createTempDirectory("snapvm_arm64ec_vk_env").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val wineRoot = File(filesDir, "wine_rootfs/bionic_proton_x86_64").apply { mkdirs() }
+            val binDir = File(wineRoot, "bin").apply { mkdirs() }
+            val aarch64Unix = File(wineRoot, "lib/wine/aarch64-unix").apply { mkdirs() }
+            val aarch64Win = File(wineRoot, "lib/wine/aarch64-windows").apply { mkdirs() }
+            File(binDir, "wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            File(binDir, "wineserver").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            File(aarch64Unix, "winex11.so").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            File(aarch64Win, "winex11.drv").writeText("MZdummy")
+
+            val khronosDir = VulkanLoaderManager.khronosLoaderDir(filesDir)
+            File(khronosDir, "libvulkan.so.1").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            val turnipDir = File(filesDir, "custom_gpu_drivers/turnip_a8xx").apply { mkdirs() }
+            val turnipSo = File(turnipDir, "libvulkan_freedreno.so").apply {
+                writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            }
+            val turnipIcd = TurnipDriverManager.writeFreedrenoIcdJson(turnipDir, turnipSo)
+
+            val prefixDir = File(filesDir, "wine_prefix_vm_13").apply { mkdirs() }
+            val env = linkedMapOf(
+                "VK_ICD_FILENAMES" to turnipIcd.absolutePath,
+                "VK_DRIVER_FILES" to turnipIcd.absolutePath,
+                "SNAPVM_GPU_DRIVER_EXTRA_LD_PATH" to turnipDir.absolutePath,
+                "PROTON_USE_WINED3D" to "1",
+                "WINE_D3D_CONFIG" to "renderer=gl",
+                "WINEDLLOVERRIDES" to "winevulkan=d;winex11.drv=d;dxgi=n,b",
+                "LD_LIBRARY_PATH" to "${khronosDir.absolutePath}:${turnipDir.absolutePath}"
+            )
+
+            WineLaunchSpecBuilder.applySharedWineBionicEnv(
+                env = env,
+                filesDir = filesDir,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                isWinebootInit = false,
+                disableWineVulkan = false,
+                tcpDisplayBound = true
+            )
+            ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                wineRoot = wineRoot,
+                env = env,
+                useWineD3dFallback = false,
+                filesDir = filesDir
+            )
+            val winedebug = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
+                env["WINEDEBUG"],
+                includeX11Warnings = true,
+                includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(wineRoot)
+            )
+            env["WINEDEBUG"] = winedebug
+
+            assertEquals("127.0.0.1:0", env["DISPLAY"])
+            assertEquals(turnipIcd.absolutePath, env["VK_ICD_FILENAMES"])
+            assertEquals(turnipIcd.absolutePath, env["VK_DRIVER_FILES"])
+            assertFalse(env.containsKey("PROTON_USE_WINED3D"))
+            assertTrue(winedebug.contains("trace+system"))
+            assertTrue(winedebug.contains("trace+vulkan"))
+            assertTrue(winedebug.contains("trace+x11drv"))
+            assertTrue(winedebug.contains("trace+module"))
+            val overrides = env["WINEDLLOVERRIDES"].orEmpty()
+            assertTrue(overrides.contains("winex11.drv=b"))
+            assertFalse(overrides.contains("winevulkan=d"))
+
+            val ldParts = env["LD_LIBRARY_PATH"].orEmpty().split(':')
+            val khronosIdx = ldParts.indexOf(khronosDir.absolutePath)
+            val sysLibIdx = ldParts.indexOf("/system/lib64")
+            assertTrue("Khronos Vulkan loader dir must precede /system/lib64", khronosIdx >= 0 && (sysLibIdx < 0 || khronosIdx < sysLibIdx))
+            assertTrue(ldParts.contains(aarch64Unix.absolutePath))
+
+            val diagLine = WineContainerProcessManager.buildVulkanAndDisplayLaunchDiagLine(
+                prefixDir = prefixDir,
+                env = env,
+                targetLabel = "taskmgr.exe"
+            )
+            assertTrue(diagLine.contains("[WINE-LAUNCH-VULKAN-DIAG]"))
+            assertTrue(diagLine.contains("VK_ICD_FILENAMES=${turnipIcd.absolutePath}(exists=true)"))
+            assertTrue(diagLine.contains("ldVulkan=["))
+            assertTrue(diagLine.contains("vulkan_khronos"))
+            assertTrue(diagLine.contains("reg=["))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {
         val bytes = ByteArray(128)
         bytes[0] = 0x7F

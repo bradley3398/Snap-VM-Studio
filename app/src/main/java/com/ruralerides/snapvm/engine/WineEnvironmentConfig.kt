@@ -3125,7 +3125,9 @@ object WineContainerConfigStore {
         val hadHardwareProfileVideo: Boolean,
         val repaired: Boolean,
         val needsWinebootUpdate: Boolean,
-        val logLine: String
+        val logLine: String,
+        val hadGraphicsDriversCfg: Boolean = true,
+        val detachedDesktopCount: Int = 0
     )
 
     private fun normalizeRegSectionPath(rawSection: String): String =
@@ -3140,11 +3142,212 @@ object WineContainerConfigStore {
         return v.isEmpty() || v == "d" || v == "disabled" || v == "n" || v == "native"
     }
 
+    private fun isDisabledWineVulkanOverride(keyName: String, value: String): Boolean {
+        val k = keyName.trim().lowercase(Locale.ROOT)
+        if (k != "winevulkan" && k != "winevulkan.dll" && k != "*winevulkan" && k != "*winevulkan.dll") {
+            return false
+        }
+        val v = value.trim().trim('"').lowercase(Locale.ROOT)
+        return v.isEmpty() || v == "d" || v == "disabled"
+    }
+
+    private fun parseRegDwordValue(rawValue: String): Long? {
+        val trimmed = rawValue.trim().lowercase(Locale.ROOT)
+        if (!trimmed.startsWith("dword:")) return null
+        return trimmed.removePrefix("dword:").trim().toLongOrNull(16)
+    }
+
+    private data class DisplayConfigSnapshot(
+        val hasCurrentControlVideo: Boolean,
+        val hasControlSet001Video: Boolean,
+        val hasHardwareProfileVideo: Boolean,
+        val hasGraphicsDriversCfg: Boolean,
+        val hasGraphicsDriversConn: Boolean,
+        val detachedDesktopCount: Int,
+        val zeroResCount: Int,
+        val sysDriversGraphics: String,
+        val hasSysDriversSection: Boolean,
+        val userDriversGraphics: String,
+        val userX11DriverCount: Int,
+        val disabledX11Overrides: List<String>,
+        val disabledVulkanOverrides: List<String>
+    ) {
+        val hadControlVideo: Boolean
+            get() = hasCurrentControlVideo && hasControlSet001Video
+    }
+
+    private fun scanDisplayAndDriverConfig(sysText: String, userText: String): DisplayConfigSnapshot {
+        var hasCurrentControlVideo = false
+        var hasControlSet001Video = false
+        var hasHardwareProfileVideo = false
+        var hasGfx00Valid = false
+        var hasGfx0000Valid = false
+        var hasGraphicsDriversConn = false
+        var detachedDesktopCount = 0
+        var zeroResCount = 0
+        var sysDriversGraphics = "unset"
+        var hasSysDriversSection = false
+        val disabledX11Overrides = mutableListOf<String>()
+        val disabledVulkanOverrides = mutableListOf<String>()
+
+        var currentSection = ""
+        var secAttachDesktop: Long? = null
+        var secXRes: Long? = null
+        var secYRes: Long? = null
+        var secGfxFlags: Long? = null
+        var secPrimCx: Long? = null
+        var secPrimCy: Long? = null
+        var secActiveCx: Long? = null
+        var secActiveCy: Long? = null
+
+        fun flushSystemSection() {
+            if (currentSection.isEmpty()) return
+            val isHwProfile0000 = currentSection.contains("hardware profiles\\") &&
+                currentSection.contains("control\\video\\") &&
+                currentSection.endsWith("\\0000")
+            val isCurCtrlVideo0000 = currentSection.startsWith("system\\currentcontrolset\\control\\video\\") &&
+                currentSection.endsWith("\\0000")
+            val isSet001Video0000 = currentSection.startsWith("system\\controlset001\\control\\video\\") &&
+                currentSection.endsWith("\\0000")
+            if (isHwProfile0000 || isCurCtrlVideo0000 || isSet001Video0000) {
+                if (secAttachDesktop == 0L) detachedDesktopCount++
+                if (secXRes == 0L || secYRes == 0L) zeroResCount++
+                val validMode = secAttachDesktop == 1L && (secXRes ?: 0L) > 0L && (secYRes ?: 0L) > 0L
+                if (validMode) {
+                    if (isHwProfile0000) hasHardwareProfileVideo = true
+                    if (isCurCtrlVideo0000) hasCurrentControlVideo = true
+                    if (isSet001Video0000) hasControlSet001Video = true
+                }
+            }
+            val isCurCtrlGfxCfg = currentSection.startsWith("system\\currentcontrolset\\control\\graphicsdrivers\\configuration\\")
+            if (isCurCtrlGfxCfg) {
+                if (currentSection.endsWith("\\00\\00")) {
+                    if ((secActiveCx ?: 0L) > 0L && (secActiveCy ?: 0L) > 0L) {
+                        hasGfx0000Valid = true
+                    }
+                } else if (currentSection.endsWith("\\00")) {
+                    if ((secGfxFlags ?: 0L) == 1L && (secPrimCx ?: 0L) > 0L && (secPrimCy ?: 0L) > 0L) {
+                        hasGfx00Valid = true
+                    }
+                }
+            }
+        }
+
+        sysText.lineSequence().forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                flushSystemSection()
+                currentSection = normalizeRegSectionPath(trimmed.substringAfter("[").substringBefore("]"))
+                secAttachDesktop = null
+                secXRes = null
+                secYRes = null
+                secGfxFlags = null
+                secPrimCx = null
+                secPrimCy = null
+                secActiveCx = null
+                secActiveCy = null
+                if (currentSection.startsWith("system\\currentcontrolset\\control\\graphicsdrivers\\connectivity\\")) {
+                    hasGraphicsDriversConn = true
+                }
+                if (currentSection == "software\\wine\\drivers") {
+                    hasSysDriversSection = true
+                }
+            } else if (trimmed.startsWith("\"") && trimmed.contains("=")) {
+                val k = trimmed.substringAfter("\"").substringBefore("\"")
+                val v = trimmed.substringAfter("=").trim()
+                val dword = parseRegDwordValue(v)
+                when {
+                    k.equals("Attach.ToDesktop", ignoreCase = true) -> secAttachDesktop = dword
+                    k.equals("DefaultSettings.XResolution", ignoreCase = true) -> secXRes = dword
+                    k.equals("DefaultSettings.YResolution", ignoreCase = true) -> secYRes = dword
+                    k.equals("Flags", ignoreCase = true) -> secGfxFlags = dword
+                    k.equals("PrimSurfSize.cx", ignoreCase = true) -> secPrimCx = dword
+                    k.equals("PrimSurfSize.cy", ignoreCase = true) -> secPrimCy = dword
+                    k.equals("ActiveSize.cx", ignoreCase = true) -> secActiveCx = dword
+                    k.equals("ActiveSize.cy", ignoreCase = true) -> secActiveCy = dword
+                    currentSection == "software\\wine\\drivers" && k.equals("Graphics", ignoreCase = true) -> {
+                        sysDriversGraphics = v.trim('"').ifBlank { "<empty>" }
+                    }
+                    currentSection == "software\\wine\\dlloverrides" ||
+                        (currentSection.startsWith("software\\wine\\appdefaults\\") && currentSection.endsWith("\\dlloverrides")) -> {
+                        if (isDisabledWinex11Override(k, v)) {
+                            disabledX11Overrides.add("sys:$k=${v.trim('"')}")
+                        } else if (isDisabledWineVulkanOverride(k, v)) {
+                            disabledVulkanOverrides.add("sys:$k=${v.trim('"')}")
+                        }
+                    }
+                }
+            }
+        }
+        flushSystemSection()
+
+        var userDriversGraphics = "unset"
+        var userX11DriverCount = 0
+        currentSection = ""
+        userText.lineSequence().forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                currentSection = normalizeRegSectionPath(trimmed.substringAfter("[").substringBefore("]"))
+            } else if (trimmed.startsWith("\"") && trimmed.contains("=")) {
+                val k = trimmed.substringAfter("\"").substringBefore("\"")
+                val v = trimmed.substringAfter("=").trim()
+                if (currentSection == "software\\wine\\drivers" && k.equals("Graphics", ignoreCase = true)) {
+                    userDriversGraphics = v.trim('"').ifBlank { "<empty>" }
+                } else if (currentSection == "software\\wine\\x11 driver") {
+                    userX11DriverCount++
+                } else if (currentSection == "software\\wine\\dlloverrides" ||
+                    (currentSection.startsWith("software\\wine\\appdefaults\\") && currentSection.endsWith("\\dlloverrides"))
+                ) {
+                    if (isDisabledWinex11Override(k, v)) {
+                        disabledX11Overrides.add("usr:$k=${v.trim('"')}")
+                    } else if (isDisabledWineVulkanOverride(k, v)) {
+                        disabledVulkanOverrides.add("usr:$k=${v.trim('"')}")
+                    }
+                }
+            }
+        }
+
+        return DisplayConfigSnapshot(
+            hasCurrentControlVideo = hasCurrentControlVideo,
+            hasControlSet001Video = hasControlSet001Video,
+            hasHardwareProfileVideo = hasHardwareProfileVideo,
+            hasGraphicsDriversCfg = hasGfx00Valid && hasGfx0000Valid,
+            hasGraphicsDriversConn = hasGraphicsDriversConn,
+            detachedDesktopCount = detachedDesktopCount,
+            zeroResCount = zeroResCount,
+            sysDriversGraphics = sysDriversGraphics,
+            hasSysDriversSection = hasSysDriversSection,
+            userDriversGraphics = userDriversGraphics,
+            userX11DriverCount = userX11DriverCount,
+            disabledX11Overrides = disabledX11Overrides,
+            disabledVulkanOverrides = disabledVulkanOverrides
+        )
+    }
+
+    /**
+     * Read-only summary of `system.reg` and `user.reg` display/GPU configuration for pre-launch diagnostics.
+     */
+    fun inspectSystemDisplayConfigSummary(prefixDir: File): String {
+        val sysRegFile = File(prefixDir, "system.reg")
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            return "sysReg=${sysRegFile.takeIf { it.isFile }?.length() ?: 0L}B(unhealthy)"
+        }
+        val userRegFile = File(prefixDir, "user.reg")
+        val sysText = runCatching { sysRegFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        val userText = if (userRegFile.isFile) runCatching { userRegFile.readText(Charsets.UTF_8) }.getOrDefault("") else ""
+        val snap = scanDisplayAndDriverConfig(sysText, userText)
+        return "sysReg=${sysRegFile.length()}B curCtrlVideo=${snap.hasCurrentControlVideo} set001Video=${snap.hasControlSet001Video} " +
+            "hwProfile=${snap.hasHardwareProfileVideo} gfxCfg=${snap.hasGraphicsDriversCfg} gfxConn=${snap.hasGraphicsDriversConn} " +
+            "detached=${snap.detachedDesktopCount} sysGfx=${snap.sysDriversGraphics} usrGfx=${snap.userDriversGraphics} " +
+            "disX11=${snap.disabledX11Overrides.size} disVk=${snap.disabledVulkanOverrides.size}"
+    }
+
     private fun repairDriversAndOverridesInRegFile(
         regFile: File,
         ensureDriversSection: Boolean,
         cleanBrokenX11Keys: Boolean,
-        defaultHeaderComment: String
+        defaultHeaderComment: String,
+        cleanDisabledVulkan: Boolean = true
     ): Boolean {
         val initialText = if (regFile.isFile && regFile.length() > 0L) {
             runCatching { regFile.readText(Charsets.UTF_8) }.getOrDefault("")
@@ -3222,7 +3425,9 @@ object WineContainerConfigStore {
             } else if (inDllOverridesSection && trimmed.startsWith("\"") && trimmed.contains("=")) {
                 val keyName = trimmed.substringAfter("\"").substringBefore("\"")
                 val value = trimmed.substringAfter("=")
-                if (isDisabledWinex11Override(keyName, value)) {
+                if (isDisabledWinex11Override(keyName, value) ||
+                    (cleanDisabledVulkan && isDisabledWineVulkanOverride(keyName, value))
+                ) {
                     lines.removeAt(i)
                     modified = true
                     continue
@@ -3257,14 +3462,16 @@ object WineContainerConfigStore {
 
     /**
      * Ensures `HKCU\Software\Wine\Drivers` has `"Graphics"="x11"` (never `"null"` or empty),
-     * strips disabled/native `winex11` / `winex11.drv` / `*winex11.drv` overrides across both
-     * `user.reg` and `system.reg` (`DllOverrides` and `AppDefaults\*\DllOverrides`), and
-     * removes stale display mode override keys from `HKCU\Software\Wine\X11 Driver` that
-     * trigger `lock_display_devices Failed to read display config` (while preserving `UseXRandR=N`,
-     * `Managed=Y`, `Decorated=Y`, and `UseTakeFocus=Y`). Strictly guarded by
-     * [WineEngineFutureGuard.hasHealthyWin64SystemReg].
+     * strips disabled/native `winex11` / `winex11.drv` / `*winex11.drv` overrides (and stale
+     * disabled `winevulkan` overrides when Vulkan is active) across both `user.reg` and
+     * `system.reg` (`DllOverrides` and `AppDefaults\*\DllOverrides`), and removes stale display
+     * mode override keys from `HKCU\Software\Wine\X11 Driver` that trigger `lock_display_devices
+     * Failed to read display config`. Strictly guarded by [WineEngineFutureGuard.hasHealthyWin64SystemReg].
      */
-    fun ensureWineDriversAndCleanX11Reg(prefixDir: File): Boolean =
+    fun ensureWineDriversAndCleanX11Reg(
+        prefixDir: File,
+        cleanDisabledVulkan: Boolean = true
+    ): Boolean =
         ContainerLockManager.withSyncPrefixLock(prefixDir) {
             if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
                 return@withSyncPrefixLock false
@@ -3275,13 +3482,15 @@ object WineContainerConfigStore {
                 regFile = userRegFile,
                 ensureDriversSection = true,
                 cleanBrokenX11Keys = true,
-                defaultHeaderComment = "SnapVM Studio"
+                defaultHeaderComment = "SnapVM Studio",
+                cleanDisabledVulkan = cleanDisabledVulkan
             )
             repairDriversAndOverridesInRegFile(
                 regFile = systemRegFile,
                 ensureDriversSection = false,
                 cleanBrokenX11Keys = false,
-                defaultHeaderComment = "SnapVM Studio System"
+                defaultHeaderComment = "SnapVM Studio System",
+                cleanDisabledVulkan = cleanDisabledVulkan
             )
             userUpdated
         }
@@ -3289,13 +3498,14 @@ object WineContainerConfigStore {
     /**
      * Inspects `system.reg` and `user.reg` for Windows display device configuration keys
      * (`Control\Video`, `Hardware Profiles\Current\...\Control\Video`, `Control\GraphicsDrivers`,
-     * `Software\Wine\Drivers`, and `winex11*` overrides) read by Wine's `lock_display_devices`.
-     * Repairs missing display device keys or poisoned `Graphics`/`DllOverrides` entries while
-     * honoring the [WineEngineFutureGuard.hasHealthyWin64SystemReg] guard.
+     * `Software\Wine\Drivers`, and `winex11*`/`winevulkan*` overrides) read by Wine's `lock_display_devices`.
+     * Repairs missing, detached (`Attach.ToDesktop=0`), or incomplete display device keys or poisoned
+     * `Graphics`/`DllOverrides` entries while honoring [WineEngineFutureGuard.hasHealthyWin64SystemReg].
      */
     fun auditAndRepairSystemDisplayConfig(
         prefixDir: File,
-        screenSize: String = "1280x720"
+        screenSize: String = "1280x720",
+        cleanDisabledVulkan: Boolean = true
     ): SystemDisplayConfigAuditResult = ContainerLockManager.withSyncPrefixLock(prefixDir) {
         if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             return@withSyncPrefixLock SystemDisplayConfigAuditResult(
@@ -3304,7 +3514,8 @@ object WineContainerConfigStore {
                 hadHardwareProfileVideo = false,
                 repaired = false,
                 needsWinebootUpdate = false,
-                logLine = "[WINE-DISPLAY-CONFIG-DIAG] system.reg=unhealthy/missing — deferring display config audit until wineboot --init"
+                logLine = "[WINE-DISPLAY-CONFIG-DIAG] system.reg=unhealthy/missing — deferring display config audit until wineboot --init",
+                hadGraphicsDriversCfg = false
             )
         }
 
@@ -3317,103 +3528,34 @@ object WineContainerConfigStore {
             ""
         }
 
-        var hadControlVideoHeader = false
-        var hadControlVideoModeValues = false
-        var hadHardwareProfileVideoHeader = false
-        var hadHardwareProfileVideoValues = false
-        var hadGraphicsDriversCfg = false
-        var hadGraphicsDriversConn = false
-        var sysDriversGraphics = "unset"
-        var hasSysDriversSection = false
-        val disabledOverrides = mutableListOf<String>()
+        val snap = scanDisplayAndDriverConfig(sysText, userText)
+        val hadControlVideo = snap.hadControlVideo
+        val hadHardwareProfileVideo = snap.hasHardwareProfileVideo
+        val hadGraphicsDriversCfg = snap.hasGraphicsDriversCfg
+        val hadGraphicsDriversConn = snap.hasGraphicsDriversConn
+        val hasDetachedOrZero = snap.detachedDesktopCount > 0 || snap.zeroResCount > 0
 
-        var currentSection = ""
-        var inControlVideoModeSection = false
-        var inHwProfileVideoModeSection = false
-        sysText.lineSequence().forEach { raw ->
-            val trimmed = raw.trim()
-            if (trimmed.startsWith("[") && trimmed.contains("]")) {
-                currentSection = normalizeRegSectionPath(trimmed.substringAfter("[").substringBefore("]"))
-                inControlVideoModeSection = false
-                inHwProfileVideoModeSection = false
-                if (currentSection.contains("hardware profiles\\") && currentSection.contains("control\\video\\")) {
-                    hadHardwareProfileVideoHeader = true
-                    inHwProfileVideoModeSection = currentSection.endsWith("\\0000")
-                } else if (currentSection.contains("control\\video\\")) {
-                    hadControlVideoHeader = true
-                    inControlVideoModeSection = currentSection.endsWith("\\0000")
-                }
-                if (currentSection.contains("control\\graphicsdrivers\\configuration\\")) {
-                    hadGraphicsDriversCfg = true
-                }
-                if (currentSection.contains("control\\graphicsdrivers\\connectivity\\")) {
-                    hadGraphicsDriversConn = true
-                }
-                if (currentSection == "software\\wine\\drivers") {
-                    hasSysDriversSection = true
-                }
-            } else if (trimmed.startsWith("\"") && trimmed.contains("=")) {
-                val k = trimmed.substringAfter("\"").substringBefore("\"")
-                val v = trimmed.substringAfter("=").trim()
-                if (inControlVideoModeSection &&
-                    (k.equals("Attach.ToDesktop", ignoreCase = true) || k.equals("DefaultSettings.XResolution", ignoreCase = true))
-                ) {
-                    hadControlVideoModeValues = true
-                }
-                if (inHwProfileVideoModeSection &&
-                    (k.equals("Attach.ToDesktop", ignoreCase = true) || k.equals("DefaultSettings.XResolution", ignoreCase = true))
-                ) {
-                    hadHardwareProfileVideoValues = true
-                }
-                if (currentSection == "software\\wine\\drivers" && k.equals("Graphics", ignoreCase = true)) {
-                    sysDriversGraphics = v.trim('"').ifBlank { "<empty>" }
-                } else if (currentSection == "software\\wine\\dlloverrides" ||
-                    (currentSection.startsWith("software\\wine\\appdefaults\\") && currentSection.endsWith("\\dlloverrides"))
-                ) {
-                    if (isDisabledWinex11Override(k, v)) {
-                        disabledOverrides.add("sys:$k=${v.trim('"')}")
-                    }
-                }
-            }
-        }
-        val hadControlVideo = hadControlVideoHeader && hadControlVideoModeValues
-        val hadHardwareProfileVideo = hadHardwareProfileVideoHeader && hadHardwareProfileVideoValues
-
-        var userDriversGraphics = "unset"
-        var userX11DriverCount = 0
-        currentSection = ""
-        userText.lineSequence().forEach { raw ->
-            val trimmed = raw.trim()
-            if (trimmed.startsWith("[") && trimmed.contains("]")) {
-                currentSection = normalizeRegSectionPath(trimmed.substringAfter("[").substringBefore("]"))
-            } else if (trimmed.startsWith("\"") && trimmed.contains("=")) {
-                val k = trimmed.substringAfter("\"").substringBefore("\"")
-                val v = trimmed.substringAfter("=").trim()
-                if (currentSection == "software\\wine\\drivers" && k.equals("Graphics", ignoreCase = true)) {
-                    userDriversGraphics = v.trim('"').ifBlank { "<empty>" }
-                } else if (currentSection == "software\\wine\\x11 driver") {
-                    userX11DriverCount++
-                } else if (currentSection == "software\\wine\\dlloverrides" ||
-                    (currentSection.startsWith("software\\wine\\appdefaults\\") && currentSection.endsWith("\\dlloverrides"))
-                ) {
-                    if (isDisabledWinex11Override(k, v)) {
-                        disabledOverrides.add("usr:$k=${v.trim('"')}")
-                    }
-                }
-            }
-        }
-
-        val needsSysDriversRepair = !hasSysDriversSection || !sysDriversGraphics.equals("x11", ignoreCase = true)
-        val needsVideoKeysRepair = !hadControlVideo || !hadHardwareProfileVideo || !hadGraphicsDriversCfg
-        val needsOverrideOrUserRepair = disabledOverrides.isNotEmpty() || !userDriversGraphics.equals("x11", ignoreCase = true)
+        val needsSysDriversRepair = !snap.hasSysDriversSection ||
+            !snap.sysDriversGraphics.equals("x11", ignoreCase = true) ||
+            snap.disabledX11Overrides.any { it.startsWith("sys:") } ||
+            (cleanDisabledVulkan && snap.disabledVulkanOverrides.any { it.startsWith("sys:") })
+        val needsVideoKeysRepair = !hadControlVideo ||
+            !hadHardwareProfileVideo ||
+            !hadGraphicsDriversCfg ||
+            !hadGraphicsDriversConn ||
+            hasDetachedOrZero
+        val needsOverrideOrUserRepair = snap.disabledX11Overrides.any { it.startsWith("usr:") } ||
+            (cleanDisabledVulkan && snap.disabledVulkanOverrides.any { it.startsWith("usr:") }) ||
+            !snap.userDriversGraphics.equals("x11", ignoreCase = true)
         var repaired = false
 
-        if (needsSysDriversRepair || disabledOverrides.any { it.startsWith("sys:") }) {
+        if (needsSysDriversRepair) {
             repairDriversAndOverridesInRegFile(
                 regFile = sysRegFile,
                 ensureDriversSection = true,
                 cleanBrokenX11Keys = false,
-                defaultHeaderComment = "SnapVM Studio System"
+                defaultHeaderComment = "SnapVM Studio System",
+                cleanDisabledVulkan = cleanDisabledVulkan
             )
             repaired = true
         }
@@ -3422,7 +3564,8 @@ object WineContainerConfigStore {
                 regFile = userRegFile,
                 ensureDriversSection = true,
                 cleanBrokenX11Keys = true,
-                defaultHeaderComment = "SnapVM Studio"
+                defaultHeaderComment = "SnapVM Studio",
+                cleanDisabledVulkan = cleanDisabledVulkan
             )
             repaired = true
         }
@@ -3437,31 +3580,64 @@ object WineContainerConfigStore {
             val adapterGuid = "{00000000-0000-0000-0000-000000000000}"
             val gfxSetKey = "SIMULATED_1414_0000_00000000_00000000_00000000^00000000000000000000000000000000"
             val currentSysText = runCatching { sysRegFile.readText(Charsets.UTF_8) }.getOrDefault(sysText)
-            val appended = buildString {
-                append(currentSysText.trimEnd())
-                appendLine()
-                appendLine()
-                if (!hadControlVideo) {
-                    for (root in listOf("System\\\\ControlSet001\\\\Control\\\\Video", "System\\\\CurrentControlSet\\\\Control\\\\Video")) {
-                        appendLine("[$root\\\\$adapterGuid\\\\0000] $epochSec")
-                        appendLine("\"Device Description\"=\"SnapVM Virtual X11 Display Adapter\"")
-                        appendLine("\"InstalledDisplayDrivers\"=\"winex11.drv\"")
-                        appendLine("\"DefaultSettings.XResolution\"=dword:$wHex")
-                        appendLine("\"DefaultSettings.YResolution\"=dword:$hHex")
-                        appendLine("\"DefaultSettings.BitsPerPel\"=dword:00000020")
-                        appendLine("\"DefaultSettings.VRefresh\"=dword:0000003c")
-                        appendLine("\"Attach.ToDesktop\"=dword:00000001")
-                        appendLine("\"Attach.RelativeX\"=dword:00000000")
-                        appendLine("\"Attach.RelativeY\"=dword:00000000")
-                        appendLine()
-                        appendLine("[$root\\\\$adapterGuid\\\\0000\\\\Monitor0] $epochSec")
-                        appendLine("\"Device Description\"=\"SnapVM Virtual Monitor\"")
-                        appendLine()
+
+            // Strip any stale/broken SnapVM virtual adapter or SIMULATED_1414/NOEDID configuration sections,
+            // and upgrade any remaining detached/zero-res video adapter entries in-place so earlier sections
+            // never shadow our complete attached desktop config.
+            val cleanedLines = mutableListOf<String>()
+            var skippingStaleSection = false
+            var inVideo0000Section = false
+            for (rawLine in currentSysText.lines()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                    val secNorm = normalizeRegSectionPath(trimmed.substringAfter("[").substringBefore("]"))
+                    skippingStaleSection =
+                        (secNorm.contains("control\\video\\$adapterGuid")) ||
+                        (secNorm.contains("control\\graphicsdrivers\\configuration\\simulated_1414_0000_")) ||
+                        (secNorm.contains("control\\graphicsdrivers\\configuration\\noedid")) ||
+                        (secNorm.contains("control\\graphicsdrivers\\connectivity\\simulated_1414_0000_")) ||
+                        (secNorm.contains("control\\graphicsdrivers\\connectivity\\noedid")) ||
+                        (secNorm.contains("control\\graphicsdrivers\\scalefactors\\$adapterGuid"))
+                    inVideo0000Section = !skippingStaleSection &&
+                        secNorm.contains("control\\video\\") &&
+                        secNorm.endsWith("\\0000")
+                    if (!skippingStaleSection) {
+                        cleanedLines.add(rawLine)
                     }
+                    continue
                 }
-                if (!hadHardwareProfileVideo) {
-                    val hwRoot = "System\\\\CurrentControlSet\\\\Hardware Profiles\\\\Current\\\\System\\\\CurrentControlSet\\\\Control\\\\Video"
-                    appendLine("[$hwRoot\\\\$adapterGuid\\\\0000] $epochSec")
+                if (skippingStaleSection) continue
+                if (inVideo0000Section && trimmed.startsWith("\"") && trimmed.contains("=")) {
+                    val k = trimmed.substringAfter("\"").substringBefore("\"")
+                    val v = trimmed.substringAfter("=").trim()
+                    val dword = parseRegDwordValue(v)
+                    when {
+                        k.equals("Attach.ToDesktop", ignoreCase = true) && dword == 0L ->
+                            cleanedLines.add("\"Attach.ToDesktop\"=dword:00000001")
+                        k.equals("DefaultSettings.XResolution", ignoreCase = true) && dword == 0L ->
+                            cleanedLines.add("\"DefaultSettings.XResolution\"=dword:$wHex")
+                        k.equals("DefaultSettings.YResolution", ignoreCase = true) && dword == 0L ->
+                            cleanedLines.add("\"DefaultSettings.YResolution\"=dword:$hHex")
+                        else -> cleanedLines.add(rawLine)
+                    }
+                } else {
+                    cleanedLines.add(rawLine)
+                }
+            }
+
+            val appended = buildString {
+                append(cleanedLines.joinToString("\n").trimEnd())
+                appendLine()
+                appendLine()
+                for (root in listOf("System\\\\ControlSet001\\\\Control\\\\Video", "System\\\\CurrentControlSet\\\\Control\\\\Video")) {
+                    appendLine("[$root\\\\$adapterGuid] $epochSec")
+                    appendLine()
+                    appendLine("[$root\\\\$adapterGuid\\\\Video] $epochSec")
+                    appendLine("\"Service\"=\"X11\"")
+                    appendLine()
+                    appendLine("[$root\\\\$adapterGuid\\\\0000] $epochSec")
+                    appendLine("\"Device Description\"=\"SnapVM Virtual X11 Display Adapter\"")
+                    appendLine("\"InstalledDisplayDrivers\"=\"winex11.drv\"")
                     appendLine("\"DefaultSettings.XResolution\"=dword:$wHex")
                     appendLine("\"DefaultSettings.YResolution\"=dword:$hHex")
                     appendLine("\"DefaultSettings.BitsPerPel\"=dword:00000020")
@@ -3470,54 +3646,63 @@ object WineContainerConfigStore {
                     appendLine("\"Attach.RelativeX\"=dword:00000000")
                     appendLine("\"Attach.RelativeY\"=dword:00000000")
                     appendLine()
-                    appendLine("[$hwRoot\\\\$adapterGuid\\\\0000\\\\Monitor0] $epochSec")
+                    appendLine("[$root\\\\$adapterGuid\\\\0000\\\\Monitor0] $epochSec")
                     appendLine("\"Device Description\"=\"SnapVM Virtual Monitor\"")
                     appendLine()
                 }
-                if (!hadGraphicsDriversCfg) {
-                    for (gfxRoot in listOf(
-                        "System\\\\ControlSet001\\\\Control\\\\GraphicsDrivers",
-                        "System\\\\CurrentControlSet\\\\Control\\\\GraphicsDrivers"
-                    )) {
-                        appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey] $epochSec")
-                        appendLine("\"SetId\"=\"SIMULATED_1414_0000_00000000_00000000_00000000\"")
-                        appendLine("\"Timestamp\"=hex(b):00,00,00,00,00,00,00,00")
-                        appendLine()
-                        appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey\\\\00] $epochSec")
-                        appendLine("\"Flags\"=dword:00000001")
-                        appendLine("\"Position.cx\"=dword:00000000")
-                        appendLine("\"Position.cy\"=dword:00000000")
-                        appendLine("\"PrimSurfSize.cx\"=dword:$wHex")
-                        appendLine("\"PrimSurfSize.cy\"=dword:$hHex")
-                        appendLine("\"Stride\"=dword:$strideHex")
-                        appendLine("\"PixelFormat\"=dword:00000015")
-                        appendLine("\"DwmRefreshRate.Numerator\"=dword:0000003c")
-                        appendLine("\"DwmRefreshRate.Denominator\"=dword:00000001")
-                        appendLine()
-                        appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey\\\\00\\\\00] $epochSec")
-                        appendLine("\"Flags\"=dword:00000001")
-                        appendLine("\"ActiveSize.cx\"=dword:$wHex")
-                        appendLine("\"ActiveSize.cy\"=dword:$hHex")
-                        appendLine("\"TotalSize.cx\"=dword:$wHex")
-                        appendLine("\"TotalSize.cy\"=dword:$hHex")
-                        appendLine("\"VSyncFreq.Numerator\"=dword:0000003c")
-                        appendLine("\"VSyncFreq.Denominator\"=dword:00000001")
-                        appendLine("\"HSyncFreq.Numerator\"=dword:0000c350")
-                        appendLine("\"HSyncFreq.Denominator\"=dword:00000001")
-                        appendLine("\"Rotation\"=dword:00000001")
-                        appendLine("\"Scaling\"=dword:00000001")
-                        appendLine("\"ScanLineOrdering\"=dword:00000001")
-                        appendLine("\"VideoStandard\"=dword:000000ff")
-                        appendLine()
-                        if (!hadGraphicsDriversConn) {
-                            appendLine("[$gfxRoot\\\\Connectivity\\\\$gfxSetKey] $epochSec")
-                            appendLine("\"SetId\"=\"SIMULATED_1414_0000_00000000_00000000_00000000\"")
-                            appendLine()
-                            appendLine("[$gfxRoot\\\\ScaleFactors\\\\$adapterGuid] $epochSec")
-                            appendLine("\"DpiValue\"=dword:00000060")
-                            appendLine()
-                        }
-                    }
+                val hwRoot = "System\\\\CurrentControlSet\\\\Hardware Profiles\\\\Current\\\\System\\\\CurrentControlSet\\\\Control\\\\Video"
+                appendLine("[$hwRoot\\\\$adapterGuid\\\\0000] $epochSec")
+                appendLine("\"DefaultSettings.XResolution\"=dword:$wHex")
+                appendLine("\"DefaultSettings.YResolution\"=dword:$hHex")
+                appendLine("\"DefaultSettings.BitsPerPel\"=dword:00000020")
+                appendLine("\"DefaultSettings.VRefresh\"=dword:0000003c")
+                appendLine("\"Attach.ToDesktop\"=dword:00000001")
+                appendLine("\"Attach.RelativeX\"=dword:00000000")
+                appendLine("\"Attach.RelativeY\"=dword:00000000")
+                appendLine()
+                appendLine("[$hwRoot\\\\$adapterGuid\\\\0000\\\\Monitor0] $epochSec")
+                appendLine("\"Device Description\"=\"SnapVM Virtual Monitor\"")
+                appendLine()
+                for (gfxRoot in listOf(
+                    "System\\\\ControlSet001\\\\Control\\\\GraphicsDrivers",
+                    "System\\\\CurrentControlSet\\\\Control\\\\GraphicsDrivers"
+                )) {
+                    appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey] $epochSec")
+                    appendLine("\"SetId\"=\"SIMULATED_1414_0000_00000000_00000000_00000000\"")
+                    appendLine("\"Timestamp\"=hex(b):00,00,00,00,00,00,00,00")
+                    appendLine()
+                    appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey\\\\00] $epochSec")
+                    appendLine("\"Flags\"=dword:00000001")
+                    appendLine("\"Position.cx\"=dword:00000000")
+                    appendLine("\"Position.cy\"=dword:00000000")
+                    appendLine("\"PrimSurfSize.cx\"=dword:$wHex")
+                    appendLine("\"PrimSurfSize.cy\"=dword:$hHex")
+                    appendLine("\"Stride\"=dword:$strideHex")
+                    appendLine("\"PixelFormat\"=dword:00000015")
+                    appendLine("\"DwmRefreshRate.Numerator\"=dword:0000003c")
+                    appendLine("\"DwmRefreshRate.Denominator\"=dword:00000001")
+                    appendLine()
+                    appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey\\\\00\\\\00] $epochSec")
+                    appendLine("\"Flags\"=dword:00000001")
+                    appendLine("\"ActiveSize.cx\"=dword:$wHex")
+                    appendLine("\"ActiveSize.cy\"=dword:$hHex")
+                    appendLine("\"TotalSize.cx\"=dword:$wHex")
+                    appendLine("\"TotalSize.cy\"=dword:$hHex")
+                    appendLine("\"VSyncFreq.Numerator\"=dword:0000003c")
+                    appendLine("\"VSyncFreq.Denominator\"=dword:00000001")
+                    appendLine("\"HSyncFreq.Numerator\"=dword:0000c350")
+                    appendLine("\"HSyncFreq.Denominator\"=dword:00000001")
+                    appendLine("\"Rotation\"=dword:00000001")
+                    appendLine("\"Scaling\"=dword:00000001")
+                    appendLine("\"ScanLineOrdering\"=dword:00000001")
+                    appendLine("\"VideoStandard\"=dword:000000ff")
+                    appendLine()
+                    appendLine("[$gfxRoot\\\\Connectivity\\\\$gfxSetKey] $epochSec")
+                    appendLine("\"SetId\"=\"SIMULATED_1414_0000_00000000_00000000_00000000\"")
+                    appendLine()
+                    appendLine("[$gfxRoot\\\\ScaleFactors\\\\$adapterGuid] $epochSec")
+                    appendLine("\"DpiValue\"=dword:00000060")
+                    appendLine()
                 }
             }
             ContainerLockManager.unlinkBeforeWrite(sysRegFile)
@@ -3525,12 +3710,15 @@ object WineContainerConfigStore {
             repaired = true
         }
 
-        val needsWinebootUpdate = !hadControlVideo || !hadHardwareProfileVideo
+        val needsWinebootUpdate = !hadControlVideo || !hadHardwareProfileVideo || !hadGraphicsDriversCfg
         val diagLine = "[WINE-DISPLAY-CONFIG-DIAG] sysReg=${sysRegFile.length()}B " +
-            "controlVideo=$hadControlVideo hwProfileVideo=$hadHardwareProfileVideo " +
-            "gfxDriversCfg=$hadGraphicsDriversCfg sysGraphics=$sysDriversGraphics " +
-            "userGraphics=$userDriversGraphics x11DrvKeys=$userX11DriverCount " +
-            "disabledX11=[${disabledOverrides.joinToString(",")}] repaired=$repaired needsWineboot=$needsWinebootUpdate"
+            "controlVideo=$hadControlVideo(cur=${snap.hasCurrentControlVideo},set001=${snap.hasControlSet001Video}) " +
+            "hwProfileVideo=$hadHardwareProfileVideo gfxDriversCfg=$hadGraphicsDriversCfg gfxDriversConn=$hadGraphicsDriversConn " +
+            "detachedDesktop=${snap.detachedDesktopCount} zeroRes=${snap.zeroResCount} " +
+            "sysGraphics=${snap.sysDriversGraphics} userGraphics=${snap.userDriversGraphics} x11DrvKeys=${snap.userX11DriverCount} " +
+            "disabledX11=[${snap.disabledX11Overrides.joinToString(",")}] " +
+            "disabledVk=[${snap.disabledVulkanOverrides.joinToString(",")}] " +
+            "repaired=$repaired needsWineboot=$needsWinebootUpdate"
 
         SystemDisplayConfigAuditResult(
             healthySystemReg = true,
@@ -3538,7 +3726,9 @@ object WineContainerConfigStore {
             hadHardwareProfileVideo = hadHardwareProfileVideo,
             repaired = repaired,
             needsWinebootUpdate = needsWinebootUpdate,
-            logLine = diagLine
+            logLine = diagLine,
+            hadGraphicsDriversCfg = hadGraphicsDriversCfg,
+            detachedDesktopCount = snap.detachedDesktopCount
         )
     }
 

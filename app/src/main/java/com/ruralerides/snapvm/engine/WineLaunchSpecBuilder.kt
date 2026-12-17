@@ -289,7 +289,7 @@ object WineLaunchSpecBuilder {
                             low == "warn-module" || low == "-system" ||
                             low == "warn-system" || low == "trace-system" ||
                             low == "-driver" || low == "warn-driver" || low == "trace-driver" ||
-                            low == "-vulkan" || low == "err-vulkan" || low == "warn-vulkan"
+                            low == "-vulkan" || low == "err-vulkan" || low == "warn-vulkan" || low == "trace-vulkan"
                         ))
             }
             .toMutableList()
@@ -314,6 +314,9 @@ object WineLaunchSpecBuilder {
             if (tokens.none { it.equals("warn+system", ignoreCase = true) || it.equals("+system", ignoreCase = true) }) {
                 tokens.add("warn+system")
             }
+            if (tokens.none { it.equals("trace+system", ignoreCase = true) || it.equals("+system", ignoreCase = true) }) {
+                tokens.add("trace+system")
+            }
             if (tokens.none { it.equals("warn+driver", ignoreCase = true) || it.equals("+driver", ignoreCase = true) }) {
                 tokens.add("warn+driver")
             }
@@ -325,6 +328,9 @@ object WineLaunchSpecBuilder {
             }
             if (tokens.none { it.equals("warn+vulkan", ignoreCase = true) || it.equals("+vulkan", ignoreCase = true) }) {
                 tokens.add("warn+vulkan")
+            }
+            if (tokens.none { it.equals("trace+vulkan", ignoreCase = true) || it.equals("+vulkan", ignoreCase = true) }) {
+                tokens.add("trace+vulkan")
             }
             if (tokens.none { it.equals("trace+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
                 tokens.add("trace+x11drv")
@@ -567,6 +573,13 @@ object WineLaunchSpecBuilder {
             }
             if (!hasWineVulkan) {
                 tokens.add("winevulkan=d")
+            }
+        } else {
+            tokens.removeAll { token ->
+                val key = token.substringBefore('=').trim().lowercase()
+                val mode = token.substringAfter('=', "").trim().lowercase()
+                (key == "winevulkan" || key == "winevulkan.dll" || key == "*winevulkan" || key == "*winevulkan.dll") &&
+                    (mode.isEmpty() || mode == "d" || mode == "disabled")
             }
         }
         return tokens.distinct().joinToString(";")

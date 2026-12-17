@@ -1014,7 +1014,8 @@ class WineContainerProcessManager(
             config = wineCfg,
             env = env,
             forceSafeMode = isWineDirectSafe,
-            onLog = { stream, line -> appendLog(stream, line) }
+            onLog = { stream, line -> appendLog(stream, line) },
+            context = context
         )
         _verifiedGpuTier.value = gpuResolution.tier
 
@@ -1265,13 +1266,16 @@ class WineContainerProcessManager(
             activeSandbox = activeSandbox,
             prelaunchNeedsWinebootUpdate = prelaunchArchHeal.needsWinebootUpdate
         )
+        val vulkanTierActive = gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL &&
+            gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL
         if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
-            if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir)) {
+            if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = vulkanTierActive)) {
                 appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg/system.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
             }
             val displayConfigDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
                 prefixDir = prefixDir,
-                screenSize = wineCfg.screenSize
+                screenSize = wineCfg.screenSize,
+                cleanDisabledVulkan = vulkanTierActive
             )
             appendLog("SYSTEM", displayConfigDiag.logLine)
         }
@@ -1292,6 +1296,7 @@ class WineContainerProcessManager(
             hwSafeRetryStage = hwSignalRetryStage,
             forceSafeMode = isWineDirectSafe
         )
+        appendLog("CMD", buildVulkanAndDisplayLaunchDiagLine(prefixDir, env, vm.name))
 
         val process = try {
             pb.start()
@@ -2164,7 +2169,8 @@ class WineContainerProcessManager(
                 config = wineCfg,
                 env = builtEnv,
                 forceSafeMode = forceSafeMode,
-                onLog = { stream, line -> appendLog(stream, line) }
+                onLog = { stream, line -> appendLog(stream, line) },
+                context = context
             )
             _verifiedGpuTier.value = execGpu.tier
 
@@ -2238,10 +2244,47 @@ class WineContainerProcessManager(
                 hwSafeRetryStage = hwSignalRetryStage,
                 forceSafeMode = forceSafeMode
             )
+            val execVulkanActive = !forceSafeMode &&
+                execGpu.tier != WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL &&
+                execGpu.tier != WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL
+            val execVkCaps = VulkanCapabilityProber.probeHostCapabilities(context)
+            VulkanCapabilityProber.applyVulkan14AndX11ChildWindowEnv(
+                caps = execVkCaps,
+                check7Passed = execVulkanActive,
+                env = builtEnv,
+                forceSafeMode = forceSafeMode
+            )
+            val execX11Audit = WinlatorSysrootProvisioner.auditAndRepairWineX11Driver(
+                filesDir = context.filesDir,
+                wineRootfs = readyWineRootfs,
+                prefixDir = prefixDir
+            )
+            if (execX11Audit.repairedActions.isNotEmpty() || execX11Audit.missingCritical.isNotEmpty()) {
+                appendLog(if (execX11Audit.missingCritical.isEmpty()) "SYSTEM" else "STDERR", execX11Audit.logLine)
+            }
+            if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+                WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = execVulkanActive)
+                val preExecDisplayDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
+                    prefixDir = prefixDir,
+                    screenSize = wineCfg.screenSize,
+                    cleanDisabledVulkan = execVulkanActive
+                )
+                appendLog("SYSTEM", preExecDisplayDiag.logLine)
+            }
+            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
+                builtEnv["WINEDEBUG"],
+                includeX11Warnings = true,
+                includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
+            )
+            val execDtAudit = auditWinex11DtNeededAgainstLdPath(readyWineRootfs, builtEnv)
+            if (execDtAudit.missingLibs.isNotEmpty()) {
+                appendLog("STDERR", execDtAudit.logLine)
+            }
             appendLog(
                 "SYSTEM",
                 "[WINE-COMPAT] Workload=${workloadCategory.badge} | GPU=${hostHwProfile.gpuTier.label} | Guard=${childHwGuard.stageLabel}"
             )
+            appendLog("CMD", buildVulkanAndDisplayLaunchDiagLine(prefixDir, builtEnv, execTokens.firstOrNull() ?: guestExecutable))
             pb.environment().apply {
                 clear()
                 putAll(builtEnv)
@@ -3449,6 +3492,62 @@ class WineContainerProcessManager(
                 transitiveInspectedCount = inspectedCount,
                 missingEdges = edgeList
             )
+        }
+
+        /**
+         * Builds a focused pre-launch `[WINE-LAUNCH-VULKAN-DIAG]` log line capturing the exact
+         * `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, ordered `LD_LIBRARY_PATH` Vulkan/runtime entries,
+         * `WINEDLLOVERRIDES` display/Vulkan tokens, and `system.reg` display/GPU state visible to
+         * the Wine/ARM64EC child process right before `ProcessBuilder.start()`.
+         */
+        fun buildVulkanAndDisplayLaunchDiagLine(
+            prefixDir: File,
+            env: Map<String, String>,
+            targetLabel: String
+        ): String {
+            val icdFilenames = env["VK_ICD_FILENAMES"]?.trim().orEmpty()
+            val icdExists = icdFilenames.isNotEmpty() && icdFilenames.split(':').any { p ->
+                p != "/dev/null" && File(p).let { it.isFile && it.length() > 0L }
+            }
+            val vkDriverFiles = env["VK_DRIVER_FILES"]?.trim().orEmpty()
+            val protonUseWined3d = env["PROTON_USE_WINED3D"] ?: "unset"
+            val d3dConfig = env["WINE_D3D_CONFIG"] ?: "unset"
+            val ldEntries = env["LD_LIBRARY_PATH"].orEmpty()
+                .split(':')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val ldVulkanEntries = ldEntries.mapIndexedNotNull { idx, path ->
+                val low = path.lowercase(Locale.ROOT)
+                val isRelevant = low.contains("vulkan") ||
+                    low.contains("turnip") ||
+                    low.contains("adreno") ||
+                    low.contains("freedreno") ||
+                    low.contains("gpu_drivers") ||
+                    low.contains("custom_so") ||
+                    low.contains("aarch64-unix") ||
+                    low.contains("bionic_proton") ||
+                    low == "/system/lib64" ||
+                    low == "/vendor/lib64"
+                if (isRelevant) "#$idx:$path" else null
+            }
+            val overrideTokens = env["WINEDLLOVERRIDES"].orEmpty()
+                .split(';')
+                .map { it.trim() }
+                .filter { tok ->
+                    val low = tok.lowercase(Locale.ROOT)
+                    low.contains("winex11") ||
+                        low.contains("winevulkan") ||
+                        low.contains("winewayland") ||
+                        low.contains("winemac")
+                }
+            val regSummary = WineContainerConfigStore.inspectSystemDisplayConfigSummary(prefixDir)
+            return "[WINE-LAUNCH-VULKAN-DIAG] target=$targetLabel " +
+                "VK_ICD_FILENAMES=${icdFilenames.ifEmpty { "unset" }}(exists=$icdExists) " +
+                "VK_DRIVER_FILES=${vkDriverFiles.ifEmpty { "unset" }} " +
+                "PROTON_USE_WINED3D=$protonUseWined3d WINE_D3D_CONFIG=$d3dConfig " +
+                "ldVulkan=[${ldVulkanEntries.joinToString(",")}] " +
+                "x11VkOverrides=[${overrideTokens.joinToString(";")}] " +
+                "reg=[$regSummary]"
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.engine
 
+import android.content.Context
 import android.system.Os
 import android.system.OsConstants
 import kotlinx.coroutines.Dispatchers
@@ -1029,7 +1030,8 @@ object WineEngineFutureGuard {
         forceSafeMode: Boolean = false,
         systemVulkanPath: String = "/system/lib64/libvulkan.so",
         onLog: (String, String) -> Unit = { _, _ -> },
-        gpuCapabilitiesOverride: VulkanCapabilityProber.VulkanCapabilities? = null
+        gpuCapabilitiesOverride: VulkanCapabilityProber.VulkanCapabilities? = null,
+        context: Context? = null
     ): VerifiedGpuResolution {
         val pageSize = probeHostPageSizeBytes()
         val effectiveSource = config.effectiveGpuDriverSource()
@@ -1104,7 +1106,7 @@ object WineEngineFutureGuard {
         }
 
         // Apply auto-gated leegao-style BCn wrapper controls (NEVER enable software BCn on Adreno)
-        val gpuCaps = gpuCapabilitiesOverride ?: VulkanCapabilityProber.probeHostCapabilities()
+        val gpuCaps = gpuCapabilitiesOverride ?: VulkanCapabilityProber.probeHostCapabilities(context)
         val bcnPolicy = VulkanCapabilityProber.computeBcnWrapperPolicy(gpuCaps.gpuFamily)
         VulkanCapabilityProber.applyBcnWrapperEnvironment(bcnPolicy, env)
 
@@ -1177,6 +1179,10 @@ object WineEngineFutureGuard {
                 prependLdDir(khronosDir, "vulkan_system")
                 env["VK_ICD_FILENAMES"] = verifiedIcdFile.absolutePath
                 env["VK_DRIVER_FILES"] = verifiedIcdFile.absolutePath
+                env.remove("PROTON_USE_WINED3D")
+                if (env["WINE_D3D_CONFIG"] == "renderer=gl") {
+                    env.remove("WINE_D3D_CONFIG")
+                }
                 env["BOX64_VULKAN"] = "1"
                 stripBox64EmulatedVulkan()
                 val logLine =
@@ -1255,6 +1261,10 @@ object WineEngineFutureGuard {
                 prependLdDir(khronosDir, "vulkan_system")
                 env["VK_ICD_FILENAMES"] = vendorOemIcd.absolutePath
                 env["VK_DRIVER_FILES"] = vendorOemIcd.absolutePath
+                env.remove("PROTON_USE_WINED3D")
+                if (env["WINE_D3D_CONFIG"] == "renderer=gl") {
+                    env.remove("WINE_D3D_CONFIG")
+                }
                 env["BOX64_VULKAN"] = "1"
                 stripBox64EmulatedVulkan()
                 val logLine =

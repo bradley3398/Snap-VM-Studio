@@ -3499,6 +3499,17 @@ object WinlatorSysrootProvisioner {
                     repaired += "${activeUnixDir.name}/${dst.name}<-${bestUnixSource.parentFile?.parentFile?.name}/${bestUnixSource.name}"
                 }
             }
+            if (isMatchingUnixElf(targetSo) && !isMatchingUnixElf(targetDrvSo)) {
+                VulkanLoaderManager.createRelativeSymlinkOrCopy(targetDrvSo, "winex11.so", activeUnixDir)
+                if (isMatchingUnixElf(targetDrvSo)) {
+                    repaired += "${activeUnixDir.name}/winex11.drv.so->winex11.so"
+                }
+            } else if (isMatchingUnixElf(targetDrvSo) && !isMatchingUnixElf(targetSo)) {
+                VulkanLoaderManager.createRelativeSymlinkOrCopy(targetSo, "winex11.drv.so", activeUnixDir)
+                if (isMatchingUnixElf(targetSo)) {
+                    repaired += "${activeUnixDir.name}/winex11.so->winex11.drv.so"
+                }
+            }
         }
 
         val foundDrvPaths = buildList {
