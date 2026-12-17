@@ -3,20 +3,36 @@ package com.ruralerides.snapvm
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.AdrenoToolsDriverManager
 import com.ruralerides.snapvm.engine.ContainerLockManager
+import com.ruralerides.snapvm.engine.DeviceHardwareProfile
+import com.ruralerides.snapvm.engine.ElfSoInspector
+import com.ruralerides.snapvm.engine.HostCpuFeatureFlags
+import com.ruralerides.snapvm.engine.HostCpuTopologyClass
+import com.ruralerides.snapvm.engine.HostGpuFamily
+import com.ruralerides.snapvm.engine.HostRamTier
+import com.ruralerides.snapvm.engine.HostVirtualizationTier
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.SnapVmArchiveManager
 import com.ruralerides.snapvm.engine.SnapVmCrashShield
+import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner
 import com.ruralerides.snapvm.engine.SnappyContextPacker
 import com.ruralerides.snapvm.engine.ThermalThrottleGovernor
+import com.ruralerides.snapvm.engine.TurnipDriverManager
 import com.ruralerides.snapvm.engine.VirtualAddressSpaceProber
 import com.ruralerides.snapvm.engine.VmBootWatchdog
+import com.ruralerides.snapvm.engine.VulkanCapabilityProber
+import com.ruralerides.snapvm.engine.VulkanLoaderManager
 import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineContainerProcessManager
+import com.ruralerides.snapvm.engine.WineDeviceAutoDetector
+import com.ruralerides.snapvm.engine.WineDxWrapperOption
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.engine.WineFileExtensionRegistry
+import com.ruralerides.snapvm.engine.WineGpuDriverSource
+import com.ruralerides.snapvm.engine.WineGraphicsDriverOption
 import com.ruralerides.snapvm.engine.WineLaunchSpecBuilder
 import com.ruralerides.snapvm.engine.WineRuntimeDoctor
 import com.ruralerides.snapvm.engine.WineRuntimeElfValidator
@@ -25,6 +41,7 @@ import com.ruralerides.snapvm.engine.WineThemeRegistrySync
 import com.ruralerides.snapvm.engine.WineToolsLauncher
 import com.ruralerides.snapvm.engine.WindowsUnattendedConfig
 import com.ruralerides.snapvm.engine.WindowsUnattendedIsoGenerator
+import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -365,14 +382,21 @@ class SnapVmProductionAuditTest {
     private fun buildElf64WithInterpAndNeeded(
         eMachine: Int,
         ptInterp: String? = null,
-        dtNeeded: List<String> = emptyList()
+        dtNeeded: List<String> = emptyList(),
+        loadAlign: Long = 0x1000L,
+        extraDynStrTokens: List<String> = emptyList()
     ): ByteArray {
-        val strTabBytes = ByteArray(512)
+        val strTabBytes = ByteArray(1024)
         val neededOffsets = mutableListOf<Int>()
         var strPos = 1 // byte 0 is null
         for (lib in dtNeeded) {
             neededOffsets.add(strPos)
             val b = lib.toByteArray(Charsets.US_ASCII)
+            System.arraycopy(b, 0, strTabBytes, strPos, b.size)
+            strPos += b.size + 1
+        }
+        for (tok in extraDynStrTokens) {
+            val b = tok.toByteArray(Charsets.US_ASCII)
             System.arraycopy(b, 0, strTabBytes, strPos, b.size)
             strPos += b.size + 1
         }
@@ -414,7 +438,7 @@ class SnapVmProductionAuditTest {
         buf.putLong(curPh + 24, 0L)
         buf.putLong(curPh + 32, totalSize.toLong())
         buf.putLong(curPh + 40, totalSize.toLong())
-        buf.putLong(curPh + 48, 0x1000L)
+        buf.putLong(curPh + 48, loadAlign)
         curPh += phSize
 
         // PT_DYNAMIC
@@ -628,4 +652,314 @@ class SnapVmProductionAuditTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `HW-HEAL purgeBrokenBionicSysrootLibraries preserves valid symlinks, GNU ld scripts, and ELF stubs while purging broken files`() {
+        val tempRoot = Files.createTempDirectory("snapvm_hw_heal_audit").toFile()
+        try {
+            val sysLib = File(tempRoot, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            val realTarget = File(sysLib, "libexpat.so.1.9.2").apply {
+                writeBytes(buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64, loadAlign = 0x4000L))
+            }
+            val validRelLink = File(sysLib, "libexpat.so.1")
+            Files.createSymbolicLink(validRelLink.toPath(), File("libexpat.so.1.9.2").toPath())
+
+            val validAbsLink = File(sysLib, "libexpat.so")
+            Files.createSymbolicLink(validAbsLink.toPath(), realTarget.toPath())
+
+            val ldScript = File(sysLib, "libgcc_s.so").apply {
+                writeText("/* GNU ld script */\nGROUP ( libgcc_s.so.1 )\n")
+            }
+            val smallElfStub = File(sysLib, "libstub.so").apply {
+                // 32-byte ELF header stub (< 64 bytes)
+                writeBytes(ByteArray(32).also {
+                    it[0] = 0x7F.toByte()
+                    it[1] = 'E'.code.toByte()
+                    it[2] = 'L'.code.toByte()
+                    it[3] = 'F'.code.toByte()
+                })
+            }
+
+            // Broken entries that MUST be purged
+            val danglingLink = File(sysLib, "libfontconfig.so.1")
+            Files.createSymbolicLink(danglingLink.toPath(), File("/data/app/~~oldhash==/lib/arm64/libfontconfig.so").toPath())
+            val zeroByteSo = File(sysLib, "libzero.so").apply { createNewFile() }
+            val truncatedGarbage = File(sysLib, "libcorrupt.so").apply { writeText("not-an-elf") }
+
+            val purged = WineContainerProcessManager.purgeBrokenBionicSysrootLibraries(tempRoot)
+
+            assertTrue("Valid relative symlink must survive HW-HEAL", Files.isSymbolicLink(validRelLink.toPath()))
+            assertTrue("Valid absolute symlink must survive HW-HEAL", Files.isSymbolicLink(validAbsLink.toPath()))
+            assertTrue("Valid GNU ld script must survive HW-HEAL", ldScript.isFile)
+            assertTrue("Valid small ELF stub must survive HW-HEAL", smallElfStub.isFile)
+
+            assertFalse("Dangling symlink must be purged", Files.isSymbolicLink(danglingLink.toPath()))
+            assertFalse("0-byte .so must be purged", zeroByteSo.exists())
+            assertFalse("Truncated non-ELF non-ld-script must be purged", truncatedGarbage.exists())
+            assertTrue(purged.contains("libfontconfig.so.1"))
+            assertTrue(purged.contains("libzero.so"))
+            assertTrue(purged.contains("libcorrupt.so"))
+            assertFalse(purged.contains("libexpat.so.1"))
+            assertFalse(purged.contains("libgcc_s.so"))
+            assertFalse(purged.contains("libstub.so"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ensureAndroidSysvShmAndX11Aliases validates 16KB ARM64 SysV SHM and creates bidirectional X11 SONAME aliases`() {
+        val tempRoot = Files.createTempDirectory("snapvm_sysvshm_x11_aliases").toFile()
+        try {
+            val nativeLibDir = File(tempRoot, "readonly_native_libs").apply { mkdirs() }
+            val sysLib = File(tempRoot, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            val wineRoot = File(tempRoot, "bionic_proton_11_arm64ec").apply {
+                File(this, "lib").mkdirs()
+            }
+
+            // Build a valid 16KB-aligned ARM64 Bionic ELF exporting shmget/shmat/shmdt/shmctl in nativeLibDir
+            val shmElfBytes = buildElf64WithInterpAndNeeded(
+                eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                loadAlign = 0x4000L,
+                extraDynStrTokens = listOf("shmget", "shmat", "shmdt", "shmctl")
+            )
+            val nativeShmem = File(nativeLibDir, "libandroid-shmem.so").apply { writeBytes(shmElfBytes) }
+            val validation = ElfSoInspector.verifySysvShmLibrary(nativeShmem)
+            assertTrue("16KB ARM64 SysV SHM ELF must validate: ${validation.note}", validation.isValid)
+            assertTrue(validation.is16KbAligned)
+            assertEquals(ElfSoInspector.REQUIRED_SYSV_SHM_SYMBOLS, validation.exportedSymbols)
+
+            // Also verify 4KB-aligned ELF fails 16KB check
+            val bad4kShm = File(tempRoot, "bad4k.so").apply {
+                writeBytes(
+                    buildElf64WithInterpAndNeeded(
+                        eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                        loadAlign = 0x1000L,
+                        extraDynStrTokens = listOf("shmget", "shmat", "shmdt", "shmctl")
+                    )
+                )
+            }
+            val bad4kResult = ElfSoInspector.verifySysvShmLibrary(bad4kShm)
+            assertFalse("4KB-aligned ELF must fail 16KB SysV SHM validation", bad4kResult.isValid)
+            assertFalse(bad4kResult.is16KbAligned)
+
+            // Seed unversioned libX11.so in sysroot and versioned libxcb.so.1 in wineRoot/lib
+            val elfStub = buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64, loadAlign = 0x4000L)
+            File(sysLib, "libX11.so").writeBytes(elfStub)
+            File(sysLib, "libX11-xcb.so.1").writeBytes(elfStub)
+            File(sysLib, "libXext.so").writeBytes(elfStub)
+            File(sysLib, "libXrandr.so.2").writeBytes(elfStub)
+            File(wineRoot, "lib/libxcb.so.1").writeBytes(elfStub)
+
+            val report = WinlatorSysrootProvisioner.ensureAndroidSysvShmAndX11Aliases(
+                filesDir = tempRoot,
+                nativeLibraryDir = nativeLibDir.absolutePath,
+                wineRootfs = wineRoot
+            )
+
+            assertTrue("SysV SHM must be validated: ${report.sysvShmValidationNote}", report.sysvShmValidated)
+            assertTrue("SysV SHM must be provisioned cleanly: ${report.sysvShmValidationNote}", report.sysvShmProvisioned)
+            assertTrue(File(sysLib, "libandroid-sysvshm.so").exists())
+            assertTrue(File(sysLib, "libandroid-shmem.so").exists())
+            // Native lib dir must remain untouched (no libandroid-sysvshm.so created inside read-only nativeLibDir)
+            assertFalse(File(nativeLibDir, "libandroid-sysvshm.so").exists())
+
+            // Bidirectional X11 SONAME aliases
+            assertTrue(File(sysLib, "libX11.so.6").exists())
+            assertTrue(File(sysLib, "libX11-xcb.so").exists())
+            assertTrue(File(sysLib, "libXext.so.6").exists())
+            assertTrue(File(sysLib, "libXrandr.so").exists())
+            assertTrue(File(wineRoot, "lib/libxcb.so").exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `auditWinex11DtNeededAgainstLdPath walks transitive DT_NEEDED recursively with cycle safety`() {
+        val tempRoot = Files.createTempDirectory("snapvm_bfs_dt_needed").toFile()
+        try {
+            val protonRoot = File(tempRoot, "bionic_proton_11_arm64ec").apply {
+                File(this, "lib/wine/aarch64-unix").mkdirs()
+            }
+            val sysLib = File(tempRoot, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+
+            // winex11.so -> libX11.so.6 -> libxcb.so.1 -> (cycle back to libX11.so.6 + missing libandroid-sysvshm.so)
+            File(protonRoot, "lib/wine/aarch64-unix/winex11.so").writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                    dtNeeded = listOf("libc.so", "libX11.so.6")
+                )
+            )
+            File(protonRoot, "lib/libX11.so.6").writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                    dtNeeded = listOf("libxcb.so.1")
+                )
+            )
+            File(sysLib, "libxcb.so.1").writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                    dtNeeded = listOf("libX11.so.6", "libandroid-sysvshm.so", "libXau.so.6")
+                )
+            )
+
+            val env = mapOf(
+                "LD_LIBRARY_PATH" to "${File(protonRoot, "lib").absolutePath}:${sysLib.absolutePath}"
+            )
+            val audit = WineContainerProcessManager.auditWinex11DtNeededAgainstLdPath(protonRoot, env)
+
+            assertEquals(File(protonRoot, "lib/libX11.so.6").absolutePath, audit.libX11ResolvedPath)
+            assertTrue("Must inspect winex11.so + libX11.so.6 + libxcb.so.1", audit.transitiveInspectedCount >= 3)
+            assertTrue(audit.missingLibs.contains("libandroid-sysvshm.so"))
+            assertTrue(audit.missingLibs.contains("libXau.so.6"))
+            assertTrue(audit.missingEdges.contains("libxcb.so.1->libandroid-sysvshm.so"))
+            assertTrue(audit.missingEdges.contains("libxcb.so.1->libXau.so.6"))
+            assertTrue(audit.logLine.contains("MISSING_DT_NEEDED="))
+            assertTrue(audit.logLine.contains("libandroid-sysvshm.so"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `stopPrefixWineserverOnly flushes prefix without touching SnapVM-X11`() {
+        val tempRoot = Files.createTempDirectory("snapvm_prefix_flush_only").toFile()
+        try {
+            val wineRoot = File(tempRoot, "bionic_proton_11_arm64ec").apply {
+                File(this, "bin").mkdirs()
+            }
+            val prefixDir = File(tempRoot, "wine_prefix_vm_99").apply { mkdirs() }
+            val fakeBin = File(wineRoot, "bin/wine").apply { writeText("#!/bin/sh\nexit 0\n") }
+
+            val flushResult = WineContainerProcessManager.stopPrefixWineserverOnly(
+                translatorBin = fakeBin,
+                wineRootfs = wineRoot,
+                prefixDir = prefixDir,
+                env = mapOf("WINEPREFIX" to prefixDir.absolutePath),
+                runWinebootEndSession = false
+            )
+
+            assertFalse("Prefix-only flush must NEVER touch SnapVM-X11", flushResult.touchedXServer)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Adreno 830 Turnip Vulkan discovery, honest machine_id reporting, and benign nsi poll_events filtering`() {
+        val tempRoot = Files.createTempDirectory("snapvm_vulkan_and_noise").toFile()
+        try {
+            // 1. Benign nsi:poll_events bind failed errno 13 must not trigger crash/error alerts or Snappy errors
+            val nsiLine = "005c:err:nsi:poll_events bind failed, errno 13"
+            assertTrue(WineContainerProcessManager.isBenignWineDiagnosticLine(nsiLine))
+            val cls = WineContainerProcessManager.classifyWineDiagnosticLine(nsiLine)
+            assertTrue(cls.isBenign)
+            assertFalse(cls.isErrorLine)
+            assertNull(cls.diagAlert)
+
+            val snappyJson = SnappyContextPacker.buildSanitizedContextJson(
+                SnappyContextPacker.TelemetryInput(
+                    runtimeLabel = "Proton 11.0 ARM64EC",
+                    wineLogLines = listOf(nsiLine, "0024:err:module:import_dll Library foo.dll not found")
+                )
+            )
+            val snappyText = snappyJson.toString()
+            assertFalse("Snappy must exclude benign nsi:poll_events noise", snappyText.contains("nsi:poll_events"))
+            assertTrue("Snappy must retain genuine module error lines", snappyText.contains("import_dll"))
+
+            // 2. WineRuntimeDoctor machine_id must honestly reflect /etc/machine-id presence
+            val env = mutableMapOf(
+                "DISPLAY" to ":0",
+                "WINEDLLOVERRIDES" to "winegstreamer=d"
+            )
+            val doc = WineRuntimeDoctor.runPreFlightSelfHeal(
+                filesDir = tempRoot,
+                env = env,
+                wineRootfs = null,
+                checkTcp = false
+            )
+            assertTrue("WineRuntimeDoctor should pass: ${doc.logLine}", doc.passed)
+            val hostMachineIdExists = File("/etc/machine-id").let { it.isFile && it.length() > 0L }
+            assertEquals(hostMachineIdExists, doc.hostEtcMachineIdPresent)
+            if (!hostMachineIdExists) {
+                assertTrue("Expected honest machine_id tag, got: ${doc.logLine}", doc.logLine.contains("sysroot_dbus_env(/etc/machine-id absent)"))
+                assertFalse(doc.logLine.contains("machine_id=OK"))
+            }
+
+            // 3. VulkanLoaderManager discovers libvulkan.so.1 from bionic_arm64_sysroot/usr/lib
+            val sysLib = File(tempRoot, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            File(sysLib, "libvulkan.so.1").writeBytes(
+                buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64, loadAlign = 0x4000L)
+            )
+            val loader = VulkanLoaderManager.findKhronosLoader(tempRoot)
+            assertNotNull("VulkanLoaderManager must find ARM64 libvulkan.so.1 in sysroot", loader)
+
+            // 4. TurnipDriverManager discovers A8xx Turnip in wine_turnip_a8xx/ and classifies it compatible with ADRENO_8XX
+            val a8xxDir = File(tempRoot, "wine_turnip_a8xx").apply { mkdirs() }
+            File(a8xxDir, "libvulkan_freedreno_a8xx.so").writeBytes(
+                buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64, loadAlign = 0x4000L)
+            )
+            val cfg = WineContainerConfig(
+                containerId = 8,
+                graphicsDriver = WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN,
+                gpuDriverSource = WineGpuDriverSource.BUNDLED_TURNIP_A8XX,
+                dxWrapper = WineDxWrapperOption.DXVK_GPLASYNC
+            )
+            val resolved = TurnipDriverManager.resolveVulkanIcdAndLdPaths(tempRoot, tempRoot.absolutePath, cfg)
+            assertNotNull("A8xx Turnip ICD JSON must be generated", resolved.icdJsonPath)
+            assertTrue(File(resolved.icdJsonPath!!).isFile)
+            val driverGen = AdrenoToolsDriverManager.classifyDriverGeneration(
+                name = resolved.driverDisplayName,
+                driverVersion = resolved.extraLdLibraryPath.orEmpty(),
+                soFileName = resolved.icdJsonPath.orEmpty()
+            )
+            val compat = AdrenoToolsDriverManager.checkCompatibility(
+                driverGen = driverGen,
+                hostFamily = VulkanCapabilityProber.GpuFamily.ADRENO_8XX
+            )
+            assertTrue(
+                "Bundled Turnip A8xx must be classified compatible with ADRENO_8XX (was $driverGen, name=${resolved.driverDisplayName})",
+                compat.isCompatible
+            )
+
+            // 5. Default SOFTWARE container recommendation on ADRENO_8XX must select DXVK_GPLASYNC (not WINED3D_OPENGL)
+            val s25Profile = DeviceHardwareProfile(
+                deviceModel = "SM-S936U",
+                socModel = "Snapdragon 8 Elite",
+                primaryAbi = "arm64-v8a",
+                supportedAbis = listOf("arm64-v8a"),
+                coreCount = 8,
+                bigCoreIndices = listOf(6, 7),
+                littleCoreIndices = listOf(0, 1, 2, 3, 4, 5),
+                clusterMaxFreqKhz = listOf(3532800L, 4473600L),
+                cpuTopology = HostCpuTopologyClass.ALL_BIG,
+                cpuFeatures = HostCpuFeatureFlags(hasAsimd = true, hasAtomicsLse = true, hasPac = true, hasSsbs = true, hasSve = false),
+                glRenderer = "Adreno (TM) 830",
+                glVendor = "Qualcomm",
+                gpuFamily = HostGpuFamily.ADRENO_8XX,
+                vulkanApiVersion = "1.3.296",
+                supportsAhbExternalMemory = true,
+                supportsNativeBcnCompression = true,
+                totalRamMb = 12288L,
+                availableRamMb = 6144L,
+                ramTier = HostRamTier.FLAGSHIP_12GB,
+                virtualizationTier = HostVirtualizationTier.TIER_4_USERSPACE_QEMU_TCG_ONLY,
+                supportedRefreshRatesHz = listOf(60, 120),
+                supportsLtpoVariableRefresh = true,
+                nativeAudioSampleRateHz = 48000,
+                nativeAudioFramesPerBurst = 192,
+                supportsLowLatencyAAudioMmap = true
+            )
+            val rec = WineDeviceAutoDetector.detectOptimalProfile(
+                profile = s25Profile,
+                envType = SnapVmUserspaceContainerTuner.WineEnvironmentType.SOFTWARE
+            )
+            assertEquals(WineDxWrapperOption.DXVK_GPLASYNC, rec.dxWrapper)
+            assertEquals(WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN, rec.graphicsDriver)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }
+

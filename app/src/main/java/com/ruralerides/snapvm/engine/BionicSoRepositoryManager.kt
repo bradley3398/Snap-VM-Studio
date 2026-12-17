@@ -71,7 +71,21 @@ object ElfSoInspector {
     private const val DT_NULL = 0L
     private const val DT_NEEDED = 1L
     private const val DT_STRTAB = 5L
+    private const val DT_SYMTAB = 6L
     private const val DT_STRSZ = 10L
+    private const val DT_SYMENT = 11L
+
+    val REQUIRED_SYSV_SHM_SYMBOLS: Set<String> = setOf("shmget", "shmat", "shmdt", "shmctl")
+
+    data class SysvShmValidationResult(
+        val file: File,
+        val isArm64Bionic: Boolean,
+        val is16KbAligned: Boolean,
+        val exportedSymbols: Set<String>,
+        val missingSymbols: Set<String>,
+        val isValid: Boolean,
+        val note: String
+    )
 
     private data class LoadSegment(
         val vaddr: Long,
@@ -329,6 +343,173 @@ object ElfSoInspector {
             end++
         }
         return String(buf, start, end - start, Charsets.UTF_8)
+    }
+
+    /**
+     * Checks whether an ELF shared library exports all [requiredSymbols] by parsing ELF64
+     * `DT_SYMTAB` + `DT_STRTAB` (matching defined symbols with `st_shndx != 0`) and falling
+     * back to exact NUL-delimited `.dynstr` symbol matches when `DT_SYMTAB` bounds are omitted.
+     */
+    fun findExportedSymbols(file: File, requiredSymbols: Set<String>): Set<String> {
+        if (!file.isFile || file.length() < 64L || requiredSymbols.isEmpty()) return emptySet()
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val ehdr = ByteArray(64)
+                if (raf.read(ehdr) < 64) return@use emptySet()
+                if (ehdr[0] != 0x7F.toByte() || ehdr[1] != 'E'.code.toByte() ||
+                    ehdr[2] != 'L'.code.toByte() || ehdr[3] != 'F'.code.toByte()
+                ) return@use emptySet()
+                val bits = if (ehdr[4].toInt() == 2) 64 else if (ehdr[4].toInt() == 1) 32 else return@use emptySet()
+                val littleEndian = ehdr[5].toInt() != 2
+                val bb = ByteBuffer.wrap(ehdr).order(if (littleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+                val ePhoff = if (bits == 64) bb.getLong(32) else (bb.getInt(28).toLong() and 0xFFFFFFFFL)
+                val ePhentsize = if (bits == 64) (bb.getShort(54).toInt() and 0xFFFF) else (bb.getShort(42).toInt() and 0xFFFF)
+                val ePhnum = if (bits == 64) (bb.getShort(56).toInt() and 0xFFFF) else (bb.getShort(44).toInt() and 0xFFFF)
+                val fileLen = raf.length()
+                if (ePhoff <= 0L || ePhentsize < 32 || ePhnum !in 1..256 || ePhoff >= fileLen) return@use emptySet()
+
+                val phBytes = ByteArray(minOf(ePhentsize * ePhnum, 256 * 64))
+                raf.seek(ePhoff)
+                val gotPh = raf.read(phBytes)
+                val phBb = ByteBuffer.wrap(phBytes, 0, gotPh.coerceAtLeast(0))
+                    .order(if (littleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+                val loads = mutableListOf<LoadSegment>()
+                var dynOff = -1L
+                var dynSize = 0L
+                val count = minOf(ePhnum, gotPh / ePhentsize)
+                for (i in 0 until count) {
+                    val base = i * ePhentsize
+                    val pType = phBb.getInt(base)
+                    val pOffset = if (bits == 64) phBb.getLong(base + 8) else (phBb.getInt(base + 4).toLong() and 0xFFFFFFFFL)
+                    val pVaddr = if (bits == 64) phBb.getLong(base + 16) else (phBb.getInt(base + 8).toLong() and 0xFFFFFFFFL)
+                    val pFilesz = if (bits == 64) phBb.getLong(base + 32) else (phBb.getInt(base + 16).toLong() and 0xFFFFFFFFL)
+                    val pMemsz = if (bits == 64) phBb.getLong(base + 40) else (phBb.getInt(base + 20).toLong() and 0xFFFFFFFFL)
+                    if (pType == PT_LOAD) loads += LoadSegment(pVaddr, pMemsz, pOffset, pFilesz)
+                    if (pType == PT_DYNAMIC) {
+                        dynOff = pOffset
+                        dynSize = pFilesz
+                    }
+                }
+                if (dynOff !in 1 until fileLen || dynSize < 16L) return@use emptySet()
+
+                val dynBytes = ByteArray(minOf(dynSize, 256L * 1024L).toInt())
+                raf.seek(dynOff)
+                val gotDyn = raf.read(dynBytes)
+                val dynBb = ByteBuffer.wrap(dynBytes, 0, gotDyn.coerceAtLeast(0))
+                    .order(if (littleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+                val entrySize = if (bits == 64) 16 else 8
+                var strTabAddr = -1L
+                var strTabSize = 0L
+                var symTabAddr = -1L
+                var symEntSize = if (bits == 64) 24L else 16L
+                var off = 0
+                while (off + entrySize <= gotDyn) {
+                    val tag = if (bits == 64) dynBb.getLong(off) else dynBb.getInt(off).toLong()
+                    val value = if (bits == 64) dynBb.getLong(off + 8) else (dynBb.getInt(off + 4).toLong() and 0xFFFFFFFFL)
+                    if (tag == DT_NULL) break
+                    when (tag) {
+                        DT_STRTAB -> strTabAddr = value
+                        DT_STRSZ -> strTabSize = value
+                        DT_SYMTAB -> symTabAddr = value
+                        DT_SYMENT -> if (value >= 16L) symEntSize = value
+                    }
+                    off += entrySize
+                }
+                if (strTabAddr < 0L) return@use emptySet()
+                val strFileOff = vaddrToFileOffset(strTabAddr, loads, strTabAddr)
+                if (strFileOff !in 0 until fileLen) return@use emptySet()
+                val safeStrLen = minOf(
+                    if (strTabSize > 0L) strTabSize else 256L * 1024L,
+                    minOf(512L * 1024L, fileLen - strFileOff)
+                ).toInt()
+                if (safeStrLen <= 0) return@use emptySet()
+                val strBytes = ByteArray(safeStrLen)
+                raf.seek(strFileOff)
+                val gotStr = raf.read(strBytes)
+                if (gotStr <= 0) return@use emptySet()
+
+                val found = mutableSetOf<String>()
+                // 1. Prefer ELF64/ELF32 DT_SYMTAB defined-symbol inspection when DT_SYMTAB lies before DT_STRTAB
+                if (symTabAddr >= 0L) {
+                    val symFileOff = vaddrToFileOffset(symTabAddr, loads, symTabAddr)
+                    val symSpan = if (strFileOff > symFileOff) {
+                        minOf(strFileOff - symFileOff, 256L * 1024L)
+                    } else {
+                        minOf(fileLen - symFileOff, 64L * 1024L)
+                    }
+                    if (symFileOff in 0 until fileLen && symSpan >= symEntSize) {
+                        val symBytes = ByteArray(symSpan.toInt())
+                        raf.seek(symFileOff)
+                        val gotSym = raf.read(symBytes)
+                        val symBb = ByteBuffer.wrap(symBytes, 0, gotSym.coerceAtLeast(0))
+                            .order(if (littleEndian) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN)
+                        val step = symEntSize.toInt()
+                        var pos = 0
+                        while (pos + step <= gotSym) {
+                            val stName = symBb.getInt(pos)
+                            val stShndx = if (bits == 64) {
+                                symBb.getShort(pos + 6).toInt() and 0xFFFF
+                            } else {
+                                symBb.getShort(pos + 14).toInt() and 0xFFFF
+                            }
+                            if (stShndx != 0 && stName in 1 until gotStr) {
+                                val symName = readCString(strBytes, stName, gotStr)
+                                if (symName in requiredSymbols) {
+                                    found.add(symName)
+                                }
+                            }
+                            pos += step
+                        }
+                    }
+                }
+                // 2. Fallback: exact NUL-delimited entries in .dynstr when DT_SYMTAB wasn't embedded
+                if (found.isEmpty()) {
+                    var idx = 0
+                    while (idx < gotStr) {
+                        if (strBytes[idx] == 0.toByte()) {
+                            idx++
+                            continue
+                        }
+                        val token = readCString(strBytes, idx, gotStr)
+                        if (token in requiredSymbols) {
+                            found.add(token)
+                        }
+                        idx += token.length + 1
+                    }
+                }
+                found
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Verifies that a `libandroid-shmem.so` / `libandroid-sysvshm.so` candidate is an ARM64
+     * Bionic ELF, satisfies 16 KB ELF LOAD alignment, and exports `shmget`, `shmat`, `shmdt`,
+     * and `shmctl`.
+     */
+    fun verifySysvShmLibrary(file: File): SysvShmValidationResult {
+        val elf = inspect(file)
+        val isArm64 = elf.isValidElf && elf.classification == ElfClassification.ARM64_BIONIC_COMPATIBLE
+        val alignReport = QemuElf16KbInspector.inspectElfLoadAlignment(file)
+        val is16Kb = alignReport.is64BitElf && (alignReport.segmentCount == 0 || alignReport.is16KbAligned)
+        val exported = if (isArm64) findExportedSymbols(file, REQUIRED_SYSV_SHM_SYMBOLS) else emptySet()
+        val missing = REQUIRED_SYSV_SHM_SYMBOLS - exported
+        val valid = isArm64 && is16Kb && missing.isEmpty()
+        val note = when {
+            !isArm64 -> "Not an ARM64 Bionic ELF (${elf.diagnosticNote})"
+            !is16Kb -> "Not 16KB aligned (minAlign=0x${alignReport.minLoadAlignment.toString(16)})"
+            missing.isNotEmpty() -> "Missing SysV SHM exports: ${missing.joinToString(",")}"
+            else -> "Verified ARM64 16KB SysV SHM library (${exported.size}/4 symbols)"
+        }
+        return SysvShmValidationResult(
+            file = file,
+            isArm64Bionic = isArm64,
+            is16KbAligned = is16Kb,
+            exportedSymbols = exported,
+            missingSymbols = missing,
+            isValid = valid,
+            note = note
+        )
     }
 }
 
@@ -690,6 +871,7 @@ object BionicSoRepositoryManager {
         "libslirp.so.0" to "libslirp",
         "libspice-server.so.1" to "libspice-server",
         "libandroid-shmem.so" to "libandroid-shmem",
+        "libandroid-sysvshm.so" to "libandroid-shmem",
         "libandroid-support.so" to "libandroid-support",
         "libusb-1.0.so.0" to "libusb",
         "libusb-1.0.so" to "libusb",

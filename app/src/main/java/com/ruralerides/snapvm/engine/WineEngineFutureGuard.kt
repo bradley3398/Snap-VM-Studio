@@ -1069,7 +1069,8 @@ object WineEngineFutureGuard {
             env.remove("VK_DRIVER_FILES")
             env["WINE_D3D_CONFIG"] = "renderer=gl"
             env["WINEDLLOVERRIDES"] = appendOverrideEntries(env["WINEDLLOVERRIDES"], WINED3D_BUILTIN_OVERRIDES)
-            val logLine = "[WINE-VULKAN] tier=wined3d_opengl | loader=none | icd=wined3d | pageSize=$pageSize"
+            val reason = if (forceSafeMode) "safe_mode" else "dxWrapper=${config.dxWrapper.id}"
+            val logLine = "[WINE-VULKAN] tier=wined3d_opengl | loader=none | icd=wined3d | reason=$reason | pageSize=$pageSize"
             onLog("SYSTEM", logLine)
             return VerifiedGpuResolution(
                 tier = VerifiedGpuTier.WINED3D_OPENGL,
@@ -1095,8 +1096,8 @@ object WineEngineFutureGuard {
             val verifiedIcdFile = verifyIcdJsonAndLibrary(resolvedGpu.icdJsonPath)
             val driverGen = AdrenoToolsDriverManager.classifyDriverGeneration(
                 resolvedGpu.driverDisplayName,
-                config.customTurnipDriverId.orEmpty(),
-                verifiedIcdFile?.name.orEmpty()
+                listOfNotNull(config.customTurnipDriverId, resolvedGpu.extraLdLibraryPath).joinToString(" "),
+                verifiedIcdFile?.absolutePath.orEmpty()
             )
             val genCompat = if (gpuCaps.gpuFamily == VulkanCapabilityProber.GpuFamily.UNKNOWN) {
                 AdrenoToolsDriverManager.CompatibilityCheck(true, driverGen, gpuCaps.gpuFamily, "Generic host")

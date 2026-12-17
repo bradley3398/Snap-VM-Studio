@@ -270,20 +270,22 @@ object SnappyContextPacker {
     fun buildSanitizedContextJson(input: TelemetryInput): JSONObject {
         val filteredLogs = input.wineLogLines
             .filter { l ->
-                l.contains("err:", true) ||
-                    l.contains("error", true) ||
-                    l.contains("fail", true) ||
-                    l.contains("fixme:", true) ||
-                    l.contains("exit", true) ||
-                    l.contains("0x", true) ||
-                    l.contains("not found", true) ||
-                    l.contains("map_fixed_area", true) ||
-                    l.contains("try_map_free_area", true) ||
-                    l.contains("vulkan", true) ||
-                    l.contains("qemu", true) ||
-                    l.contains("kvm", true) ||
-                    l.contains("virgl", true) ||
-                    l.contains("panic", true)
+                !WineContainerProcessManager.isBenignWineDiagnosticLine(l) && (
+                    l.contains("err:", true) ||
+                        l.contains("error", true) ||
+                        l.contains("fail", true) ||
+                        l.contains("fixme:", true) ||
+                        l.contains("exit", true) ||
+                        l.contains("0x", true) ||
+                        l.contains("not found", true) ||
+                        l.contains("map_fixed_area", true) ||
+                        l.contains("try_map_free_area", true) ||
+                        l.contains("vulkan", true) ||
+                        l.contains("qemu", true) ||
+                        l.contains("kvm", true) ||
+                        l.contains("virgl", true) ||
+                        l.contains("panic", true)
+                    )
             }
             .takeLast(40)
             .map { sanitizeText(it).take(220) }

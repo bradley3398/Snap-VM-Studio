@@ -2572,6 +2572,7 @@ object WinlatorSysrootProvisioner {
             "libgstpbutils-1.0.so.0" to "libgstpbutils-1.0.so",
             "libgstriff-1.0.so.0" to "libgstriff-1.0.so",
             "libgstfft-1.0.so.0" to "libgstfft-1.0.so",
+            "libandroid-sysvshm.so" to "libandroid-shmem.so",
             "libandroid-sysv-semaphore.so" to "libandroid-sysv-semaphore.so",
             "libXtst.so.6" to "libXtst.so",
             "libXv.so.1" to "libXv.so",
@@ -2887,7 +2888,7 @@ object WinlatorSysrootProvisioner {
             "libgstvideo-1.0.so" to listOf("libgstvideo-1.0.so.0", "libgstvideo-1.0.so"),
             "libgstallocators-1.0.so" to listOf("libgstallocators-1.0.so.0", "libgstallocators-1.0.so"),
             "libexpat_1.so" to listOf("libexpat.so.1", "libexpat.so"),
-            "libandroid-shmem.so" to listOf("libandroid-shmem.so"),
+            "libandroid-shmem.so" to listOf("libandroid-shmem.so", "libandroid-sysvshm.so"),
             "libandroid-sysv-semaphore.so" to listOf("libandroid-sysv-semaphore.so"),
             "libandroid-execinfo.so" to listOf("libandroid-execinfo.so"),
             "libandroid-support.so" to listOf("libandroid-support.so"),
@@ -2955,12 +2956,22 @@ object WinlatorSysrootProvisioner {
             if (!nativeFile.isFile || nativeFile.length() < 1024L) continue
             for (alias in aliases) {
                 val linkFile = File(sysLibDir, alias)
-                if (!linkFile.exists() || linkFile.length() == 0L) {
+                val linkPath = linkFile.toPath()
+                val isSym = runCatching { Files.isSymbolicLink(linkPath) }.getOrDefault(false)
+                val staleDataAppSym = isSym && runCatching {
+                    val target = Files.readSymbolicLink(linkPath).toString()
+                    target.startsWith("/data/app/") && target != nativeFile.absolutePath
+                }.getOrDefault(false)
+                if (!linkFile.exists() || linkFile.length() == 0L || staleDataAppSym) {
                     if (createAbsoluteSymlinkOrCopy(linkFile, nativeFile)) {
                         repaired = true
                     }
                 }
             }
+        }
+        val sysvX11Report = ensureAndroidSysvShmAndX11Aliases(filesDir, nativeLibraryDir, wineRootfs = null)
+        if (sysvX11Report.createdAliases.isNotEmpty() || sysvX11Report.sysvShmProvisioned) {
+            repaired = true
         }
         ensureBionicVersionedSymlinks(sysLibDir)
         if (WineRuntimeDoctor.quarantineGstGlIfNoLibGl(filesDir).isNotEmpty()) {
@@ -2968,6 +2979,156 @@ object WinlatorSysrootProvisioner {
         }
         WineRuntimeDoctor.ensureMachineId(filesDir)
         return repaired
+    }
+
+    data class SysvShmAndX11AliasReport(
+        val sysvShmSourcePath: String?,
+        val sysvShmValidated: Boolean,
+        val sysvShmProvisioned: Boolean,
+        val sysvShmValidationNote: String,
+        val createdAliases: List<String>,
+        val logLine: String
+    )
+
+    private val X11_BIDIRECTIONAL_SONAME_PAIRS: List<Pair<String, String>> = listOf(
+        "libX11.so.6" to "libX11.so",
+        "libX11-xcb.so.1" to "libX11-xcb.so",
+        "libXext.so.6" to "libXext.so",
+        "libXrandr.so.2" to "libXrandr.so",
+        "libXfixes.so.3" to "libXfixes.so",
+        "libXcursor.so.1" to "libXcursor.so",
+        "libXi.so.6" to "libXi.so",
+        "libxcb.so.1" to "libxcb.so",
+        "libxcb-shm.so.0" to "libxcb-shm.so",
+        "libxcb-render.so.0" to "libxcb-render.so",
+        "libXrender.so.1" to "libXrender.so",
+        "libXau.so.6" to "libXau.so",
+        "libXdmcp.so.6" to "libXdmcp.so"
+    )
+
+    /**
+     * Provisions `libandroid-sysvshm.so` (verified ARM64 16 KB + `shmget/shmat/shmdt/shmctl` exports)
+     * in `bionic_arm64_sysroot/usr/lib` from existing sysroot, active Wine runtime `lib/`, or
+     * read-only `nativeLibraryDir` (never modifying `jniLibs/`), and ensures bidirectional X11
+     * versioned/unversioned SONAME aliases exist across sysroot and active runtime `lib/`.
+     */
+    fun ensureAndroidSysvShmAndX11Aliases(
+        filesDir: File,
+        nativeLibraryDir: String,
+        wineRootfs: File? = null
+    ): SysvShmAndX11AliasReport {
+        val sysLibDir = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+        val createdAliases = mutableListOf<String>()
+
+        val shmCandidates = buildList {
+            // 1. Existing sysroot libraries
+            add(File(sysLibDir, "libandroid-sysvshm.so"))
+            add(File(sysLibDir, "libandroid-shmem.so"))
+            // 2. Active Wine runtime lib/ and lib64/
+            if (wineRootfs != null && wineRootfs.isDirectory) {
+                add(File(wineRootfs, "lib/libandroid-sysvshm.so"))
+                add(File(wineRootfs, "lib/libandroid-shmem.so"))
+                add(File(wineRootfs, "lib64/libandroid-sysvshm.so"))
+                add(File(wineRootfs, "lib64/libandroid-shmem.so"))
+            }
+            // 3. Read-only nativeLibraryDir (APK jniLibs)
+            if (nativeLibraryDir.isNotBlank()) {
+                val nativeDir = File(nativeLibraryDir)
+                add(File(nativeDir, "libandroid-sysvshm.so"))
+                add(File(nativeDir, "libandroid-shmem.so"))
+            }
+        }.filter { it.exists() && it.length() > 0L }
+
+        var chosenSource: File? = null
+        var chosenValidation: ElfSoInspector.SysvShmValidationResult? = null
+        for (cand in shmCandidates) {
+            val validation = ElfSoInspector.verifySysvShmLibrary(cand)
+            if (validation.isValid) {
+                chosenSource = cand
+                chosenValidation = validation
+                break
+            } else if (chosenSource == null && validation.isArm64Bionic && validation.is16KbAligned) {
+                chosenSource = cand
+                chosenValidation = validation
+            }
+        }
+
+        var sysvProvisioned = false
+        val targetSysv = File(sysLibDir, "libandroid-sysvshm.so")
+        val targetShmem = File(sysLibDir, "libandroid-shmem.so")
+        if (chosenSource != null) {
+            val sourceCanon = runCatching { chosenSource.canonicalPath }.getOrDefault(chosenSource.absolutePath)
+            val sourceInsideSysLib = chosenSource.parentFile?.let {
+                runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) ==
+                    runCatching { sysLibDir.canonicalPath }.getOrDefault(sysLibDir.absolutePath)
+            } == true
+
+            fun provisionTarget(dest: File) {
+                val destCanon = if (dest.exists()) runCatching { dest.canonicalPath }.getOrDefault(dest.absolutePath) else ""
+                if (dest.exists() && dest.length() > 0L && destCanon == sourceCanon) return
+                if (!dest.exists() || dest.length() == 0L) {
+                    val ok = if (sourceInsideSysLib) {
+                        runCatching { Files.deleteIfExists(dest.toPath()) }
+                        createRelativeSymlinkOrCopy(dest, chosenSource.name, sysLibDir)
+                        dest.exists() && dest.length() > 0L
+                    } else {
+                        createAbsoluteSymlinkOrCopy(dest, chosenSource)
+                    }
+                    if (ok) {
+                        sysvProvisioned = true
+                        createdAliases.add("${sysLibDir.name}/${dest.name}->${chosenSource.name}")
+                    }
+                }
+            }
+
+            provisionTarget(targetShmem)
+            provisionTarget(targetSysv)
+        }
+
+        // Bidirectional X11 SONAME aliasing in sysroot AND active Wine runtime lib/
+        val aliasDirs = buildList {
+            add(sysLibDir)
+            if (wineRootfs != null && wineRootfs.isDirectory) {
+                File(wineRootfs, "lib").takeIf { it.isDirectory }?.let { add(it) }
+                File(wineRootfs, "lib64").takeIf { it.isDirectory }?.let { add(it) }
+            }
+        }
+        for (dir in aliasDirs) {
+            for ((versioned, unversioned) in X11_BIDIRECTIONAL_SONAME_PAIRS) {
+                val verFile = File(dir, versioned)
+                val unvFile = File(dir, unversioned)
+                val verValid = verFile.exists() && verFile.length() > 0L
+                val unvValid = unvFile.exists() && unvFile.length() > 0L
+                if (verValid && !unvValid) {
+                    if (unvFile.exists() || Files.isSymbolicLink(unvFile.toPath())) {
+                        runCatching { Files.deleteIfExists(unvFile.toPath()) }
+                    }
+                    createRelativeSymlinkOrCopy(unvFile, versioned, dir)
+                    if (unvFile.exists() && unvFile.length() > 0L) {
+                        createdAliases.add("${dir.name}/$unversioned->$versioned")
+                    }
+                } else if (unvValid && !verValid) {
+                    if (verFile.exists() || Files.isSymbolicLink(verFile.toPath())) {
+                        runCatching { Files.deleteIfExists(verFile.toPath()) }
+                    }
+                    createRelativeSymlinkOrCopy(verFile, unversioned, dir)
+                    if (verFile.exists() && verFile.length() > 0L) {
+                        createdAliases.add("${dir.name}/$versioned->$unversioned")
+                    }
+                }
+            }
+        }
+
+        val note = chosenValidation?.note ?: "No libandroid-shmem/sysvshm candidate found in sysroot, runtime, or nativeLibraryDir"
+        val logLine = "[WINE-BIONIC-SHM] sysvshm=${targetSysv.exists()} (validated=${chosenValidation?.isValid == true}, source=${chosenSource?.name ?: "none"}, note=$note) | x11AliasesCreated=${createdAliases.size}"
+        return SysvShmAndX11AliasReport(
+            sysvShmSourcePath = chosenSource?.absolutePath,
+            sysvShmValidated = chosenValidation?.isValid == true,
+            sysvShmProvisioned = sysvProvisioned,
+            sysvShmValidationNote = note,
+            createdAliases = createdAliases,
+            logLine = logLine
+        )
     }
 
     data class WineRuntimeFileAudit(
@@ -3046,7 +3207,9 @@ object WinlatorSysrootProvisioner {
             "libgcrypt.so" to "libgcrypt",
             "libgpg-error.so" to "libgpg-error",
             "libuuid.so.1" to "libuuid",
-            "libxml2.so.2" to "libxml2"
+            "libxml2.so.2" to "libxml2",
+            "libandroid-shmem.so" to "libandroid-shmem",
+            "libandroid-sysvshm.so" to "libandroid-shmem"
         )
         for ((soName, termuxPkg) in requiredBionicLibs) {
             if (!hasLib(soName)) {
@@ -3485,13 +3648,11 @@ object WinlatorSysrootProvisioner {
     private fun createRelativeSymlinkOrCopy(linkFile: File, targetFileName: String, libDir: File) {
         val created = runCatching {
             Os.symlink(targetFileName, linkFile.absolutePath)
-            true
-        }.getOrElse {
-            runCatching {
-                Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(targetFileName))
-                true
-            }.getOrDefault(false)
-        }
+            Files.isSymbolicLink(linkFile.toPath())
+        }.getOrDefault(false) || runCatching {
+            Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(targetFileName))
+            Files.isSymbolicLink(linkFile.toPath())
+        }.getOrDefault(false)
         if (!created) {
             val target = File(libDir, targetFileName)
             if (target.exists() && target.isFile) {

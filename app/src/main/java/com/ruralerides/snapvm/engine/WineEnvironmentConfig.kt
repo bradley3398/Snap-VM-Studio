@@ -3576,7 +3576,14 @@ object WineDeviceAutoDetector {
                 else -> WineDxWrapperOption.WINED3D_OPENGL
             }
             WineEnvironmentType.SOFTWARE,
-            WineEnvironmentType.DEVELOPER_WORKSTATION,
+            WineEnvironmentType.DEVELOPER_WORKSTATION -> when (gpu) {
+                HostGpuFamily.ADRENO_8XX, HostGpuFamily.ADRENO_7XX, HostGpuFamily.SAMSUNG_XCLIPSE_RDNA ->
+                    WineDxWrapperOption.DXVK_GPLASYNC
+                HostGpuFamily.ADRENO_6XX, HostGpuFamily.ARM_MALI_IMMORTALIS ->
+                    WineDxWrapperOption.DXVK_SAREK
+                HostGpuFamily.POWERVR, HostGpuFamily.OTHER_SOFTWARE ->
+                    WineDxWrapperOption.WINED3D_OPENGL
+            }
             WineEnvironmentType.ULTRA_LITE_STABLE -> WineDxWrapperOption.WINED3D_OPENGL
         }
 

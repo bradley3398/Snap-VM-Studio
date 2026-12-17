@@ -124,6 +124,20 @@ object VulkanLoaderManager {
             if (isKhronosLoader(f)) return f
         }
 
+        // 3. Check bionic_arm64_sysroot/usr/lib (installed via Termux vulkan-loader-generic)
+        //    and stage it into vulkan_khronos/ so LD_LIBRARY_PATH isolation stays clean.
+        val sysrootLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+        listOf(File(sysrootLib, LOADER_SONAME), File(sysrootLib, LOADER_BASE)).forEach { f ->
+            if (isKhronosLoader(f)) {
+                val stagedDir = khronosLoaderDir(filesDir)
+                val stagedSoname = File(stagedDir, LOADER_SONAME)
+                val stagedBase = File(stagedDir, LOADER_BASE)
+                createRelativeSymlinkOrCopy(stagedSoname, f.absolutePath, stagedDir)
+                createRelativeSymlinkOrCopy(stagedBase, LOADER_SONAME, stagedDir)
+                return if (stagedSoname.exists() || Files.isSymbolicLink(stagedSoname.toPath())) stagedSoname else f
+            }
+        }
+
         return null
     }
 

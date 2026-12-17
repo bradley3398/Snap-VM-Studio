@@ -934,7 +934,8 @@ object WineRuntimeDoctor {
         val machineIdFile: File,
         val machineIdValid: Boolean,
         val failureReasons: List<String>,
-        val logLine: String
+        val logLine: String,
+        val hostEtcMachineIdPresent: Boolean = false
     )
 
     private val MACHINE_ID_HEX_REGEX = Regex("^[0-9a-f]{32}$")
@@ -1130,8 +1131,17 @@ object WineRuntimeDoctor {
         } else {
             "tcp=skipped"
         }
+        val hostEtcMachineIdPresent = runCatching {
+            val hostFile = File("/etc/machine-id")
+            hostFile.isFile && hostFile.length() > 0L
+        }.getOrDefault(false)
+        val machineIdTag = when {
+            machineIdValid && hostEtcMachineIdPresent -> "machine_id=host+sysroot"
+            machineIdValid -> "machine_id=sysroot_dbus_env(/etc/machine-id absent)"
+            else -> "machine_id=INVALID"
+        }
         val logLine = if (passed) {
-            "[WINE-DOCTOR] PASS ($tcpTag, $gstTag, machine_id=OK, display=${env["DISPLAY"]}, esync=${env["WINEESYNC"]})"
+            "[WINE-DOCTOR] PASS ($tcpTag, $gstTag, $machineIdTag, display=${env["DISPLAY"]}, esync=${env["WINEESYNC"]})"
         } else {
             "[WINE-DOCTOR] FAIL (${failures.joinToString("; ")})"
         }
@@ -1144,7 +1154,8 @@ object WineRuntimeDoctor {
             machineIdFile = machineIdFile,
             machineIdValid = machineIdValid,
             failureReasons = failures,
-            logLine = logLine
+            logLine = logLine,
+            hostEtcMachineIdPresent = hostEtcMachineIdPresent
         )
     }
 }

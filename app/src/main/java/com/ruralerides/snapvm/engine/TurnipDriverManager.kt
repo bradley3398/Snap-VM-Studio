@@ -452,16 +452,49 @@ object TurnipDriverManager {
         val inNative = File(nativeLibraryDir, "libvulkan_freedreno.so")
         if (inNative.isFile && inNative.length() > 0L) return inNative
 
-        // Check custom imported/downloaded drivers in custom_gpu_drivers
+        // Check custom imported/downloaded drivers in custom_gpu_drivers (prefer A8xx packs first)
         val customDrivers = listCustomDrivers(filesDir)
+        val validA8xxCustom = customDrivers.firstOrNull { d ->
+            File(d.soFilePath).isFile && (
+                d.id.contains("8xx", ignoreCase = true) ||
+                    d.name.contains("8xx", ignoreCase = true) ||
+                    d.driverVersion.contains("8xx", ignoreCase = true) ||
+                    d.driverVersion.contains("26", ignoreCase = true)
+                )
+        }
+        if (validA8xxCustom != null) return File(validA8xxCustom.soFilePath)
         val validCustom = customDrivers.firstOrNull { File(it.soFilePath).isFile }
         if (validCustom != null) return File(validCustom.soFilePath)
+
+        // Check wine_turnip_a8xx directory (Adreno 830 / Snapdragon 8 Elite dedicated pack)
+        val inTurnipA8xx = File(filesDir, "wine_turnip_a8xx")
+        if (inTurnipA8xx.isDirectory) {
+            val found = inTurnipA8xx.walkTopDown().firstOrNull { f ->
+                f.isFile && !Files.isSymbolicLink(f.toPath()) &&
+                    (f.name.startsWith("libvulkan_freedreno") || f.name.startsWith("vulkan.") || f.name.endsWith(".so", true)) &&
+                    f.length() > 1024L
+            }
+            if (found != null) return found
+        }
+
+        // Check VulkanDriverManager filesDir/drivers/ directory
+        val inVulkanDrivers = File(filesDir, "drivers")
+        if (inVulkanDrivers.isDirectory) {
+            val found = inVulkanDrivers.walkTopDown().firstOrNull { f ->
+                f.isFile && !Files.isSymbolicLink(f.toPath()) &&
+                    (f.name.startsWith("libvulkan_freedreno") || f.name.startsWith("vulkan.")) &&
+                    f.length() > 1024L
+            }
+            if (found != null) return found
+        }
 
         // Check wine_turnip_vk directory
         val inTurnipVk = File(filesDir, "wine_turnip_vk")
         if (inTurnipVk.isDirectory) {
             val found = inTurnipVk.walkTopDown().firstOrNull { f ->
-                f.isFile && (f.name.startsWith("libvulkan_freedreno") || f.name.startsWith("vulkan.")) && f.length() > 1024L
+                f.isFile && !Files.isSymbolicLink(f.toPath()) &&
+                    (f.name.startsWith("libvulkan_freedreno") || f.name.startsWith("vulkan.")) &&
+                    f.length() > 1024L
             }
             if (found != null) return found
         }
@@ -548,11 +581,22 @@ object TurnipDriverManager {
                 if (bundledSo != null) {
                     val icdDir = File(gpuDriversRootDir(filesDir), "bundled_turnip").apply { mkdirs() }
                     val icd = writeFreedrenoIcdJson(icdDir, bundledSo)
+                    val pathHint = bundledSo.absolutePath
+                    val displayName = if (
+                        pathHint.contains("8xx", ignoreCase = true) ||
+                        pathHint.contains("830", ignoreCase = true) ||
+                        pathHint.contains("v26", ignoreCase = true) ||
+                        config.graphicsDriver == WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN
+                    ) {
+                        "Bundled Turnip A8xx Driver (${bundledSo.parentFile?.name ?: bundledSo.name})"
+                    } else {
+                        "Bundled Turnip Driver (${bundledSo.parentFile?.name ?: bundledSo.name})"
+                    }
                     ResolvedVulkanDriverSpec(
                         source = WineGpuDriverSource.BUNDLED_TURNIP_A8XX,
                         icdJsonPath = icd.absolutePath,
                         extraLdLibraryPath = bundledSo.parentFile?.absolutePath,
-                        driverDisplayName = "Bundled Turnip Driver",
+                        driverDisplayName = displayName,
                         isSoftwareFallback = false
                     )
                 } else {
