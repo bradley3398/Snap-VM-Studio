@@ -103,7 +103,9 @@ data class VmConfigurationPreset(
     val recommendedL2CacheMb: Int = 0,
     val recommendedPortForwardRules: String = "tcp::2222-:22,tcp::8080-:80",
     val fastRdpMode: Boolean = false,
-    val headlessNoVnc: Boolean = false
+    val headlessNoVnc: Boolean = false,
+    val legacyXpAcpiMode: Boolean = false,
+    val disableAcpi: Boolean = false
 )
 
 object QemuCommandBuilder {
@@ -757,6 +759,24 @@ object QemuCommandBuilder {
             hidDeviceMode = coerceOptionForArch(vm.hidDeviceMode, hidDeviceModeOptionsForArch(safeArch)),
             bootloaderMode = coerceOptionForArch(vm.bootloaderMode, bootloaderOptionsForArch(safeArch))
         )
+    }
+
+    fun isLegacyXpOrPreVistaWindows(
+        vm: VirtualMachineEntity,
+        primaryImagePath: String = vm.primaryImageUri,
+        driverIsoPath: String? = vm.driverIsoUri
+    ): Boolean {
+        if (vm.legacyXpAcpiMode) return true
+        val isX86 = vm.architecture == ARCH_X86_64 || vm.architecture == ARCH_I386
+        if (!isX86 || !vm.osFamily.equals("Windows", ignoreCase = true)) return false
+        val hintLower = "${vm.name} ${vm.primaryImageName} $primaryImagePath ${vm.driverIsoName.orEmpty()} ${driverIsoPath.orEmpty()}".lowercase()
+        return listOf(
+            "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
+            "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
+            "armpx", "crmpx", "armsx", "crmsx", "win2000", "win 2000", "windows 2000",
+            "win95", "win 95", "windows 95", "win98", "win 98", "windows 98",
+            "winme", "win me", "windows me", "millennium", "nt4", "windows nt"
+        ).any { hintLower.contains(it) }
     }
 
     val VM_PRESETS: List<VmConfigurationPreset> = listOf(
@@ -1485,7 +1505,8 @@ object QemuCommandBuilder {
             usbController = "piix3-usb-uhci",
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "AUTO_FAST",
-            audioDevice = "AC97"
+            audioDevice = "AC97",
+            legacyXpAcpiMode = true
         ),
         VmConfigurationPreset(
             id = "WINXP_X64_EDITION",
@@ -1523,7 +1544,8 @@ object QemuCommandBuilder {
             hidDeviceMode = "USB_TABLET_KBD",
             cpuModel = "core2duo",
             audioDevice = "AC97",
-            displayResolution = "1024x768"
+            displayResolution = "1024x768",
+            legacyXpAcpiMode = true
         ),
         VmConfigurationPreset(
             id = "ALPINE_FAST_SERVER",
@@ -2347,17 +2369,16 @@ object QemuCommandBuilder {
             )
 
         val isSeaBiosLegacy = vm.bootloaderMode == "SEABIOS_LEGACY"
-        val vmHintLower = "${vm.name} ${primaryImagePath} ${driverIsoPath.orEmpty()}".lowercase()
+        val vmHintLower = "${vm.name} ${vm.primaryImageName} $primaryImagePath ${vm.driverIsoName.orEmpty()} ${driverIsoPath.orEmpty()}".lowercase()
         val isWin95Or98 = vm.osFamily.equals("Windows", ignoreCase = true) && listOf(
             "win95", "win 95", "windows 95", "win98", "win 98", "windows 98",
             "winme", "win me", "windows me", "millennium"
         ).any { vmHintLower.contains(it) }
-        val isPreVistaWindows = isWin95Or98 || (vm.osFamily.equals("Windows", ignoreCase = true) && listOf(
-            "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
-            "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
-            "armpx", "crmpx", "armsx", "crmsx", "win2000", "win 2000", "windows 2000",
-            "nt4", "windows nt"
-        ).any { vmHintLower.contains(it) })
+        val isPreVistaWindows = isWin95Or98 || isLegacyXpOrPreVistaWindows(vm, primaryImagePath, driverIsoPath)
+        val isLegacyXpCompat = isX86Family && (vm.legacyXpAcpiMode || isPreVistaWindows)
+        val isAcpiDisabled = isX86Family && vm.disableAcpi
+        val forceLegacyPcForXpOrAcpi = isLegacyXpCompat || isAcpiDisabled
+        val legacyXpUnconfiguredEntityDefaults = vm.legacyXpAcpiMode && vm.bootloaderMode == "UEFI_EDK2"
 
         val resolvedBaseCpu = when {
             isArm64 && !useKvm && vm.arm64Aarch64Off -> "max"
@@ -2368,8 +2389,12 @@ object QemuCommandBuilder {
             snapdragonProfile != null -> snapdragonProfile.tcgCpuModel
             vm.architecture == ARCH_I386 -> when {
                 vm.cpuModel in setOf("pentium3", "athlon", "core2duo", "qemu32") -> vm.cpuModel
-                isPreVistaWindows -> "pentium3"
+                isPreVistaWindows || isLegacyXpCompat -> "pentium3"
                 else -> "qemu32"
+            }
+            vm.architecture == ARCH_X86_64 && isLegacyXpCompat -> when {
+                vm.cpuModel in setOf("core2duo", "qemu64", "athlon", "pentium3", "Nehalem") -> vm.cpuModel
+                else -> "core2duo"
             }
             vm.architecture == ARCH_X86_64 && isSeaBiosLegacy -> when {
                 vm.cpuModel == "AUTO_FAST" || (vm.cpuModel == "host" && !useKvm) -> "qemu64"
@@ -2411,9 +2436,11 @@ object QemuCommandBuilder {
         }
 
         // On x86_64 UEFI translated to ARM64 via MTTCG JIT, enable L3 cache modeling & non-migratable
-        // extensions; strictly omit l3-cache=on,migratable=off for i386 and SEABIOS_LEGACY to avoid SIGBUS.
+        // extensions; strictly omit l3-cache=on,migratable=off for i386, SEABIOS_LEGACY, and XP compat to avoid SIGBUS/0xA5.
         val x86ToArm64JitFlags = if (vm.architecture == ARCH_X86_64 &&
             !isSeaBiosLegacy &&
+            !isLegacyXpCompat &&
+            !isAcpiDisabled &&
             !useKvm &&
             (vm.nativeSpeedMode || vm.cpuModel == "X86_ARM64_DYNAREC") &&
             resolvedBaseCpu == "max" &&
@@ -2458,6 +2485,8 @@ object QemuCommandBuilder {
             vm.osFamily.equals("Windows", ignoreCase = true) &&
             vm.hyperVEnlightenments &&
             !isPreVistaWindows &&
+            !isLegacyXpCompat &&
+            !isAcpiDisabled &&
             !safeExtraCpuFlags.contains("hv-time") &&
             !safeExtraCpuFlags.contains("hv_time")
         ) {
@@ -2485,16 +2514,21 @@ object QemuCommandBuilder {
         // and ARM64 EDK2 (which lacks an AHCI/SATA DXE driver) never attaches an invisible `ich9-ahci` disk.
         val preStorageCtrl = when {
             isMaxPerfMinimal && vm.storageController in setOf("", "virtio-blk", "virtio-scsi") -> "virtio-blk"
+            isLegacyXpCompat && (
+                vm.storageController.isBlank() ||
+                    vm.storageController in setOf("nvme", "ufs") ||
+                    (legacyXpUnconfiguredEntityDefaults && vm.storageController == "virtio-blk")
+                ) -> "ide"
             isWindowsArm64 && !vm.fastRdpMode && (
                 vm.storageController.isBlank() ||
                     vm.storageController in setOf("virtio-blk", "virtio-scsi", "ahci", "ide")
                 ) -> "nvme"
             isWindowsArm64 && vm.fastRdpMode && vm.storageController == "virtio-blk" -> "virtio-blk"
             isArm64 && vm.storageController in setOf("ide", "ahci") -> "virtio-blk"
-            else -> vm.storageController.ifBlank { "virtio-blk" }
+            else -> vm.storageController.ifBlank { if (isLegacyXpCompat) "ide" else "virtio-blk" }
         }
         val useLegacyPcMachine = (vm.architecture == ARCH_I386) ||
-            (vm.architecture == ARCH_X86_64 && preStorageCtrl == "ide")
+            (vm.architecture == ARCH_X86_64 && (preStorageCtrl == "ide" || forceLegacyPcForXpOrAcpi))
 
         when {
             vm.architecture == ARCH_X86_64 && !useLegacyPcMachine -> {
@@ -2516,9 +2550,16 @@ object QemuCommandBuilder {
                 if (usesMemfdBacking) pcOpts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(pcOpts.toString())
+                if (isAcpiDisabled && !vm.customCliFlags.contains("-no-acpi")) {
+                    args.add("-no-acpi")
+                }
                 args.add("-cpu")
                 args.add(cpuArg)
-                if (vm.nativeSpeedMode && !vm.customCliFlags.contains("PIIX4_PM.disable_s3")) {
+                if (vm.nativeSpeedMode &&
+                    !isLegacyXpCompat &&
+                    !isAcpiDisabled &&
+                    !vm.customCliFlags.contains("PIIX4_PM.disable_s3")
+                ) {
                     args.add("-global")
                     args.add("PIIX4_PM.disable_s3=1")
                 }
@@ -2575,9 +2616,14 @@ object QemuCommandBuilder {
         )
         args.addAll(snapFirmwareIdentityArgs)
 
-        val cores = vm.cpuCores.coerceAtLeast(1)
+        val cores = if (isAcpiDisabled) 1 else vm.cpuCores.coerceAtLeast(1)
         args.add("-smp")
-        args.add("$cores,sockets=1,cores=$cores,threads=1")
+        if (isLegacyXpCompat || isAcpiDisabled) {
+            // Keep XP / XP x64 / non-ACPI CPU topology flat and simple (no modern socket/die/hotplug topology)
+            args.add("$cores")
+        } else {
+            args.add("$cores,sockets=1,cores=$cores,threads=1")
+        }
 
         args.add("-m")
         args.add("${safeRamMb}M")
@@ -2594,7 +2640,8 @@ object QemuCommandBuilder {
         // BIOS / UEFI / SnapUEFI / SnapBIOS / QBoot / U-Boot / OpenCore Bootloader Firmware
         // On ARM64 with nativeSpeedMode, boot EDK2 directly in RAM via `-bios` (EmuVariableFvbRuntimeDxe)
         // unless persistent NVRAM pflash is explicitly requested (SnapUEFI Real / Secure / Win11 ARM64).
-        if (!uefiBiosPath.isNullOrBlank() && !vm.biosFirmwareOption.equals("NONE", ignoreCase = true)) {
+        val skipUefiForLegacyXp = isLegacyXpCompat && vm.bootloaderMode.startsWith("UEFI_")
+        if (!uefiBiosPath.isNullOrBlank() && !vm.biosFirmwareOption.equals("NONE", ignoreCase = true) && !skipUefiForLegacyXp) {
             val codeFile = File(uefiBiosPath)
             val varsFile = uefiVarsPath?.let { File(it) }
             val forceNvramPflash = vm.bootloaderMode in setOf(
@@ -2608,6 +2655,7 @@ object QemuCommandBuilder {
                 codeFile.exists() &&
                 varsFile.exists()
             val canUseX86Pflash = isX86Family &&
+                !isLegacyXpCompat &&
                 !vm.bootloaderMode.startsWith("SEABIOS_") &&
                 vm.bootloaderMode != SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL &&
                 vm.bootloaderMode !in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT") &&
@@ -2659,18 +2707,20 @@ object QemuCommandBuilder {
         }
         val isLegacyBiosMode = vm.bootloaderMode.startsWith("SEABIOS_") ||
             vm.bootloaderMode == SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL ||
-            vm.bootloaderMode in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT", "PXE_NETWORK_BOOT")
+            vm.bootloaderMode in setOf("QBOOT_FAST", "LINUXBOOT_DMA", "MULTIBOOT_DMA", "PVH_DIRECT", "PXE_NETWORK_BOOT") ||
+            skipUefiForLegacyXp
         if (vm.nativeSpeedMode &&
             !isLegacyBiosMode &&
             !isPreVistaWindows &&
+            !isLegacyXpCompat &&
             vm.hidDeviceMode != "PS2_LEGACY" &&
             !vm.customCliFlags.contains("-nodefaults")
         ) {
             args.add("-nodefaults")
         }
-        val splashPath = if (isSeaBiosLegacy) null else vm.bootSplashImagePath?.trim()?.takeIf { it.isNotEmpty() }
+        val splashPath = if (isSeaBiosLegacy || skipUefiForLegacyXp) null else vm.bootSplashImagePath?.trim()?.takeIf { it.isNotEmpty() }
         val splashSuffix = if (splashPath != null) ",splash=${escapeQemuOpt(splashPath)}" else ""
-        if (isSeaBiosLegacy) {
+        if (isSeaBiosLegacy || skipUefiForLegacyXp) {
             // SEABIOS_LEGACY strictly omits splash-time= and splash= to prevent fw_cfg BMP unaligned access / SIGBUS.
             args.add("-boot")
             args.add(if (vm.bootMenuEnabled) "order=$safeBootOrder,menu=on" else "order=$safeBootOrder")
@@ -2718,8 +2768,10 @@ object QemuCommandBuilder {
             args.add("type=2")
         }
 
+        val usesVirtioStorage = preStorageCtrl in setOf("virtio-blk", "virtio-scsi", "nvme", "ufs", "sdhci-pci", "usb-storage")
+        val suppressLegacyVirtioClutter = isLegacyXpCompat && !usesVirtioStorage
         // Dedicated Asynchronous I/O Thread for zero-lock block/SCSI data-plane throughput
-        if (vm.ioThreadEnabled) {
+        if (vm.ioThreadEnabled && !suppressLegacyVirtioClutter) {
             args.add("-object")
             args.add("iothread,id=iothread0")
         }
@@ -2729,7 +2781,7 @@ object QemuCommandBuilder {
         // `usb-tablet` and forces relative PS/2 cursor drift. Automatically route default `qemu-xhci` to
         // `piix3-usb-uhci` unless the user explicitly selected `nec-usb-xhci`, `usb-ehci`, `pci-ohci`, or `none`.
         val isLegacyWindowsX86 = isX86Family && vm.osFamily.equals("Windows", ignoreCase = true) &&
-            (isPreVistaWindows || listOf("win7", "win 7", "windows 7", "windows7", "vista", "server 2008", "2008", "standard vga", "vga")
+            (isPreVistaWindows || isLegacyXpCompat || listOf("win7", "win 7", "windows 7", "windows7", "vista", "server 2008", "2008", "standard vga", "vga")
                 .any { vmHintLower.contains(it) } ||
                 vm.primaryImageName.lowercase().let { it.contains("win7") || it.contains("windows7") || it.contains("vista") || it.contains("xp") } ||
                 vm.vgaCard.lowercase().contains("std") || vm.vgaCard.lowercase().contains("cirrus") ||
@@ -2777,16 +2829,23 @@ object QemuCommandBuilder {
             else -> null
         }
 
-        // SCSI Controller for CD-ROM ISO drives (supports QMP blockdev-change-medium hot-swap via id=scsi_cdrom0)
-        args.add("-device")
-        val scsiBuilder = StringBuilder("virtio-scsi-pci,id=scsi0")
-        if (vm.ioThreadEnabled) {
-            scsiBuilder.append(",iothread=iothread0")
+        // SCSI Controller for CD-ROM ISO drives (supports QMP blockdev-change-medium hot-swap via id=scsi_cdrom0).
+        // For Legacy XP / IDE / Classic SCSI / AHCI profiles, avoid attaching modern virtio-scsi-pci unless VirtIO-SCSI or an auxiliary SCSI CD-ROM is active.
+        val usesScsi0ForAuxiliaryIso =
+            (!vm.unattendedIsoPath.isNullOrBlank() && usbBusName == null && !(isX86Family && preStorageCtrl == "ide") && preStorageCtrl != "ahci") ||
+                (!vm.cloudInitIsoPath.isNullOrBlank() && !(isWindowsArm64 && usbBusName != null) && !(isX86Family && preStorageCtrl == "ide") && preStorageCtrl != "ahci")
+        val needsVirtioScsiController = !suppressLegacyVirtioClutter || preStorageCtrl == "virtio-scsi" || usesScsi0ForAuxiliaryIso
+        if (needsVirtioScsiController) {
+            args.add("-device")
+            val scsiBuilder = StringBuilder("virtio-scsi-pci,id=scsi0")
+            if (vm.ioThreadEnabled && !suppressLegacyVirtioClutter) {
+                scsiBuilder.append(",iothread=iothread0")
+            }
+            if (vm.virtioMultiQueue && cores > 1) {
+                scsiBuilder.append(",num_queues=${cores.coerceAtMost(4)}")
+            }
+            args.add(scsiBuilder.toString())
         }
-        if (vm.virtioMultiQueue && cores > 1) {
-            scsiBuilder.append(",num_queues=${cores.coerceAtMost(4)}")
-        }
-        args.add(scsiBuilder.toString())
 
         val safeCacheMode = vm.diskCacheMode.ifBlank { "writeback" }.lowercase()
         val safeAioMode = vm.diskAioMode.ifBlank { "threads" }.lowercase()
@@ -3062,6 +3121,8 @@ object QemuCommandBuilder {
             args.add("-device")
             if (usbBusName != null) {
                 args.add("usb-storage,bus=$usbBusName,drive=unattend_cd0,removable=on")
+            } else if (effectiveStorageCtrl == "ahci") {
+                args.add("ide-cd,drive=unattend_cd0,bus=ahci0.2")
             } else if (isX86Family && effectiveStorageCtrl == "ide") {
                 args.add("ide-cd,drive=unattend_cd0")
             } else {
@@ -3075,6 +3136,8 @@ object QemuCommandBuilder {
             args.add("-device")
             if (isWindowsArm64 && usbBusName != null) {
                 args.add("usb-storage,bus=$usbBusName,drive=cidata0,removable=on")
+            } else if (effectiveStorageCtrl == "ahci") {
+                args.add("ide-cd,drive=cidata0,bus=ahci0.3")
             } else if (isX86Family && effectiveStorageCtrl == "ide") {
                 args.add("ide-cd,drive=cidata0")
             } else {
@@ -3097,9 +3160,25 @@ object QemuCommandBuilder {
         // TianoCore splash screen). Always use linear framebuffer `ramfb` for Windows ARM64 VMs unless
         // another explicitly compatible card (e.g. bochs-display) was chosen.
         val (xres, yres) = parseResolution(vm.displayResolution)
-        val requestedVga = vm.vgaCard.ifBlank { if (isWindowsArm64) "ramfb" else if (isArm64) "virtio-gpu-pci" else "virtio-vga" }
-        val isAero3dActive = vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D"
-        val isVirgl3dProfile = canEmitGlDisplay && (
+        val rawRequestedVga = vm.vgaCard.ifBlank {
+            when {
+                isWindowsArm64 -> "ramfb"
+                isArm64 -> "virtio-gpu-pci"
+                isLegacyXpCompat -> "std"
+                else -> "virtio-vga"
+            }
+        }
+        val requestedVga = if (isLegacyXpCompat && (
+                rawRequestedVga in setOf("virtio-gpu-pci", "virtio-gpu-gl-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga", "ramfb") ||
+                    (rawRequestedVga == "virtio-vga" && !vm.virglOpenGlEs && (!vm.enable3dAcceleration || legacyXpUnconfiguredEntityDefaults))
+                )
+        ) {
+            "std"
+        } else {
+            rawRequestedVga
+        }
+        val isAero3dActive = !isLegacyXpCompat && (vm.enable3dAcceleration || vm.gpuAccelMode == "AERO_WDDM_3D")
+        val isVirgl3dProfile = !isLegacyXpCompat && canEmitGlDisplay && (
             (isWindowsArm64 && vm.virglOpenGlEs) || isExplicitVirglCard ||
                 (effectiveSupportsEglGl && (effectiveGpuMode == "VIRGL_HOST_BLOBS" || effectiveGpuMode == "VULKAN_VENUS"))
         )
@@ -3137,7 +3216,7 @@ object QemuCommandBuilder {
             args.add("-display")
             args.add("egl-headless,gl=on")
             emittedEglHeadlessDisplay = true
-        } else if (usesHardwareGlInQemu && !isWindowsArm64) {
+        } else if (!isLegacyXpCompat && usesHardwareGlInQemu && !isWindowsArm64) {
             args.add("-vga")
             args.add("none")
             when {
@@ -3363,13 +3442,14 @@ object QemuCommandBuilder {
         if (vm.ethernetEnabled) {
             val safeNic = when {
                 isArm64 && vm.nicModel in setOf("ne2k_pci", "pcnet", "i82550", "i82557b") -> "virtio-net-pci"
-                vm.nicModel == "usb-net" && usbBusName == null -> "virtio-net-pci"
+                isLegacyXpCompat && legacyXpUnconfiguredEntityDefaults && vm.nicModel == "virtio-net-pci" -> "rtl8139"
+                vm.nicModel == "usb-net" && usbBusName == null -> if (isLegacyXpCompat) "rtl8139" else "virtio-net-pci"
                 vm.nicModel in setOf(
                     "virtio-net-pci", "e1000e", "e1000", "e1000-82545em",
                     "rtl8139", "vmxnet3", "i82550", "i82557b", "sungem",
                     "pcnet", "tulip", "ne2k_pci", "usb-net"
                 ) -> vm.nicModel
-                else -> "virtio-net-pci"
+                else -> if (isLegacyXpCompat) "rtl8139" else "virtio-net-pci"
             }
             val netdevBuilder = StringBuilder("user,id=net0,ipv4=on,ipv6=off,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15,dns=10.0.2.3")
             if (vm.networkProfile.equals("AIR_GAPPED", ignoreCase = true)) {
@@ -3456,6 +3536,8 @@ object QemuCommandBuilder {
         // Virtual Sound Card Hardware with SPICE, PulseAudio (`pa`), and Live Android Stereo Bridge (`wav`)
         val requestedSound = if (isMaxPerfMinimal && (vm.fastRdpMode || backendUpper == DISPLAY_RDP || vm.audioDevice == "none")) {
             "none"
+        } else if (isLegacyXpCompat && legacyXpUnconfiguredEntityDefaults && vm.audioDevice == "intel-hda") {
+            "AC97"
         } else {
             vm.audioDevice.ifBlank { "none" }
         }
@@ -3540,7 +3622,7 @@ object QemuCommandBuilder {
         }
 
         // VirtIO Hardware RNG Entropy Device (-device virtio-rng-pci)
-        if (vm.virtioRngEnabled) {
+        if (vm.virtioRngEnabled && !suppressLegacyVirtioClutter) {
             args.add("-object")
             args.add("rng-random,filename=/dev/urandom,id=rng0")
             args.add("-device")
@@ -3548,14 +3630,14 @@ object QemuCommandBuilder {
         }
 
         // VirtIO Dynamic Memory Balloon (-device virtio-balloon-pci)
-        if (vm.virtioBalloonEnabled) {
+        if (vm.virtioBalloonEnabled && !suppressLegacyVirtioClutter) {
             args.add("-device")
             args.add("virtio-balloon-pci")
         }
 
         // QEMU Guest Agent (QGA) & SPICE vdagent VirtIO Serial Channels (single shared vserial0 bus)
         var emittedVirtioSerial = false
-        if (vm.guestAgentEnabled && !guestAgentSocketPath.isNullOrBlank()) {
+        if (vm.guestAgentEnabled && !suppressLegacyVirtioClutter && !guestAgentSocketPath.isNullOrBlank()) {
             args.add("-device")
             args.add("virtio-serial-pci,id=vserial0")
             emittedVirtioSerial = true
@@ -3652,7 +3734,7 @@ object QemuCommandBuilder {
         }
 
         // Optional Guest Crash-Dump Metadata (`vmcoreinfo`) + Kernel Panic / BSOD QMP Detector (`pvpanic-pci`)
-        if (vm.vmcoreinfoEnabled) {
+        if (vm.vmcoreinfoEnabled && !suppressLegacyVirtioClutter) {
             args.add("-device")
             args.add("vmcoreinfo")
             args.add("-device")

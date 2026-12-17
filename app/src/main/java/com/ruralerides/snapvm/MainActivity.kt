@@ -1360,6 +1360,8 @@ fun SnapVmStudioApp(
                                         externalControllerMode = req.externalControllerMode,
                                         fastRdpMode = req.fastRdpMode,
                                         headlessNoVnc = req.headlessNoVnc,
+                                        legacyXpAcpiMode = req.legacyXpAcpiMode,
+                                        disableAcpi = req.disableAcpi,
                                         customCliFlags = req.customCliFlags,
                                         launchImmediately = req.launchNow
                                     )

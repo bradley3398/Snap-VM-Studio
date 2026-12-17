@@ -4172,6 +4172,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         externalControllerMode: Boolean = false,
         fastRdpMode: Boolean = false,
         headlessNoVnc: Boolean = false,
+        legacyXpAcpiMode: Boolean = false,
+        disableAcpi: Boolean = false,
         customCliFlags: String,
         launchImmediately: Boolean
     ) {
@@ -4259,6 +4261,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 externalControllerMode = externalControllerMode,
                 fastRdpMode = fastRdpMode,
                 headlessNoVnc = headlessNoVnc,
+                legacyXpAcpiMode = legacyXpAcpiMode,
+                disableAcpi = disableAcpi,
                 customCliFlags = customCliFlags
             )
             val insertedId = repository.insertVm(entity).toInt()

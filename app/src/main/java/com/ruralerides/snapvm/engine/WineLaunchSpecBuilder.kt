@@ -164,11 +164,8 @@ object WineRuntimeElfValidator {
         val isBionicX86_64 = isX86_64 && isBionicLinker
         val isGlibcX86_64 = isX86_64 && isGlibcLinker
         val warning = when {
-            isBionicX86_64 ->
-                "Box64-wrapped x86_64 '${wineBinary.name}' has Android Bionic PT_INTERP=$interp (not Linux glibc). " +
-                    "Standard Box64 cannot execute Android x86_64 /system/bin/linker64 binaries reliably — " +
-                    "wineboot may fail with 'ShellExecuteEx failed: Environment variable not found'. " +
-                    "Use Proton 11 ARM64EC (FEXCore) or a Box64-compatible Vanilla Wine / glibc-wrapped x86_64 runtime."
+            // Bionic x86_64 binaries (/system/bin/linker64) execute cleanly under Box64 (just like Vanilla Bionic Wine).
+            // Never frame PT_INTERP=/system/bin/linker64 as an incompatible error.
             isGlibcX86_64 ->
                 "Box64-wrapped x86_64 '${wineBinary.name}' has desktop Linux glibc PT_INTERP=$interp which is incompatible with Android Bionic Box64."
             else -> null
@@ -249,25 +246,18 @@ object WineLaunchSpecBuilder {
         filesystemUnixBound: Boolean = false
     ): String {
         if (isArm64EcRuntime) {
-            // ARM64EC Bionic Proton resolves Termux sysroot libX11.so/libxcb.so whose compiled
-            // UNIX_PATH ignores $TMPDIR and looks for /data/data/com.termux/files/usr/tmp/.X11-unix/X0.
-            // Prefer loopback TCP 127.0.0.1:0 whenever TCP 127.0.0.1:6000 is listening so XOpenDisplay
-            // connects identically across all OEM SELinux policies and libX11 builds.
-            return when {
-                tcpBound -> "127.0.0.1:$displayNumber"
-                filesystemUnixBound -> ":$displayNumber"
-                abstractUnixBound -> ":$displayNumber"
-                else -> "127.0.0.1:$displayNumber"
-            }
+            // Force explicit TCP loopback 127.0.0.1:0 on ARM64EC Proton instead of DISPLAY=":0",
+            // so native ARM64 libX11.so.6 never fails probing /tmp/.X11-unix/X0 on Android.
+            return "127.0.0.1:$displayNumber"
         }
         return if (abstractUnixBound) ":$displayNumber" else "127.0.0.1:$displayNumber"
     }
 
     /**
      * Guarantees `err+x11drv` and `err+module` (plus `warn+x11drv,warn+win` when [includeX11Warnings]
-     * is enabled and `trace+x11drv,trace+module` when [includeArm64EcTraces] is enabled) are present
-     * and never negated by `-x11drv`/`-module`/`-win`, so `wine_dlopen`, `unix_lib`, `XOpenDisplay`,
-     * and `WM_NCCREATE` calls right before `nodrv_CreateWindow` always appear in Wine logs.
+     * is enabled) are present, and for ARM64EC Proton enforces focused diagnostic channels
+     * (`+loaddll,+gdi,+x11drv,+explorer,+winediag,err+all`) while suppressing repetitive `trace+module`
+     * / `trace+system` spam so `[WINE-LAUNCH-VULKAN-DIAG]` and `XOpenDisplay` lines stay in the buffer.
      */
     fun ensureX11AndModuleDebugChannels(
         rawDebug: String?,
@@ -285,58 +275,39 @@ object WineLaunchSpecBuilder {
                     low == "-module" || low == "err-module" ||
                     (includeX11Warnings && (low == "warn-x11drv" || low == "-win" || low == "warn-win")) ||
                     (includeArm64EcTraces && (
-                        low == "trace-x11drv" || low == "trace-module" ||
-                            low == "warn-module" || low == "-system" ||
-                            low == "warn-system" || low == "trace-system" ||
-                            low == "-driver" || low == "warn-driver" || low == "trace-driver" ||
-                            low == "-vulkan" || low == "err-vulkan" || low == "warn-vulkan" || low == "trace-vulkan"
+                        low == "trace-x11drv" || low == "-gdi" || low == "err-gdi" || low == "warn-gdi" || low == "trace-gdi" ||
+                            low == "-loaddll" || low == "trace-loaddll" ||
+                            low == "-explorer" || low == "err-explorer" || low == "warn-explorer" || low == "trace-explorer" ||
+                            low == "-winediag" || low == "fixme-winediag" || low == "err-winediag" || low == "warn-winediag" || low == "trace-winediag" ||
+                            low == "err-all" ||
+                            low == "trace+module" || low == "+module" ||
+                            low == "trace+system" || low == "+system"
                         ))
             }
             .toMutableList()
-        if (tokens.none { it.equals("err+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
-            tokens.add("err+x11drv")
-        }
-        if (tokens.none { it.equals("err+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
-            tokens.add("err+module")
-        }
-        if (includeX11Warnings) {
-            if (tokens.none { it.equals("warn+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
-                tokens.add("warn+x11drv")
+        if (includeArm64EcTraces) {
+            listOf("+loaddll", "+gdi", "+x11drv", "+explorer", "+winediag", "err+all").forEach { channel ->
+                if (tokens.none { it.equals(channel, ignoreCase = true) }) {
+                    tokens.add(channel)
+                }
             }
-            if (tokens.none { it.equals("warn+win", ignoreCase = true) || it.equals("+win", ignoreCase = true) }) {
+            if (includeX11Warnings && tokens.none { it.equals("warn+win", ignoreCase = true) || it.equals("+win", ignoreCase = true) }) {
                 tokens.add("warn+win")
             }
-        }
-        if (includeArm64EcTraces) {
-            if (tokens.none { it.equals("warn+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
-                tokens.add("warn+module")
+        } else {
+            if (tokens.none { it.equals("err+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
+                tokens.add("err+x11drv")
             }
-            if (tokens.none { it.equals("warn+system", ignoreCase = true) || it.equals("+system", ignoreCase = true) }) {
-                tokens.add("warn+system")
+            if (tokens.none { it.equals("err+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
+                tokens.add("err+module")
             }
-            if (tokens.none { it.equals("trace+system", ignoreCase = true) || it.equals("+system", ignoreCase = true) }) {
-                tokens.add("trace+system")
-            }
-            if (tokens.none { it.equals("warn+driver", ignoreCase = true) || it.equals("+driver", ignoreCase = true) }) {
-                tokens.add("warn+driver")
-            }
-            if (tokens.none { it.equals("trace+driver", ignoreCase = true) || it.equals("+driver", ignoreCase = true) }) {
-                tokens.add("trace+driver")
-            }
-            if (tokens.none { it.equals("err+vulkan", ignoreCase = true) || it.equals("+vulkan", ignoreCase = true) }) {
-                tokens.add("err+vulkan")
-            }
-            if (tokens.none { it.equals("warn+vulkan", ignoreCase = true) || it.equals("+vulkan", ignoreCase = true) }) {
-                tokens.add("warn+vulkan")
-            }
-            if (tokens.none { it.equals("trace+vulkan", ignoreCase = true) || it.equals("+vulkan", ignoreCase = true) }) {
-                tokens.add("trace+vulkan")
-            }
-            if (tokens.none { it.equals("trace+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
-                tokens.add("trace+x11drv")
-            }
-            if (tokens.none { it.equals("trace+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
-                tokens.add("trace+module")
+            if (includeX11Warnings) {
+                if (tokens.none { it.equals("warn+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
+                    tokens.add("warn+x11drv")
+                }
+                if (tokens.none { it.equals("warn+win", ignoreCase = true) || it.equals("+win", ignoreCase = true) }) {
+                    tokens.add("warn+win")
+                }
             }
         }
         return tokens.distinct().joinToString(",")
@@ -737,10 +708,14 @@ object WineLaunchSpecBuilder {
                 if (protonLib.isDirectory) add(protonLib.absolutePath)
                 add(File(wineRootfs, "lib").absolutePath)
                 add(File(wineRootfs, "lib/wine/aarch64-unix").absolutePath)
+                val arm64EcUnix = File(wineRootfs, "lib/wine/arm64ec-unix")
+                if (arm64EcUnix.isDirectory) add(arm64EcUnix.absolutePath)
                 val lib64 = File(wineRootfs, "lib64")
                 val lib64Unix = File(wineRootfs, "lib64/wine/aarch64-unix")
+                val lib64Arm64EcUnix = File(wineRootfs, "lib64/wine/arm64ec-unix")
                 if (lib64.isDirectory) add(lib64.absolutePath)
                 if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
+                if (lib64Arm64EcUnix.isDirectory) add(lib64Arm64EcUnix.absolutePath)
             }
         } else {
             emptyList()
@@ -857,7 +832,9 @@ object WineLaunchSpecBuilder {
                 prefixDir = prefixDir,
                 wineRoot = wineRootfs
             )
-            WineOleShortcutShim.applyDllOverrides(env)
+            if (!isWinebootInit) {
+                WineOleShortcutShim.applyDllOverrides(env)
+            }
         }
         val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
         env["LC_ALL"] = resolvedLocale
@@ -878,7 +855,8 @@ object WineLaunchSpecBuilder {
         }
 
         if (wineRootfs != null) {
-            val audit = wineLoaderAudit ?: WineEngineFutureGuard.auditWineLoader(wineRootfs)
+            WineEngineFutureGuard.ensureWine64Alias(wineRootfs)
+            val audit = WineEngineFutureGuard.auditWineLoader(wineRootfs)
             android.util.Log.i("SnapVM", audit.logLine)
             env["WINEVERPATH"] = wineRootfs.absolutePath
 

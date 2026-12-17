@@ -174,12 +174,53 @@ object WineEngineFutureGuard {
         }.getOrDefault(-1)
     }
 
+    /**
+     * Ensures `bin/wine64` exists whenever `bin/wine` is a valid ELF binary (e.g. Unified WoW64
+     * Proton 11 builds that ship `bin/wine` without a `bin/wine64` alias), preventing `wineboot` /
+     * `wineserver` child-spawns from failing with `wine64Arch=NONE`.
+     */
+    fun ensureWine64Alias(wineRoot: File?): Boolean {
+        if (wineRoot == null || !wineRoot.isDirectory) return false
+        val binDir = File(wineRoot, "bin")
+        if (!binDir.isDirectory) return false
+        val wineBin = File(binDir, "wine")
+        val wine64Bin = File(binDir, "wine64")
+        if (!wineBin.isFile || !isValidElfMagic(wineBin)) return false
+        runCatching { wineBin.setExecutable(true, false) }
+        val wine64Path = wine64Bin.toPath()
+        val isBrokenLink = runCatching {
+            java.nio.file.Files.isSymbolicLink(wine64Path) && !wine64Bin.exists()
+        }.getOrDefault(false)
+        if (isBrokenLink) {
+            runCatching { java.nio.file.Files.deleteIfExists(wine64Path) }
+        }
+        if (wine64Bin.exists() && isValidElfMagic(wine64Bin)) {
+            runCatching { wine64Bin.setExecutable(true, false) }
+            return false
+        }
+        ContainerLockManager.unlinkBeforeWrite(wine64Bin)
+        VulkanLoaderManager.createRelativeSymlinkOrCopy(wine64Bin, "wine", binDir)
+        if (wine64Bin.exists()) {
+            runCatching { wine64Bin.setExecutable(true, false) }
+            return true
+        }
+        return false
+    }
+
     fun resolveWineBinary(wineRoot: File?): File? {
         if (wineRoot == null || !wineRoot.isDirectory) return null
-        val candidates = listOf(
-            File(wineRoot, "bin/wine64"),
-            File(wineRoot, "bin/wine")
-        ).filter { it.isFile && isValidElfMagic(it) }
+        val wine64 = File(wineRoot, "bin/wine64")
+        val wine = File(wineRoot, "bin/wine")
+        val wine64IsAliasToWine = wine64.isFile && wine.isFile && isValidElfMagic(wine) && isValidElfMagic(wine64) && (
+            runCatching {
+                java.nio.file.Files.isSameFile(wine64.toPath(), wine.toPath()) ||
+                    wine64.canonicalFile == wine.canonicalFile
+            }.getOrDefault(false) ||
+                (wine64.length() == wine.length() && wine64.length() <= 64L * 1024L * 1024L &&
+                    runCatching { wine64.readBytes().contentEquals(wine.readBytes()) }.getOrDefault(false))
+            )
+        val candidates = (if (wine64IsAliasToWine) listOf(wine, wine64) else listOf(wine64, wine))
+            .filter { it.isFile && isValidElfMagic(it) }
 
         // Prefer x86_64 binary if present so Box64 / FEX x86_64 translation executes cleanly
         val x64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_X86_64 }

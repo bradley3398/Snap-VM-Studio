@@ -137,7 +137,12 @@ object VmBootWatchdog {
      */
     fun buildSafeModeRecoveredVm(vm: VirtualMachineEntity): VirtualMachineEntity {
         val isArm64 = vm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true)
-        val safeVga = if (vm.vgaCard.contains("gl", ignoreCase = true) ||
+        val isX86 = vm.architecture.equals(QemuCommandBuilder.ARCH_X86_64, ignoreCase = true) ||
+            vm.architecture.equals(QemuCommandBuilder.ARCH_I386, ignoreCase = true)
+        val isLegacyXp = isX86 && QemuCommandBuilder.isLegacyXpOrPreVistaWindows(vm)
+        val safeVga = if (isLegacyXp) {
+            if (vm.vgaCard in setOf("std", "cirrus-vga", "vmware-svga")) vm.vgaCard else "std"
+        } else if (vm.vgaCard.contains("gl", ignoreCase = true) ||
             vm.vgaCard.contains("venus", ignoreCase = true) ||
             vm.vgaCard.contains("rutabaga", ignoreCase = true) ||
             vm.vgaCard.contains("virgl", ignoreCase = true) ||
@@ -147,29 +152,75 @@ object VmBootWatchdog {
         } else {
             vm.vgaCard
         }
-        return vm.copy(
-            vgaCard = safeVga,
-            virglOpenGlEs = false,
-            enable3dAcceleration = false,
-            gpuAccelMode = "VIRTIO_2D",
-            turnipZinkEnabled = false,
-            useCustomTurnipDriver = false,
-            nativeContextGpuEnabled = false,
-            vulkanIcdMode = "ANDROID_SYSTEM",
-            box64DynarecPreset = "SAFE_DEFAULT",
-            fexSmcChecksMode = "ENABLED_SAFE",
-            adrenoDriverMode = "AUTO",
-            tuDebugSysmemEnabled = true,
-            wrapperBlitEnabled = true,
-            tuDebugNoLrzEnabled = true,
-            vkd3dNonBlockingFencePolling = false,
-            qcow2L2Cache32Mb = false,
-            l2CacheSizeMb = 16,
-            madvHugepageEnabled = false,
-            useMemfdBackend = false,
-            ufsWriteBoosterEnabled = false,
-            aaudioMmapExclusive = false
-        )
+        return if (isLegacyXp) {
+            val xpSafeBios = if (vm.bootloaderMode.startsWith("SEABIOS_") ||
+                vm.bootloaderMode == SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL
+            ) {
+                vm.bootloaderMode
+            } else {
+                "SEABIOS_LEGACY"
+            }
+            vm.copy(
+                legacyXpAcpiMode = true,
+                disableAcpi = true,
+                bootloaderMode = xpSafeBios,
+                storageController = "ide",
+                vgaCard = safeVga,
+                nicModel = "rtl8139",
+                audioDevice = if (vm.audioDevice == "sb16") "sb16" else "AC97",
+                usbController = "piix3-usb-uhci",
+                hyperVEnlightenments = false,
+                noHpetOnX86 = true,
+                ioThreadEnabled = false,
+                virtioRngEnabled = false,
+                virtioBalloonEnabled = false,
+                tpm2Enabled = false,
+                virglOpenGlEs = false,
+                enable3dAcceleration = false,
+                gpuAccelMode = "VIRTIO_2D",
+                turnipZinkEnabled = false,
+                useCustomTurnipDriver = false,
+                nativeContextGpuEnabled = false,
+                vulkanIcdMode = "ANDROID_SYSTEM",
+                box64DynarecPreset = "SAFE_DEFAULT",
+                fexSmcChecksMode = "ENABLED_SAFE",
+                adrenoDriverMode = "AUTO",
+                tuDebugSysmemEnabled = true,
+                wrapperBlitEnabled = true,
+                tuDebugNoLrzEnabled = true,
+                vkd3dNonBlockingFencePolling = false,
+                qcow2L2Cache32Mb = false,
+                l2CacheSizeMb = 16,
+                madvHugepageEnabled = false,
+                useMemfdBackend = false,
+                ufsWriteBoosterEnabled = false,
+                aaudioMmapExclusive = false
+            )
+        } else {
+            vm.copy(
+                vgaCard = safeVga,
+                virglOpenGlEs = false,
+                enable3dAcceleration = false,
+                gpuAccelMode = "VIRTIO_2D",
+                turnipZinkEnabled = false,
+                useCustomTurnipDriver = false,
+                nativeContextGpuEnabled = false,
+                vulkanIcdMode = "ANDROID_SYSTEM",
+                box64DynarecPreset = "SAFE_DEFAULT",
+                fexSmcChecksMode = "ENABLED_SAFE",
+                adrenoDriverMode = "AUTO",
+                tuDebugSysmemEnabled = true,
+                wrapperBlitEnabled = true,
+                tuDebugNoLrzEnabled = true,
+                vkd3dNonBlockingFencePolling = false,
+                qcow2L2Cache32Mb = false,
+                l2CacheSizeMb = 16,
+                madvHugepageEnabled = false,
+                useMemfdBackend = false,
+                ufsWriteBoosterEnabled = false,
+                aaudioMmapExclusive = false
+            )
+        }
     }
 
     /**
@@ -217,6 +268,8 @@ object VmBootWatchdog {
             put("l2CacheSizeMb", vm.l2CacheSizeMb)
             put("madvHugepageEnabled", vm.madvHugepageEnabled)
             put("wineEnvironmentType", vm.wineEnvironmentType)
+            put("legacyXpAcpiMode", vm.legacyXpAcpiMode)
+            put("disableAcpi", vm.disableAcpi)
         }
     }
 
@@ -243,7 +296,9 @@ object VmBootWatchdog {
             qcow2L2Cache32Mb = json.optBoolean("qcow2L2Cache32Mb", vm.qcow2L2Cache32Mb),
             l2CacheSizeMb = json.optInt("l2CacheSizeMb", vm.l2CacheSizeMb),
             madvHugepageEnabled = json.optBoolean("madvHugepageEnabled", vm.madvHugepageEnabled),
-            wineEnvironmentType = json.optString("wineEnvironmentType", vm.wineEnvironmentType)
+            wineEnvironmentType = json.optString("wineEnvironmentType", vm.wineEnvironmentType),
+            legacyXpAcpiMode = json.optBoolean("legacyXpAcpiMode", vm.legacyXpAcpiMode),
+            disableAcpi = json.optBoolean("disableAcpi", vm.disableAcpi)
         )
     }
 }

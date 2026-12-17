@@ -43,7 +43,8 @@ data class IsoOsDetectionResult(
     val portForwardRules: String = "tcp::2222-:22,tcp::8080-:80",
     val inlineDiskNameHint: String = "vm_root_disk",
     val recommendedVmName: String = "Virtual Machine",
-    val hardwareSummary: String = ""
+    val hardwareSummary: String = "",
+    val legacyXpAcpiMode: Boolean = false
 ) {
     fun applyToVm(
         vm: VirtualMachineEntity,
@@ -83,7 +84,9 @@ data class IsoOsDetectionResult(
             tpm2Enabled = tpm2Enabled,
             displayResolution = displayResolution,
             portForwardRules = portForwardRules,
-            cpuExtraFlags = targetCpuFlags
+            cpuExtraFlags = targetCpuFlags,
+            legacyXpAcpiMode = legacyXpAcpiMode,
+            disableAcpi = if (legacyXpAcpiMode) vm.disableAcpi else false
         )
     }
 }
@@ -480,7 +483,8 @@ object IsoOsDetector {
                 displayResolution = "1024x768",
                 inlineDiskNameHint = "winxp_x64_root",
                 recommendedVmName = if (isServer2003) "Windows Server 2003 x64" else "Windows XP Professional x64",
-                hardwareSummary = "x86_64 • core2duo • SeaBIOS • IDE (i440FX PC) • Std VGA • RTL8139 • AC97 • 2 GB RAM"
+                hardwareSummary = "x86_64 • core2duo • SeaBIOS • IDE (i440FX PC) • Std VGA • RTL8139 • AC97 • 2 GB RAM",
+                legacyXpAcpiMode = true
             )
         }
 
@@ -524,7 +528,8 @@ object IsoOsDetector {
                 displayResolution = "1024x768",
                 inlineDiskNameHint = if (is98) "win98_root" else "winxp_x86_root",
                 recommendedVmName = title,
-                hardwareSummary = "i386 • ${if (is98) "pentium3" else "core2duo"} • SeaBIOS • IDE • Std VGA • RTL8139 • ${if (is98) "SB16" else "AC97"}"
+                hardwareSummary = "i386 • ${if (is98) "pentium3" else "core2duo"} • SeaBIOS • IDE • Std VGA • RTL8139 • ${if (is98) "SB16" else "AC97"}",
+                legacyXpAcpiMode = true
             )
         }
 

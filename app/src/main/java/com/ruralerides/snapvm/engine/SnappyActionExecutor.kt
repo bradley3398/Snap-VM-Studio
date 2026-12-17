@@ -659,6 +659,7 @@ object SnappyActionExecutor {
                     SingleStepOutcome(false, ctx.config, "No Virtual Machine selected.")
                 } else {
                     val xpFixed = vm.copy(
+                        legacyXpAcpiMode = true,
                         bootloaderMode = "SEABIOS_LEGACY",
                         storageController = "ide",
                         usbController = "piix3-usb-uhci",
@@ -668,9 +669,12 @@ object SnappyActionExecutor {
                         vgaCard = "std",
                         hyperVEnlightenments = false,
                         noHpetOnX86 = true,
-                        ioThreadEnabled = false
+                        ioThreadEnabled = false,
+                        virtioRngEnabled = false,
+                        virtioBalloonEnabled = false,
+                        tpm2Enabled = false
                     )
-                    SingleStepOutcome(true, ctx.config, "Applied Windows XP preset: SeaBIOS Legacy + IDE + Core2Duo + RTL8139 + AC97 + Standard VGA.", updatedVmEntity = xpFixed)
+                    SingleStepOutcome(true, ctx.config, "Applied Windows XP preset: Legacy XP PC (i440FX) + SeaBIOS + IDE + Core2Duo + RTL8139 + AC97 + Std VGA.", updatedVmEntity = xpFixed)
                 }
             }
 

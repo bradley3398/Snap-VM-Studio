@@ -67,7 +67,8 @@ object SnapRealFirmwareEngine {
         val ioThreadEnabled: Boolean,
         val displayResolution: String,
         val recommendedDriverSummary: String,
-        val extraCliFlags: String = ""
+        val extraCliFlags: String = "",
+        val legacyXpAcpiMode: Boolean = false
     ) {
         WIN95_98_ME(
             id = "WIN95_98_ME_REAL",
@@ -92,7 +93,8 @@ object SnapRealFirmwareEngine {
             ioThreadEnabled = false,
             displayResolution = "800x600",
             recommendedDriverSummary = "Real SeaBIOS 128K/256K + Cirrus/VBE9x + SoftGPU 3D + SoundBlaster 16 + NE2000",
-            extraCliFlags = ""
+            extraCliFlags = "",
+            legacyXpAcpiMode = true
         ),
         WIN2000_XP_X86(
             id = "WIN2000_XP_X86_REAL",
@@ -116,7 +118,8 @@ object SnapRealFirmwareEngine {
             hyperVEnlightenments = false,
             ioThreadEnabled = false,
             displayResolution = "1024x768",
-            recommendedDriverSummary = "Real SnapBIOS (SeaBIOS 256K + Splash) + VMware SVGA / SoftGPU + IDE + AC97 + RTL8139"
+            recommendedDriverSummary = "Real SnapBIOS (SeaBIOS 256K + Splash) + VMware SVGA / SoftGPU + IDE + AC97 + RTL8139",
+            legacyXpAcpiMode = true
         ),
         WIN_VISTA_7_X64(
             id = "WIN_VISTA_7_X64_REAL",
@@ -620,6 +623,7 @@ object SnapRealFirmwareEngine {
             tpm2Enabled = generation.tpm2Enabled,
             nativeSpeedMode = true,
             l2CacheSizeMb = if (generation.ramMb >= 2048) -1 else 8,
+            legacyXpAcpiMode = generation.legacyXpAcpiMode,
             customCliFlags = generation.extraCliFlags
         )
     }

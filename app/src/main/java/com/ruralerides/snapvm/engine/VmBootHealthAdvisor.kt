@@ -89,24 +89,19 @@ object VmBootHealthAdvisor {
             // 4. Legacy / Pre-Vista Windows check (XP, XP x64, 2003, 2000, 98)
             val isX86 = vm.architecture == QemuCommandBuilder.ARCH_X86_64 || vm.architecture == QemuCommandBuilder.ARCH_I386
             val isWindows = vm.osFamily.equals("Windows", ignoreCase = true)
-            val hintLower = "${vm.name} ${vm.primaryImageName} ${vm.driverIsoName.orEmpty()}".lowercase()
-            val isPreVistaWindows = isWindows && listOf(
-                "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
-                "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
-                "armpx", "crmpx", "win2000", "win 2000", "windows 2000", "win98", "win 98", "windows 98"
-            ).any { hintLower.contains(it) }
+            val isPreVistaWindows = isX86 && QemuCommandBuilder.isLegacyXpOrPreVistaWindows(vm)
 
-            if (isPreVistaWindows && isX86) {
+            if (isPreVistaWindows) {
                 val badStorage = vm.storageController !in setOf("ide", "lsi-scsi", "am53c974")
                 val badBios = !vm.bootloaderMode.startsWith("SEABIOS_") &&
                     vm.bootloaderMode != SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL
                 val badUsb = vm.usbController !in setOf("piix3-usb-uhci", "vt82c686b-usb-uhci", "none")
-                if (badStorage || badBios || badUsb || vm.hyperVEnlightenments) {
+                if (!vm.legacyXpAcpiMode || badStorage || badBios || badUsb || vm.hyperVEnlightenments) {
                     optimizable = true
                     score -= 18
                     findings += VmHealthFinding(
                         title = "Legacy Windows (XP/XP x64) needs SeaBIOS + IDE",
-                        detail = "Auto-fix switches to SeaBIOS Legacy, IDE (i440FX), Core2Duo/RTL8139, USB UHCI, and disables Hyper-V MSRs.",
+                        detail = "Auto-fix enables Legacy XP/ACPI Mode (i440FX pc), SeaBIOS Legacy, IDE, Core2Duo/RTL8139, USB UHCI, and disables Hyper-V MSRs.",
                         severity = HealthFindingSeverity.WARNING
                     )
                 }
@@ -198,16 +193,12 @@ object VmBootHealthAdvisor {
         val isX86 = tuned.architecture == QemuCommandBuilder.ARCH_X86_64 ||
             tuned.architecture == QemuCommandBuilder.ARCH_I386
         val isWindows = tuned.osFamily.equals("Windows", ignoreCase = true)
-        val hintLower = "${tuned.name} ${tuned.primaryImageName} ${tuned.driverIsoName.orEmpty()}".lowercase()
-        val isPreVistaWindows = isWindows && isX86 && listOf(
-            "winxp", "win xp", "windows xp", "windows_xp", "xp x64", "xpx64", "xp64",
-            "server 2003", "server2003", "win2003", "win 2003", "windows 2003",
-            "armpx", "crmpx", "win2000", "win 2000", "windows 2000", "win98", "win 98", "windows 98"
-        ).any { hintLower.contains(it) }
+        val isPreVistaWindows = isX86 && QemuCommandBuilder.isLegacyXpOrPreVistaWindows(tuned)
 
         val isArm64 = tuned.architecture == QemuCommandBuilder.ARCH_AARCH64
         tuned = if (isPreVistaWindows) {
             tuned.copy(
+                legacyXpAcpiMode = true,
                 bootloaderMode = if (tuned.bootloaderMode.startsWith("SEABIOS_") ||
                     tuned.bootloaderMode == SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL
                 ) {

@@ -200,7 +200,9 @@ data class CreateVmRequest(
     val dexDisplayHeight: Int = 1080,
     val externalControllerMode: Boolean = false,
     val fastRdpMode: Boolean = false,
-    val headlessNoVnc: Boolean = false
+    val headlessNoVnc: Boolean = false,
+    val legacyXpAcpiMode: Boolean = false,
+    val disableAcpi: Boolean = false
 )
 
 private data class VmHardwareTab(
@@ -406,6 +408,8 @@ fun CreateVmBottomSheet(
     var externalControllerMode by remember { mutableStateOf(false) }
     var fastRdpMode by remember { mutableStateOf(false) }
     var headlessNoVnc by remember { mutableStateOf(false) }
+    var legacyXpAcpiMode by remember { mutableStateOf(false) }
+    var disableAcpi by remember { mutableStateOf(false) }
     var userEditedName by remember { mutableStateOf(false) }
     var lastAutoAppliedIsoUri by remember { mutableStateOf<String?>(null) }
 
@@ -463,6 +467,8 @@ fun CreateVmBottomSheet(
         if (!userEditedName) {
             name = detected.recommendedVmName
         }
+        legacyXpAcpiMode = detected.legacyXpAcpiMode
+        disableAcpi = false
         onSelectOsTheme(detected.recommendedTheme)
     }
 
@@ -573,7 +579,9 @@ fun CreateVmBottomSheet(
         dexDisplayHeight = dexDisplayHeight,
         externalControllerMode = externalControllerMode,
         fastRdpMode = fastRdpMode,
-        headlessNoVnc = headlessNoVnc
+        headlessNoVnc = headlessNoVnc,
+        legacyXpAcpiMode = legacyXpAcpiMode,
+        disableAcpi = disableAcpi
     )
 
     Dialog(
@@ -851,6 +859,8 @@ fun CreateVmBottomSheet(
                                                         nativeSpeedMode = true
                                                         fastRdpMode = preset.fastRdpMode
                                                         headlessNoVnc = preset.headlessNoVnc
+                                                        legacyXpAcpiMode = preset.legacyXpAcpiMode
+                                                        disableAcpi = preset.disableAcpi
                                                         dxvkHudEnabled = preset.engineType == VirtualizationEngineType.FEX_WINE_DXVK
                                                         inlineDiskName = preset.id.lowercase() + "_disk"
                                                         inlineDiskSizeGb = preset.recommendedDiskSizeGb.coerceAtLeast(1).toFloat()
@@ -1384,6 +1394,49 @@ fun CreateVmBottomSheet(
                                         } else {
                                             ToggleRow("Disable Legacy HPET Timer (hpet=off)", noHpetOnX86) { noHpetOnX86 = it }
                                             ToggleRow("Windows Hyper-V Enlightenments (hv-time/hv-vapic)", hyperVEnlightenments) { hyperVEnlightenments = it }
+                                            ToggleRow(
+                                                label = "Legacy XP / XP x64 ACPI Mode (i440FX pc + simple CPU)",
+                                                checked = legacyXpAcpiMode,
+                                                testTag = "create_vm_legacy_xp_acpi_toggle"
+                                            ) { enabled ->
+                                                legacyXpAcpiMode = enabled
+                                                if (enabled) {
+                                                    if (bootloaderMode.startsWith("UEFI_") || bootloaderMode.startsWith("SNAPUEFI")) bootloaderMode = "SEABIOS_LEGACY"
+                                                    if (storageController !in setOf("ide", "lsi-scsi", "am53c974")) storageController = "ide"
+                                                    if (vgaCard !in setOf("std", "cirrus-vga", "vmware-svga")) vgaCard = "std"
+                                                    if (nicModel !in setOf("rtl8139", "ne2k_pci", "pcnet")) nicModel = "rtl8139"
+                                                    if (audioDevice != "sb16") audioDevice = "AC97"
+                                                    usbController = "piix3-usb-uhci"
+                                                    if (cpuModel == "AUTO_FAST" || cpuModel == "max") cpuModel = "core2duo"
+                                                    hyperVEnlightenments = false
+                                                    noHpetOnX86 = true
+                                                    ioThreadEnabled = false
+                                                    virtioRngEnabled = false
+                                                    virtioBalloonEnabled = false
+                                                    tpm2Enabled = false
+                                                    enable3dAcceleration = false
+                                                    virglOpenGlEs = false
+                                                }
+                                            }
+                                            ToggleRow(
+                                                label = "Disable ACPI (-no-acpi, fixes XP BSOD 0x000000A5)",
+                                                checked = disableAcpi,
+                                                testTag = "create_vm_disable_acpi_toggle"
+                                            ) { enabled ->
+                                                disableAcpi = enabled
+                                                if (enabled) {
+                                                    legacyXpAcpiMode = true
+                                                    if (bootloaderMode.startsWith("UEFI_") || bootloaderMode.startsWith("SNAPUEFI")) bootloaderMode = "SEABIOS_LEGACY"
+                                                    if (storageController !in setOf("ide", "lsi-scsi", "am53c974")) storageController = "ide"
+                                                    if (vgaCard !in setOf("std", "cirrus-vga", "vmware-svga")) vgaCard = "std"
+                                                    hyperVEnlightenments = false
+                                                    noHpetOnX86 = true
+                                                    ioThreadEnabled = false
+                                                    virtioRngEnabled = false
+                                                    virtioBalloonEnabled = false
+                                                    tpm2Enabled = false
+                                                }
+                                            }
                                         }
                                         OutlinedTextField(
                                             value = cpuExtraFlags,
@@ -2272,6 +2325,37 @@ fun CreateVmBottomSheet(
 
                                         ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on)", bootMenuEnabled) { bootMenuEnabled = it }
                                         ToggleRow("Windows 11 TPM 2.0 / RAM / SecureBoot Auto-Bypass (OEMDRV)", tpm2Enabled) { tpm2Enabled = it }
+                                        if (architecture != QemuCommandBuilder.ARCH_AARCH64) {
+                                            ToggleRow(
+                                                label = "Legacy XP / XP x64 ACPI Mode (i440FX pc + simple CPU)",
+                                                checked = legacyXpAcpiMode,
+                                                testTag = "create_vm_bios_legacy_xp_acpi_toggle"
+                                            ) { enabled ->
+                                                legacyXpAcpiMode = enabled
+                                                if (enabled) {
+                                                    if (bootloaderMode.startsWith("UEFI_") || bootloaderMode.startsWith("SNAPUEFI")) bootloaderMode = "SEABIOS_LEGACY"
+                                                    if (storageController !in setOf("ide", "lsi-scsi", "am53c974")) storageController = "ide"
+                                                    if (vgaCard !in setOf("std", "cirrus-vga", "vmware-svga")) vgaCard = "std"
+                                                    if (nicModel !in setOf("rtl8139", "ne2k_pci", "pcnet")) nicModel = "rtl8139"
+                                                    if (audioDevice != "sb16") audioDevice = "AC97"
+                                                    usbController = "piix3-usb-uhci"
+                                                    hyperVEnlightenments = false
+                                                    noHpetOnX86 = true
+                                                    ioThreadEnabled = false
+                                                    virtioRngEnabled = false
+                                                    virtioBalloonEnabled = false
+                                                    tpm2Enabled = false
+                                                }
+                                            }
+                                            ToggleRow(
+                                                label = "Disable ACPI (-no-acpi, fixes XP BSOD 0x000000A5)",
+                                                checked = disableAcpi,
+                                                testTag = "create_vm_bios_disable_acpi_toggle"
+                                            ) { enabled ->
+                                                disableAcpi = enabled
+                                                if (enabled) legacyXpAcpiMode = true
+                                            }
+                                        }
 
                                         AnimatedVisibility(visible = bootloaderMode == "DIRECT_LINUX_KERNEL" || pickedKernel != null) {
                                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2315,7 +2399,8 @@ fun CreateVmBottomSheet(
                                             ethernetEnabled, portForwardRules, tpm2Enabled, audioDevice, audioBackend,
                                             l2CacheSizeMb, autoWarmResumeEnabled, useUnixSocketVnc,
                                             fastRdpMode, headlessNoVnc, dxvkHudEnabled, fexTsoMode, wineEsyncEnabled,
-                                            dexDisplayWidth, dexDisplayHeight, externalControllerMode
+                                            dexDisplayWidth, dexDisplayHeight, externalControllerMode,
+                                            legacyXpAcpiMode, disableAcpi
                                         ) {
                                             com.ruralerides.snapvm.data.VirtualMachineEntity(
                                                 name = name.ifBlank { "New VM" },
@@ -2367,7 +2452,9 @@ fun CreateVmBottomSheet(
                                                 dexDisplayHeight = dexDisplayHeight,
                                                 externalControllerMode = externalControllerMode,
                                                 fastRdpMode = fastRdpMode,
-                                                headlessNoVnc = headlessNoVnc
+                                                headlessNoVnc = headlessNoVnc,
+                                                legacyXpAcpiMode = legacyXpAcpiMode,
+                                                disableAcpi = disableAcpi
                                             )
                                         }
                                         val cliString = remember(previewVm, preFlight.capabilities) {
@@ -2661,11 +2748,15 @@ fun SafPickerRow(
 fun ToggleRow(
     label: String,
     checked: Boolean,
+    testTag: String? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val tokens = LocalSnapVmThemeTokens.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

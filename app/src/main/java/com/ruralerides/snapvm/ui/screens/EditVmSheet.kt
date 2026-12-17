@@ -223,6 +223,8 @@ fun EditVmBottomSheet(
     var dexDisplayWidth by remember(vm.id) { mutableIntStateOf(vm.dexDisplayWidth) }
     var dexDisplayHeight by remember(vm.id) { mutableIntStateOf(vm.dexDisplayHeight) }
     var externalControllerMode by remember(vm.id) { mutableStateOf(vm.externalControllerMode) }
+    var legacyXpAcpiMode by remember(vm.id) { mutableStateOf(vm.legacyXpAcpiMode) }
+    var disableAcpi by remember(vm.id) { mutableStateOf(vm.disableAcpi) }
     // Master Upgrade + Omega + Titan + QEMU 11.1 fields
     var arm64VectorMode by remember(vm.id) { mutableStateOf(vm.arm64VectorMode) }
     var arm32CompatMode by remember(vm.id) { mutableStateOf(vm.arm64Aarch64Off) }
@@ -272,7 +274,9 @@ fun EditVmBottomSheet(
         vm.ramLimitMb,
         vm.cpuCores,
         vm.hyperVEnlightenments,
-        vm.tpm2Enabled
+        vm.tpm2Enabled,
+        vm.legacyXpAcpiMode,
+        vm.disableAcpi
     ) {
         engineType = vm.engineType
         architecture = vm.architecture
@@ -333,6 +337,8 @@ fun EditVmBottomSheet(
         dexDisplayWidth = vm.dexDisplayWidth
         dexDisplayHeight = vm.dexDisplayHeight
         externalControllerMode = vm.externalControllerMode
+        legacyXpAcpiMode = vm.legacyXpAcpiMode
+        disableAcpi = vm.disableAcpi
     }
 
     val editSheetContext = androidx.compose.ui.platform.LocalContext.current
@@ -506,7 +512,9 @@ fun EditVmBottomSheet(
         scheduledBootHour = scheduleStartHour,
         scheduledStopHour = scheduleStopHour,
         chargerOnlyMode = scheduleChargerOnly,
-        pinnedForWidget = pinnedForWidget
+        pinnedForWidget = pinnedForWidget,
+        legacyXpAcpiMode = legacyXpAcpiMode,
+        disableAcpi = disableAcpi
     )
 
     Dialog(
@@ -1153,6 +1161,49 @@ fun EditVmBottomSheet(
                                         } else {
                                             ToggleRow("Disable Legacy HPET Timer (hpet=off)", noHpetOnX86) { noHpetOnX86 = it }
                                             ToggleRow("Windows Hyper-V Enlightenments (hv-time/hv-vapic)", hyperVEnlightenments) { hyperVEnlightenments = it }
+                                            ToggleRow(
+                                                label = "Legacy XP / XP x64 ACPI Mode (i440FX pc + simple CPU)",
+                                                checked = legacyXpAcpiMode,
+                                                testTag = "edit_vm_legacy_xp_acpi_toggle"
+                                            ) { enabled ->
+                                                legacyXpAcpiMode = enabled
+                                                if (enabled) {
+                                                    if (bootloaderMode.startsWith("UEFI_") || bootloaderMode.startsWith("SNAPUEFI")) bootloaderMode = "SEABIOS_LEGACY"
+                                                    if (storageController !in setOf("ide", "lsi-scsi", "am53c974")) storageController = "ide"
+                                                    if (vgaCard !in setOf("std", "cirrus-vga", "vmware-svga")) vgaCard = "std"
+                                                    if (nicModel !in setOf("rtl8139", "ne2k_pci", "pcnet")) nicModel = "rtl8139"
+                                                    if (audioDevice != "sb16") audioDevice = "AC97"
+                                                    usbController = "piix3-usb-uhci"
+                                                    if (cpuModel == "AUTO_FAST" || cpuModel == "max") cpuModel = "core2duo"
+                                                    hyperVEnlightenments = false
+                                                    noHpetOnX86 = true
+                                                    ioThreadEnabled = false
+                                                    virtioRngEnabled = false
+                                                    virtioBalloonEnabled = false
+                                                    tpm2Enabled = false
+                                                    enable3dAcceleration = false
+                                                    virgl = false
+                                                }
+                                            }
+                                            ToggleRow(
+                                                label = "Disable ACPI (-no-acpi, fixes XP BSOD 0x000000A5)",
+                                                checked = disableAcpi,
+                                                testTag = "edit_vm_disable_acpi_toggle"
+                                            ) { enabled ->
+                                                disableAcpi = enabled
+                                                if (enabled) {
+                                                    legacyXpAcpiMode = true
+                                                    if (bootloaderMode.startsWith("UEFI_") || bootloaderMode.startsWith("SNAPUEFI")) bootloaderMode = "SEABIOS_LEGACY"
+                                                    if (storageController !in setOf("ide", "lsi-scsi", "am53c974")) storageController = "ide"
+                                                    if (vgaCard !in setOf("std", "cirrus-vga", "vmware-svga")) vgaCard = "std"
+                                                    hyperVEnlightenments = false
+                                                    noHpetOnX86 = true
+                                                    ioThreadEnabled = false
+                                                    virtioRngEnabled = false
+                                                    virtioBalloonEnabled = false
+                                                    tpm2Enabled = false
+                                                }
+                                            }
                                         }
                                         OutlinedTextField(
                                             value = cpuExtraFlags,
@@ -1909,6 +1960,37 @@ fun EditVmBottomSheet(
                                         }
                                         ToggleRow("Enable BIOS/UEFI Boot Menu (-boot menu=on,splash-time=5000)", bootMenuEnabled) { bootMenuEnabled = it }
                                         ToggleRow("Windows 11 TPM 2.0 / RAM / SecureBoot Auto-Bypass (OEMDRV)", tpm2Enabled) { tpm2Enabled = it }
+                                        if (architecture != QemuCommandBuilder.ARCH_AARCH64) {
+                                            ToggleRow(
+                                                label = "Legacy XP / XP x64 ACPI Mode (i440FX pc + simple CPU)",
+                                                checked = legacyXpAcpiMode,
+                                                testTag = "edit_vm_bios_legacy_xp_acpi_toggle"
+                                            ) { enabled ->
+                                                legacyXpAcpiMode = enabled
+                                                if (enabled) {
+                                                    if (bootloaderMode.startsWith("UEFI_") || bootloaderMode.startsWith("SNAPUEFI")) bootloaderMode = "SEABIOS_LEGACY"
+                                                    if (storageController !in setOf("ide", "lsi-scsi", "am53c974")) storageController = "ide"
+                                                    if (vgaCard !in setOf("std", "cirrus-vga", "vmware-svga")) vgaCard = "std"
+                                                    if (nicModel !in setOf("rtl8139", "ne2k_pci", "pcnet")) nicModel = "rtl8139"
+                                                    if (audioDevice != "sb16") audioDevice = "AC97"
+                                                    usbController = "piix3-usb-uhci"
+                                                    hyperVEnlightenments = false
+                                                    noHpetOnX86 = true
+                                                    ioThreadEnabled = false
+                                                    virtioRngEnabled = false
+                                                    virtioBalloonEnabled = false
+                                                    tpm2Enabled = false
+                                                }
+                                            }
+                                            ToggleRow(
+                                                label = "Disable ACPI (-no-acpi, fixes XP BSOD 0x000000A5)",
+                                                checked = disableAcpi,
+                                                testTag = "edit_vm_bios_disable_acpi_toggle"
+                                            ) { enabled ->
+                                                disableAcpi = enabled
+                                                if (enabled) legacyXpAcpiMode = true
+                                            }
+                                        }
                                         if (architecture == QemuCommandBuilder.ARCH_AARCH64) {
                                             OutlinedTextField(
                                                 value = arm64ShimPath,

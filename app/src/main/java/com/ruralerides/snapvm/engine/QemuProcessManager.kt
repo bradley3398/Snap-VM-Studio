@@ -848,7 +848,12 @@ class QemuProcessManager(
                 baseEffectiveVm.copy(displayBackend = safeBaseDisplay)
             }
             val effectiveVm = if (safeSeaBiosMinimalFallback) {
-                val safeCpu = if (baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_I386) "qemu32" else "qemu64"
+                val isLegacyXp = QemuCommandBuilder.isLegacyXpOrPreVistaWindows(baseAdjustedVm)
+                val safeCpu = when {
+                    isLegacyXp && baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_X86_64 -> "core2duo"
+                    baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_I386 -> "qemu32"
+                    else -> "qemu64"
+                }
                 val omitAc97 = baseAdjustedVm.audioDevice.equals("AC97", ignoreCase = true)
                 baseAdjustedVm.copy(
                     bootloaderMode = if (baseAdjustedVm.architecture == QemuCommandBuilder.ARCH_AARCH64) {
@@ -865,7 +870,12 @@ class QemuProcessManager(
                     enable3dAcceleration = false,
                     virglOpenGlEs = false,
                     audioDevice = if (omitAc97) "none" else baseAdjustedVm.audioDevice,
-                    audioBackend = if (omitAc97) "none" else baseAdjustedVm.audioBackend
+                    audioBackend = if (omitAc97) "none" else baseAdjustedVm.audioBackend,
+                    legacyXpAcpiMode = isLegacyXp || baseAdjustedVm.legacyXpAcpiMode,
+                    disableAcpi = if (isLegacyXp) true else baseAdjustedVm.disableAcpi,
+                    storageController = if (isLegacyXp) "ide" else baseAdjustedVm.storageController,
+                    hyperVEnlightenments = if (isLegacyXp) false else baseAdjustedVm.hyperVEnlightenments,
+                    noHpetOnX86 = if (isLegacyXp) true else baseAdjustedVm.noHpetOnX86
                 )
             } else {
                 baseAdjustedVm
@@ -1372,6 +1382,21 @@ class QemuProcessManager(
                                                     val completedLine = lineBuf.toString()
                                                     appendLog("STDOUT", completedLine)
                                                     lineBuf.clear()
+                                                    val lineLow = completedLine.lowercase()
+                                                    if (lineLow.contains("0x000000a5") ||
+                                                        lineLow.contains("000000a5") ||
+                                                        lineLow.contains("not fully acpi compliant") ||
+                                                        lineLow.contains("acpi_bios_error")
+                                                    ) {
+                                                        stderrBuffer.add(completedLine)
+                                                        QemuCrashAnalyzer.analyze(stderrBuffer.toList(), 0)?.let { liveDiag ->
+                                                            _crashDiagnosis.value = liveDiag
+                                                            appendLog(
+                                                                "SYSTEM",
+                                                                "[QEMU-ACPI] Detected Windows XP ACPI BSOD (STOP: 0x000000A5) — Enable Legacy XP + Disable ACPI (-no-acpi) fix ready!"
+                                                            )
+                                                        }
+                                                    }
                                                     val lineNowMs = System.currentTimeMillis()
                                                     if (autoBootAnyKeyEnabled && isUefiRemovableBootStartLine(completedLine) && (lineNowMs - lastAutoBootKeyMs) > 5_000L) {
                                                         lastAutoBootKeyMs = lineNowMs
@@ -1811,7 +1836,21 @@ class QemuProcessManager(
                         if (rec.shouldOfferSafeModePrompt) {
                             appendLog("SYSTEM", "[WATCHDOG] ${rec.summaryBanner}")
                         }
-                        val diagnosis = QemuCrashAnalyzer.analyze(stderrBuffer.toList(), exitCode)
+                        val rawDiagnosis = QemuCrashAnalyzer.analyze(stderrBuffer.toList(), exitCode)
+                        val diagnosis = if (rawDiagnosis == null &&
+                            elapsedMs < VmBootWatchdog.CLEAN_BOOT_THRESHOLD_MS &&
+                            QemuCommandBuilder.isLegacyXpOrPreVistaWindows(effectiveVm) &&
+                            !effectiveVm.disableAcpi
+                        ) {
+                            QemuCrashDiagnosis(
+                                category = CrashDiagnosisCategory.XP_ACPI_COMPATIBILITY,
+                                summary = "Legacy Windows XP / XP x64 exited early (code=$exitCode). Try Legacy i440FX PC mode + Disable ACPI (-no-acpi) to prevent STOP: 0x000000A5.",
+                                rootCauseLine = stderrTail.ifBlank { "Early exit code $exitCode" },
+                                exitCode = exitCode
+                            )
+                        } else {
+                            rawDiagnosis
+                        }
                         _crashDiagnosis.value = diagnosis
                         if (diagnosis != null) {
                             appendLog("SYSTEM", "[QEMU-CRASH] ${diagnosis.category.title}: ${diagnosis.summary}")

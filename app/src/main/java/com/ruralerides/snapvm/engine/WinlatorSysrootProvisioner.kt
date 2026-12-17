@@ -3354,7 +3354,12 @@ object WinlatorSysrootProvisioner {
             listOf("lib/wine/x86_64-windows", "lib64/wine/x86_64-windows")
         }
         val unixRelDirs = if (isArm64) {
-            listOf("lib/wine/aarch64-unix", "lib64/wine/aarch64-unix")
+            listOf(
+                "lib/wine/aarch64-unix",
+                "lib/wine/arm64ec-unix",
+                "lib64/wine/aarch64-unix",
+                "lib64/wine/arm64ec-unix"
+            )
         } else {
             listOf("lib/wine/x86_64-unix", "lib64/wine/x86_64-unix")
         }

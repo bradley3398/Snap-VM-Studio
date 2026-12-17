@@ -22,8 +22,10 @@ import com.ruralerides.snapvm.engine.HostCpuTopologyClass
 import com.ruralerides.snapvm.engine.HostGpuFamily
 import com.ruralerides.snapvm.engine.HostRamTier
 import com.ruralerides.snapvm.engine.HostVirtualizationTier
+import com.ruralerides.snapvm.engine.CrashDiagnosisCategory
 import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuCrashAnalyzer
 import com.ruralerides.snapvm.engine.QemuDiskCreator
 import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.QmpClient
@@ -531,9 +533,10 @@ class SnapVmProductionAuditTest {
                     filesystemUnixBound = true
                 )
             )
-            // Falls back to ":0" only when TCP is unavailable and a Unix socket is bound.
+            // ARM64EC MUST unconditionally force TCP loopback 127.0.0.1:0 instead of DISPLAY=":0"
+            // so native ARM64 libX11.so.6 never fails probing /tmp/.X11-unix/X0 on Android.
             assertEquals(
-                ":0",
+                "127.0.0.1:0",
                 WineLaunchSpecBuilder.resolveWineDisplay(
                     abstractUnixBound = false,
                     isArm64EcRuntime = true,
@@ -574,7 +577,7 @@ class SnapVmProductionAuditTest {
             )
             assertEquals("127.0.0.1:0", envTcp["DISPLAY"])
 
-            // ARM64EC Proton falls back to :0 only when TCP is NOT bound and filesystem Unix socket is bound
+            // ARM64EC Proton always forces TCP loopback 127.0.0.1:0 even when Unix socket flags are set
             val env = WineLaunchSpecBuilder.buildWineProcessEnv(
                 baseEnv = mutableMapOf("LD_LIBRARY_PATH" to sysrootLib.absolutePath),
                 filesDir = tempRoot,
@@ -586,7 +589,7 @@ class SnapVmProductionAuditTest {
                 tcpDisplayBound = false,
                 filesystemUnixDisplayBound = true
             )
-            assertEquals(":0", env["DISPLAY"])
+            assertEquals("127.0.0.1:0", env["DISPLAY"])
 
             val ldParts = env["LD_LIBRARY_PATH"].orEmpty().split(':')
             val protonLibIdx = ldParts.indexOf(File(protonRoot, "lib").absolutePath)
@@ -614,6 +617,7 @@ class SnapVmProductionAuditTest {
             )
 
             // WineRuntimeDoctor must accept both ":0" and "127.0.0.1:0"
+            env["DISPLAY"] = ":0"
             val docUnix = WineRuntimeDoctor.runPreFlightSelfHeal(
                 filesDir = tempRoot,
                 env = env,
@@ -676,8 +680,7 @@ class SnapVmProductionAuditTest {
             val diag = WineRuntimeElfValidator.classifyBox64WrappedBinaryInterpreter(wineBin)
             assertTrue(diag.isX86_64)
             assertTrue(diag.isBionicX86_64Linker)
-            assertNotNull(diag.warningMessage)
-            assertTrue(diag.warningMessage!!.contains("/system/bin/linker64"))
+            assertNull("Bionic /system/bin/linker64 executes cleanly under Box64 and must not emit error warnings", diag.warningMessage)
 
             val prefixDir = File(tempRoot, "wine_prefix_vm_14").apply { mkdirs() }
             val env = WineLaunchSpecBuilder.buildWineProcessEnv(
@@ -1462,29 +1465,25 @@ class SnapVmProductionAuditTest {
                 WineLaunchSpecBuilder.isArm64EcRuntime(proton11Slot)
             )
 
-            // 2. ensureX11AndModuleDebugChannels strips negations and adds trace+x11drv, trace+module, err+x11drv, err+module, warn+x11drv, warn+win, warn+module, warn+system
+            // 2. ensureX11AndModuleDebugChannels switches ARM64EC channels to +loaddll,+gdi,+x11drv,+explorer,+winediag,err+all and strips repetitive trace+module/trace+system
             val traceDebug = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
-                rawDebug = "-all,-x11drv,-module,trace-x11drv,trace-module,warn-module,-system,warn-system,trace-system,fixme-all",
+                rawDebug = "-all,-x11drv,-module,trace-x11drv,trace+module,trace-gdi,-explorer,-winediag,trace+system,fixme-all",
                 includeX11Warnings = true,
                 includeArm64EcTraces = true
             )
-            assertTrue("WINEDEBUG must include err+x11drv: $traceDebug", traceDebug.contains("err+x11drv"))
-            assertTrue("WINEDEBUG must include err+module: $traceDebug", traceDebug.contains("err+module"))
-            assertTrue("WINEDEBUG must include warn+x11drv: $traceDebug", traceDebug.contains("warn+x11drv"))
+            assertTrue("WINEDEBUG must include +loaddll: $traceDebug", traceDebug.contains("+loaddll"))
+            assertTrue("WINEDEBUG must include +gdi: $traceDebug", traceDebug.contains("+gdi"))
+            assertTrue("WINEDEBUG must include +x11drv: $traceDebug", traceDebug.contains("+x11drv"))
+            assertTrue("WINEDEBUG must include +explorer: $traceDebug", traceDebug.contains("+explorer"))
+            assertTrue("WINEDEBUG must include +winediag: $traceDebug", traceDebug.contains("+winediag"))
+            assertTrue("WINEDEBUG must include err+all: $traceDebug", traceDebug.contains("err+all"))
             assertTrue("WINEDEBUG must include warn+win: $traceDebug", traceDebug.contains("warn+win"))
-            assertTrue("WINEDEBUG must include warn+module: $traceDebug", traceDebug.contains("warn+module"))
-            assertTrue("WINEDEBUG must include warn+system: $traceDebug", traceDebug.contains("warn+system"))
-            assertTrue("WINEDEBUG must include trace+x11drv: $traceDebug", traceDebug.contains("trace+x11drv"))
-            assertTrue("WINEDEBUG must include trace+module: $traceDebug", traceDebug.contains("trace+module"))
             assertFalse("WINEDEBUG must strip trace-x11drv: $traceDebug", traceDebug.contains("trace-x11drv"))
-            assertFalse("WINEDEBUG must strip trace-module: $traceDebug", traceDebug.contains("trace-module"))
-            assertFalse("WINEDEBUG must strip warn-module: $traceDebug", traceDebug.contains("warn-module"))
-            assertFalse("WINEDEBUG must strip warn-system: $traceDebug", traceDebug.contains("warn-system"))
+            assertFalse("WINEDEBUG must suppress noisy trace+module: $traceDebug", traceDebug.contains("trace+module"))
+            assertFalse("WINEDEBUG must suppress noisy trace+system: $traceDebug", traceDebug.contains("trace+system"))
             assertFalse("WINEDEBUG must strip -x11drv: $traceDebug", traceDebug.contains("-x11drv"))
-            assertFalse("WINEDEBUG must strip -module: $traceDebug", traceDebug.contains("-module"))
-            assertFalse("WINEDEBUG must strip -system: $traceDebug", traceDebug.contains("-system"))
 
-            // 3. buildWineProcessEnv sets DISPLAY=127.0.0.1:0, ARM64EC WINEDEBUG traces, WINEDLLOVERRIDES winex11.drv=b, and arm64ec-windows WINEDLLPATH
+            // 3. buildWineProcessEnv sets DISPLAY=127.0.0.1:0, ARM64EC WINEDEBUG channels, WINEDLLOVERRIDES winex11.drv=b, and arm64ec-windows WINEDLLPATH
             val prefixDir = File(tempRoot, "wine_prefix_vm_13").apply {
                 File(this, "drive_c/windows/system32").mkdirs()
             }
@@ -1504,14 +1503,14 @@ class SnapVmProductionAuditTest {
             )
             assertEquals("127.0.0.1:0", env["DISPLAY"])
             val wineDebug = env["WINEDEBUG"].orEmpty()
-            assertTrue("ARM64EC env WINEDEBUG must enable trace+x11drv: $wineDebug", wineDebug.contains("trace+x11drv"))
-            assertTrue("ARM64EC env WINEDEBUG must enable trace+module: $wineDebug", wineDebug.contains("trace+module"))
-            assertTrue("ARM64EC env WINEDEBUG must enable warn+module: $wineDebug", wineDebug.contains("warn+module"))
-            assertTrue("ARM64EC env WINEDEBUG must enable warn+system: $wineDebug", wineDebug.contains("warn+system"))
-            assertTrue("ARM64EC env WINEDEBUG must enable err+x11drv: $wineDebug", wineDebug.contains("err+x11drv"))
-            assertTrue("ARM64EC env WINEDEBUG must enable err+module: $wineDebug", wineDebug.contains("err+module"))
-            assertTrue("ARM64EC env WINEDEBUG must enable warn+x11drv: $wineDebug", wineDebug.contains("warn+x11drv"))
+            assertTrue("ARM64EC env WINEDEBUG must enable +loaddll: $wineDebug", wineDebug.contains("+loaddll"))
+            assertTrue("ARM64EC env WINEDEBUG must enable +gdi: $wineDebug", wineDebug.contains("+gdi"))
+            assertTrue("ARM64EC env WINEDEBUG must enable +x11drv: $wineDebug", wineDebug.contains("+x11drv"))
+            assertTrue("ARM64EC env WINEDEBUG must enable +explorer: $wineDebug", wineDebug.contains("+explorer"))
+            assertTrue("ARM64EC env WINEDEBUG must enable +winediag: $wineDebug", wineDebug.contains("+winediag"))
+            assertTrue("ARM64EC env WINEDEBUG must enable err+all: $wineDebug", wineDebug.contains("err+all"))
             assertTrue("ARM64EC env WINEDEBUG must enable warn+win: $wineDebug", wineDebug.contains("warn+win"))
+            assertFalse("ARM64EC env WINEDEBUG must omit trace+module spam: $wineDebug", wineDebug.contains("trace+module"))
 
             val dllOverrides = env["WINEDLLOVERRIDES"].orEmpty()
             assertTrue("WINEDLLOVERRIDES must enforce winex11.drv=b: $dllOverrides", dllOverrides.contains("winex11.drv=b"))
@@ -1701,9 +1700,9 @@ class SnapVmProductionAuditTest {
                 env["LD_LIBRARY_PATH"].orEmpty().contains(turnipDir.absolutePath)
             )
             val dbg = env["WINEDEBUG"].orEmpty()
-            assertTrue("ARM64EC WINEDEBUG must enable trace+driver: $dbg", dbg.contains("trace+driver"))
-            assertTrue("ARM64EC WINEDEBUG must enable warn+vulkan: $dbg", dbg.contains("warn+vulkan"))
-            assertTrue("ARM64EC WINEDEBUG must enable err+vulkan: $dbg", dbg.contains("err+vulkan"))
+            assertTrue("ARM64EC WINEDEBUG must enable +x11drv: $dbg", dbg.contains("+x11drv"))
+            assertTrue("ARM64EC WINEDEBUG must enable +loaddll: $dbg", dbg.contains("+loaddll"))
+            assertTrue("ARM64EC WINEDEBUG must enable err+all: $dbg", dbg.contains("err+all"))
 
             val sysReg = File(prefixDir, "system.reg")
             sysReg.writeText(
@@ -2050,10 +2049,13 @@ class SnapVmProductionAuditTest {
             assertEquals(turnipIcd.absolutePath, env["VK_ICD_FILENAMES"])
             assertEquals(turnipIcd.absolutePath, env["VK_DRIVER_FILES"])
             assertFalse(env.containsKey("PROTON_USE_WINED3D"))
-            assertTrue(winedebug.contains("trace+system"))
-            assertTrue(winedebug.contains("trace+vulkan"))
-            assertTrue(winedebug.contains("trace+x11drv"))
-            assertTrue(winedebug.contains("trace+module"))
+            assertTrue(winedebug.contains("+loaddll"))
+            assertTrue(winedebug.contains("+gdi"))
+            assertTrue(winedebug.contains("+x11drv"))
+            assertTrue(winedebug.contains("+explorer"))
+            assertTrue(winedebug.contains("+winediag"))
+            assertTrue(winedebug.contains("err+all"))
+            assertFalse(winedebug.contains("trace+module"))
             val overrides = env["WINEDLLOVERRIDES"].orEmpty()
             assertTrue(overrides.contains("winex11.drv=b"))
             assertFalse(overrides.contains("winevulkan=d"))
@@ -2074,6 +2076,310 @@ class SnapVmProductionAuditTest {
             assertTrue(diagLine.contains("ldVulkan=["))
             assertTrue(diagLine.contains("vulkan_khronos"))
             assertTrue(diagLine.contains("reg=["))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Windows XP and XP x64 ACPI compatibility uses i440fx pc simple smp legacy devices and no-acpi`() {
+        val xpPreset = QemuCommandBuilder.VM_PRESETS.first { it.id == "WINXP_X64_EDITION" }
+        assertTrue("WINXP_X64_EDITION preset must enable legacyXpAcpiMode", xpPreset.legacyXpAcpiMode)
+
+        // 1. Default x86_64 entity named Windows XP x64 without manually overriding UEFI/q35 defaults
+        val xpX64Entity = VirtualMachineEntity(
+            id = 901,
+            name = "Windows XP x64 SP2",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_X86_64,
+            cpuCores = 2,
+            ramLimitMb = 2048,
+            primaryImageUri = "/tmp/winxp_x64.qcow2",
+            primaryImageName = "winxp_x64.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 10L * 1024L * 1024L * 1024L,
+            legacyXpAcpiMode = true
+        )
+        val xpArgs = QemuCommandBuilder.buildCommand(
+            vm = xpX64Entity,
+            primaryImagePath = "/tmp/winxp_x64.qcow2",
+            driverIsoPath = "/tmp/winxp_x64.iso",
+            nativeLibraryDir = "",
+            kvmAccessible = false,
+            uefiBiosPath = null,
+            uefiVarsPath = "/tmp/vars.fd"
+        )
+        val xpCmd = xpArgs.joinToString(" ")
+        assertTrue("XP x64 must select classic i440FX pc machine: $xpCmd", xpCmd.contains("-machine pc"))
+        assertFalse("XP x64 must never use q35: $xpCmd", xpCmd.contains("q35"))
+        assertTrue("XP x64 must use simple flat -smp 2 without sockets/cores/threads: $xpCmd", xpCmd.contains("-smp 2") && !xpCmd.contains("sockets=1"))
+        assertTrue("XP x64 must attach IDE HDD: $xpCmd", xpCmd.contains("ide-hd"))
+        assertTrue("XP x64 must attach IDE CD-ROM: $xpCmd", xpCmd.contains("ide-cd"))
+        assertTrue("XP x64 must default to std VGA: $xpCmd", xpCmd.contains("-vga std"))
+        assertTrue("XP x64 must use rtl8139 NIC: $xpCmd", xpCmd.contains("rtl8139"))
+        assertTrue("XP x64 must use AC97 audio: $xpCmd", xpCmd.contains("AC97"))
+        assertTrue("XP x64 must use piix3-usb-uhci: $xpCmd", xpCmd.contains("piix3-usb-uhci"))
+        assertFalse("XP x64 must not emit Hyper-V flags: $xpCmd", xpCmd.contains("hv-time"))
+        assertFalse("XP x64 must not attach virtio-rng-pci: $xpCmd", xpCmd.contains("virtio-rng-pci"))
+        assertFalse("XP x64 must not attach virtio-balloon-pci: $xpCmd", xpCmd.contains("virtio-balloon-pci"))
+        assertFalse("XP x64 must not attach virtio-scsi-pci: $xpCmd", xpCmd.contains("virtio-scsi-pci"))
+        assertFalse("XP x64 must omit PIIX4_PM.disable_s3=1: $xpCmd", xpCmd.contains("PIIX4_PM.disable_s3=1"))
+        assertFalse("XP x64 should not emit -no-acpi unless requested: $xpCmd", xpCmd.contains("-no-acpi"))
+
+        // 2. Disable ACPI (-no-acpi) fallback emits -no-acpi and clamps -smp 1
+        val noAcpiArgs = QemuCommandBuilder.buildCommand(
+            vm = xpX64Entity.copy(disableAcpi = true, vgaCard = "vmware-svga"),
+            primaryImagePath = "/tmp/winxp_x64.qcow2",
+            driverIsoPath = null,
+            nativeLibraryDir = "",
+            kvmAccessible = false,
+            uefiBiosPath = null
+        )
+        val noAcpiCmd = noAcpiArgs.joinToString(" ")
+        assertTrue("Disable ACPI toggle must emit -no-acpi on pc machine: $noAcpiCmd", noAcpiCmd.contains("-no-acpi"))
+        assertTrue("Disable ACPI must keep -machine pc: $noAcpiCmd", noAcpiCmd.contains("-machine pc"))
+        assertTrue("Disable ACPI must use single vCPU -smp 1: $noAcpiCmd", noAcpiCmd.contains("-smp 1"))
+        assertTrue("Explicit vmware-svga must be preserved on XP: $noAcpiCmd", noAcpiCmd.contains("-device vmware-svga"))
+
+        // 3. Watchdog Safe Mode + LKG snapshot round-trip
+        val brokenXp = xpX64Entity.copy(
+            bootloaderMode = "UEFI_X86_64",
+            storageController = "nvme",
+            vgaCard = "virtio-vga-gl",
+            nicModel = "virtio-net-pci",
+            usbController = "qemu-xhci",
+            hyperVEnlightenments = true,
+            virtioRngEnabled = true,
+            virtioBalloonEnabled = true,
+            legacyXpAcpiMode = false,
+            disableAcpi = false
+        )
+        val safeXp = VmBootWatchdog.buildSafeModeRecoveredVm(brokenXp)
+        assertTrue("Watchdog Safe Mode must enable legacyXpAcpiMode for XP", safeXp.legacyXpAcpiMode)
+        assertTrue("Watchdog Safe Mode must enable -no-acpi fallback for crashing XP", safeXp.disableAcpi)
+        assertEquals("SEABIOS_LEGACY", safeXp.bootloaderMode)
+        assertEquals("ide", safeXp.storageController)
+        assertEquals("std", safeXp.vgaCard)
+        assertEquals("rtl8139", safeXp.nicModel)
+        assertEquals("piix3-usb-uhci", safeXp.usbController)
+        assertFalse(safeXp.hyperVEnlightenments)
+        assertFalse(safeXp.virtioRngEnabled)
+        assertFalse(safeXp.virtioBalloonEnabled)
+
+        val lkgJson = VmBootWatchdog.serializeSnapshot(safeXp)
+        val restoredXp = VmBootWatchdog.applySnapshot(brokenXp, lkgJson)
+        assertTrue("LKG snapshot must preserve legacyXpAcpiMode", restoredXp.legacyXpAcpiMode)
+        assertTrue("LKG snapshot must preserve disableAcpi", restoredXp.disableAcpi)
+
+        // 4. QemuCrashAnalyzer detects STOP: 0x000000A5 ACPI BIOS error and fixes config
+        val acpiDiag = QemuCrashAnalyzer.analyze(
+            listOf("*** STOP: 0x000000A5 (0x00000011,0x00000008) The BIOS in this system is not fully ACPI compliant"),
+            exitCode = 1
+        )
+        assertNotNull("Analyzer must detect STOP 0x000000A5", acpiDiag)
+        assertEquals(CrashDiagnosisCategory.XP_ACPI_COMPATIBILITY, acpiDiag?.category)
+        val autoFixedXp = QemuCrashAnalyzer.applyAutoFix(brokenXp, CrashDiagnosisCategory.XP_ACPI_COMPATIBILITY)
+        assertTrue(autoFixedXp.legacyXpAcpiMode)
+        assertTrue(autoFixedXp.disableAcpi)
+        assertEquals("SEABIOS_LEGACY", autoFixedXp.bootloaderMode)
+        assertEquals("ide", autoFixedXp.storageController)
+        assertEquals("std", autoFixedXp.vgaCard)
+    }
+
+    @Test
+    fun `ARM64EC Proton ensures all 7 X11 client libraries in final LD_LIBRARY_PATH, finds arm64ec-unix winex11, and filters load_dll spam`() {
+        val tempRoot = Files.createTempDirectory("snapvm_arm64ec_x11_so_audit").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val sysrootLib = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            val wineRoot = File(filesDir, "wine_rootfs/bionic_proton_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/arm64ec-unix").mkdirs()
+                File(this, "lib/wine/arm64ec-windows").mkdirs()
+            }
+            File(wineRoot, "bin/wine").writeBytes(buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            File(wineRoot, "bin/wineserver").writeBytes(buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            File(wineRoot, "lib/wine/arm64ec-unix/winex11.so").writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                    dtNeeded = listOf("libc.so", "libX11.so.6")
+                )
+            )
+            ProtonRuntimeAuditor.REQUIRED_X11_CLIENT_LIBS.forEach { libName ->
+                File(sysrootLib, libName).writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            }
+
+            val prefixDir = File(filesDir, "wine_prefix_vm_15").apply { mkdirs() }
+            val env = linkedMapOf<String, String>()
+            WineLaunchSpecBuilder.applySharedWineBionicEnv(
+                env = env,
+                filesDir = filesDir,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                isWinebootInit = false
+            )
+            ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                wineRoot = wineRoot,
+                env = env,
+                useWineD3dFallback = false,
+                filesDir = filesDir,
+                nativeLibraryDir = ""
+            )
+            val x11Audit = ProtonRuntimeAuditor.auditAndEnsureX11ClientLibsInLdPath(
+                wineRoot = wineRoot,
+                env = env,
+                filesDir = filesDir,
+                nativeLibraryDir = ""
+            )
+
+            assertEquals("127.0.0.1:0", env["DISPLAY"])
+            assertTrue("All 7 X11 client libs must be reachable: ${x11Audit.missingLibs}", x11Audit.missingLibs.isEmpty())
+            assertEquals(7, x11Audit.resolvedPaths.size)
+            assertTrue(
+                "arm64ec-unix/winex11.so must be discovered: ${x11Audit.winex11UnixPaths}",
+                x11Audit.winex11UnixPaths.any { it.contains("arm64ec-unix/winex11.so") }
+            )
+            assertTrue(
+                "Final LD_LIBRARY_PATH must include arm64ec-unix: ${env["LD_LIBRARY_PATH"]}",
+                env["LD_LIBRARY_PATH"].orEmpty().contains("arm64ec-unix")
+            )
+
+            // Log filter preserves +loaddll/+gdi/+x11drv/+explorer/+winediag & XOpenDisplay while dropping repetitive trace:module:load_dll spam
+            assertTrue(WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:loaddll:build_module Loaded L\"win32u.dll\""))
+            assertTrue(WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:gdi:GdiInitialize initialized"))
+            assertTrue(WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:explorer:manage_desktop starting"))
+            assertTrue(WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:winediag:wined3d_dll_init driver"))
+            assertTrue(WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:x11drv:X11DRV_DisplayDevices_Init"))
+            assertTrue(WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:module:load_dll loading L\"C:\\\\windows\\\\system32\\\\winex11.drv\""))
+            assertFalse(WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:module:load_dll loading L\"C:\\\\windows\\\\system32\\\\advapi32.dll\""))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Proton 11 x86_64 provisions bin_wine64 alias, uses clean wineboot overrides, and cleans up broken 10KB stubs`() {
+        val tempRoot = Files.createTempDirectory("snapvm_proton11_x64_boot").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val wineRoot = File(filesDir, "wine_rootfs/bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-unix").mkdirs()
+                File(this, "lib/wine/x86_64-windows").mkdirs()
+                File(this, "lib/wine/i386-windows").mkdirs()
+            }
+            val wineElf = File(wineRoot, "bin/wine")
+            wineElf.writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_X86_64,
+                    ptInterp = "/system/bin/linker64"
+                )
+            )
+            val serverElf = File(wineRoot, "bin/wineserver")
+            serverElf.writeBytes(buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+
+            // Initially bin/wine64 does not exist -> ensureWine64Alias provisions it
+            assertFalse(File(wineRoot, "bin/wine64").exists())
+            val prefixDir = File(filesDir, "wine_prefix_vm_16").apply { mkdirs() }
+            val initEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = emptyMap(),
+                filesDir = filesDir,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                isWinebootInit = true
+            )
+            ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
+                wineRoot = wineRoot,
+                env = initEnv,
+                filesDir = filesDir
+            )
+
+            assertTrue("bin/wine64 alias must exist after provisioning", File(wineRoot, "bin/wine64").exists())
+            val loaderAudit = WineEngineFutureGuard.auditWineLoader(wineRoot)
+            assertEquals("x86_64", loaderAudit.wine64Arch)
+            assertTrue("WINELOADER must be set: ${initEnv["WINELOADER"]}", initEnv["WINELOADER"]?.endsWith("bin/wine64") == true || initEnv["WINELOADER"]?.endsWith("bin/wine") == true)
+            assertEquals(serverElf.absolutePath, initEnv["WINESERVER"])
+            assertTrue(initEnv["WINEDLLPATH"].orEmpty().contains("x86_64-windows"))
+            assertEquals(File(wineRoot, "bin").absolutePath, initEnv["BOX64_PATH"])
+            assertTrue(initEnv["BOX64_LD_LIBRARY_PATH"].orEmpty().contains("x86_64-unix"))
+
+            // wineboot --init overrides MUST be clean builtins without ole32=native,builtin / shell32=native,builtin
+            val overrides = initEnv["WINEDLLOVERRIDES"].orEmpty()
+            assertFalse("wineboot --init must NOT inject ole32=native,builtin: $overrides", overrides.contains("ole32="))
+            assertFalse("wineboot --init must NOT inject shell32=native,builtin: $overrides", overrides.contains("shell32="))
+
+            // Failed wineboot leaving a 10265B stub must be cleaned up instead of launching explorer.exe
+            val stubSysReg = File(prefixDir, "system.reg").apply {
+                writeText("WINE REGISTRY Version 2\n#arch=win64\n" + "x".repeat(10_230))
+            }
+            assertTrue(stubSysReg.isFile && stubSysReg.length() < WineEngineFutureGuard.MIN_HEALTHY_WIN64_SYSTEM_REG_BYTES)
+            assertTrue(WineContainerProcessManager.cleanupFailedWinebootPrefixStub(prefixDir))
+            assertFalse("Broken 10KB system.reg stub must be deleted", stubSysReg.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Healthy ControlSet001 display config with CurrentControlSet symlink reports repaired=false and needsWineboot=false`() {
+        val tempRoot = Files.createTempDirectory("snapvm_controlset001_symlink").toFile()
+        try {
+            val prefixDir = File(tempRoot, "wine_prefix_vm_11").apply { mkdirs() }
+            val sysReg = File(prefixDir, "system.reg")
+            val userReg = File(prefixDir, "user.reg")
+            val healthyStockSysReg = buildString {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine(";; All keys relative to \\\\Machine")
+                appendLine()
+                appendLine("#arch=win64")
+                appendLine()
+                appendLine("[System\\\\ControlSet001\\\\Control\\\\Video\\\\{A1B2C3D4-0000-0000-0000-000000000001}\\\\0000] 1700000000")
+                appendLine("\"Attach.ToDesktop\"=dword:00000001")
+                appendLine("\"DefaultSettings.XResolution\"=dword:00000500")
+                appendLine("\"DefaultSettings.YResolution\"=dword:000002d0")
+                appendLine()
+                appendLine("[System\\\\ControlSet001\\\\Control\\\\GraphicsDrivers\\\\Configuration\\\\SIMULATED_1414\\\\00] 1700000000")
+                appendLine("\"Flags\"=dword:00000001")
+                appendLine("\"PrimSurfSize.cx\"=dword:00000500")
+                appendLine("\"PrimSurfSize.cy\"=dword:000002d0")
+                appendLine()
+                appendLine("[System\\\\ControlSet001\\\\Control\\\\GraphicsDrivers\\\\Configuration\\\\SIMULATED_1414\\\\00\\\\00] 1700000000")
+                appendLine("\"ActiveSize.cx\"=dword:00000500")
+                appendLine("\"ActiveSize.cy\"=dword:000002d0")
+                appendLine()
+                appendLine("[System\\\\ControlSet001\\\\Control\\\\GraphicsDrivers\\\\Connectivity\\\\SIMULATED_1414] 1700000000")
+                appendLine("\"SetId\"=\"SIMULATED_1414\"")
+                appendLine()
+                appendLine("[System\\\\CurrentControlSet] 1700000000")
+                appendLine("#link")
+                appendLine("\"SymbolicLinkValue\"=\"\\\\Registry\\\\Machine\\\\System\\\\ControlSet001\"")
+                appendLine()
+                appendLine("[Software\\\\Classes\\\\SnapVmPadding] 1700000000")
+                repeat(1200) { idx ->
+                    appendLine("\"PadKey$idx\"=\"0123456789abcdef0123456789abcdef0123456789abcdef\"")
+                }
+            }
+            sysReg.writeText(healthyStockSysReg, Charsets.UTF_8)
+            userReg.writeText(
+                """
+                WINE REGISTRY Version 2
+                #arch=win64
+
+                [Software\\Wine\\Drivers] 1700000000
+                "Graphics"="x11"
+                """.trimIndent() + "\n",
+                Charsets.UTF_8
+            )
+
+            val audit = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(prefixDir, "1280x720")
+            assertTrue("Must recognize healthy win64 system.reg", audit.healthySystemReg)
+            assertTrue("ControlSet001 Video with CurrentControlSet symlink must satisfy hadControlVideo: ${audit.logLine}", audit.hadControlVideo)
+            assertTrue("ControlSet001 symlink display must satisfy hadHardwareProfileVideo: ${audit.logLine}", audit.hadHardwareProfileVideo)
+            assertTrue("ControlSet001 GraphicsDrivers Configuration must satisfy hadGraphicsDriversCfg: ${audit.logLine}", audit.hadGraphicsDriversCfg)
+            assertFalse("Healthy symlink prefix must report repaired=false: ${audit.logLine}", audit.repaired)
+            assertFalse("Healthy symlink prefix must report needsWinebootUpdate=false: ${audit.logLine}", audit.needsWinebootUpdate)
         } finally {
             tempRoot.deleteRecursively()
         }

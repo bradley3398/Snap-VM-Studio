@@ -3160,6 +3160,7 @@ object WineContainerConfigStore {
     private data class DisplayConfigSnapshot(
         val hasCurrentControlVideo: Boolean,
         val hasControlSet001Video: Boolean,
+        val hasCurrentControlSetSymlink: Boolean,
         val hasHardwareProfileVideo: Boolean,
         val hasGraphicsDriversCfg: Boolean,
         val hasGraphicsDriversConn: Boolean,
@@ -3173,12 +3174,13 @@ object WineContainerConfigStore {
         val disabledVulkanOverrides: List<String>
     ) {
         val hadControlVideo: Boolean
-            get() = hasCurrentControlVideo && hasControlSet001Video
+            get() = hasCurrentControlVideo || (hasCurrentControlSetSymlink && hasControlSet001Video)
     }
 
     private fun scanDisplayAndDriverConfig(sysText: String, userText: String): DisplayConfigSnapshot {
         var hasCurrentControlVideo = false
         var hasControlSet001Video = false
+        var hasCurrentControlSetSymlink = false
         var hasHardwareProfileVideo = false
         var hasGfx00Valid = false
         var hasGfx0000Valid = false
@@ -3219,8 +3221,9 @@ object WineContainerConfigStore {
                     if (isSet001Video0000) hasControlSet001Video = true
                 }
             }
-            val isCurCtrlGfxCfg = currentSection.startsWith("system\\currentcontrolset\\control\\graphicsdrivers\\configuration\\")
-            if (isCurCtrlGfxCfg) {
+            val isGfxCfg = currentSection.startsWith("system\\currentcontrolset\\control\\graphicsdrivers\\configuration\\") ||
+                currentSection.startsWith("system\\controlset001\\control\\graphicsdrivers\\configuration\\")
+            if (isGfxCfg) {
                 if (currentSection.endsWith("\\00\\00")) {
                     if ((secActiveCx ?: 0L) > 0L && (secActiveCy ?: 0L) > 0L) {
                         hasGfx0000Valid = true
@@ -3246,15 +3249,27 @@ object WineContainerConfigStore {
                 secPrimCy = null
                 secActiveCx = null
                 secActiveCy = null
-                if (currentSection.startsWith("system\\currentcontrolset\\control\\graphicsdrivers\\connectivity\\")) {
+                if (currentSection.startsWith("system\\currentcontrolset\\control\\graphicsdrivers\\connectivity\\") ||
+                    currentSection.startsWith("system\\controlset001\\control\\graphicsdrivers\\connectivity\\")
+                ) {
                     hasGraphicsDriversConn = true
                 }
                 if (currentSection == "software\\wine\\drivers") {
                     hasSysDriversSection = true
                 }
+            } else if (currentSection == "system\\currentcontrolset" &&
+                (trimmed.equals("#link", ignoreCase = true) || trimmed.startsWith("#link", ignoreCase = true))
+            ) {
+                hasCurrentControlSetSymlink = true
             } else if (trimmed.startsWith("\"") && trimmed.contains("=")) {
                 val k = trimmed.substringAfter("\"").substringBefore("\"")
                 val v = trimmed.substringAfter("=").trim()
+                if (currentSection == "system\\currentcontrolset" &&
+                    k.equals("SymbolicLinkValue", ignoreCase = true) &&
+                    v.contains("controlset001", ignoreCase = true)
+                ) {
+                    hasCurrentControlSetSymlink = true
+                }
                 val dword = parseRegDwordValue(v)
                 when {
                     k.equals("Attach.ToDesktop", ignoreCase = true) -> secAttachDesktop = dword
@@ -3310,6 +3325,7 @@ object WineContainerConfigStore {
         return DisplayConfigSnapshot(
             hasCurrentControlVideo = hasCurrentControlVideo,
             hasControlSet001Video = hasControlSet001Video,
+            hasCurrentControlSetSymlink = hasCurrentControlSetSymlink,
             hasHardwareProfileVideo = hasHardwareProfileVideo,
             hasGraphicsDriversCfg = hasGfx00Valid && hasGfx0000Valid,
             hasGraphicsDriversConn = hasGraphicsDriversConn,
@@ -3530,13 +3546,18 @@ object WineContainerConfigStore {
 
         val snap = scanDisplayAndDriverConfig(sysText, userText)
         val hadControlVideo = snap.hadControlVideo
-        val hadHardwareProfileVideo = snap.hasHardwareProfileVideo
+        val hasDetachedOrZero = snap.detachedDesktopCount > 0 || snap.zeroResCount > 0
+        val symlinkManagedCleanDisplay = snap.hasCurrentControlSetSymlink &&
+            snap.hasControlSet001Video &&
+            snap.hasGraphicsDriversCfg &&
+            snap.hasGraphicsDriversConn &&
+            !hasDetachedOrZero
+        val hadHardwareProfileVideo = snap.hasHardwareProfileVideo || symlinkManagedCleanDisplay
         val hadGraphicsDriversCfg = snap.hasGraphicsDriversCfg
         val hadGraphicsDriversConn = snap.hasGraphicsDriversConn
-        val hasDetachedOrZero = snap.detachedDesktopCount > 0 || snap.zeroResCount > 0
 
-        val needsSysDriversRepair = !snap.hasSysDriversSection ||
-            !snap.sysDriversGraphics.equals("x11", ignoreCase = true) ||
+        val needsSysDriversRepair = (snap.hasSysDriversSection && !snap.sysDriversGraphics.equals("x11", ignoreCase = true)) ||
+            (!snap.hasSysDriversSection && !snap.userDriversGraphics.equals("x11", ignoreCase = true)) ||
             snap.disabledX11Overrides.any { it.startsWith("sys:") } ||
             (cleanDisabledVulkan && snap.disabledVulkanOverrides.any { it.startsWith("sys:") })
         val needsVideoKeysRepair = !hadControlVideo ||
@@ -3712,7 +3733,7 @@ object WineContainerConfigStore {
 
         val needsWinebootUpdate = !hadControlVideo || !hadHardwareProfileVideo || !hadGraphicsDriversCfg
         val diagLine = "[WINE-DISPLAY-CONFIG-DIAG] sysReg=${sysRegFile.length()}B " +
-            "controlVideo=$hadControlVideo(cur=${snap.hasCurrentControlVideo},set001=${snap.hasControlSet001Video}) " +
+            "controlVideo=$hadControlVideo(cur=${snap.hasCurrentControlVideo},set001=${snap.hasControlSet001Video},link=${snap.hasCurrentControlSetSymlink}) " +
             "hwProfileVideo=$hadHardwareProfileVideo gfxDriversCfg=$hadGraphicsDriversCfg gfxDriversConn=$hadGraphicsDriversConn " +
             "detachedDesktop=${snap.detachedDesktopCount} zeroRes=${snap.zeroResCount} " +
             "sysGraphics=${snap.sysDriversGraphics} userGraphics=${snap.userDriversGraphics} x11DrvKeys=${snap.userX11DriverCount} " +

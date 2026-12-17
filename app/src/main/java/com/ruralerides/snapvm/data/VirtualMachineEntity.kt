@@ -170,6 +170,8 @@ data class VirtualMachineEntity(
     val wineEnvironmentType: String = "GAMING", // "SOFTWARE" or "GAMING"
     val hostToGuestClipboardSyncEnabled: Boolean = true,
     val gameStateUninterruptibleMode: Boolean = true,
+    val legacyXpAcpiMode: Boolean = false,
+    val disableAcpi: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )
 

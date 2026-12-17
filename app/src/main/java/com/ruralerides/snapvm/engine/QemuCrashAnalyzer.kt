@@ -30,6 +30,10 @@ enum class CrashDiagnosisCategory(val title: String, val autoFixLabel: String) {
     UNSUPPORTED_ENGINE_OR_SELINUX(
         title = "SELinux Restricted Engine / Architecture Incompatible",
         autoFixLabel = "Switch to QEMU 11.1.4 & Relaunch"
+    ),
+    XP_ACPI_COMPATIBILITY(
+        title = "Windows XP / XP x64 ACPI BIOS Incompatibility (0x000000A5)",
+        autoFixLabel = "Enable Legacy XP PC + -no-acpi & Relaunch"
     )
 }
 
@@ -53,6 +57,18 @@ object QemuCrashAnalyzer {
         val tailLine = stderrLines.lastOrNull { it.isNotBlank() }?.take(180) ?: "Exit code $exitCode"
 
         return when {
+            low.contains("0x000000a5") ||
+                low.contains("000000a5") ||
+                low.contains("not fully acpi compliant") ||
+                low.contains("acpi_bios_error") -> {
+                QemuCrashDiagnosis(
+                    category = CrashDiagnosisCategory.XP_ACPI_COMPATIBILITY,
+                    summary = "Windows XP / XP x64 rejected QEMU's ACPI tables (STOP: 0x000000A5). Enable Legacy XP i440FX PC mode + Disable ACPI (-no-acpi).",
+                    rootCauseLine = tailLine,
+                    exitCode = exitCode
+                )
+            }
+
             low.contains("cannot set up guest memory") ||
                 low.contains("cannot allocate memory") ||
                 low.contains("out of memory") ||
@@ -217,6 +233,28 @@ object QemuCrashAnalyzer {
                 vm.copy(
                     autoWarmResumeEnabled = false,
                     warmBootSnapshotTag = ""
+                )
+            }
+
+            CrashDiagnosisCategory.XP_ACPI_COMPATIBILITY -> {
+                vm.copy(
+                    legacyXpAcpiMode = true,
+                    disableAcpi = true,
+                    bootloaderMode = "SEABIOS_LEGACY",
+                    storageController = "ide",
+                    vgaCard = "std",
+                    nicModel = "rtl8139",
+                    audioDevice = if (vm.audioDevice == "sb16") "sb16" else "AC97",
+                    usbController = "piix3-usb-uhci",
+                    cpuModel = "core2duo",
+                    hyperVEnlightenments = false,
+                    noHpetOnX86 = true,
+                    ioThreadEnabled = false,
+                    virtioRngEnabled = false,
+                    virtioBalloonEnabled = false,
+                    tpm2Enabled = false,
+                    enable3dAcceleration = false,
+                    virglOpenGlEs = false
                 )
             }
         }

@@ -76,6 +76,15 @@ object ProtonRuntimeAuditor {
         "opengl32.so"
     )
     private val X11_UNIX_LIBS = listOf("winex11.so", "winex11.drv.so")
+    val REQUIRED_X11_CLIENT_LIBS = listOf(
+        "libX11.so.6",
+        "libXext.so.6",
+        "libXrandr.so.2",
+        "libXfixes.so.3",
+        "libXrender.so.1",
+        "libXcursor.so.1",
+        "libXi.so.6"
+    )
     private val AUDIO_UNIX_LIBS = listOf(
         "winepulse.so",
         "winepulse.drv.so",
@@ -170,6 +179,7 @@ object ProtonRuntimeAuditor {
 
         val unixDirs = listOf(
             File(libBase, "aarch64-unix"),
+            File(libBase, "arm64ec-unix"),
             File(libBase, "x86_64-unix")
         ).filter { it.isDirectory }
 
@@ -321,15 +331,21 @@ object ProtonRuntimeAuditor {
 
         if (isArm64Wine) {
             val sysrootLib = filesDir?.let { File(it, "bionic_arm64_sysroot/usr/lib") }
+            val sysrootBaseLib = filesDir?.let { File(it, "bionic_arm64_sysroot/lib") }
+            val customSoDir = filesDir?.let { File(it, "custom_so/arm64_bionic") }
             val activeArm64LdDirs = buildList {
                 val protonLib = File(wineRoot, "lib/wine/bionic_proton_11_arm64ec/lib")
                 if (protonLib.isDirectory) add(protonLib.absolutePath)
                 add(File(wineRoot, "lib").absolutePath)
                 add(File(libWine, "aarch64-unix").absolutePath)
+                val arm64EcUnix = File(libWine, "arm64ec-unix")
+                if (arm64EcUnix.isDirectory) add(arm64EcUnix.absolutePath)
                 val lib64 = File(wineRoot, "lib64")
                 val lib64Unix = File(wineRoot, "lib64/wine/aarch64-unix")
+                val lib64Arm64EcUnix = File(wineRoot, "lib64/wine/arm64ec-unix")
                 if (lib64.isDirectory) add(lib64.absolutePath)
                 if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
+                if (lib64Arm64EcUnix.isDirectory) add(lib64Arm64EcUnix.absolutePath)
             }
             val extraGpuDriverDirs = env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"]
                 .orEmpty()
@@ -352,6 +368,15 @@ object ProtonRuntimeAuditor {
             val otherLd = buildList {
                 if (sysrootLib != null && sysrootLib.isDirectory) {
                     add(sysrootLib.absolutePath)
+                }
+                if (sysrootBaseLib != null && sysrootBaseLib.isDirectory) {
+                    add(sysrootBaseLib.absolutePath)
+                }
+                if (customSoDir != null && customSoDir.isDirectory) {
+                    add(customSoDir.absolutePath)
+                }
+                if (nativeLibraryDir.isNotBlank() && File(nativeLibraryDir).isDirectory) {
+                    add(nativeLibraryDir)
                 }
                 addAll(existingLd.filterNot(::isPriorityVulkanPath))
             }
@@ -393,6 +418,100 @@ object ProtonRuntimeAuditor {
                 WineEngineFutureGuard.GSTREAMER_DISABLED_OVERRIDES
             )
         }
+    }
+
+    data class X11ClientLibAuditResult(
+        val resolvedPaths: Map<String, String>,
+        val missingLibs: List<String>,
+        val winex11UnixPaths: List<String>,
+        val logLine: String
+    )
+
+    /**
+     * Audits the *final* `LD_LIBRARY_PATH` *after* [applyStrictRuntimeIsolation] to guarantee all
+     * runtime-`dlopen`ed X11 client libraries (`libX11.so.6`, `libXext.so.6`, `libXrandr.so.2`,
+     * `libXfixes.so.3`, `libXrender.so.1`, `libXcursor.so.1`, `libXi.so.6`) are reachable, and
+     * confirms `winex11.so` / `winex11.drv.so` exist in `aarch64-unix` / `arm64ec-unix`.
+     */
+    fun auditAndEnsureX11ClientLibsInLdPath(
+        wineRoot: File,
+        env: MutableMap<String, String>,
+        filesDir: File? = null,
+        nativeLibraryDir: String = ""
+    ): X11ClientLibAuditResult {
+        val currentLd = env["LD_LIBRARY_PATH"].orEmpty()
+            .split(':')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        val candidateAppendDirs = buildList {
+            filesDir?.let { fd ->
+                add(File(fd, "bionic_arm64_sysroot/usr/lib").absolutePath)
+                add(File(fd, "bionic_arm64_sysroot/lib").absolutePath)
+                add(File(fd, "custom_so/arm64_bionic").absolutePath)
+            }
+            if (nativeLibraryDir.isNotBlank()) add(nativeLibraryDir)
+            add(File(wineRoot, "lib").absolutePath)
+            add(File(wineRoot, "lib/wine/aarch64-unix").absolutePath)
+            add(File(wineRoot, "lib/wine/arm64ec-unix").absolutePath)
+            add(File(wineRoot, "lib64").absolutePath)
+            add(File(wineRoot, "lib64/wine/aarch64-unix").absolutePath)
+            add(File(wineRoot, "lib64/wine/arm64ec-unix").absolutePath)
+        }
+        for (dirPath in candidateAppendDirs) {
+            val dir = File(dirPath)
+            if (dir.isDirectory && dirPath !in currentLd) {
+                currentLd.add(dirPath)
+            }
+        }
+        if (currentLd.isNotEmpty()) {
+            env["LD_LIBRARY_PATH"] = currentLd.distinct().joinToString(":")
+        }
+
+        val resolved = LinkedHashMap<String, String>()
+        val missing = mutableListOf<String>()
+        for (libName in REQUIRED_X11_CLIENT_LIBS) {
+            val found = currentLd.asSequence()
+                .map { File(it, libName) }
+                .firstOrNull { f ->
+                    (f.isFile && f.length() > 0L) ||
+                        (java.nio.file.Files.isSymbolicLink(f.toPath()) && f.exists())
+                }
+            if (found != null) {
+                resolved[libName] = found.absolutePath
+            } else {
+                missing += libName
+            }
+        }
+
+        val unixDrvPaths = buildList {
+            listOf(
+                "lib/wine/aarch64-unix",
+                "lib/wine/arm64ec-unix",
+                "lib64/wine/aarch64-unix",
+                "lib64/wine/arm64ec-unix"
+            ).forEach { rel ->
+                listOf("winex11.so", "winex11.drv.so").forEach { name ->
+                    val f = File(wineRoot, "$rel/$name")
+                    if ((f.isFile && f.length() > 0L) ||
+                        (java.nio.file.Files.isSymbolicLink(f.toPath()) && f.exists())
+                    ) {
+                        add("$rel/$name(${f.length()}B)")
+                    }
+                }
+            }
+        }
+
+        val status = if (missing.isEmpty() && unixDrvPaths.isNotEmpty()) "OK" else "WARN"
+        val logLine = "[WINE-X11-SO-AUDIT] $status x11Libs=${resolved.size}/${REQUIRED_X11_CLIENT_LIBS.size} " +
+            "missing=[${missing.joinToString(",")}] winex11Unix=[${unixDrvPaths.joinToString(",")}] " +
+            "ldCount=${currentLd.size}"
+        return X11ClientLibAuditResult(
+            resolvedPaths = resolved,
+            missingLibs = missing,
+            winex11UnixPaths = unixDrvPaths,
+            logLine = logLine
+        )
     }
 
     /**
