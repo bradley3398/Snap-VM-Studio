@@ -105,18 +105,43 @@ object VmBootWatchdog {
         )
     }
 
+    fun peekRecoveryRecommendation(
+        context: Context,
+        vmId: Int
+    ): WatchdogRecoveryRecommendation {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val crashCount = prefs.getInt(KEY_PREFIX_CONSECUTIVE_EARLY_CRASHES + vmId, 0)
+        val hasLkg = prefs.contains(KEY_PREFIX_LAST_KNOWN_GOOD_JSON + vmId)
+        val triggerSafeMode = crashCount >= SAFE_MODE_CRASH_TRIGGER_COUNT
+        val banner = if (triggerSafeMode) {
+            "Boot Watchdog detected $crashCount early crashes (<30s). 1-Tap Safe Mode / Restore Last Working Config available."
+        } else {
+            "Boot Watchdog healthy (consecutive early failures=$crashCount)."
+        }
+        return WatchdogRecoveryRecommendation(
+            vmId = vmId,
+            consecutiveEarlyFailures = crashCount,
+            shouldOfferSafeModePrompt = triggerSafeMode,
+            hasLastKnownGoodSnapshot = hasLkg,
+            summaryBanner = banner
+        )
+    }
+
     /**
      * Builds a 1-tap Safe Mode configuration for a VM that failed to boot twice within 30 seconds:
      * - Reverts Box64 to `SAFE_DEFAULT` and FEX SMC/TSO checks to `ENABLED_SAFE`
-     * - Disables aggressive dynarec / hugepage / non-blocking VKD3D flags
-     * - Falls back from `virtio-gpu-gl-pci` (Venus/Turnip) to `virtio-gpu-pci` + System Adreno Wrapper
+     * - Disables aggressive dynarec / hugepage / non-blocking VKD3D / Turnip / native-context flags
+     * - Falls back from 3D/VirGL/Venus/QXL GPUs to `virtio-gpu-pci` (ARM64) or `std` (x86/i386)
+     * - Keeps GPU driver mode GPU-agnostic (`AUTO` + `ANDROID_SYSTEM` Vulkan ICD)
      * - Resets QCOW2 L2 cache to 16 MB (`qcow2L2Cache32Mb = false`, `l2CacheSizeMb = 16`)
      */
     fun buildSafeModeRecoveredVm(vm: VirtualMachineEntity): VirtualMachineEntity {
         val isArm64 = vm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true)
         val safeVga = if (vm.vgaCard.contains("gl", ignoreCase = true) ||
             vm.vgaCard.contains("venus", ignoreCase = true) ||
-            vm.vgaCard.contains("rutabaga", ignoreCase = true)
+            vm.vgaCard.contains("rutabaga", ignoreCase = true) ||
+            vm.vgaCard.contains("virgl", ignoreCase = true) ||
+            vm.vgaCard.contains("qxl", ignoreCase = true)
         ) {
             if (isArm64) "virtio-gpu-pci" else "std"
         } else {
@@ -128,9 +153,12 @@ object VmBootWatchdog {
             enable3dAcceleration = false,
             gpuAccelMode = "VIRTIO_2D",
             turnipZinkEnabled = false,
+            useCustomTurnipDriver = false,
+            nativeContextGpuEnabled = false,
+            vulkanIcdMode = "ANDROID_SYSTEM",
             box64DynarecPreset = "SAFE_DEFAULT",
             fexSmcChecksMode = "ENABLED_SAFE",
-            adrenoDriverMode = "SYSTEM_ADRENO_830_WRAPPER",
+            adrenoDriverMode = "AUTO",
             tuDebugSysmemEnabled = true,
             wrapperBlitEnabled = true,
             tuDebugNoLrzEnabled = true,
@@ -138,6 +166,8 @@ object VmBootWatchdog {
             qcow2L2Cache32Mb = false,
             l2CacheSizeMb = 16,
             madvHugepageEnabled = false,
+            useMemfdBackend = false,
+            ufsWriteBoosterEnabled = false,
             aaudioMmapExclusive = false
         )
     }
@@ -172,6 +202,9 @@ object VmBootWatchdog {
             put("enable3dAcceleration", vm.enable3dAcceleration)
             put("gpuAccelMode", vm.gpuAccelMode)
             put("turnipZinkEnabled", vm.turnipZinkEnabled)
+            put("useCustomTurnipDriver", vm.useCustomTurnipDriver)
+            put("nativeContextGpuEnabled", vm.nativeContextGpuEnabled)
+            put("vulkanIcdMode", vm.vulkanIcdMode)
             put("userspaceExecutionMode", vm.userspaceExecutionMode)
             put("box64DynarecPreset", vm.box64DynarecPreset)
             put("fexSmcChecksMode", vm.fexSmcChecksMode)
@@ -196,6 +229,9 @@ object VmBootWatchdog {
             enable3dAcceleration = json.optBoolean("enable3dAcceleration", vm.enable3dAcceleration),
             gpuAccelMode = json.optString("gpuAccelMode", vm.gpuAccelMode),
             turnipZinkEnabled = json.optBoolean("turnipZinkEnabled", vm.turnipZinkEnabled),
+            useCustomTurnipDriver = json.optBoolean("useCustomTurnipDriver", vm.useCustomTurnipDriver),
+            nativeContextGpuEnabled = json.optBoolean("nativeContextGpuEnabled", vm.nativeContextGpuEnabled),
+            vulkanIcdMode = json.optString("vulkanIcdMode", vm.vulkanIcdMode),
             userspaceExecutionMode = json.optString("userspaceExecutionMode", vm.userspaceExecutionMode),
             box64DynarecPreset = json.optString("box64DynarecPreset", vm.box64DynarecPreset),
             fexSmcChecksMode = json.optString("fexSmcChecksMode", vm.fexSmcChecksMode),

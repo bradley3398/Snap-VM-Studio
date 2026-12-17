@@ -206,7 +206,9 @@ class HostGuestShareServer(
             val treeUri = backingTreeUri
             if (dir != null) {
                 dir.mkdirs()
-                File(dir, safeName).writeBytes(bytes)
+                val target = resolveFile(dir, listOf(safeName))
+                    ?: return Result.failure(IllegalArgumentException("Invalid shared filename"))
+                writeFileAtomically(target, bytes)
                 refreshFiles()
                 Result.success(safeName)
             } else if (treeUri != null && context != null) {
@@ -601,6 +603,7 @@ class HostGuestShareServer(
             val folder = resolveFile(dir, segments) ?: return emptyList()
             if (!folder.exists() || !folder.isDirectory) return emptyList()
             return folder.listFiles().orEmpty()
+                .filter { !it.name.endsWith(".tmp", ignoreCase = true) }
                 .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
                 .map { f ->
                     val rel = (segments + f.name).joinToString("/")
@@ -640,7 +643,7 @@ class HostGuestShareServer(
             if (dir != null) {
                 val target = resolveFile(dir, segments) ?: return false
                 target.parentFile?.mkdirs()
-                target.writeBytes(bytes)
+                writeFileAtomically(target, bytes)
                 true
             } else if (treeUri != null && context != null) {
                 val parent = resolveSafEntry(context, treeUri, segments.dropLast(1)) ?: return false
@@ -727,10 +730,29 @@ class HostGuestShareServer(
         return ok
     }
 
+    private fun writeFileAtomically(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: File(".")
+        parent.mkdirs()
+        val tmp = File(parent, "${target.name}.tmp")
+        if (tmp.exists()) tmp.delete()
+        try {
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            if (tmp.exists()) tmp.delete()
+            throw t
+        }
+    }
+
     private fun resolveFile(root: File, segments: List<String>): File? {
         var cur = root.canonicalFile
         val rootCanonical = cur.path
         for (seg in segments) {
+            if (seg.contains('\u0000') || seg == "." || seg == "..") return null
             cur = File(cur, seg).canonicalFile
         }
         return if (cur.path == rootCanonical || cur.path.startsWith(rootCanonical + File.separator)) cur else null

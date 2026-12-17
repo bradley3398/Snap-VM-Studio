@@ -101,11 +101,12 @@ class VncClient(private val scope: CoroutineScope) {
     private var lastUnixSocketPath: String? = null
     private var lastPassword: String? = null
 
-    @Volatile
-    private var fbWidth: Int = 0
+    data class FramebufferBounds(val width: Int, val height: Int)
 
     @Volatile
-    private var fbHeight: Int = 0
+    private var fbBounds: FramebufferBounds = FramebufferBounds(0, 0)
+
+    private val connectLock = Any()
 
     private data class PointerPacket(val buttonMask: Int, val x: Int, val y: Int)
     private val latestMovePointer = AtomicReference<PointerPacket?>(null)
@@ -122,7 +123,10 @@ class VncClient(private val scope: CoroutineScope) {
     private val _activeButtonMask = MutableStateFlow(0)
     val activeButtonMask: StateFlow<Int> = _activeButtonMask.asStateFlow()
 
-    fun currentFramebufferSize(): Pair<Int, Int> = fbWidth to fbHeight
+    fun currentFramebufferSize(): Pair<Int, Int> {
+        val bounds = fbBounds
+        return bounds.width to bounds.height
+    }
 
     fun latestNativeBitmap(): Bitmap? = latestNativeBitmapRef.get()
 
@@ -235,11 +239,45 @@ class VncClient(private val scope: CoroutineScope) {
         retryDurationMs: Long,
         preserveLastFrame: Boolean
     ) {
-        disconnect(clearFramebuffer = !preserveLastFrame)
-        lastHost = host
-        lastPort = port
-        lastUnixSocketPath = unixSocketPath
-        lastPassword = password
+        val prevReaderJob: Job?
+        val prevWriterJob: Job?
+        val prevTcpSocket: Socket?
+        val prevUnixSocket: LocalSocket?
+        val myGeneration: Long
+        val sessionWriteChannel: Channel<suspend (DataOutputStream) -> Unit>
+        synchronized(connectLock) {
+            myGeneration = sessionGeneration.incrementAndGet()
+            latestMovePointer.set(null)
+            moveFlushScheduled.set(false)
+            lastSentButtonMask = 0
+            heldHardwareButtonMask = 0
+            _activeButtonMask.value = 0
+            writeChannel?.close()
+            sessionWriteChannel = Channel(Channel.UNLIMITED)
+            writeChannel = sessionWriteChannel
+            prevWriterJob = writerJob
+            prevReaderJob = readerJob
+            prevTcpSocket = socket
+            prevUnixSocket = unixSocket
+            writerJob = null
+            readerJob = null
+            socket = null
+            unixSocket = null
+            outStream = null
+            prevWriterJob?.cancel()
+            prevReaderJob?.cancel()
+
+            if (!preserveLastFrame) {
+                latestNativeBitmapRef.set(null)
+                _framebuffer.value = null
+            }
+            _currentFps.value = 0
+            lastHost = host
+            lastPort = port
+            lastUnixSocketPath = unixSocketPath
+            lastPassword = password
+        }
+
         val displayEndpoint = if (!unixSocketPath.isNullOrBlank()) {
             "unix:${java.io.File(unixSocketPath).name}"
         } else {
@@ -247,12 +285,17 @@ class VncClient(private val scope: CoroutineScope) {
         }
         _connectionState.value = VncConnectionState.Connecting(displayEndpoint, port)
 
-        val myGeneration = sessionGeneration.incrementAndGet()
         val useRgb565 = _turboVideoMode.value
-        val sessionWriteChannel = Channel<suspend (DataOutputStream) -> Unit>(Channel.UNLIMITED)
-        writeChannel = sessionWriteChannel
 
         readerJob = scope.launch(Dispatchers.IO) {
+            // Ensure any previous transport sockets are closed on IO before opening a replacement session
+            runCatching { prevTcpSocket?.close() }
+            runCatching { prevUnixSocket?.close() }
+            runCatching { prevReaderJob?.join() }
+            if (sessionGeneration.get() != myGeneration) {
+                sessionWriteChannel.close()
+                return@launch
+            }
             val inflater = Inflater()
             var sessionWriterJob: Job? = null
             var tcpSock: Socket? = null
@@ -412,10 +455,10 @@ class VncClient(private val scope: CoroutineScope) {
                 // 4. ServerInit
                 var width = input.readUnsignedShort().coerceIn(64, 4096)
                 var height = input.readUnsignedShort().coerceIn(64, 4096)
-                fbWidth = width
-                fbHeight = height
-                lastPointerX = (width / 2).coerceIn(0, (width - 1).coerceAtLeast(0))
-                lastPointerY = (height / 2).coerceIn(0, (height - 1).coerceAtLeast(0))
+                fbBounds = FramebufferBounds(width, height)
+                val (initX, initY) = clampPointerCoordinates(width / 2, height / 2, width, height)
+                lastPointerX = initX
+                lastPointerY = initY
                 heldHardwareButtonMask = 0
                 lastSentButtonMask = 0
                 _activeButtonMask.value = 0
@@ -794,8 +837,15 @@ class VncClient(private val scope: CoroutineScope) {
                                             }
                                             width = newW
                                             height = newH
-                                            fbWidth = newW
-                                            fbHeight = newH
+                                            fbBounds = FramebufferBounds(newW, newH)
+                                            val (reclampedX, reclampedY) = clampPointerCoordinates(
+                                                lastPointerX,
+                                                lastPointerY,
+                                                newW,
+                                                newH
+                                            )
+                                            lastPointerX = reclampedX
+                                            lastPointerY = reclampedY
                                             bmps = newBmps
                                             imgs = arrayOf(
                                                 bmps[0].asImageBitmap(),
@@ -807,7 +857,9 @@ class VncClient(private val scope: CoroutineScope) {
                                             rgb565Buffer = ByteBuffer.wrap(rgb565Bytes)
                                             argb32Pixels = if (!useRgb565) IntArray(newW * newH) else IntArray(0)
                                             scratchRow = ByteArray(newW * 4)
-                                            _connectionState.value = VncConnectionState.Connected(newW, newH, desktopName)
+                                            if (sessionGeneration.get() == myGeneration) {
+                                                _connectionState.value = VncConnectionState.Connected(newW, newH, desktopName)
+                                            }
                                             resizedThisUpdate = true
                                         }
                                     }
@@ -823,31 +875,34 @@ class VncClient(private val scope: CoroutineScope) {
                             }
 
                             if (hadVisualRect || resizedThisUpdate) {
+                                if (sessionGeneration.get() != myGeneration) break
                                 val targetBmp = bmps[bufIdx]
                                 val targetImg = imgs[bufIdx]
-                                if (useRgb565) {
-                                    rgb565Buffer.rewind()
-                                    targetBmp.copyPixelsFromBuffer(rgb565Buffer)
-                                } else {
-                                    targetBmp.setPixels(argb32Pixels, 0, width, 0, 0, width, height)
-                                }
-                                latestNativeBitmapRef.set(targetBmp)
-                                frameRecorderCallback?.invoke(targetBmp)
-                                bufIdx = (bufIdx + 1) % bmps.size
-
-                                // Push directly to Native Hardware SurfaceView listeners (ZERO Compose recomposition!)
-                                val hasNativeSurface = nativeFrameListeners.isNotEmpty()
-                                if (hasNativeSurface) {
-                                    for (listener in nativeFrameListeners) {
-                                        listener.onFrameReady(targetBmp, width, height)
+                                if (!targetBmp.isRecycled && targetBmp.width == width && targetBmp.height == height) {
+                                    if (useRgb565) {
+                                        rgb565Buffer.rewind()
+                                        targetBmp.copyPixelsFromBuffer(rgb565Buffer)
+                                    } else {
+                                        targetBmp.setPixels(argb32Pixels, 0, width, 0, 0, width, height)
                                     }
-                                    // Keep Compose fallback primed only on first frame / resize so parent composables
-                                    // never recompose 60 times/sec while Native SurfaceView is rendering!
-                                    if (_framebuffer.value == null || resizedThisUpdate) {
+                                    latestNativeBitmapRef.set(targetBmp)
+                                    frameRecorderCallback?.invoke(targetBmp)
+                                    bufIdx = (bufIdx + 1) % bmps.size
+
+                                    // Push directly to Native Hardware SurfaceView listeners (ZERO Compose recomposition!)
+                                    val hasNativeSurface = nativeFrameListeners.isNotEmpty()
+                                    if (hasNativeSurface) {
+                                        for (listener in nativeFrameListeners) {
+                                            listener.onFrameReady(targetBmp, width, height)
+                                        }
+                                        // Keep Compose fallback primed only on first frame / resize so parent composables
+                                        // never recompose 60 times/sec while Native SurfaceView is rendering!
+                                        if (_framebuffer.value == null || resizedThisUpdate) {
+                                            _framebuffer.value = targetImg
+                                        }
+                                    } else {
                                         _framebuffer.value = targetImg
                                     }
-                                } else {
-                                    _framebuffer.value = targetImg
                                 }
 
                                 // Immediately request the next incremental framebuffer update right after frame draw
@@ -964,10 +1019,8 @@ class VncClient(private val scope: CoroutineScope) {
 
     fun sendPointerEvent(buttonMask: Int, x: Int, y: Int) {
         val ch = writeChannel ?: return
-        val maxX = if (fbWidth > 0) fbWidth - 1 else 4095
-        val maxY = if (fbHeight > 0) fbHeight - 1 else 4095
-        val clampedX = x.coerceIn(0, maxX.coerceAtLeast(0))
-        val clampedY = y.coerceIn(0, maxY.coerceAtLeast(0))
+        val bounds = fbBounds
+        val (clampedX, clampedY) = clampPointerCoordinates(x, y, bounds.width, bounds.height)
         lastPointerX = clampedX
         lastPointerY = clampedY
 
@@ -1113,33 +1166,40 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun disconnect(clearFramebuffer: Boolean = true) {
-        sessionGeneration.incrementAndGet()
-        latestMovePointer.set(null)
-        moveFlushScheduled.set(false)
-        lastSentButtonMask = 0
-        writeChannel?.close()
-        writeChannel = null
-        writerJob?.cancel()
-        writerJob = null
-        readerJob?.cancel()
-        readerJob = null
-        val oldTcp = socket
-        val oldUnix = unixSocket
-        socket = null
-        unixSocket = null
-        outStream = null
+        val oldTcp: Socket?
+        val oldUnix: LocalSocket?
+        synchronized(connectLock) {
+            sessionGeneration.incrementAndGet()
+            latestMovePointer.set(null)
+            moveFlushScheduled.set(false)
+            lastSentButtonMask = 0
+            heldHardwareButtonMask = 0
+            _activeButtonMask.value = 0
+            writeChannel?.close()
+            writeChannel = null
+            writerJob?.cancel()
+            writerJob = null
+            readerJob?.cancel()
+            readerJob = null
+            oldTcp = socket
+            oldUnix = unixSocket
+            socket = null
+            unixSocket = null
+            outStream = null
+            if (clearFramebuffer) {
+                fbBounds = FramebufferBounds(0, 0)
+                latestNativeBitmapRef.set(null)
+                _framebuffer.value = null
+            }
+            _currentFps.value = 0
+            _connectionState.value = VncConnectionState.Disconnected
+        }
         if (oldTcp != null || oldUnix != null) {
             scope.launch(Dispatchers.IO) {
                 runCatching { oldTcp?.close() }
                 runCatching { oldUnix?.close() }
             }
         }
-        if (clearFramebuffer) {
-            latestNativeBitmapRef.set(null)
-            _framebuffer.value = null
-        }
-        _currentFps.value = 0
-        _connectionState.value = VncConnectionState.Disconnected
     }
 
     private fun skipFully(input: DataInputStream, bytesToSkip: Long) {
@@ -1228,6 +1288,22 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     companion object {
+        /**
+         * Pure-Kotlin pointer coordinate clamping across dynamic VNC framebuffer resizes
+         * and orientation changes. When [fbWidth] or [fbHeight] is `<= 0` (before ServerInit),
+         * coordinates clamp cleanly into `[0, 4095]`.
+         */
+        fun clampPointerCoordinates(
+            x: Int,
+            y: Int,
+            fbWidth: Int,
+            fbHeight: Int
+        ): Pair<Int, Int> {
+            val maxX = if (fbWidth > 0) (fbWidth - 1).coerceAtLeast(0) else 4095
+            val maxY = if (fbHeight > 0) (fbHeight - 1).coerceAtLeast(0) else 4095
+            return x.coerceIn(0, maxX) to y.coerceIn(0, maxY)
+        }
+
         /**
          * Returns true when [throwable] represents a non-fatal read/write timeout, including
          * Android `LocalSocketImpl`'s `IOException("Try again")` (`EAGAIN` / `EWOULDBLOCK`).

@@ -230,16 +230,37 @@ object VulkanLoaderManager {
      * or `<bionicSysroot>/usr/lib/vulkan_khronos/`.
      */
     fun findKhronosLoader(filesDir: File): File? {
+        fun ensureSiblingBaseLink(loaderFile: File) {
+            val parent = loaderFile.parentFile ?: return
+            if (loaderFile.name == LOADER_SONAME) {
+                val base = File(parent, LOADER_BASE)
+                if (!base.exists() && !Files.isSymbolicLink(base.toPath())) {
+                    createRelativeSymlinkOrCopy(base, LOADER_SONAME, parent)
+                }
+            } else if (loaderFile.name == LOADER_BASE) {
+                val soname = File(parent, LOADER_SONAME)
+                if (!soname.exists() && !Files.isSymbolicLink(soname.toPath())) {
+                    createRelativeSymlinkOrCopy(soname, LOADER_BASE, parent)
+                }
+            }
+        }
+
         // 1. Check custom_so/arm64_bionic first
         val customDir = File(filesDir, "custom_so/arm64_bionic")
         listOf(File(customDir, LOADER_SONAME), File(customDir, LOADER_BASE)).forEach { f ->
-            if (isKhronosLoader(f)) return f
+            if (isKhronosLoader(f)) {
+                ensureSiblingBaseLink(f)
+                return f
+            }
         }
 
         // 2. Check bionic_arm64_sysroot/usr/lib/vulkan_khronos
         val khronosDir = File(filesDir, KHRONOS_SUBDIR)
         listOf(File(khronosDir, LOADER_SONAME), File(khronosDir, LOADER_BASE)).forEach { f ->
-            if (isKhronosLoader(f)) return f
+            if (isKhronosLoader(f)) {
+                ensureSiblingBaseLink(f)
+                return f
+            }
         }
 
         // 3. Check bionic_arm64_sysroot/usr/lib (installed via Termux vulkan-loader-generic)
@@ -257,6 +278,33 @@ object VulkanLoaderManager {
         }
 
         return null
+    }
+
+    /**
+     * Parses an ICD JSON (`library_path`) and validates its underlying ARM64 Bionic `.so`
+     * (ELF header, 16KB page-size compliance, and `DT_NEEDED` resolvability across [searchDirs]).
+     */
+    fun validateIcdSharedLibrary(
+        icdFile: File,
+        searchDirs: List<File> = emptyList(),
+        hostPageSizeBytes: Long = WineEngineFutureGuard.probeHostPageSizeBytes()
+    ): VulkanLoaderValidation? {
+        if (!icdFile.isFile || icdFile.length() == 0L) return null
+        val libPath = runCatching {
+            JSONObject(icdFile.readText(Charsets.UTF_8))
+                .optJSONObject("ICD")
+                ?.optString("library_path")
+                ?.trim()
+                .orEmpty()
+        }.getOrNull().orEmpty()
+        if (libPath.isEmpty()) return null
+        val libFile = if (libPath.startsWith("/")) File(libPath) else File(icdFile.parentFile, libPath)
+        return validateVulkanLoaderFile(
+            file = libFile,
+            searchDirs = searchDirs,
+            hostPageSizeBytes = hostPageSizeBytes,
+            rejectPrivateSystemDeps = false
+        )
     }
 
     /**

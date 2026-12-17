@@ -178,8 +178,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.data.VmSnapshotEntity
 import com.ruralerides.snapvm.engine.ConsoleLogLine
+import com.ruralerides.snapvm.engine.ConsoleTraceFilter
 import com.ruralerides.snapvm.engine.ExternalDisplayInfo
 import com.ruralerides.snapvm.engine.GamepadControllerMapper
+import com.ruralerides.snapvm.engine.HealthSeverity
 import com.ruralerides.snapvm.engine.KeySymMap
 import com.ruralerides.snapvm.engine.PointerAcceleration
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
@@ -190,6 +192,7 @@ import com.ruralerides.snapvm.engine.SharedFolderFileItem
 import com.ruralerides.snapvm.engine.ThermalThrottleStatus
 import com.ruralerides.snapvm.engine.TouchCalibrationConfig
 import com.ruralerides.snapvm.engine.TouchInputCalibration
+import com.ruralerides.snapvm.engine.TraceCategory
 import com.ruralerides.snapvm.engine.UsbOtgDeviceInfo
 import com.ruralerides.snapvm.engine.VncClient
 import com.ruralerides.snapvm.engine.VncConnectionState
@@ -867,17 +870,23 @@ private fun DisplayConsoleBody(
         pointerAcceleration.accelerationEnabled = touchCalibration.trackpadAcceleration
     }
 
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
     val connectedFbDims = (vncConnectionState as? VncConnectionState.Connected)?.let { it.width to it.height }
     LaunchedEffect(connectedFbDims) {
         val (fbW, fbH) = connectedFbDims ?: return@LaunchedEffect
         if (fbW > 0 && fbH > 0 && connectedFbDims != lastSyncedFbDims) {
-            val cx = (fbW / 2f).coerceIn(0f, (fbW - 1).coerceAtLeast(0).toFloat())
-            val cy = (fbH / 2f).coerceIn(0f, (fbH - 1).coerceAtLeast(0).toFloat())
-            trackpadX = cx
-            trackpadY = cy
+            val (clampedX, clampedY) = VncClient.clampPointerCoordinates(
+                fbW / 2,
+                fbH / 2,
+                fbW,
+                fbH
+            )
+            trackpadX = clampedX.toFloat()
+            trackpadY = clampedY.toFloat()
             lastSyncedFbDims = connectedFbDims
             if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
-                onSendVncPointer(0, cx.toInt(), cy.toInt())
+                onSendVncPointer(0, clampedX, clampedY)
             }
         }
     }
@@ -891,7 +900,43 @@ private fun DisplayConsoleBody(
     val wineX11Frame by runtimeWineProcessManager.wineX11Framebuffer.collectAsStateWithLifecycle()
     val latestWineFrame by rememberUpdatedState(wineX11Frame)
 
-    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(canvasSize, connectedFbDims, wineX11Frame?.width, wineX11Frame?.height, viewportZoom, scalingMode) {
+        val activeFb = wineX11Frame?.let { it.width to it.height } ?: connectedFbDims
+        val fbW = activeFb?.first ?: 0
+        val fbH = activeFb?.second ?: 0
+        if (fbW > 0 && fbH > 0) {
+            val maxX = (fbW - 1).coerceAtLeast(0).toFloat()
+            val maxY = (fbH - 1).coerceAtLeast(0).toFloat()
+            val clampedX = trackpadX.coerceIn(0f, maxX)
+            val clampedY = trackpadY.coerceIn(0f, maxY)
+            if (clampedX != trackpadX) trackpadX = clampedX
+            if (clampedY != trackpadY) trackpadY = clampedY
+            if (canvasSize.width > 0 && canvasSize.height > 0) {
+                val rect = TouchInputCalibration.computeDisplayViewportRect(
+                    canvasWidth = canvasSize.width.toFloat(),
+                    canvasHeight = canvasSize.height.toFloat(),
+                    fbWidth = fbW,
+                    fbHeight = fbH,
+                    scalingMode = scalingMode,
+                    zoomScale = viewportZoom,
+                    panX = viewportPan.x,
+                    panY = viewportPan.y
+                )
+                val (panX, panY) = TouchInputCalibration.clampPanOffset(
+                    panX = viewportPan.x,
+                    panY = viewportPan.y,
+                    canvasWidth = canvasSize.width.toFloat(),
+                    canvasHeight = canvasSize.height.toFloat(),
+                    zoomedWidth = rect.width,
+                    zoomedHeight = rect.height
+                )
+                val targetPan = if (viewportZoom <= 1.02f) Offset.Zero else Offset(panX, panY)
+                if (targetPan != viewportPan) {
+                    viewportPan = targetPan
+                }
+            }
+        }
+    }
     val latestVncClient by rememberUpdatedState(vncClient)
     val latestCanvasSize by rememberUpdatedState(canvasSize)
     val latestCursorMode by rememberUpdatedState(cursorMode)
@@ -2273,15 +2318,17 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                         runCatching { imeFocusRequester.requestFocus() }
                     }
 
-                    val activeWineImg = curWineFrame
-                    val (fbWidth, fbHeight) = if (activeWineImg != null) {
-                        activeWineImg.width to activeWineImg.height
-                    } else {
-                        curVncClient.currentFramebufferSize()
+                    fun currentActiveFbDims(): Pair<Int, Int> {
+                        val activeWineImg = curWineFrame
+                        return if (activeWineImg != null && activeWineImg.width > 0 && activeWineImg.height > 0) {
+                            activeWineImg.width to activeWineImg.height
+                        } else {
+                            curVncClient.currentFramebufferSize()
+                        }
                     }
-                    if (fbWidth <= 0 || fbHeight <= 0) return@awaitEachGesture
-                    val fbMaxX = (fbWidth - 1).coerceAtLeast(0).toFloat()
-                    val fbMaxY = (fbHeight - 1).coerceAtLeast(0).toFloat()
+
+                    val (initialFbWidth, initialFbHeight) = currentActiveFbDims()
+                    if (initialFbWidth <= 0 || initialFbHeight <= 0) return@awaitEachGesture
                     val downTimeMs = down.uptimeMillis
                     var lastEventTimeMs = downTimeMs
                     var totalTravelPx = 0f
@@ -2310,25 +2357,28 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                             )
                             viewportZoomState.value = newZoom
                             val curPan = viewportPanState.value
-                            val rect = TouchInputCalibration.computeDisplayViewportRect(
-                                canvasWidth = curSize.width.toFloat(),
-                                canvasHeight = curSize.height.toFloat(),
-                                fbWidth = fbWidth,
-                                fbHeight = fbHeight,
-                                scalingMode = curScalingMode,
-                                zoomScale = newZoom,
-                                panX = curPan.x + avgDelta.x,
-                                panY = curPan.y + avgDelta.y
-                            )
-                            val (clampedX, clampedY) = TouchInputCalibration.clampPanOffset(
-                                panX = curPan.x + avgDelta.x,
-                                panY = curPan.y + avgDelta.y,
-                                canvasWidth = curSize.width.toFloat(),
-                                canvasHeight = curSize.height.toFloat(),
-                                zoomedWidth = rect.width,
-                                zoomedHeight = rect.height
-                            )
-                            viewportPanState.value = if (newZoom <= 1.02f) Offset.Zero else Offset(clampedX, clampedY)
+                            val (liveFbW, liveFbH) = currentActiveFbDims()
+                            if (liveFbW > 0 && liveFbH > 0) {
+                                val rect = TouchInputCalibration.computeDisplayViewportRect(
+                                    canvasWidth = curSize.width.toFloat(),
+                                    canvasHeight = curSize.height.toFloat(),
+                                    fbWidth = liveFbW,
+                                    fbHeight = liveFbH,
+                                    scalingMode = curScalingMode,
+                                    zoomScale = newZoom,
+                                    panX = curPan.x + avgDelta.x,
+                                    panY = curPan.y + avgDelta.y
+                                )
+                                val (clampedX, clampedY) = TouchInputCalibration.clampPanOffset(
+                                    panX = curPan.x + avgDelta.x,
+                                    panY = curPan.y + avgDelta.y,
+                                    canvasWidth = curSize.width.toFloat(),
+                                    canvasHeight = curSize.height.toFloat(),
+                                    zoomedWidth = rect.width,
+                                    zoomedHeight = rect.height
+                                )
+                                viewportPanState.value = if (newZoom <= 1.02f) Offset.Zero else Offset(clampedX, clampedY)
+                            }
                         } else {
                             val (steps, rem) = TouchInputCalibration.computeScrollWheelSteps(
                                 accumulatedPx = twoFingerScrollAccum,
@@ -2364,8 +2414,8 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                             touchY = down.position.y,
                             canvasWidth = cSize.width.toFloat(),
                             canvasHeight = cSize.height.toFloat(),
-                            fbWidth = fbWidth,
-                            fbHeight = fbHeight,
+                            fbWidth = initialFbWidth,
+                            fbHeight = initialFbHeight,
                             scalingMode = curScalingMode,
                             zoomScale = viewportZoomState.value,
                             panX = curPan.x,
@@ -2428,6 +2478,9 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                             }
                                             val curSize = curCanvasSize
                                             if (curSize.width > 0 && curSize.height > 0) {
+                                                val (liveFbW, liveFbH) = currentActiveFbDims().let {
+                                                    if (it.first > 0 && it.second > 0) it else initialFbWidth to initialFbHeight
+                                                }
                                                 val liveCal = curTouchCal
                                                 val livePan = viewportPanState.value
                                                 val (vx, vy) = mapCanvasPointToFramebuffer(
@@ -2435,8 +2488,8 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                                     touchY = activeChange.position.y,
                                                     canvasWidth = curSize.width.toFloat(),
                                                     canvasHeight = curSize.height.toFloat(),
-                                                    fbWidth = fbWidth,
-                                                    fbHeight = fbHeight,
+                                                    fbWidth = liveFbW,
+                                                    fbHeight = liveFbH,
                                                     scalingMode = curScalingMode,
                                                     zoomScale = viewportZoomState.value,
                                                     panX = livePan.x,
@@ -2522,17 +2575,22 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                     totalTravelPx += hypot(delta.x, delta.y)
                                     pointerAcceleration.speedScale = curTouchCal.pointerSpeedScale
                                     pointerAcceleration.accelerationEnabled = curTouchCal.trackpadAcceleration
+                                    val (liveFbW, liveFbH) = currentActiveFbDims().let {
+                                        if (it.first > 0 && it.second > 0) it else initialFbWidth to initialFbHeight
+                                    }
+                                    val liveFbMaxX = (liveFbW - 1).coerceAtLeast(0).toFloat()
+                                    val liveFbMaxY = (liveFbH - 1).coerceAtLeast(0).toFloat()
                                     val (stepX, stepY) = pointerAcceleration.updateTrackpadDelta(
                                         dxPx = delta.x,
                                         dyPx = delta.y,
                                         density = curDensity,
-                                        fbWidth = fbWidth,
-                                        fbHeight = fbHeight,
+                                        fbWidth = liveFbW,
+                                        fbHeight = liveFbH,
                                         dtMs = dtMs
                                     )
                                     if (stepX != 0f || stepY != 0f) {
-                                        trackpadXState.value = (trackpadXState.value + stepX).coerceIn(0f, fbMaxX)
-                                        trackpadYState.value = (trackpadYState.value + stepY).coerceIn(0f, fbMaxY)
+                                        trackpadXState.value = (trackpadXState.value + stepX).coerceIn(0f, liveFbMaxX)
+                                        trackpadYState.value = (trackpadYState.value + stepY).coerceIn(0f, liveFbMaxY)
                                         curSendPointer(
                                             if (holdLeftButton) 1 else 0,
                                             trackpadXState.value.toInt(),
@@ -3890,10 +3948,25 @@ private fun DisplayConsoleSerialAndLogPane(
     val logListState = rememberLazyListState()
     var serialCommandText by remember { mutableStateOf("") }
     var hmpCommandText by remember { mutableStateOf("") }
+    var selectedTraceCategory by remember { mutableStateOf(TraceCategory.ALL) }
+    var hideConsoleNoise by remember { mutableStateOf(true) }
+    val filteredConsoleLogs = remember(consoleLogs, selectedTraceCategory, hideConsoleNoise) {
+        ConsoleTraceFilter.filterLogs(
+            logs = consoleLogs,
+            category = selectedTraceCategory,
+            hideNoise = hideConsoleNoise
+        )
+    }
+    val vmHealthReport = remember(consoleLogs) {
+        ConsoleTraceFilter.computeVmHealthReport(
+            logs = consoleLogs,
+            hasActiveQmp = consoleLogs.any { it.stream == "QMP" }
+        )
+    }
 
-    LaunchedEffect(consoleLogs.size) {
-        if (consoleLogs.isNotEmpty()) {
-            logListState.animateScrollToItem(consoleLogs.lastIndex)
+    LaunchedEffect(filteredConsoleLogs.size) {
+        if (filteredConsoleLogs.isNotEmpty()) {
+            logListState.animateScrollToItem(filteredConsoleLogs.lastIndex)
         }
     }
 
@@ -4070,6 +4143,80 @@ private fun DisplayConsoleSerialAndLogPane(
                 }
             }
 
+            val healthAccent = when (vmHealthReport.severity) {
+                HealthSeverity.HEALTHY -> Color(0xFF34D399)
+                HealthSeverity.WARNING -> Color(0xFFFBBF24)
+                HealthSeverity.ISSUE -> MaterialTheme.colorScheme.error
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = healthAccent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, healthAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vm_health_check_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = "${vmHealthReport.title} • ${vmHealthReport.summary}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = healthAccent
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        vmHealthReport.checks.forEach { chk ->
+                            Text(
+                                text = "${if (chk.passed) "✓" else "✗"} ${chk.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (chk.passed) Color(0xFFCBD5E1) else MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    TraceCategory.ALL,
+                    TraceCategory.ERRORS,
+                    TraceCategory.QMP_WATCHDOG,
+                    TraceCategory.VULKAN_GPU,
+                    TraceCategory.AUDIO_DISK
+                ).forEach { cat ->
+                    FilterChip(
+                        selected = selectedTraceCategory == cat,
+                        onClick = { selectedTraceCategory = cat },
+                        label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("vm_trace_filter_${cat.name.lowercase(java.util.Locale.ROOT)}")
+                    )
+                }
+                FilterChip(
+                    selected = hideConsoleNoise,
+                    onClick = { hideConsoleNoise = !hideConsoleNoise },
+                    label = {
+                        Text(
+                            text = if (hideConsoleNoise) "Hide Noise" else "All Noise",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    modifier = Modifier.testTag("vm_logs_hide_noise_chip")
+                )
+            }
+
             LazyColumn(
                 state = logListState,
                 modifier = Modifier
@@ -4078,7 +4225,7 @@ private fun DisplayConsoleSerialAndLogPane(
                     .testTag("qemu_logcat_list"),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(consoleLogs) { line ->
+                items(filteredConsoleLogs) { line ->
                     val lineColor = when (line.stream) {
                         "STDERR", "EGL_ERR" -> MaterialTheme.colorScheme.error
                         "VIRGL" -> Color(0xFF00E5FF)
@@ -5561,8 +5708,7 @@ internal fun IsolatedVmDisplayCanvas(
                     )
                 },
                 onRelease = { view ->
-                    view.detachH264Bridge()
-                    view.detachClient()
+                    view.releaseRenderer()
                 },
                 modifier = Modifier
                     .fillMaxSize()

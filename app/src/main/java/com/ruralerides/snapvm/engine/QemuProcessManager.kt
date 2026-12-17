@@ -148,7 +148,14 @@ class QemuProcessManager(
     private val _hotPluggedUsbId = MutableStateFlow<String?>(null)
     val hotPluggedUsbId: StateFlow<String?> = _hotPluggedUsbId.asStateFlow()
 
+    private val _startupMilestones = MutableStateFlow<List<ConsoleLogLine>>(emptyList())
+    val startupMilestones: StateFlow<List<ConsoleLogLine>> = _startupMilestones.asStateFlow()
+
+    private val _watchdogRecommendation = MutableStateFlow<VmBootWatchdog.WatchdogRecoveryRecommendation?>(null)
+    val watchdogRecommendation: StateFlow<VmBootWatchdog.WatchdogRecoveryRecommendation?> = _watchdogRecommendation.asStateFlow()
+
     private var shutdownTimeoutJob: Job? = null
+    private var watchdogMilestoneJob: Job? = null
 
     @Volatile
     var autoBootAnyKeyEnabled: Boolean = true
@@ -486,6 +493,9 @@ class QemuProcessManager(
             _lastError.value = null
             _crashDiagnosis.value = null
             _bootElapsedMs.value = null
+            _watchdogRecommendation.value = null
+            watchdogMilestoneJob?.cancel()
+            watchdogMilestoneJob = null
             _lastLaunchedVm.value = vm
             _nicLinkUp.value = vm.ethernetEnabled
             _hotPluggedUsbId.value = null
@@ -777,6 +787,8 @@ class QemuProcessManager(
             }
 
             val audioWavFile = File(vmRuntimeDir, "vm_${vm.id}_live.wav")
+            AndroidAudioStreamBridge.cleanupStaleWavFiles(vmRuntimeDir)
+            cleanupStaleRuntimeTempFiles(vmRuntimeDir, activeVmId = vm.id)
             if (audioWavFile.exists()) audioWavFile.delete()
             val hasSoundCard = !disableAudioFallback && vm.audioDevice.isNotBlank() && !vm.audioDevice.equals("none", ignoreCase = true)
             val rawAudioBackend = if (disableAudioFallback) "none" else vm.audioBackend.trim().lowercase()
@@ -1192,6 +1204,13 @@ class QemuProcessManager(
                 } catch (startErr: Throwable) {
                     val execMsg = "[QEMU-CRASH] ProcessBuilder.start() failed for ${plan.binaryPath}: ${startErr.javaClass.simpleName}: ${startErr.message}"
                     appendLog("STDERR", execMsg)
+                    val rec = VmBootWatchdog.recordSessionExit(context, effectiveVm, uptimeMs = 0L, exitCode = -1)
+                    _watchdogRecommendation.value = rec
+                    appendLog("SYSTEM", "[WATCHDOG] ${rec.summaryBanner}")
+                    appendLog(
+                        "SYSTEM",
+                        "[AUTO-FALLBACK] Startup failed — try Safe Mode (VirtIO-2D + System Vulkan + Safe Dynarec), switching bootloader/VGA card, or disabling 3D acceleration."
+                    )
                     appendLog("SYSTEM", "[QEMU-EXIT] QEMU exited with code -1")
                     _lastExitCode.value = -1
                     _lastError.value = execMsg
@@ -1200,7 +1219,23 @@ class QemuProcessManager(
                     return@launch
                 }
                 currentProcess = process
-                processLaunchedAtMs = System.currentTimeMillis()
+                processLaunchedAtMs = VmBootWatchdog.recordSessionStart(context, effectiveVm.id)
+                watchdogMilestoneJob?.cancel()
+                watchdogMilestoneJob = launch(Dispatchers.IO) {
+                    kotlinx.coroutines.delay(VmBootWatchdog.CLEAN_BOOT_THRESHOLD_MS + 500L)
+                    if (currentProcess === process &&
+                        (_processState.value == QemuProcessState.RUNNING || _processState.value == QemuProcessState.PAUSED)
+                    ) {
+                        val uptime = System.currentTimeMillis() - processLaunchedAtMs
+                        if (VmBootWatchdog.recordHealthyBootMilestone(context, effectiveVm, uptime)) {
+                            _watchdogRecommendation.value = null
+                            appendLog(
+                                "SYSTEM",
+                                "[WATCHDOG] Clean boot milestone reached (${uptime / 1000L}s) — Last-Known-Good config snapshot saved."
+                            )
+                        }
+                    }
+                }
 
                 batteryBridge.startMonitoring(qmpPath) { snap ->
                     if (effectiveVm.chargerOnlyMode && !snap.isCharging && _processState.value == QemuProcessState.RUNNING) {
@@ -1771,6 +1806,11 @@ class QemuProcessManager(
                             return@launch
                         }
 
+                        val rec = VmBootWatchdog.recordSessionExit(context, effectiveVm, elapsedMs, exitCode)
+                        _watchdogRecommendation.value = rec
+                        if (rec.shouldOfferSafeModePrompt) {
+                            appendLog("SYSTEM", "[WATCHDOG] ${rec.summaryBanner}")
+                        }
                         val diagnosis = QemuCrashAnalyzer.analyze(stderrBuffer.toList(), exitCode)
                         _crashDiagnosis.value = diagnosis
                         if (diagnosis != null) {
@@ -1789,6 +1829,9 @@ class QemuProcessManager(
                             "[QEMU-CRASH] ${engine.engineId} terminated with exit code $exitCode (check stderr console)"
                         }
                         _processState.value = QemuProcessState.ERROR
+                    } else if (exitCode == 0 && elapsedMs >= VmBootWatchdog.CLEAN_BOOT_THRESHOLD_MS) {
+                        VmBootWatchdog.recordHealthyBootMilestone(context, effectiveVm, elapsedMs)
+                        _watchdogRecommendation.value = null
                     }
                     cleanupAfterExit()
                 }
@@ -1796,12 +1839,14 @@ class QemuProcessManager(
                 releaseOpenStorageTargets()
                 val err = "[QEMU-CRASH] ProcessBuilder failed to start ${engine.engineId} (${plan.binaryPath}): ${e.javaClass.simpleName}: ${e.message}"
                 appendLog("STDERR", err)
+                val rec = VmBootWatchdog.recordSessionExit(context, effectiveVm, uptimeMs = 0L, exitCode = -1)
+                _watchdogRecommendation.value = rec
+                appendLog("SYSTEM", "[WATCHDOG] ${rec.summaryBanner}")
                 appendLog("SYSTEM", "[QEMU-EXIT] ${engine.engineId} failed to launch (code -1)")
                 _lastExitCode.value = -1
                 _processState.value = QemuProcessState.ERROR
                 _lastError.value = err
-                _activePid.value = null
-                QemuForegroundService.stopService(context)
+                cleanupAfterExit()
             }
         }
     }
@@ -2483,6 +2528,7 @@ class QemuProcessManager(
 
     fun clearLogs() {
         _consoleLogs.value = emptyList()
+        _startupMilestones.value = emptyList()
         _serialConsoleText.value = ""
         logPreFlightSummary(_preFlightStatus.value)
     }
@@ -2515,6 +2561,8 @@ class QemuProcessManager(
     private fun cleanupAfterExit(preserveActiveStateForRecovery: Boolean = false) {
         shutdownTimeoutJob?.cancel()
         shutdownTimeoutJob = null
+        watchdogMilestoneJob?.cancel()
+        watchdogMilestoneJob = null
         _isShuttingDownCleanly.value = false
         releaseCpuWakeLock()
         scope.launch(Dispatchers.IO) {
@@ -2536,27 +2584,18 @@ class QemuProcessManager(
         }
         currentProcess = null
         _activePid.value = null
+        val qmpToDelete = _activeQmpSocketPath.value
+        _activeQmpSocketPath.value = null
+        _activeQgaSocketPath.value = null
+        val vncToDelete = _activeVncSocketPath.value
+        _activeVncSocketPath.value = null
+        val exitedVmId = _activeVmId.value
         if (!preserveActiveStateForRecovery) {
             _activeVmId.value = null
             _activeVmName.value = null
         }
         _lanStreamState.value = LanRemoteSessionState(enabled = false)
         _hotPluggedUsbId.value = null
-        _activeQmpSocketPath.value?.let { path ->
-            try {
-                File(path).delete()
-            } catch (_: Exception) {
-            }
-        }
-        _activeQmpSocketPath.value = null
-        _activeQgaSocketPath.value = null
-        _activeVncSocketPath.value?.let { path ->
-            try {
-                File(path).delete()
-            } catch (_: Exception) {
-            }
-        }
-        _activeVncSocketPath.value = null
         _activeRdpHostPort.value = null
         stopTcpVncBridge()
         _activeAccelStatus.value = ""
@@ -2567,8 +2606,50 @@ class QemuProcessManager(
         } else if (_processState.value != QemuProcessState.ERROR) {
             _processState.value = QemuProcessState.STOPPED
         }
+        scope.launch(Dispatchers.IO) {
+            qmpToDelete?.let { path -> runCatching { File(path).delete() } }
+            vncToDelete?.let { path -> runCatching { File(path).delete() } }
+            if (!preserveActiveStateForRecovery && exitedVmId != null) {
+                val vmRuntimeDir = File(context.cacheDir, "vm_runtime")
+                cleanupVmRuntimeArtifactsOnExit(vmRuntimeDir, exitedVmId)
+            }
+        }
         releaseOpenStorageTargets()
         QemuForegroundService.stopService(context)
+    }
+
+    private fun cleanupStaleRuntimeTempFiles(vmRuntimeDir: File, activeVmId: Int) {
+        if (!vmRuntimeDir.exists() || !vmRuntimeDir.isDirectory) return
+        val now = System.currentTimeMillis()
+        vmRuntimeDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val lower = file.name.lowercase()
+            val isStaleTmpOrPart = lower.endsWith(".tmp") || lower.endsWith(".part")
+            val isSameVmWav = lower == "vm_${activeVmId}_live.wav"
+            val isAncientOrphanSocket = lower.endsWith(".sock") &&
+                !lower.contains("_${activeVmId}.") &&
+                (now - file.lastModified() > 12L * 3600_000L)
+            if (isStaleTmpOrPart || isSameVmWav || isAncientOrphanSocket) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    private fun cleanupVmRuntimeArtifactsOnExit(vmRuntimeDir: File, exitedVmId: Int) {
+        if (!vmRuntimeDir.exists() || !vmRuntimeDir.isDirectory) return
+        val prefixes = listOf(
+            "vm_${exitedVmId}_live.wav",
+            "qmp_vm_${exitedVmId}.sock",
+            "qga_vm_${exitedVmId}.sock",
+            "vnc_vm_${exitedVmId}.sock"
+        )
+        vmRuntimeDir.listFiles()?.forEach { file ->
+            if (!file.isFile) return@forEach
+            val name = file.name
+            if (name in prefixes || name.endsWith(".tmp") || name.endsWith(".part")) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     private fun extractLiveRdpHostPort(args: List<String>): Int? {
@@ -2876,13 +2957,36 @@ class QemuProcessManager(
             stream = stream,
             text = text
         )
-        _consoleLogs.value = (_consoleLogs.value + entry).takeLast(400)
+        if (isPinnedMilestone(stream, text)) {
+            _startupMilestones.value = (_startupMilestones.value + entry).takeLast(24)
+        }
+        val updated = _consoleLogs.value + entry
+        _consoleLogs.value = if (updated.size > 400) {
+            val overflow = updated.size - 400
+            val headPinned = updated.take(overflow).filter { it.stream == "PREFLIGHT" }
+            val tail = updated.takeLast((400 - headPinned.size).coerceAtLeast(350))
+            (headPinned + tail).takeLast(400)
+        } else {
+            updated
+        }
 
         val currentVmId = _activeVmId.value
         if (currentVmId != null && isRuntimeErrorOrWarning(stream, text)) {
             val prev = _vmRuntimeErrors.value[currentVmId].orEmpty()
             _vmRuntimeErrors.value = _vmRuntimeErrors.value + (currentVmId to (prev + entry).takeLast(150))
         }
+    }
+
+    private fun isPinnedMilestone(stream: String, text: String): Boolean {
+        if (stream == "PREFLIGHT" || stream == "CMD") return true
+        return text.startsWith("[WATCHDOG]") ||
+            text.startsWith("[STABILITY]") ||
+            text.startsWith("[AUTO-FALLBACK]") ||
+            text.startsWith("[AVF]") ||
+            text.startsWith("[GPU]") ||
+            text.contains(" started (PID=") ||
+            text.startsWith("[QEMU-EXIT]") ||
+            text.startsWith("[QEMU-CRASH]")
     }
 
     private fun applyEngineBridgeProfile(

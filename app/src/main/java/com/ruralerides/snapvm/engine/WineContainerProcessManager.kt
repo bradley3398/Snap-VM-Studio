@@ -1670,7 +1670,13 @@ class WineContainerProcessManager(
                     includeX11Warnings = true,
                     includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(wineRootfs)
                 )
-                updateEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
+                updateEnv["WINEDLLOVERRIDES"] = WineLaunchSpecBuilder.buildWineDllOverrides(
+                    existingOverrides = updateEnv["WINEDLLOVERRIDES"],
+                    isWinebootInit = true,
+                    hasLibGl = WineLaunchSpecBuilder.hasBionicLibGl(context.filesDir),
+                    disableWineVulkan = baseEnv["PROTON_USE_WINED3D"] == "1" || baseEnv["WINE_D3D_CONFIG"] == "renderer=gl",
+                    filesDir = context.filesDir
+                )
                 val updateArgs = buildArchRoutedWineCommand(translatorBin, wineElf, listOf("wineboot", "-u"))
                 val updateProc = ProcessBuilder(updateArgs).apply {
                     directory(prefixDir)
@@ -1748,7 +1754,13 @@ class WineContainerProcessManager(
                     includeX11Warnings = true,
                     includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(wineRootfs)
                 )
-                initEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
+                initEnv["WINEDLLOVERRIDES"] = WineLaunchSpecBuilder.buildWineDllOverrides(
+                    existingOverrides = initEnv["WINEDLLOVERRIDES"],
+                    isWinebootInit = true,
+                    hasLibGl = WineLaunchSpecBuilder.hasBionicLibGl(context.filesDir),
+                    disableWineVulkan = baseEnv["PROTON_USE_WINED3D"] == "1" || baseEnv["WINE_D3D_CONFIG"] == "renderer=gl",
+                    filesDir = context.filesDir
+                )
                 val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot", "--init"))
                 appendLog(
                     "SYSTEM",
@@ -3245,7 +3257,9 @@ class WineContainerProcessManager(
                 low.contains(":trace:system:") ||
                 low.startsWith("trace:system") ||
                 low.contains(":trace:driver:") ||
-                low.startsWith("trace:driver")
+                low.startsWith("trace:driver") ||
+                low.contains(":trace:vulkan:") ||
+                low.startsWith("trace:vulkan")
             ) {
                 return true
             }

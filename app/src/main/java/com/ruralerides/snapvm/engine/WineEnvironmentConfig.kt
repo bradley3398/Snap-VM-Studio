@@ -3317,25 +3317,37 @@ object WineContainerConfigStore {
             ""
         }
 
-        var hadControlVideo = false
-        var hadHardwareProfileVideo = false
+        var hadControlVideoHeader = false
+        var hadControlVideoModeValues = false
+        var hadHardwareProfileVideoHeader = false
+        var hadHardwareProfileVideoValues = false
         var hadGraphicsDriversCfg = false
+        var hadGraphicsDriversConn = false
         var sysDriversGraphics = "unset"
         var hasSysDriversSection = false
         val disabledOverrides = mutableListOf<String>()
 
         var currentSection = ""
+        var inControlVideoModeSection = false
+        var inHwProfileVideoModeSection = false
         sysText.lineSequence().forEach { raw ->
             val trimmed = raw.trim()
             if (trimmed.startsWith("[") && trimmed.contains("]")) {
                 currentSection = normalizeRegSectionPath(trimmed.substringAfter("[").substringBefore("]"))
+                inControlVideoModeSection = false
+                inHwProfileVideoModeSection = false
                 if (currentSection.contains("hardware profiles\\") && currentSection.contains("control\\video\\")) {
-                    hadHardwareProfileVideo = true
+                    hadHardwareProfileVideoHeader = true
+                    inHwProfileVideoModeSection = currentSection.endsWith("\\0000")
                 } else if (currentSection.contains("control\\video\\")) {
-                    hadControlVideo = true
+                    hadControlVideoHeader = true
+                    inControlVideoModeSection = currentSection.endsWith("\\0000")
                 }
-                if (currentSection.contains("control\\graphicsdrivers\\configuration")) {
+                if (currentSection.contains("control\\graphicsdrivers\\configuration\\")) {
                     hadGraphicsDriversCfg = true
+                }
+                if (currentSection.contains("control\\graphicsdrivers\\connectivity\\")) {
+                    hadGraphicsDriversConn = true
                 }
                 if (currentSection == "software\\wine\\drivers") {
                     hasSysDriversSection = true
@@ -3343,6 +3355,16 @@ object WineContainerConfigStore {
             } else if (trimmed.startsWith("\"") && trimmed.contains("=")) {
                 val k = trimmed.substringAfter("\"").substringBefore("\"")
                 val v = trimmed.substringAfter("=").trim()
+                if (inControlVideoModeSection &&
+                    (k.equals("Attach.ToDesktop", ignoreCase = true) || k.equals("DefaultSettings.XResolution", ignoreCase = true))
+                ) {
+                    hadControlVideoModeValues = true
+                }
+                if (inHwProfileVideoModeSection &&
+                    (k.equals("Attach.ToDesktop", ignoreCase = true) || k.equals("DefaultSettings.XResolution", ignoreCase = true))
+                ) {
+                    hadHardwareProfileVideoValues = true
+                }
                 if (currentSection == "software\\wine\\drivers" && k.equals("Graphics", ignoreCase = true)) {
                     sysDriversGraphics = v.trim('"').ifBlank { "<empty>" }
                 } else if (currentSection == "software\\wine\\dlloverrides" ||
@@ -3354,6 +3376,8 @@ object WineContainerConfigStore {
                 }
             }
         }
+        val hadControlVideo = hadControlVideoHeader && hadControlVideoModeValues
+        val hadHardwareProfileVideo = hadHardwareProfileVideoHeader && hadHardwareProfileVideoValues
 
         var userDriversGraphics = "unset"
         var userX11DriverCount = 0
@@ -3380,7 +3404,7 @@ object WineContainerConfigStore {
         }
 
         val needsSysDriversRepair = !hasSysDriversSection || !sysDriversGraphics.equals("x11", ignoreCase = true)
-        val needsVideoKeysRepair = !hadControlVideo || !hadHardwareProfileVideo
+        val needsVideoKeysRepair = !hadControlVideo || !hadHardwareProfileVideo || !hadGraphicsDriversCfg
         val needsOverrideOrUserRepair = disabledOverrides.isNotEmpty() || !userDriversGraphics.equals("x11", ignoreCase = true)
         var repaired = false
 
@@ -3403,11 +3427,15 @@ object WineContainerConfigStore {
             repaired = true
         }
         if (needsVideoKeysRepair) {
-            val (w, h) = QemuCommandBuilder.parseResolution(screenSize.ifBlank { "1280x720" })
-            val wHex = w.coerceIn(640, 7680).toString(16).padStart(8, '0')
-            val hHex = h.coerceIn(480, 4320).toString(16).padStart(8, '0')
+            val (parsedW, parsedH) = QemuCommandBuilder.parseResolution(screenSize.ifBlank { "1280x720" })
+            val w = parsedW.coerceIn(640, 7680)
+            val h = parsedH.coerceIn(480, 4320)
+            val wHex = w.toString(16).padStart(8, '0')
+            val hHex = h.toString(16).padStart(8, '0')
+            val strideHex = (w * 4).toString(16).padStart(8, '0')
             val epochSec = System.currentTimeMillis() / 1000L
             val adapterGuid = "{00000000-0000-0000-0000-000000000000}"
+            val gfxSetKey = "SIMULATED_1414_0000_00000000_00000000_00000000^00000000000000000000000000000000"
             val currentSysText = runCatching { sysRegFile.readText(Charsets.UTF_8) }.getOrDefault(sysText)
             val appended = buildString {
                 append(currentSysText.trimEnd())
@@ -3445,6 +3473,51 @@ object WineContainerConfigStore {
                     appendLine("[$hwRoot\\\\$adapterGuid\\\\0000\\\\Monitor0] $epochSec")
                     appendLine("\"Device Description\"=\"SnapVM Virtual Monitor\"")
                     appendLine()
+                }
+                if (!hadGraphicsDriversCfg) {
+                    for (gfxRoot in listOf(
+                        "System\\\\ControlSet001\\\\Control\\\\GraphicsDrivers",
+                        "System\\\\CurrentControlSet\\\\Control\\\\GraphicsDrivers"
+                    )) {
+                        appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey] $epochSec")
+                        appendLine("\"SetId\"=\"SIMULATED_1414_0000_00000000_00000000_00000000\"")
+                        appendLine("\"Timestamp\"=hex(b):00,00,00,00,00,00,00,00")
+                        appendLine()
+                        appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey\\\\00] $epochSec")
+                        appendLine("\"Flags\"=dword:00000001")
+                        appendLine("\"Position.cx\"=dword:00000000")
+                        appendLine("\"Position.cy\"=dword:00000000")
+                        appendLine("\"PrimSurfSize.cx\"=dword:$wHex")
+                        appendLine("\"PrimSurfSize.cy\"=dword:$hHex")
+                        appendLine("\"Stride\"=dword:$strideHex")
+                        appendLine("\"PixelFormat\"=dword:00000015")
+                        appendLine("\"DwmRefreshRate.Numerator\"=dword:0000003c")
+                        appendLine("\"DwmRefreshRate.Denominator\"=dword:00000001")
+                        appendLine()
+                        appendLine("[$gfxRoot\\\\Configuration\\\\$gfxSetKey\\\\00\\\\00] $epochSec")
+                        appendLine("\"Flags\"=dword:00000001")
+                        appendLine("\"ActiveSize.cx\"=dword:$wHex")
+                        appendLine("\"ActiveSize.cy\"=dword:$hHex")
+                        appendLine("\"TotalSize.cx\"=dword:$wHex")
+                        appendLine("\"TotalSize.cy\"=dword:$hHex")
+                        appendLine("\"VSyncFreq.Numerator\"=dword:0000003c")
+                        appendLine("\"VSyncFreq.Denominator\"=dword:00000001")
+                        appendLine("\"HSyncFreq.Numerator\"=dword:0000c350")
+                        appendLine("\"HSyncFreq.Denominator\"=dword:00000001")
+                        appendLine("\"Rotation\"=dword:00000001")
+                        appendLine("\"Scaling\"=dword:00000001")
+                        appendLine("\"ScanLineOrdering\"=dword:00000001")
+                        appendLine("\"VideoStandard\"=dword:000000ff")
+                        appendLine()
+                        if (!hadGraphicsDriversConn) {
+                            appendLine("[$gfxRoot\\\\Connectivity\\\\$gfxSetKey] $epochSec")
+                            appendLine("\"SetId\"=\"SIMULATED_1414_0000_00000000_00000000_00000000\"")
+                            appendLine()
+                            appendLine("[$gfxRoot\\\\ScaleFactors\\\\$adapterGuid] $epochSec")
+                            appendLine("\"DpiValue\"=dword:00000060")
+                            appendLine()
+                        }
+                    }
                 }
             }
             ContainerLockManager.unlinkBeforeWrite(sysRegFile)

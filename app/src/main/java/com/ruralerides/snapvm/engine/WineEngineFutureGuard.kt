@@ -992,7 +992,10 @@ object WineEngineFutureGuard {
         }.getOrDefault(4096L)
     }
 
-    fun verifyIcdJsonAndLibrary(icdPath: String?): File? {
+    fun verifyIcdJsonAndLibrary(
+        icdPath: String?,
+        extraSearchDirs: List<File> = emptyList()
+    ): File? {
         if (icdPath.isNullOrBlank()) return null
         val icdFile = File(icdPath)
         if (!icdFile.isFile || icdFile.length() == 0L) return null
@@ -1005,7 +1008,16 @@ object WineEngineFutureGuard {
             } else {
                 File(icdFile.parentFile, libPath)
             }
-            if (isValidElfMagic(libFile)) icdFile else null
+            if (!isValidElfMagic(libFile)) return@runCatching null
+            if (libFile.length() >= 64L) {
+                val icdVal = VulkanLoaderManager.validateVulkanLoaderFile(
+                    file = libFile,
+                    searchDirs = extraSearchDirs,
+                    rejectPrivateSystemDeps = false
+                )
+                if (!icdVal.isValid) return@runCatching null
+            }
+            icdFile
         }.getOrNull()
     }
 
@@ -1102,7 +1114,28 @@ object WineEngineFutureGuard {
         val khronosLib = VulkanLoaderManager.findKhronosLoader(filesDir)
         if (wantsTurnip) {
             val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(filesDir, nativeLibraryDir, config)
-            val verifiedIcdFile = verifyIcdJsonAndLibrary(resolvedGpu.icdJsonPath)
+            val extraDriverDirs = buildList {
+                resolvedGpu.extraLdLibraryPath
+                    ?.split(':')
+                    ?.filter { it.isNotBlank() }
+                    ?.forEach { add(File(it)) }
+                env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"]
+                    ?.split(':')
+                    ?.filter { it.isNotBlank() }
+                    ?.forEach { add(File(it)) }
+                val sysrootLib = File(filesDir, "bionic_arm64_sysroot/usr/lib")
+                if (sysrootLib.isDirectory) add(sysrootLib)
+                if (nativeLibraryDir.isNotBlank()) {
+                    val nat = File(nativeLibraryDir)
+                    if (nat.isDirectory) add(nat)
+                }
+            }.distinctBy { it.absolutePath }
+            val verifiedIcdFile = verifyIcdJsonAndLibrary(resolvedGpu.icdJsonPath, extraDriverDirs)
+            val icdDiag = if (verifiedIcdFile == null && !resolvedGpu.icdJsonPath.isNullOrBlank()) {
+                VulkanLoaderManager.validateIcdSharedLibrary(File(resolvedGpu.icdJsonPath), extraDriverDirs)
+            } else {
+                null
+            }
             val driverPathHints = buildList {
                 config.customTurnipDriverId?.let { add(it) }
                 resolvedGpu.extraLdLibraryPath
@@ -1126,6 +1159,21 @@ object WineEngineFutureGuard {
 
             if (khronosLib != null && isValidElfMagic(khronosLib) && verifiedIcdFile != null && genCompat.isCompatible) {
                 val khronosDir = khronosLib.parentFile ?: VulkanLoaderManager.khronosLoaderDir(filesDir)
+                resolvedGpu.extraLdLibraryPath
+                    ?.split(':')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotBlank() }
+                    ?.distinct()
+                    ?.asReversed()
+                    ?.forEach { extraPath ->
+                        val extraDir = File(extraPath)
+                        if (extraDir.isDirectory) {
+                            prependLdDir(extraDir, "vulkan_system")
+                        }
+                    }
+                if (!resolvedGpu.extraLdLibraryPath.isNullOrBlank()) {
+                    env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"] = resolvedGpu.extraLdLibraryPath
+                }
                 prependLdDir(khronosDir, "vulkan_system")
                 env["VK_ICD_FILENAMES"] = verifiedIcdFile.absolutePath
                 env["VK_DRIVER_FILES"] = verifiedIcdFile.absolutePath
@@ -1153,9 +1201,10 @@ object WineEngineFutureGuard {
             } else if (!genCompat.isCompatible) {
                 onLog("SYSTEM", "[WINE-VULKAN] ${genCompat.reason} — stepping down to System Vulkan Wrapper.")
             } else {
+                val icdReason = icdDiag?.reason ?: "missing or invalid ELF"
                 onLog(
                     "SYSTEM",
-                    "[WINE-VULKAN] Turnip ICD incomplete (khronos=true, icd=false) — stepping down cleanly to System Vulkan Wrapper"
+                    "[WINE-VULKAN] Turnip ICD incomplete (khronos=true, icd=false: $icdReason) — stepping down cleanly to System Vulkan Wrapper"
                 )
             }
         }

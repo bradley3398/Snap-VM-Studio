@@ -14,6 +14,9 @@ import com.ruralerides.snapvm.engine.TouchInputCalibration
 import com.ruralerides.snapvm.engine.VncClient
 import com.ruralerides.snapvm.viewmodel.CursorInputMode
 import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 /**
@@ -100,11 +103,17 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     private var attachedClient: VncClient? = null
     private var attachedH264Bridge: com.ruralerides.snapvm.engine.HardwareH264DisplayBridge? = null
+    private val renderScheduled = AtomicBoolean(false)
+    @Volatile
+    private var renderReleased = false
+    private val renderExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "SnapVM-SurfaceRender").apply { isDaemon = true }
+    }
 
     private val frameListener = VncClient.NativeFrameListener { bmp, _, _ ->
         latestBitmap = bmp
         if (!h264HardwareDecodeActive) {
-            renderFrameNow()
+            requestRender()
         }
     }
 
@@ -117,7 +126,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
         if (wasActive && !active && surfaceReady) {
             // Automatic fallback from H.264 MediaCodec to VNC/RDP canvas rendering
-            renderFrameNow()
+            requestRender()
         }
     }
 
@@ -202,7 +211,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         panOffsetY = panY
         showPrecisionCrosshair = precisionCrosshair
         if (changed && surfaceReady && !h264HardwareDecodeActive) {
-            renderFrameNow()
+            requestRender()
         }
     }
 
@@ -287,7 +296,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         )
         attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
         if (!h264HardwareDecodeActive) {
-            renderFrameNow()
+            requestRender()
         }
     }
 
@@ -303,7 +312,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             )
         }
         if (!h264HardwareDecodeActive) {
-            renderFrameNow()
+            requestRender()
         }
     }
 
@@ -312,8 +321,39 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         attachedH264Bridge?.bindSurface(null)
     }
 
+    override fun onDetachedFromWindow() {
+        releaseRenderer()
+        super.onDetachedFromWindow()
+    }
+
+    fun releaseRenderer() {
+        renderReleased = true
+        surfaceReady = false
+        detachH264Bridge()
+        detachClient()
+        runCatching { renderExecutor.shutdownNow() }
+    }
+
+    fun requestRender() {
+        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+        if (renderScheduled.compareAndSet(false, true)) {
+            runCatching {
+                renderExecutor.execute {
+                    renderScheduled.set(false)
+                    renderFrameInternal()
+                }
+            }.onFailure {
+                renderScheduled.set(false)
+            }
+        }
+    }
+
     fun renderFrameNow() {
-        if (!surfaceReady || h264HardwareDecodeActive) return
+        requestRender()
+    }
+
+    private fun renderFrameInternal() {
+        if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
         val bmp = latestBitmap ?: return
         if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
 

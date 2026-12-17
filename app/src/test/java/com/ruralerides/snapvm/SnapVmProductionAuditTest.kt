@@ -7,31 +7,42 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import com.ruralerides.snapvm.engine.AdrenoGpuFamily
 import com.ruralerides.snapvm.engine.AdrenoToolsDriverManager
+import com.ruralerides.snapvm.engine.AndroidAudioStreamBridge
 import com.ruralerides.snapvm.engine.BionicSoRepositoryManager
+import com.ruralerides.snapvm.engine.ConsoleLogLine
+import com.ruralerides.snapvm.engine.ConsoleTraceFilter
 import com.ruralerides.snapvm.engine.ContainerLockManager
 import com.ruralerides.snapvm.engine.DeviceHardwareProfile
 import com.ruralerides.snapvm.engine.DeviceHardwareProfiler
+import com.ruralerides.snapvm.engine.DiskImageParser
 import com.ruralerides.snapvm.engine.ElfSoInspector
+import com.ruralerides.snapvm.engine.HealthSeverity
 import com.ruralerides.snapvm.engine.HostCpuFeatureFlags
 import com.ruralerides.snapvm.engine.HostCpuTopologyClass
 import com.ruralerides.snapvm.engine.HostGpuFamily
 import com.ruralerides.snapvm.engine.HostRamTier
 import com.ruralerides.snapvm.engine.HostVirtualizationTier
+import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
 import com.ruralerides.snapvm.engine.QemuCommandBuilder
+import com.ruralerides.snapvm.engine.QemuDiskCreator
+import com.ruralerides.snapvm.engine.QemuFirmwareManager
+import com.ruralerides.snapvm.engine.QmpClient
 import com.ruralerides.snapvm.engine.SnapVmArchiveManager
 import com.ruralerides.snapvm.engine.SnapVmCrashShield
 import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner
 import com.ruralerides.snapvm.engine.SnappyContextPacker
 import com.ruralerides.snapvm.engine.ThermalThrottleGovernor
+import com.ruralerides.snapvm.engine.TraceCategory
 import com.ruralerides.snapvm.engine.TurnipDriverManager
 import com.ruralerides.snapvm.engine.UniversalAutoConfigEngine
+import com.ruralerides.snapvm.engine.UniversalGpuDriverRoute
 import com.ruralerides.snapvm.engine.VirtualAddressSpaceProber
 import com.ruralerides.snapvm.engine.VmBootWatchdog
+import com.ruralerides.snapvm.engine.VncClient
 import com.ruralerides.snapvm.engine.VulkanCapabilityProber
 import com.ruralerides.snapvm.engine.VulkanDriverManager
 import com.ruralerides.snapvm.engine.VulkanLoaderManager
 import com.ruralerides.snapvm.engine.VulkanLoaderType
-import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineContainerProcessManager
@@ -1636,6 +1647,281 @@ class SnapVmProductionAuditTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `ARM64EC Proton preserves Turnip ICD LD_LIBRARY_PATH keeps winex11 in wineboot and repairs GraphicsDrivers registry`() {
+        val tempRoot = Files.createTempDirectory("snapvm_arm64ec_vulkan_audit").toFile()
+        try {
+            val protonRoot = File(tempRoot, "wine_rootfs/bionic_proton_x86_64").apply { mkdirs() }
+            val prefixDir = File(tempRoot, "wine_prefix_vm_13").apply { mkdirs() }
+            File(protonRoot, "bin").mkdirs()
+            File(protonRoot, "lib/wine/arm64ec-windows").mkdirs()
+            File(protonRoot, "lib/wine/aarch64-unix").mkdirs()
+            File(protonRoot, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+
+            val turnipDir = File(tempRoot, "wine_turnip/adreno_8xx").apply { mkdirs() }
+            val turnipLib = File(turnipDir, "libvulkan_freedreno.so")
+            turnipLib.writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            val turnipIcdJson = File(turnipDir, "turnip_icd.aarch64.json").apply {
+                writeText("""{"file_format_version":"1.0.0","ICD":{"library_path":"${turnipLib.absolutePath}","api_version":"1.3.296"}}""")
+            }
+
+            val validIcdCheck = VulkanLoaderManager.validateIcdSharedLibrary(
+                icdFile = turnipIcdJson,
+                searchDirs = listOf(turnipDir)
+            )
+            assertNotNull("ARM64 Turnip ICD validation must return a result", validIcdCheck)
+            assertTrue("ARM64 Turnip ICD library must pass validation: ${validIcdCheck?.reason}", validIcdCheck?.isValid == true)
+
+            val winebootKeepVulkan = WineLaunchSpecBuilder.buildWineDllOverrides(
+                existingOverrides = "mscoree=d;winevulkan=d",
+                isWinebootInit = true,
+                hasLibGl = false,
+                disableWineVulkan = false
+            )
+            assertTrue("wineboot with valid ICD must keep winex11.drv=b: $winebootKeepVulkan", winebootKeepVulkan.contains("winex11.drv=b"))
+            assertFalse("wineboot with disableWineVulkan=false must not inject winevulkan=d: $winebootKeepVulkan", winebootKeepVulkan.contains("winevulkan=d"))
+
+            val env = mutableMapOf(
+                "SNAPVM_GPU_DRIVER_EXTRA_LD_PATH" to turnipDir.absolutePath,
+                "LD_LIBRARY_PATH" to turnipDir.absolutePath
+            )
+            WineLaunchSpecBuilder.applySharedWineBionicEnv(
+                env = env,
+                filesDir = tempRoot,
+                wineRootfs = protonRoot,
+                nativeLibraryDir = tempRoot.absolutePath,
+                prefixDir = prefixDir,
+                isWinebootInit = true,
+                disableWineVulkan = false
+            )
+            assertTrue(
+                "LD_LIBRARY_PATH must retain Turnip directory on ARM64EC Proton: ${env["LD_LIBRARY_PATH"]}",
+                env["LD_LIBRARY_PATH"].orEmpty().contains(turnipDir.absolutePath)
+            )
+            val dbg = env["WINEDEBUG"].orEmpty()
+            assertTrue("ARM64EC WINEDEBUG must enable trace+driver: $dbg", dbg.contains("trace+driver"))
+            assertTrue("ARM64EC WINEDEBUG must enable warn+vulkan: $dbg", dbg.contains("warn+vulkan"))
+            assertTrue("ARM64EC WINEDEBUG must enable err+vulkan: $dbg", dbg.contains("err+vulkan"))
+
+            val sysReg = File(prefixDir, "system.reg")
+            sysReg.writeText(
+                "WINE REGISTRY Version 2\n#arch=win64\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n\"Graphics\"=\"x11\"\n\n" +
+                    "[System\\\\CurrentControlSet\\\\Control\\\\Video\\\\{00000000-0000-0000-0000-000000000000}\\\\0000]\n" +
+                    "; missing Attach.ToDesktop & GraphicsDrivers\n" +
+                    "A".repeat(WineEngineFutureGuard.MIN_HEALTHY_WIN64_SYSTEM_REG_BYTES.toInt() + 128) + "\n"
+            )
+            val displayAudit = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(prefixDir, "1920x1080")
+            assertTrue("Display audit must repair incomplete Control\\Video & missing GraphicsDrivers", displayAudit.repaired)
+            val repairedText = sysReg.readText()
+            assertTrue("Repaired system.reg must set Attach.ToDesktop", repairedText.contains("\"Attach.ToDesktop\"=dword:00000001"))
+            assertTrue("Repaired system.reg must write Control\\GraphicsDrivers\\Configuration", repairedText.contains("Control\\\\GraphicsDrivers\\\\Configuration"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `VmBootWatchdog safe mode clears 3D flags and QmpClient detects HMP errors and skips async events`() {
+        val rawVm = VirtualMachineEntity(
+            id = 77,
+            name = "Win11 ARM64",
+            osFamily = "Windows",
+            architecture = QemuCommandBuilder.ARCH_AARCH64,
+            cpuCores = 6,
+            ramLimitMb = 6144,
+            primaryImageUri = "/tmp/win11.qcow2",
+            primaryImageName = "win11.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 1024L * 1024L * 1024L,
+            vgaCard = "virtio-gpu-gl-pci",
+            displayBackend = "egl-headless",
+            gpuAccelMode = "VIRGL_3D",
+            enable3dAcceleration = true,
+            virglOpenGlEs = true,
+            useCustomTurnipDriver = true,
+            nativeContextGpuEnabled = true
+        )
+        val recovered = VmBootWatchdog.buildSafeModeRecoveredVm(rawVm)
+        assertFalse(recovered.enable3dAcceleration)
+        assertFalse(recovered.virglOpenGlEs)
+        assertFalse(recovered.useCustomTurnipDriver)
+        assertFalse(recovered.nativeContextGpuEnabled)
+        assertEquals("virtio-gpu-pci", recovered.vgaCard)
+        assertEquals("VIRTIO_2D", recovered.gpuAccelMode)
+
+        val hmpErr = QmpClient.evaluateQmpReply("""{"return":"Could not open 'bad_tag': No such file or directory\r\n"}""", "Loaded")
+        assertFalse("HMP error inside QMP return must fail", hmpErr.success)
+        assertTrue(hmpErr.message.contains("HMP Error"))
+
+        val qmpOk = QmpClient.evaluateQmpReply("""{"return":{}}""", "Saved snapshot")
+        assertTrue(qmpOk.success)
+
+        // > 8 consecutive async QMP events before the command reply must all be skipped cleanly
+        val eventBurst = buildString {
+            repeat(12) { idx ->
+                appendLine("""{"event":"VSERPORT_CHANGE","data":{"id":"vdagent$idx"}}""")
+            }
+            appendLine("""{"return":{"status":"running","running":true}}""")
+        }
+        val replyLine = java.io.BufferedReader(java.io.StringReader(eventBurst)).use { reader ->
+            QmpClient.readNonEventReply(reader)
+        }
+        assertTrue("Expected non-event return line after 12 async events: $replyLine", replyLine.contains("\"running\":true"))
+        assertTrue("Heavy QMP snapshot timeout must be >= 45s", QmpClient.HEAVY_COMMAND_TIMEOUT_MS >= 45_000L)
+    }
+
+    @Test
+    fun `VncClient pointer clamping and QCOW2 NVRAM Audio ISO and ConsoleTraceFilter helpers enforce invariants`() {
+        val (cx1, cy1) = VncClient.clampPointerCoordinates(-40, 2000, 1280, 720)
+        assertEquals(0, cx1)
+        assertEquals(719, cy1)
+        val (cx2, cy2) = VncClient.clampPointerCoordinates(1920, -10, 1280, 720)
+        assertEquals(1279, cx2)
+        assertEquals(0, cy2)
+
+        assertEquals(128, QemuDiskCreator.resolveDefaultQcow2ClusterSizeKb(64))
+        assertEquals(512, QemuDiskCreator.resolveDefaultQcow2ClusterSizeKb(64, 512))
+
+        val tempRoot = Files.createTempDirectory("snapvm_pillar3_audit").toFile()
+        try {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val creator = QemuDiskCreator(context, DiskImageParser(context))
+            val orphanTmp = File(creator.getDisksDirectory(), "orphan_disk.qcow2.tmp").apply { writeText("junk") }
+            val liveDisk = File(creator.getDisksDirectory(), "real_disk.qcow2").apply { writeText("QFI\u00fb") }
+            val cleanedDiskTemps = creator.cleanupOrphanTempArtifacts()
+            assertTrue(cleanedDiskTemps >= 1)
+            assertFalse(orphanTmp.exists())
+            assertTrue(liveDisk.exists())
+            liveDisk.delete()
+
+            val runtimeDir = File(tempRoot, "vm_runtime").apply { mkdirs() }
+            val activeWav = File(runtimeDir, "vm_1_live.wav").apply { writeText("RIFF") }
+            val staleWav = File(runtimeDir, "vm_2_live.wav").apply { writeText("RIFF") }
+            assertEquals(1, AndroidAudioStreamBridge.cleanupStaleWavFiles(runtimeDir, keepFile = activeWav))
+            assertTrue(activeWav.exists())
+            assertFalse(staleWav.exists())
+
+            val validVars = File(tempRoot, "edk2-vars-valid.fd")
+            val varsBytes = ByteArray(540_672)
+            varsBytes[40] = '_'.code.toByte()
+            varsBytes[41] = 'F'.code.toByte()
+            varsBytes[42] = 'V'.code.toByte()
+            varsBytes[43] = 'H'.code.toByte()
+            validVars.writeBytes(varsBytes)
+            assertTrue(QemuFirmwareManager.isValidEdk2NvramVarsFile(validVars, 540_672L))
+
+            val corruptVars = File(tempRoot, "edk2-vars-corrupt.fd").apply { writeBytes(ByteArray(540_672)) }
+            assertFalse(QemuFirmwareManager.isValidEdk2NvramVarsFile(corruptVars, 540_672L))
+
+            val winXml = WindowsUnattendedIsoGenerator.buildAutounattendXml(
+                WindowsUnattendedConfig(architecture = QemuCommandBuilder.ARCH_AARCH64, autoLoadVirtioDrivers = true)
+            )
+            assertTrue(winXml.contains("""2k25\arm64"""))
+            assertTrue(winXml.contains("""H:\vioscsi"""))
+            assertTrue(winXml.contains("""Balloon"""))
+            assertTrue(winXml.contains("""viogpudo"""))
+
+            val logs = listOf(
+                ConsoleLogLine("10:00:00", "STDOUT", "0024:warn:virtual:try_map_free_area failed"),
+                ConsoleLogLine("10:00:01", "STDERR", "00b0:warn:system:lock_display_devices Failed to find any vulkan GPU"),
+                ConsoleLogLine("10:00:02", "QMP", "Saved VM snapshot 'booted'"),
+                ConsoleLogLine("10:00:03", "SYSTEM", "[WATCHDOG] Clean boot milestone reached (30s)")
+            )
+            val filteredX11 = ConsoleTraceFilter.filterLogs(logs, TraceCategory.X11_DISPLAY, hideNoise = true)
+            assertEquals(1, filteredX11.size)
+            val vmHealth = ConsoleTraceFilter.computeVmHealthReport(logs, hasActiveQmp = true)
+            assertEquals(HealthSeverity.HEALTHY, vmHealth.severity)
+            val wineHealthIssue = ConsoleTraceFilter.computeWineHealthReport(logs, lastError = null)
+            assertEquals(HealthSeverity.ISSUE, wineHealthIssue.severity)
+            val wineWarningLogs = logs + ConsoleLogLine("10:00:04", "STDERR", "00b0:trace:module:process_attach winex11.drv loaded")
+            val wineHealthWarn = ConsoleTraceFilter.computeWineHealthReport(wineWarningLogs, lastError = null)
+            assertEquals(HealthSeverity.WARNING, wineHealthWarn.severity)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Galaxy S25 Plus Adreno 8xx and Snapdragon Adreno 6xx 7xx tablet select valid GPU CPU and RAM profiles`() {
+        val s25PlusProfile = DeviceHardwareProfile(
+            deviceModel = "samsung SM-S936U",
+            socModel = "Qualcomm SM8750 Snapdragon 8 Elite",
+            primaryAbi = "arm64-v8a",
+            supportedAbis = listOf("arm64-v8a"),
+            coreCount = 8,
+            bigCoreIndices = listOf(6, 7),
+            littleCoreIndices = listOf(0, 1, 2, 3, 4, 5),
+            clusterMaxFreqKhz = listOf(2800000L, 4320000L),
+            cpuTopology = HostCpuTopologyClass.BIG_LITTLE,
+            cpuFeatures = HostCpuFeatureFlags(hasAsimd = true, hasAtomicsLse = true, hasPac = true, hasSsbs = true, hasSve = true),
+            glRenderer = "Adreno (TM) 830",
+            glVendor = "Qualcomm",
+            gpuFamily = HostGpuFamily.ADRENO_8XX,
+            vulkanApiVersion = "1.3",
+            supportsAhbExternalMemory = true,
+            supportsNativeBcnCompression = true,
+            totalRamMb = 12288L,
+            availableRamMb = 8192L,
+            ramTier = HostRamTier.FLAGSHIP_12GB,
+            virtualizationTier = HostVirtualizationTier.TIER_4_USERSPACE_QEMU_TCG_ONLY,
+            supportedRefreshRatesHz = listOf(60, 120),
+            supportsLtpoVariableRefresh = true,
+            nativeAudioSampleRateHz = 48000,
+            nativeAudioFramesPerBurst = 192,
+            supportsLowLatencyAAudioMmap = true
+        )
+        val tabAdreno7xxProfile = s25PlusProfile.copy(
+            deviceModel = "samsung SM-X810",
+            socModel = "Qualcomm SM8550 Snapdragon 8 Gen 2",
+            glRenderer = "Adreno (TM) 740",
+            gpuFamily = HostGpuFamily.ADRENO_7XX,
+            totalRamMb = 8192L,
+            availableRamMb = 5120L,
+            ramTier = HostRamTier.MID_8GB
+        )
+        val tabAdreno6xxProfile = tabAdreno7xxProfile.copy(
+            deviceModel = "samsung SM-T970",
+            socModel = "Qualcomm SM8250 Snapdragon 865+",
+            glRenderer = "Adreno (TM) 650",
+            gpuFamily = HostGpuFamily.ADRENO_6XX,
+            vulkanApiVersion = "1.1",
+            supportsNativeBcnCompression = false
+        )
+
+        val s25Opt = UniversalAutoConfigEngine.computeOptimalConfig(s25PlusProfile)
+        val tab7Opt = UniversalAutoConfigEngine.computeOptimalConfig(tabAdreno7xxProfile)
+        val tab6Opt = UniversalAutoConfigEngine.computeOptimalConfig(tabAdreno6xxProfile)
+
+        assertEquals(UniversalGpuDriverRoute.TURNIP_ADRENO_GEN8_SYSMEM, s25Opt.gpuDriverRoute)
+        assertTrue(s25Opt.forceTuDebugSysmem)
+        assertEquals(6144, s25Opt.recommendedGuestRamMb)
+        assertTrue(s25Opt.guestVCpuAffinityCores.isNotEmpty())
+
+        assertEquals(UniversalGpuDriverRoute.TURNIP_ADRENO_GEN7_GEN6_GMEM, tab7Opt.gpuDriverRoute)
+        assertFalse(tab7Opt.forceTuDebugSysmem)
+        assertEquals(4096, tab7Opt.recommendedGuestRamMb)
+        assertTrue(tab7Opt.allowAdrenoTurnipControls)
+
+        assertEquals(UniversalGpuDriverRoute.TURNIP_ADRENO_GEN7_GEN6_GMEM, tab6Opt.gpuDriverRoute)
+        assertFalse(tab6Opt.disableSoftwareBcnEmulation)
+        assertEquals(4096, tab6Opt.recommendedGuestRamMb)
+    }
+
+    private fun buildMinimalElfHeader(eMachine: Int): ByteArray {
+        val bytes = ByteArray(128)
+        bytes[0] = 0x7F
+        bytes[1] = 'E'.code.toByte()
+        bytes[2] = 'L'.code.toByte()
+        bytes[3] = 'F'.code.toByte()
+        bytes[4] = 2 // ELFCLASS64
+        bytes[5] = 1 // ELFDATA2LSB
+        bytes[6] = 1 // EV_CURRENT
+        bytes[16] = 3 // ET_DYN
+        bytes[18] = (eMachine and 0xFF).toByte()
+        bytes[19] = ((eMachine ushr 8) and 0xFF).toByte()
+        return bytes
     }
 }
 

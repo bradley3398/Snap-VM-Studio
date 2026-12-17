@@ -48,11 +48,25 @@ object WindowsUnattendedIsoGenerator {
             bypassRegistryCmds += (order++ to """reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f""")
         }
         if (config.autoLoadVirtioDrivers) {
-            val osDirs = if (archToken == "x86") listOf("w10") else listOf("w11", "w10")
+            val osDirs = if (archToken == "x86") {
+                listOf("w10", "w8.1", "w8", "2k16")
+            } else {
+                listOf("w11", "w10", "2k25", "2k22", "2k19", "2k16", "w8.1", "w8")
+            }
+            val drvDefs = listOf(
+                "vioscsi" to "vioscsi.inf",
+                "viostor" to "viostor.inf",
+                "NetKVM" to "netkvm.inf",
+                "Balloon" to "balloon.inf",
+                "viorng" to "viorng.inf",
+                "vioinput" to "vioinput.inf",
+                "viogpudo" to "viogpudo.inf",
+                "qxldod" to "qxldod.inf"
+            )
             for (osDir in osDirs) {
-                bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\vioscsi\$osDir\$archToken\vioscsi.inf drvload %d:\vioscsi\$osDir\$archToken\vioscsi.inf""")
-                bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\viostor\$osDir\$archToken\viostor.inf drvload %d:\viostor\$osDir\$archToken\viostor.inf""")
-                bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\NetKVM\$osDir\$archToken\netkvm.inf drvload %d:\NetKVM\$osDir\$archToken\netkvm.inf""")
+                for ((drvDir, infName) in drvDefs) {
+                    bypassRegistryCmds += (order++ to """for %d in (D E F G H) do if exist %d:\$drvDir\$osDir\$archToken\$infName drvload %d:\$drvDir\$osDir\$archToken\$infName""")
+                }
             }
         }
 
@@ -85,12 +99,19 @@ object WindowsUnattendedIsoGenerator {
 
         val driverPathsBlock = if (config.autoLoadVirtioDrivers) {
             val driverPaths = buildList {
-                val osDirs = if (archToken == "x86") listOf("w10") else listOf("w11", "w10")
+                val osDirs = if (archToken == "x86") {
+                    listOf("w10", "w8.1", "w8")
+                } else {
+                    listOf("w11", "w10", "2k22", "2k19")
+                }
+                val drives = listOf("D", "E", "F", "G", "H")
+                val drvSubdirs = listOf("viostor", "vioscsi", "NetKVM", "Balloon", "viorng", "vioinput", "viogpudo", "qxldod")
                 for (osDir in osDirs) {
-                    add("D:\\viostor\\$osDir\\$archToken")
-                    add("E:\\viostor\\$osDir\\$archToken")
-                    add("D:\\vioscsi\\$osDir\\$archToken")
-                    add("D:\\NetKVM\\$osDir\\$archToken")
+                    for (drive in drives) {
+                        for (sub in drvSubdirs) {
+                            add("$drive:\\$sub\\$osDir\\$archToken")
+                        }
+                    }
                 }
             }
             val entriesXml = driverPaths.mapIndexed { idx, path ->

@@ -3396,8 +3396,13 @@ object WinlatorSysrootProvisioner {
             else -> "0x${pe.toString(16)}"
         }
 
-        // Find best matching winex11.drv (PE DLL)
-        val expectedPeMachine = if (isArm64) null else WineEngineFutureGuard.PE_MACHINE_AMD64
+        val sys32ExpectedPe = prefixDir?.let { pDir ->
+            val s32 = File(pDir, "drive_c/windows/system32")
+            WineEngineFutureGuard.inspectPeMachine(File(s32, "user32.dll"))
+                ?: WineEngineFutureGuard.inspectPeMachine(File(s32, "win32u.dll"))
+                ?: WineEngineFutureGuard.inspectPeMachine(File(s32, "kernel32.dll"))
+        }
+        val expectedPeMachine = if (isArm64) sys32ExpectedPe else WineEngineFutureGuard.PE_MACHINE_AMD64
         fun isUsableWinDrv(f: File): Boolean {
             if (!f.isFile || f.length() <= 1024L) return false
             if (expectedPeMachine == null) return true
@@ -3408,6 +3413,9 @@ object WinlatorSysrootProvisioner {
         val bestWinDrvSource: File? = allWineRoots.asSequence()
             .flatMap { r -> winRelDirs.asSequence().map { rel -> File(r, "$rel/winex11.drv") } }
             .firstOrNull { isUsableWinDrv(it) }
+            ?: allWineRoots.asSequence()
+                .flatMap { r -> winRelDirs.asSequence().map { rel -> File(r, "$rel/winex11.drv") } }
+                .firstOrNull { it.isFile && it.length() > 1024L }
             ?: sys32Drv?.takeIf { isUsableWinDrv(it) }
 
         if (bestWinDrvSource != null) {
@@ -3438,6 +3446,19 @@ object WinlatorSysrootProvisioner {
                     if (ContainerLockManager.atomicCopy(bestWinDrvSource, sys32Drv)) {
                         runCatching { sys32Drv.setReadable(true, false) }
                         repaired += "system32/winex11.drv<-${bestWinDrvSource.parentFile?.name}(${formatPeMachineTag(bestWinDrvSource)})"
+                    }
+                }
+                val winRootDrv = File(prefixDir, "drive_c/windows/winex11.drv")
+                val winDrvMismatch = !winRootDrv.isFile ||
+                    winRootDrv.length() == 0L ||
+                    Files.isSymbolicLink(winRootDrv.toPath()) ||
+                    (srcPe != null && WineEngineFutureGuard.inspectPeMachine(winRootDrv) != srcPe) ||
+                    winRootDrv.length() != bestWinDrvSource.length()
+                if (winDrvMismatch && winRootDrv.parentFile?.isDirectory == true) {
+                    ContainerLockManager.unlinkBeforeWrite(winRootDrv)
+                    if (ContainerLockManager.atomicCopy(bestWinDrvSource, winRootDrv)) {
+                        runCatching { winRootDrv.setReadable(true, false) }
+                        repaired += "windows/winex11.drv<-${bestWinDrvSource.parentFile?.name}(${formatPeMachineTag(bestWinDrvSource)})"
                     }
                 }
             }

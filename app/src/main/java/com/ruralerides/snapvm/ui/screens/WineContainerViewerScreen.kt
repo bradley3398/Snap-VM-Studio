@@ -5,7 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import com.ruralerides.snapvm.engine.ConsoleTraceFilter
+import com.ruralerides.snapvm.engine.HealthSeverity
 import com.ruralerides.snapvm.engine.QemuProcessManager
+import com.ruralerides.snapvm.engine.TraceCategory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -2905,17 +2908,18 @@ private fun WineLogsPanel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var hideHarmlessNoise by remember { mutableStateOf(true) }
-    val filteredLogs = remember(consoleLogs, hideHarmlessNoise) {
-        if (!hideHarmlessNoise) {
-            consoleLogs
-        } else {
-            consoleLogs.filterNot { entry ->
-                val low = entry.text.lowercase(Locale.ROOT)
-                low.contains("map_fixed_area") ||
-                    low.contains("try_map_free_area") ||
-                    low.contains("sh: lscpu")
-            }
-        }
+    var selectedCategory by remember { mutableStateOf(TraceCategory.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredLogs = remember(consoleLogs, selectedCategory, hideHarmlessNoise, searchQuery) {
+        ConsoleTraceFilter.filterLogs(
+            logs = consoleLogs,
+            category = selectedCategory,
+            hideNoise = hideHarmlessNoise,
+            query = searchQuery
+        )
+    }
+    val wineHealth = remember(consoleLogs, lastError) {
+        ConsoleTraceFilter.computeWineHealthReport(consoleLogs, lastError)
     }
     LaunchedEffect(filteredLogs.size) {
         if (filteredLogs.isNotEmpty()) {
@@ -2973,11 +2977,71 @@ private fun WineLogsPanel(
                 }
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        val healthColor = when (wineHealth.severity) {
+            HealthSeverity.HEALTHY -> Color(0xFF34D399)
+            HealthSeverity.WARNING -> Color(0xFFFBBF24)
+            HealthSeverity.ISSUE -> MaterialTheme.colorScheme.error
+        }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = healthColor.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, healthColor.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("wine_health_check_card")
         ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "${wineHealth.title} • ${wineHealth.summary}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = healthColor
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    wineHealth.checks.forEach { chk ->
+                        Text(
+                            text = "${if (chk.passed) "✓" else "✗"} ${chk.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (chk.passed) Color(0xFFCBD5E1) else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                TraceCategory.ALL,
+                TraceCategory.ERRORS,
+                TraceCategory.X11_DISPLAY,
+                TraceCategory.VULKAN_GPU,
+                TraceCategory.AUDIO_DISK
+            ).forEach { cat ->
+                FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = {
+                        Text(
+                            text = cat.label,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    modifier = Modifier.testTag("wine_trace_filter_${cat.name.lowercase(Locale.ROOT)}")
+                )
+            }
             FilterChip(
                 selected = hideHarmlessNoise,
                 onClick = { hideHarmlessNoise = !hideHarmlessNoise },
@@ -2989,14 +3053,30 @@ private fun WineLogsPanel(
                 },
                 modifier = Modifier.testTag("wine_logs_hide_noise_chip")
             )
-            val hiddenCount = (consoleLogs.size - filteredLogs.size).coerceAtLeast(0)
-            if (hiddenCount > 0) {
-                Text(
-                    text = "$hiddenCount noise line(s) hidden (full log copied)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF94A3B8)
-                )
-            }
+        }
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            singleLine = true,
+            label = { Text("Filter traces (e.g. winex11, vulkan, WM_NCCREATE)") },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear trace search")
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("wine_logs_search_input")
+        )
+        val hiddenCount = (consoleLogs.size - filteredLogs.size).coerceAtLeast(0)
+        if (hiddenCount > 0) {
+            Text(
+                text = "Showing ${filteredLogs.size}/${consoleLogs.size} lines ($hiddenCount filtered; full log copied)",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF94A3B8)
+            )
         }
         if (copiedNotice) {
             Text(

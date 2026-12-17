@@ -207,14 +207,15 @@ class QemuDiskCreator(
         val fileExt = targetExtensionForFormat(targetFormat)
         val outDir = src.parentFile ?: getDisksDirectory()
         val dst = resolveConvertedDiskFile(sourcePath, targetFormat)
-        if (dst.exists()) dst.delete()
+        val dstTmp = File(outDir, "${dst.name}.tmp")
+        if (dstTmp.exists()) dstTmp.delete()
         val args = mutableListOf("convert", "-p", "-O", qemuFmt)
         if (qemuFmt == "qcow2") {
             args.add("-o")
             args.add("cluster_size=128K,lazy_refcounts=off")
         }
         args.add(src.absolutePath)
-        args.add(dst.absolutePath)
+        args.add(dstTmp.absolutePath)
         onProgress?.invoke(0, "Converting ${src.name} -> .${fileExt.uppercase()} (0%)")
         val (ok, out) = runQemuImgBinary(
             args = args,
@@ -225,15 +226,20 @@ class QemuDiskCreator(
             cancelFlag = cancelFlag
         )
         if (cancelFlag?.get() == true) {
-            dst.delete()
+            dstTmp.delete()
             return false to "Disk conversion cancelled"
         }
-        if (ok && dst.exists()) {
+        if (ok && dstTmp.exists() && dstTmp.length() > 0L) {
+            if (dst.exists()) dst.delete()
+            if (!dstTmp.renameTo(dst)) {
+                dstTmp.copyTo(dst, overwrite = true)
+                dstTmp.delete()
+            }
             extraCreatedDiskPaths.add(dst.absolutePath)
             onProgress?.invoke(100, "Converted ${src.name} -> ${dst.name}")
             return true to "Converted ${src.name} -> ${dst.name} (.${fileExt.uppercase()})"
         }
-        if (dst.exists() && !ok) dst.delete()
+        if (dstTmp.exists()) dstTmp.delete()
         return false to out
     }
 
@@ -413,6 +419,8 @@ class QemuDiskCreator(
         val ext = baseFile.extension.ifBlank { baseInfo.detectedFormat.lowercase() }
         val outDir = getDisksDirectory()
         val outFile = File(outDir, "$safeBase.$ext")
+        val outTmp = File(outDir, "$safeBase.$ext.tmp")
+        if (outTmp.exists()) outTmp.delete()
         val targetFmt = when (ext.lowercase()) {
             "qcow2" -> "qcow2"
             "vmdk" -> "vmdk"
@@ -427,9 +435,14 @@ class QemuDiskCreator(
             convertArgs.add("cluster_size=128K,lazy_refcounts=on")
         }
         convertArgs.add(baseFile.absolutePath)
-        convertArgs.add(outFile.absolutePath)
+        convertArgs.add(outTmp.absolutePath)
         val (ok, out) = runQemuImgBinary(convertArgs, outDir)
-        if (ok && outFile.exists()) {
+        if (ok && outTmp.exists() && outTmp.length() > 0L) {
+            if (outFile.exists()) outFile.delete()
+            if (!outTmp.renameTo(outFile)) {
+                outTmp.copyTo(outFile, overwrite = true)
+                outTmp.delete()
+            }
             extraCreatedDiskPaths.add(outFile.absolutePath)
             val info = parser.inspectFile(outFile)
             return true to CreatedDiskResult(
@@ -440,8 +453,14 @@ class QemuDiskCreator(
                 commandOutput = "Cloned standalone disk '${outFile.name}' ($out)"
             )
         }
+        if (outTmp.exists()) outTmp.delete()
         return try {
-            baseFile.copyTo(outFile, overwrite = true)
+            baseFile.copyTo(outTmp, overwrite = true)
+            if (outFile.exists()) outFile.delete()
+            if (!outTmp.renameTo(outFile)) {
+                outTmp.copyTo(outFile, overwrite = true)
+                outTmp.delete()
+            }
             extraCreatedDiskPaths.add(outFile.absolutePath)
             val info = parser.inspectFile(outFile)
             true to CreatedDiskResult(
@@ -452,8 +471,23 @@ class QemuDiskCreator(
                 commandOutput = "Cloned disk '${outFile.name}' via file copy"
             )
         } catch (_: Exception) {
+            if (outTmp.exists()) outTmp.delete()
             false to null
         }
+    }
+
+    fun cleanupOrphanTempArtifacts(): Int {
+        var removed = 0
+        val dirs = listOf(getDisksDirectory(), getCvbiImportsDirectory())
+        for (dir in dirs) {
+            if (!dir.exists() || !dir.isDirectory) continue
+            dir.walkTopDown()
+                .filter { it.isFile && isTempOrBackupArtifact(it) }
+                .forEach { artifact ->
+                    if (artifact.delete()) removed++
+                }
+        }
+        return removed
     }
 
     companion object {
@@ -598,10 +632,10 @@ class QemuDiskCreator(
 
         val sizeGb = virtualSizeGb.coerceIn(1, 512)
         val virtualBytes = sizeGb.toLong() * 1024L * 1024L * 1024L
-        val validClusterKb = when (clusterSizeKb) {
-            128 -> 128
-            1024 -> 1024
-            else -> 64
+        val validClusterKb = if (clusterSizeKb in SUPPORTED_QCOW2_CLUSTER_SIZES_KB) {
+            clusterSizeKb
+        } else {
+            resolveDefaultQcow2ClusterSizeKb(sizeGb)
         }
         val validPrealloc = when (preallocation.lowercase()) {
             "metadata" -> "metadata"
@@ -716,6 +750,23 @@ class QemuDiskCreator(
         )
     }
 
+    private fun writeBytesAtomically(targetFile: File, bytes: ByteArray) {
+        targetFile.parentFile?.mkdirs()
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        if (tmpFile.exists()) tmpFile.delete()
+        try {
+            tmpFile.writeBytes(bytes)
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (t: Throwable) {
+            if (tmpFile.exists()) tmpFile.delete()
+            throw t
+        }
+    }
+
     private fun writeQcow2V3BlankImage(
         targetFile: File,
         virtualSizeBytes: Long,
@@ -724,6 +775,8 @@ class QemuDiskCreator(
     ) {
         val clusterBits = when (clusterSizeKb) {
             128 -> 17 // 128 KB
+            256 -> 18 // 256 KB
+            512 -> 19 // 512 KB
             1024 -> 20 // 1 MB
             else -> 16 // 64 KB
         }
@@ -754,7 +807,7 @@ class QemuDiskCreator(
         bb.putInt(96, 4) // refcount_order = 4 (16-bit refcounts)
         bb.putInt(100, 104) // header_length = 104
 
-        targetFile.writeBytes(imageBytes)
+        writeBytesAtomically(targetFile, imageBytes)
     }
 
     private fun writeVmdkSparseBlankImage(targetFile: File, virtualSizeBytes: Long) {
@@ -772,7 +825,7 @@ class QemuDiskCreator(
         bb.putLong(48, 21L) // rgdOffset
         bb.putLong(56, 64L) // gdOffset
         bb.putLong(64, 128L) // overHead
-        targetFile.writeBytes(header)
+        writeBytesAtomically(targetFile, header)
     }
 
     private fun writeVhdxBlankImage(targetFile: File, virtualSizeBytes: Long) {
@@ -781,7 +834,7 @@ class QemuDiskCreator(
         System.arraycopy(sig, 0, header, 0, sig.size)
         val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         bb.putLong(16, virtualSizeBytes)
-        targetFile.writeBytes(header)
+        writeBytesAtomically(targetFile, header)
     }
 
     private fun writeVhdBlankImage(targetFile: File, virtualSizeBytes: Long) {
@@ -795,7 +848,7 @@ class QemuDiskCreator(
         bb.putLong(40, virtualSizeBytes) // original size in bytes
         bb.putLong(48, virtualSizeBytes) // current size in bytes
         bb.putInt(60, 2) // disk type = fixed/dynamic VHD header
-        targetFile.writeBytes(header)
+        writeBytesAtomically(targetFile, header)
     }
 
     private fun writeVdiBlankImage(targetFile: File, virtualSizeBytes: Long) {
@@ -809,14 +862,26 @@ class QemuDiskCreator(
         bb.putInt(76, 1) // dynamic VDI image type
         bb.putLong(368, virtualSizeBytes) // disk size in bytes at offset 368
         bb.putInt(376, 1048576) // block size = 1MB
-        targetFile.writeBytes(header)
+        writeBytesAtomically(targetFile, header)
     }
 
     private fun writeSparseRawImage(targetFile: File, virtualSizeBytes: Long) {
-        if (targetFile.exists()) targetFile.delete()
-        RandomAccessFile(targetFile, "rw").use { raf ->
-            val safeSparseLen = virtualSizeBytes.coerceAtMost(64L * 1024L * 1024L)
-            raf.setLength(safeSparseLen)
+        targetFile.parentFile?.mkdirs()
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        if (tmpFile.exists()) tmpFile.delete()
+        try {
+            RandomAccessFile(tmpFile, "rw").use { raf ->
+                val safeSparseLen = virtualSizeBytes.coerceAtMost(64L * 1024L * 1024L)
+                raf.setLength(safeSparseLen)
+            }
+            if (targetFile.exists()) targetFile.delete()
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (t: Throwable) {
+            if (tmpFile.exists()) tmpFile.delete()
+            throw t
         }
     }
 }

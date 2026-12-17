@@ -121,11 +121,13 @@ object QemuFirmwareManager {
                         else -> child.removeSuffix(".gz")
                     }
                     val targetFile = File(destDir, rawName)
+                    val tmpFile = File(destDir, "$rawName.tmp")
                     if (overwriteExisting || !targetFile.exists() || targetFile.length() == 0L) {
+                        if (tmpFile.exists()) tmpFile.delete()
                         try {
                             assetManager.open(childAssetPath).use { rawIn ->
                                 GZIPInputStream(rawIn).use { gzIn ->
-                                    FileOutputStream(targetFile).use { out ->
+                                    FileOutputStream(tmpFile).use { out ->
                                         val buf = ByteArray(64 * 1024)
                                         var r: Int
                                         while (gzIn.read(buf).also { r = it } != -1) {
@@ -135,26 +137,92 @@ object QemuFirmwareManager {
                                     }
                                 }
                             }
+                            if (tmpFile.length() > 0L) {
+                                if (targetFile.exists()) targetFile.delete()
+                                if (!tmpFile.renameTo(targetFile)) {
+                                    tmpFile.copyTo(targetFile, overwrite = true)
+                                    tmpFile.delete()
+                                }
+                            } else {
+                                tmpFile.delete()
+                            }
                         } catch (_: Exception) {
-                            targetFile.delete()
+                            tmpFile.delete()
                         }
                     }
                 } else {
                     val targetFile = File(destDir, child)
+                    val tmpFile = File(destDir, "$child.tmp")
                     if (overwriteExisting || !targetFile.exists() || targetFile.length() == 0L) {
+                        if (tmpFile.exists()) tmpFile.delete()
                         try {
                             assetManager.open(childAssetPath).use { input ->
-                                FileOutputStream(targetFile).use { out ->
+                                FileOutputStream(tmpFile).use { out ->
                                     input.copyTo(out, bufferSize = 32 * 1024)
                                     out.flush()
                                 }
                             }
+                            if (tmpFile.length() > 0L) {
+                                if (targetFile.exists()) targetFile.delete()
+                                if (!tmpFile.renameTo(targetFile)) {
+                                    tmpFile.copyTo(targetFile, overwrite = true)
+                                    tmpFile.delete()
+                                }
+                            } else {
+                                tmpFile.delete()
+                            }
                         } catch (_: Exception) {
-                            targetFile.delete()
+                            tmpFile.delete()
                         }
                     }
                 }
             }
+        }
+    }
+
+    fun isValidEdk2NvramVarsFile(file: File, expectedSize: Long): Boolean {
+        if (!file.exists() || !file.isFile || file.length() != expectedSize) return false
+        return try {
+            val hdr = ByteArray(64)
+            file.inputStream().use { ins ->
+                if (ins.read(hdr) < 48) return false
+            }
+            val hasFvhSignature = hdr[40] == '_'.code.toByte() &&
+                hdr[41] == 'F'.code.toByte() &&
+                hdr[42] == 'V'.code.toByte() &&
+                hdr[43] == 'H'.code.toByte()
+            val hasNonZeroContent = hdr.any { it.toInt() != 0 }
+            hasFvhSignature && hasNonZeroContent
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun atomicCopyFile(src: File, dst: File): Boolean {
+        if (!src.exists() || !src.isFile || src.length() == 0L) return false
+        dst.parentFile?.mkdirs()
+        val tmp = File(dst.parentFile, "${dst.name}.tmp")
+        if (tmp.exists()) tmp.delete()
+        return try {
+            src.inputStream().use { ins ->
+                FileOutputStream(tmp).use { out ->
+                    ins.copyTo(out, bufferSize = 64 * 1024)
+                    out.flush()
+                }
+            }
+            if (tmp.length() != src.length()) {
+                tmp.delete()
+                return false
+            }
+            if (dst.exists()) dst.delete()
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                tmp.delete()
+            }
+            dst.exists() && dst.length() == src.length()
+        } catch (_: Exception) {
+            if (tmp.exists()) tmp.delete()
+            false
         }
     }
 
@@ -170,11 +238,8 @@ object QemuFirmwareManager {
         for ((srcName, dstName) in aliases) {
             val src = File(shareDir, srcName)
             val dst = File(shareDir, dstName)
-            if (src.exists() && src.length() > 0L && (!dst.exists() || dst.length() == 0L)) {
-                try {
-                    src.copyTo(dst, overwrite = true)
-                } catch (_: Exception) {
-                }
+            if (src.exists() && src.length() > 0L && (!dst.exists() || !isValidEdk2NvramVarsFile(dst, src.length()))) {
+                atomicCopyFile(src, dst)
             }
         }
     }
@@ -193,11 +258,8 @@ object QemuFirmwareManager {
         for ((srcName, dstName) in pairs) {
             val src = File(shareDir, srcName)
             val dst = File(assetsDir, dstName)
-            if (src.exists() && src.length() > 0L && (!dst.exists() || dst.length() == 0L)) {
-                try {
-                    src.copyTo(dst, overwrite = true)
-                } catch (_: Exception) {
-                }
+            if (src.exists() && src.length() > 0L && (!dst.exists() || dst.length() != src.length())) {
+                atomicCopyFile(src, dst)
             }
         }
     }
@@ -360,21 +422,20 @@ object QemuFirmwareManager {
 
         val template = (if (bootloaderMode == "UEFI_QUBE_EDK2" && architecture == QemuCommandBuilder.ARCH_AARCH64) {
             File(File(context.filesDir, "assets"), VmAssetId.QUBE_ARM_VARS_FIRMWARE.fileName)
-                .takeIf { it.exists() && it.length() == expectedSize }
+                .takeIf { isValidEdk2NvramVarsFile(it, expectedSize) }
         } else {
             null
         }) ?: candidates
             .asSequence()
             .map { File(shareDir, it) }
-            .firstOrNull { it.exists() && it.length() == expectedSize }
+            .firstOrNull { isValidEdk2NvramVarsFile(it, expectedSize) }
             ?: return null
 
         val nvramDir = File(context.filesDir, "nvram").apply { mkdirs() }
+        nvramDir.listFiles()?.filter { it.isFile && it.name.endsWith(".tmp") }?.forEach { it.delete() }
         val vmVarsFile = File(nvramDir, "vm_${vmId}_${suffix}_vars.fd")
-        if (!vmVarsFile.exists() || vmVarsFile.length() != expectedSize) {
-            try {
-                template.copyTo(vmVarsFile, overwrite = true)
-            } catch (_: Exception) {
+        if (!isValidEdk2NvramVarsFile(vmVarsFile, expectedSize)) {
+            if (!atomicCopyFile(template, vmVarsFile)) {
                 return null
             }
         }
@@ -385,7 +446,7 @@ object QemuFirmwareManager {
         val shareDir = getQemuShareDir(context)
         if (!shareDir.exists()) return emptyList()
         return shareDir.walkTopDown()
-            .filter { it.isFile && !it.name.startsWith(".") }
+            .filter { it.isFile && !it.name.startsWith(".") && !it.name.endsWith(".tmp") }
             .sortedBy { it.relativeTo(shareDir).path }
             .toList()
     }

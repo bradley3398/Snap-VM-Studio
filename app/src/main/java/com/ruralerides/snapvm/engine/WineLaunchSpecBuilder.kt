@@ -287,7 +287,9 @@ object WineLaunchSpecBuilder {
                     (includeArm64EcTraces && (
                         low == "trace-x11drv" || low == "trace-module" ||
                             low == "warn-module" || low == "-system" ||
-                            low == "warn-system" || low == "trace-system"
+                            low == "warn-system" || low == "trace-system" ||
+                            low == "-driver" || low == "warn-driver" || low == "trace-driver" ||
+                            low == "-vulkan" || low == "err-vulkan" || low == "warn-vulkan"
                         ))
             }
             .toMutableList()
@@ -311,6 +313,18 @@ object WineLaunchSpecBuilder {
             }
             if (tokens.none { it.equals("warn+system", ignoreCase = true) || it.equals("+system", ignoreCase = true) }) {
                 tokens.add("warn+system")
+            }
+            if (tokens.none { it.equals("warn+driver", ignoreCase = true) || it.equals("+driver", ignoreCase = true) }) {
+                tokens.add("warn+driver")
+            }
+            if (tokens.none { it.equals("trace+driver", ignoreCase = true) || it.equals("+driver", ignoreCase = true) }) {
+                tokens.add("trace+driver")
+            }
+            if (tokens.none { it.equals("err+vulkan", ignoreCase = true) || it.equals("+vulkan", ignoreCase = true) }) {
+                tokens.add("err+vulkan")
+            }
+            if (tokens.none { it.equals("warn+vulkan", ignoreCase = true) || it.equals("+vulkan", ignoreCase = true) }) {
+                tokens.add("warn+vulkan")
             }
             if (tokens.none { it.equals("trace+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
                 tokens.add("trace+x11drv")
@@ -475,7 +489,8 @@ object WineLaunchSpecBuilder {
         filesDir: File? = null
     ): String {
         if (isWinebootInit) {
-            return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winex11.drv=b;winemac.drv=d;winewayland.drv=d"
+            val vkOverride = if (disableWineVulkan) ";winevulkan=d" else ""
+            return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d$vkOverride;winex11.drv=b;winemac.drv=d;winewayland.drv=d"
         }
         val tokens = existingOverrides.orEmpty()
             .split(';')
@@ -721,14 +736,27 @@ object WineLaunchSpecBuilder {
             val hostLdParts = buildHostLdLibraryPath(filesDir, nativeLibraryDir, swLlvm)
                 .split(':')
                 .filter { it.isNotBlank() }
+            val extraGpuDriverDirs = env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"]
+                .orEmpty()
+                .split(':')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
             val currentVulkanDirs = env["LD_LIBRARY_PATH"].orEmpty()
                 .split(':')
                 .filter { p ->
                     p.isNotBlank() &&
-                        (p.contains("vulkan_khronos") || p.contains("vulkan_system")) &&
+                        (
+                            p.contains("vulkan_khronos") ||
+                                p.contains("vulkan_system") ||
+                                p in extraGpuDriverDirs ||
+                                p.contains("wine_turnip") ||
+                                p.contains("gpu_drivers") ||
+                                p.contains("custom_so/arm64_bionic")
+                            ) &&
                         !p.lowercase().contains("x86_64-unix")
                 }
-            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + activeRuntimeLdDirs + hostLdParts)
+            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + extraGpuDriverDirs + activeRuntimeLdDirs + hostLdParts)
                 .filter { p -> p.isNotBlank() && !p.lowercase().contains("x86_64-unix") }
                 .distinct()
                 .joinToString(":")

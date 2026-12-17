@@ -239,8 +239,11 @@ object ResumableHttpDownloader {
                         }
                         if (targetFile.exists()) targetFile.delete()
                         if (!partFile.renameTo(targetFile)) {
-                            partFile.copyTo(targetFile, overwrite = true)
-                            partFile.delete()
+                            try {
+                                partFile.copyTo(targetFile, overwrite = true)
+                            } finally {
+                                partFile.delete()
+                            }
                         }
                         onProgress(
                             ResumableDownloadProgress(

@@ -331,16 +331,29 @@ object ProtonRuntimeAuditor {
                 if (lib64.isDirectory) add(lib64.absolutePath)
                 if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
             }
-            val vulkanDirs = existingLd.filter { p ->
-                p.contains("vulkan_khronos") || p.contains("vulkan_system")
+            val extraGpuDriverDirs = env["SNAPVM_GPU_DRIVER_EXTRA_LD_PATH"]
+                .orEmpty()
+                .split(':')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            fun isPriorityVulkanPath(path: String): Boolean {
+                return path.contains("vulkan_khronos") ||
+                    path.contains("vulkan_system") ||
+                    path in extraGpuDriverDirs ||
+                    path.contains("wine_turnip") ||
+                    path.contains("gpu_drivers") ||
+                    path.contains("custom_so/arm64_bionic")
             }
+            val vulkanDirs = (
+                existingLd.filter(::isPriorityVulkanPath) +
+                    extraGpuDriverDirs.filter { File(it).isDirectory }
+                ).distinct()
             val otherLd = buildList {
                 if (sysrootLib != null && sysrootLib.isDirectory) {
                     add(sysrootLib.absolutePath)
                 }
-                addAll(existingLd.filterNot { p ->
-                    p.contains("vulkan_khronos") || p.contains("vulkan_system")
-                })
+                addAll(existingLd.filterNot(::isPriorityVulkanPath))
             }
             env["LD_LIBRARY_PATH"] = (vulkanDirs + activeArm64LdDirs + otherLd).distinct().joinToString(":")
             env.remove("BOX64_LD_LIBRARY_PATH")

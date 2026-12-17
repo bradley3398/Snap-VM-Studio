@@ -39,6 +39,23 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
         const val BYTES_PER_FRAME = CHANNELS * 2 // 16-bit stereo = 4 bytes/frame
         private const val WAV_HEADER_BYTES = 44L
         private const val IDLE_PAUSE_MS = 2500L
+
+        fun cleanupStaleWavFiles(runtimeDir: File, keepFile: File? = null): Int {
+            if (!runtimeDir.exists() || !runtimeDir.isDirectory) return 0
+            val keepCanonical = keepFile?.let { keep -> runCatching { keep.canonicalPath }.getOrElse { keep.absolutePath } }
+            var removed = 0
+            runtimeDir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                val lower = f.name.lowercase()
+                val isAudioArtifact = (lower.startsWith("vm_") && lower.endsWith("_live.wav")) ||
+                    (lower.startsWith("snapvm_audio_") && lower.endsWith(".wav"))
+                if (!isAudioArtifact) return@forEach
+                val canon = runCatching { f.canonicalPath }.getOrElse { f.absolutePath }
+                if (keepCanonical != null && canon == keepCanonical) return@forEach
+                if (runCatching { f.delete() }.getOrDefault(false)) removed++
+            }
+            return removed
+        }
     }
 
     private data class WavFormatInfo(
@@ -67,6 +84,8 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
     private var lastLogCallback: ((String) -> Unit)? = null
     @Volatile
     private var activeTrackRef: AudioTrack? = null
+    @Volatile
+    private var deleteWavOnStreamExit = false
 
     fun setMuted(muted: Boolean) {
         _isMuted.value = muted
@@ -339,12 +358,19 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                                         // Recover transparently from AudioTrack ERROR_DEAD_OBJECT / route change
                                         onLog?.invoke("[AUDIO] AudioTrack reset (code=$written) — recreating output stream...")
                                         releaseTrackQuietly(track)
-                                        val (rebuilt, _) = createAudioTrack(fmt, isSmooth)
+                                        val (rebuilt, _) = createAudioTrack(fmt, isSmooth = true)
                                         audioTrack = rebuilt
                                         activeTrackRef = rebuilt
                                         rebuilt.play()
                                         rebuilt.write(chunkBuf, 0, alignedWrite, AudioTrack.WRITE_BLOCKING)
                                         trackPausedForIdle = false
+                                    } else if (written < alignedWrite && written > 0) {
+                                        val remaining = alignedWrite - written
+                                        val tailWritten = track.write(chunkBuf, written, remaining, AudioTrack.WRITE_BLOCKING)
+                                        if (tailWritten < 0) {
+                                            releaseTrackQuietly(track)
+                                            audioTrack = null
+                                        }
                                     }
                                     lastPcmWriteMs = System.currentTimeMillis()
                                 }
@@ -375,6 +401,12 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
                 } catch (_: Exception) {
                 }
                 releaseTrackQuietly(audioTrack)
+                if (deleteWavOnStreamExit) {
+                    try {
+                        if (wavFile.exists()) wavFile.delete()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
     }
@@ -384,18 +416,23 @@ class AndroidAudioStreamBridge(private val scope: CoroutineScope) {
     }
 
     private fun stopStreamingInternal(deleteWav: Boolean) {
-        streamJob?.cancel()
+        deleteWavOnStreamExit = deleteWav
+        val oldJob = streamJob
         streamJob = null
+        val wavToDelete = if (deleteWav) currentWavFile else null
+        if (deleteWav) {
+            currentWavFile = null
+        }
         releaseTrackQuietly(activeTrackRef)
         _isStreaming.value = false
-        if (deleteWav) {
-            currentWavFile?.let { f ->
-                try {
-                    if (f.exists()) f.delete()
-                } catch (_: Exception) {
+        oldJob?.cancel()
+        if (deleteWav && wavToDelete != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { oldJob?.join() }
+                runCatching {
+                    if (wavToDelete.exists()) wavToDelete.delete()
                 }
             }
-            currentWavFile = null
         }
     }
 

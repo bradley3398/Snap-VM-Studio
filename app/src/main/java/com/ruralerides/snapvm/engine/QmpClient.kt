@@ -79,19 +79,34 @@ class QmpClient {
     suspend fun saveSnapshot(socketPath: String, tag: String): QmpResponse {
         val safeTag = sanitizeQmpString(tag)
         val payload = """{"execute":"human-monitor-command","arguments":{"command-line":"savevm $safeTag"}}"""
-        return executeCommand(socketPath, payload, "Saved VM snapshot '$safeTag'")
+        return executeCommand(
+            socketPath = socketPath,
+            jsonCommand = payload,
+            successLabel = "Saved VM snapshot '$safeTag'",
+            timeoutMs = HEAVY_COMMAND_TIMEOUT_MS
+        )
     }
 
     suspend fun loadSnapshot(socketPath: String, tag: String): QmpResponse {
         val safeTag = sanitizeQmpString(tag)
         val payload = """{"execute":"human-monitor-command","arguments":{"command-line":"loadvm $safeTag"}}"""
-        return executeCommand(socketPath, payload, "Restored VM snapshot '$safeTag'")
+        return executeCommand(
+            socketPath = socketPath,
+            jsonCommand = payload,
+            successLabel = "Restored VM snapshot '$safeTag'",
+            timeoutMs = HEAVY_COMMAND_TIMEOUT_MS
+        )
     }
 
     suspend fun deleteSnapshot(socketPath: String, tag: String): QmpResponse {
         val safeTag = sanitizeQmpString(tag)
         val payload = """{"execute":"human-monitor-command","arguments":{"command-line":"delvm $safeTag"}}"""
-        return executeCommand(socketPath, payload, "Deleted VM snapshot '$safeTag'")
+        return executeCommand(
+            socketPath = socketPath,
+            jsonCommand = payload,
+            successLabel = "Deleted VM snapshot '$safeTag'",
+            timeoutMs = HEAVY_COMMAND_TIMEOUT_MS
+        )
     }
 
     suspend fun hotSwapCdromIso(socketPath: String, newIsoFilePath: String): QmpResponse {
@@ -103,7 +118,7 @@ class QmpClient {
         val devRes = executeCommand(socketPath, fallbackPayload, "Hot-swapped CD-ROM ISO to $newIsoFilePath")
         if (devRes.success) return devRes
         val hmpCd0Res = runHumanMonitorCommand(socketPath, "change cd0 $newIsoFilePath")
-        if (hmpCd0Res.success && !hmpCd0Res.rawJson.contains("not found", ignoreCase = true)) {
+        if (hmpCd0Res.success) {
             return hmpCd0Res.copy(message = "Hot-swapped CD-ROM (cd0) ISO to $newIsoFilePath")
         }
         return devRes
@@ -117,7 +132,7 @@ class QmpClient {
         val devRes = executeCommand(socketPath, fallbackPayload, "Ejected CD-ROM medium via QMP")
         if (devRes.success) return devRes
         val hmpCd0Res = runHumanMonitorCommand(socketPath, "eject cd0")
-        if (hmpCd0Res.success && !hmpCd0Res.rawJson.contains("not found", ignoreCase = true)) {
+        if (hmpCd0Res.success) {
             return hmpCd0Res.copy(message = "Ejected CD-ROM (cd0) via QMP")
         }
         return devRes
@@ -126,13 +141,24 @@ class QmpClient {
     suspend fun captureScreenshot(socketPath: String, outputFilePath: String): QmpResponse {
         val escapedPath = outputFilePath.replace("\\", "\\\\").replace("\"", "\\\"")
         val payload = """{"execute":"screendump","arguments":{"filename":"$escapedPath"}}"""
-        return executeCommand(socketPath, payload, "Captured VM framebuffer screenshot to $outputFilePath")
+        return executeCommand(socketPath, payload, "Captured VM framebuffer screenshot to $outputFilePath", timeoutMs = 15_000)
     }
 
     suspend fun runHumanMonitorCommand(socketPath: String, hmpCommand: String): QmpResponse {
-        val escapedCmd = hmpCommand.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+        val trimmedCmd = hmpCommand.trim()
+        val escapedCmd = trimmedCmd.replace("\\", "\\\\").replace("\"", "\\\"")
         val payload = """{"execute":"human-monitor-command","arguments":{"command-line":"$escapedCmd"}}"""
-        return executeCommand(socketPath, payload, "HMP '$hmpCommand' executed")
+        val cmdTimeout = if (
+            trimmedCmd.startsWith("savevm", ignoreCase = true) ||
+            trimmedCmd.startsWith("loadvm", ignoreCase = true) ||
+            trimmedCmd.startsWith("delvm", ignoreCase = true) ||
+            trimmedCmd.startsWith("dump", ignoreCase = true)
+        ) {
+            HEAVY_COMMAND_TIMEOUT_MS
+        } else {
+            DEFAULT_COMMAND_TIMEOUT_MS
+        }
+        return executeCommand(socketPath, payload, "HMP '$hmpCommand' executed", timeoutMs = cmdTimeout)
     }
 
     suspend fun queryStatus(socketPath: String): QmpResponse {
@@ -237,7 +263,12 @@ class QmpClient {
         val escapedPath = outputFilePath.replace("\\", "\\\\").replace("\"", "\\\"")
         val safeFmt = sanitizeQmpString(format).ifBlank { "win-dmp" }
         val payload = """{"execute":"dump-guest-memory","arguments":{"paging":false,"protocol":"file:$escapedPath","format":"$safeFmt"}}"""
-        return executeCommand(socketPath, payload, "Exported guest crash dump ($safeFmt) to $outputFilePath")
+        return executeCommand(
+            socketPath = socketPath,
+            jsonCommand = payload,
+            successLabel = "Exported guest crash dump ($safeFmt) to $outputFilePath",
+            timeoutMs = HEAVY_COMMAND_TIMEOUT_MS
+        )
     }
 
     suspend fun queryLiveInspectorSnapshot(socketPath: String): QmpLiveInspectorSnapshot? = withContext(Dispatchers.IO) {
@@ -305,23 +336,11 @@ class QmpClient {
     }
 
     private fun readQmpGreeting(reader: BufferedReader): String {
-        var line = reader.readLine() ?: ""
-        var attempts = 0
-        while (!isQmpGreetingLine(line) && isQmpEventLine(line) && attempts < 8) {
-            line = reader.readLine() ?: ""
-            attempts++
-        }
-        return line
+        return Companion.readQmpGreeting(reader)
     }
 
     private fun readNonEventReply(reader: BufferedReader): String {
-        var line = reader.readLine() ?: ""
-        var attempts = 0
-        while (isQmpEventLine(line) && attempts < 8) {
-            line = reader.readLine() ?: ""
-            attempts++
-        }
-        return line
+        return Companion.readNonEventReply(reader)
     }
 
     suspend fun sendKeys(
@@ -478,9 +497,144 @@ class QmpClient {
     }
 
     companion object {
+        const val DEFAULT_COMMAND_TIMEOUT_MS = 3_000
+        const val HEAVY_COMMAND_TIMEOUT_MS = 45_000
+        const val MAX_ASYNC_EVENT_SKIP = 64
+
         fun isQmpGreetingLine(line: String): Boolean = line.contains("\"QMP\"") || line.contains("QMP")
 
-        fun isQmpEventLine(line: String): Boolean = line.contains("\"event\"") && !line.contains("\"return\"") && !line.contains("\"error\"")
+        fun isQmpEventLine(line: String): Boolean {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) return false
+            if (trimmed.startsWith("{")) {
+                val jsonResult = runCatching {
+                    val parsed = JSONObject(trimmed)
+                    parsed.has("event") && !parsed.has("return") && !parsed.has("error")
+                }.getOrNull()
+                if (jsonResult != null) return jsonResult
+            }
+            return trimmed.contains("\"event\"") && !trimmed.contains("\"return\"") && !trimmed.contains("\"error\"")
+        }
+
+        fun readQmpGreeting(reader: BufferedReader, maxLines: Int = MAX_ASYNC_EVENT_SKIP): String {
+            var attempts = 0
+            while (attempts < maxLines) {
+                val line = reader.readLine() ?: return ""
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) {
+                    attempts++
+                    continue
+                }
+                if (isQmpGreetingLine(trimmed)) return trimmed
+                if (!isQmpEventLine(trimmed)) return trimmed
+                attempts++
+            }
+            return ""
+        }
+
+        fun readNonEventReply(reader: BufferedReader, maxLines: Int = MAX_ASYNC_EVENT_SKIP): String {
+            var attempts = 0
+            while (attempts < maxLines) {
+                val line = reader.readLine() ?: return ""
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || isQmpEventLine(trimmed)) {
+                    attempts++
+                    continue
+                }
+                return trimmed
+            }
+            return ""
+        }
+
+        fun isHmpErrorText(text: String): Boolean {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return false
+            val low = trimmed.lowercase()
+            return low.contains("error:") ||
+                low.contains("error while ") ||
+                low.startsWith("error ") ||
+                low.contains("could not ") ||
+                low.contains("does not exist") ||
+                low.contains("not found") ||
+                low.contains("unknown command") ||
+                low.contains("no such ") ||
+                low.contains("unable to ") ||
+                low.contains("permission denied") ||
+                low.contains("operation not permitted") ||
+                low.contains("not supported") ||
+                low.contains("is not open") ||
+                low.contains("is not available") ||
+                low.contains("device is locked") ||
+                low.contains("bad snapshot") ||
+                (low.contains("failed") && !low.contains("0 failed"))
+        }
+
+        fun evaluateQmpReply(rawJson: String, successLabel: String): QmpResponse {
+            val trimmed = rawJson.trim()
+            if (trimmed.isEmpty()) {
+                return QmpResponse(
+                    success = false,
+                    rawJson = rawJson,
+                    message = "QMP Error: Empty reply from monitor socket"
+                )
+            }
+            val parsedResponse = runCatching {
+                val parsed = JSONObject(trimmed)
+                when {
+                    parsed.has("error") -> {
+                        val errObj = parsed.optJSONObject("error")
+                        val desc = errObj?.optString("desc")?.takeIf { it.isNotBlank() }
+                            ?: parsed.opt("error")?.toString()
+                            ?: trimmed
+                        QmpResponse(
+                            success = false,
+                            rawJson = rawJson,
+                            message = "QMP Error: $desc"
+                        )
+                    }
+                    parsed.has("return") -> {
+                        val retVal = parsed.opt("return")
+                        if (retVal is String && isHmpErrorText(retVal)) {
+                            QmpResponse(
+                                success = false,
+                                rawJson = rawJson,
+                                message = "QMP HMP Error: ${retVal.trim()}"
+                            )
+                        } else {
+                            QmpResponse(
+                                success = true,
+                                rawJson = rawJson,
+                                message = successLabel
+                            )
+                        }
+                    }
+                    else -> null
+                }
+            }.getOrNull()
+            if (parsedResponse != null) return parsedResponse
+
+            val hasReturn = trimmed.contains("\"return\"") && !trimmed.contains("\"error\"")
+            if (hasReturn) {
+                val hmpBody = Regex("\"return\"\\s*:\\s*\"(.*)\"").find(trimmed)?.groupValues?.getOrNull(1)
+                if (hmpBody != null && isHmpErrorText(hmpBody)) {
+                    return QmpResponse(
+                        success = false,
+                        rawJson = rawJson,
+                        message = "QMP HMP Error: ${hmpBody.trim()}"
+                    )
+                }
+                return QmpResponse(
+                    success = true,
+                    rawJson = rawJson,
+                    message = successLabel
+                )
+            }
+            return QmpResponse(
+                success = false,
+                rawJson = rawJson,
+                message = "QMP Error: $trimmed"
+            )
+        }
 
         fun buildSetLinkJson(netDeviceName: String = "net0", up: Boolean): String {
             val cleanName = netDeviceName.trim().replace("\"", "").ifBlank { "net0" }
@@ -665,7 +819,8 @@ class QmpClient {
     suspend fun executeCommand(
         socketPath: String,
         jsonCommand: String,
-        successLabel: String
+        successLabel: String,
+        timeoutMs: Int = DEFAULT_COMMAND_TIMEOUT_MS
     ): QmpResponse = withContext(Dispatchers.IO) {
         val socketFile = File(socketPath)
         if (!socketFile.exists()) {
@@ -682,7 +837,7 @@ class QmpClient {
                 localSocket.connect(
                     LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)
                 )
-                localSocket.soTimeout = 3000
+                localSocket.soTimeout = timeoutMs.coerceAtLeast(DEFAULT_COMMAND_TIMEOUT_MS)
 
                 val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
                 val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
@@ -707,12 +862,7 @@ class QmpClient {
                 writer.flush()
 
                 val replyLine = readNonEventReply(reader)
-                val isOk = replyLine.contains("\"return\"") && !replyLine.contains("\"error\"")
-                QmpResponse(
-                    success = isOk,
-                    rawJson = replyLine,
-                    message = if (isOk) successLabel else "QMP Error: $replyLine"
-                )
+                evaluateQmpReply(replyLine, successLabel)
             } catch (e: Exception) {
                 QmpResponse(
                     success = false,
