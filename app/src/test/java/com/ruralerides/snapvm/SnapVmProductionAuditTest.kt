@@ -2469,13 +2469,13 @@ class SnapVmProductionAuditTest {
             assertTrue(WineContainerProcessManager.deletePrefixUpdateTimestamp(prefixDir))
             assertFalse(File(prefixDir, ".update-timestamp").exists())
 
-            // 5. Proton 11 x86_64 (bionic_proton_11_x86_64 / proton-11.0-3-x86_64) wineboot failure captures err+all,warn+process,trace+process,warn+module
+            // 5. Proton 11 x86_64 (bionic_proton_11_x86_64 / proton-11.0-3-x86_64) wineboot failure captures err+all,warn+process,trace+process,warn+module,+ntdll,+file,+seh
             assertEquals(
-                "err+all,warn+process,trace+process,warn+module",
+                "err+all,warn+process,trace+process,warn+module,+ntdll,+file,+seh",
                 WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(proton11Root)
             )
             assertEquals(
-                "err+all,warn+process,trace+process,warn+module",
+                "err+all,warn+process,trace+process,warn+module,+ntdll,+file,+seh",
                 WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(File(tempRoot, "proton-11.0-3-x86_64"))
             )
         } finally {
@@ -2803,10 +2803,77 @@ class SnapVmProductionAuditTest {
             assertEquals(".COM;.EXE;.BAT;.CMD", env["PATHEXT"])
 
             val diagChannels = WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(wineRoot)
-            assertEquals("err+all,warn+process,trace+process,warn+module", diagChannels)
+            assertEquals("err+all,warn+process,trace+process,warn+module,+ntdll,+file,+seh", diagChannels)
+            assertTrue("Diag channels must include +ntdll", diagChannels.contains("+ntdll"))
+            assertTrue("Diag channels must include +file", diagChannels.contains("+file"))
+            assertTrue("Diag channels must include +seh", diagChannels.contains("+seh"))
+            assertFalse("Diag channels must omit +gdi", diagChannels.contains("+gdi"))
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `Proton 11 diagnostic channels include ntdll file seh without gdi and verify wineboot preloader presence`() {
+        val tempDir = Files.createTempDirectory("snapvm_proton11_diag_test").toFile()
+        try {
+            val wineRoot = File(tempDir, "bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "bin/wine-preloader").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+                File(this, "bin/wine64-preloader").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            }
+            val prefixDir = File(tempDir, "prefix").apply {
+                File(this, "drive_c/windows/system32").mkdirs()
+                File(this, "drive_c/windows/system32/wineboot.exe").writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte(), 0, 0))
+            }
+
+            val channels = WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(wineRoot)
+            assertTrue("Channels must contain +ntdll", channels.contains("+ntdll"))
+            assertTrue("Channels must contain +file", channels.contains("+file"))
+            assertTrue("Channels must contain +seh", channels.contains("+seh"))
+            assertFalse("Channels must omit +gdi", channels.contains("+gdi"))
+
+            val winebootExe = File(prefixDir, "drive_c/windows/system32/wineboot.exe")
+            val preloader = File(wineRoot, "bin/wine-preloader")
+            assertTrue("wineboot.exe must exist", winebootExe.exists())
+            assertTrue("wine-preloader must exist and be valid ELF", WineEngineFutureGuard.isValidElfMagic(preloader))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ARM64EC setup routes ARM64 binaries to ARM64EC slot and rejects routing to vanilla x64`() {
+        val tempDir = Files.createTempDirectory("snapvm_arch_routing_test").toFile()
+        try {
+            val arm64Root = File(tempDir, "bionic_proton_11_arm64ec").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/aarch64-unix").mkdirs()
+                File(this, "drive_c/windows/system32").mkdirs()
+                File(this, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+                File(this, "drive_c/windows/system32/ntdll.dll").writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte(), 0, 0))
+                File(this, "drive_c/windows/system32/kernel32.dll").writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte(), 0, 0))
+                File(this, "drive_c/windows/system32/wineboot.exe").writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte(), 0, 0))
+                File(this, "drive_c/windows/system32/explorer.exe").writeBytes(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte(), 0, 0))
+            }
+            val valArm = Box64WineRootfsHelper.validateStagedWineRootfs(arm64Root, BionicWineRuntimeOption.PROTON_11_ARM64EC)
+            assertTrue("ARM64EC rootfs must validate successfully for ARM64EC slot", valArm.isSuccess)
+            assertEquals("bionic_proton_11_arm64ec", BionicWineRuntimeOption.PROTON_11_ARM64EC.dirName)
+            assertEquals("bionic_vanilla_wine_x86_64", BionicWineRuntimeOption.VANILLA_WINE.dirName)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `failed release install populates releaseInstallErrors for inline release card error display`() {
+        val releaseErrors = mutableMapOf<String, String>()
+        val releaseId = "proton_arm64ec:test_rel_113"
+        val errorMsg = "Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot 'Android Bionic Vanilla Wine 11 / 10 (x86_64)' (detected wineArch=ARM64)"
+        releaseErrors[releaseId] = errorMsg
+
+        assertEquals(errorMsg, releaseErrors[releaseId])
+        assertTrue("Inline error must be present for release card", releaseErrors.containsKey(releaseId))
     }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {

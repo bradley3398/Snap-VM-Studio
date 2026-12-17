@@ -2297,12 +2297,16 @@ class VmAssetDownloadManager(
                 runtimeOption == BionicWineRuntimeOption.PROTON_9_0 ||
                 runtimeOption == BionicWineRuntimeOption.PROTON_11_X64
             if (isX64Slot && loaderAudit.wineArch == "ARM64") {
+                val err = "Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64)"
+                runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (extraction: $err)")
                 stageDir.deleteRecursively()
-                throw IOException("Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64)")
+                throw IOException(err)
             }
             if (runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC && loaderAudit.wineArch == "x86_64") {
+                val err = "Rejected x86_64 binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=x86_64)"
+                runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (extraction: $err)")
                 stageDir.deleteRecursively()
-                throw IOException("Rejected x86_64 binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=x86_64)")
+                throw IOException(err)
             }
 
             if (!Box64WineRootfsHelper.hasRealWineElfBinaries(detectedRoot, runtimeOption)) {
@@ -2403,6 +2407,10 @@ class VmAssetDownloadManager(
         release: WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption,
         onComplete: ((ManagedVmAssetState) -> Unit)? = null
     ) {
+        val expectedArch = if (release.targetSlot == BionicWineRuntimeOption.PROTON_11_ARM64EC) "ARM64 / ARM64EC" else "x86_64"
+        val tab = release.track.title
+        runtimeLogCallback?.invoke("SYSTEM", "[RUNTIME-CATALOG] SLOT_ROUTE (tab=$tab, targetSlot=${release.targetSlot.label}, expectedArch=$expectedArch, asset=${release.assetId.name})")
+
         downloadAsset(
             assetId = release.assetId,
             resumeIfPossible = false,
@@ -2418,6 +2426,9 @@ class VmAssetDownloadManager(
                         option = release.targetSlot,
                         versionLabel = release.versionLabel
                     )
+                } else if (state.phase == AssetDownloadPhase.ERROR) {
+                    val err = state.errorMessage ?: "Unknown error"
+                    runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (download: $err)")
                 }
                 onComplete?.invoke(state)
             },

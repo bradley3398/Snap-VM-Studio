@@ -1924,6 +1924,27 @@ class WineContainerProcessManager(
                     disableWineVulkan = baseEnv["PROTON_USE_WINED3D"] == "1" || baseEnv["WINE_D3D_CONFIG"] == "renderer=gl",
                     filesDir = context.filesDir
                 )
+                val winebootExe = File(prefixDir, "drive_c/windows/system32/wineboot.exe")
+                val preloader = File(wineRootfs, "bin/wine-preloader")
+                val wine64Preloader = File(wineRootfs, "bin/wine64-preloader")
+                val preloaderElf = WineEngineFutureGuard.isValidElfMagic(preloader)
+                val wine64PreloaderElf = WineEngineFutureGuard.isValidElfMagic(wine64Preloader)
+                val winebootValidPe = winebootExe.exists() && winebootExe.length() > 0L && WineEngineFutureGuard.inspectPeMachine(winebootExe) != null
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-INIT-AUDIT] Runtime: ${wineRootfs.name} | wineboot.exe exists=${winebootExe.exists()} (size=${winebootExe.length()}B, validPe=$winebootValidPe) | wine-preloader elf=$preloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(preloader.toPath())}) | wine64-preloader elf=$wine64PreloaderElf (symlink=${java.nio.file.Files.isSymbolicLink(wine64Preloader.toPath())})"
+                )
+                val keysToCheck = listOf("WINELOADER", "WINEESYNC", "WINEFSYNC", "LD_LIBRARY_PATH", "BOX64_LD_LIBRARY_PATH", "BOX64_DYNAREC_STRONGMEM", "BOX64_DYNAREC_GCPASSES", "PATHEXT")
+                val envSummary = keysToCheck.joinToString(" | ") { k -> "$k=${initEnv[k] ?: "missing"}" }
+                appendLog("SYSTEM", "[WINE-INIT-ENV-SUMMARY] $envSummary")
+
+                val dosdevices = File(prefixDir, "dosdevices")
+                val cSym = File(dosdevices, "c:")
+                val zSym = File(dosdevices, "z:")
+                val cValid = cSym.exists() && (cSym.isDirectory || java.nio.file.Files.isSymbolicLink(cSym.toPath()))
+                val zValid = zSym.exists() && (zSym.isDirectory || java.nio.file.Files.isSymbolicLink(zSym.toPath()))
+                appendLog("SYSTEM", "[WINE-PREFIX-AUDIT] WINEPREFIX=${prefixDir.absolutePath} | dosdevices/c: valid=$cValid | dosdevices/z: valid=$zValid")
+
                 val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot", "--init"))
                 appendLog(
                     "SYSTEM",
@@ -3654,7 +3675,7 @@ class WineContainerProcessManager(
          */
         fun resolveWinebootFailureDiagDebugChannels(wineRootfs: File?): String {
             return if (isProton11Runtime(wineRootfs)) {
-                "err+all,warn+process,trace+process,warn+module"
+                "err+all,warn+process,trace+process,warn+module,+ntdll,+file,+seh"
             } else {
                 "+loaddll,+process,+environ,+wineboot,err+all"
             }
