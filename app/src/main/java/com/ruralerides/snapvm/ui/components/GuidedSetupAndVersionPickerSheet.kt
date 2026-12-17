@@ -87,6 +87,7 @@ fun GuidedDeviceSetupSheet(
     isLoadingVersions: Boolean,
     versionsStatus: String?,
     installingReleaseId: String? = null,
+    releaseInstallErrors: Map<String, String> = emptyMap(),
     onRefreshVersions: () -> Unit,
     onSelectInstalledSlot: (BionicWineRuntimeOption) -> Unit,
     onDownloadSpecificVersion: (WineProtonReleaseOption) -> Unit,
@@ -495,10 +496,11 @@ fun GuidedDeviceSetupSheet(
                                     val isChosen = chosenRelease?.downloadUrl == rel.downloadUrl
                                     val dlState = managedAssets[rel.assetId]
                                     val isTrackDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
+                                    val isSlotBusy = com.ruralerides.snapvm.engine.VmAssetDownloadManager.activeExtractionSlots.contains(rel.targetSlot) ||
+                                        isTrackDownloading || installingReleaseId != null
                                     val isThisInstalling = isTrackDownloading &&
                                         (installingReleaseId == null || installingReleaseId == rel.id)
-                                    val isOtherInstalling = isTrackDownloading ||
-                                        (installingReleaseId != null && installingReleaseId != rel.id)
+                                    val inlineError = releaseInstallErrors[rel.id] ?: (if (dlState?.phase == AssetDownloadPhase.ERROR) dlState.errorMessage else null)
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (isChosen) tokens.primaryAccent.copy(alpha = 0.16f) else tokens.elevatedSurfaceColor,
@@ -562,12 +564,28 @@ fun GuidedDeviceSetupSheet(
                                                         chosenRelease = rel
                                                         onDownloadSpecificVersion(rel)
                                                     },
-                                                    enabled = !isThisInstalling && !isOtherInstalling,
+                                                    enabled = !isThisInstalling && !isSlotBusy,
                                                     modifier = Modifier
                                                         .heightIn(min = 48.dp)
                                                         .testTag("guided_install_release_${rel.id}")
                                                 ) {
-                                                    Text(if (isThisInstalling) "Installing..." else "Install")
+                                                    Text(if (isThisInstalling) "Installing..." else if (isSlotBusy && !isThisInstalling) "Slot busy" else "Install")
+                                                }
+                                            }
+                                            if (!inlineError.isNullOrBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = inlineError,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
                                             }
                                             if (isThisInstalling) {
@@ -985,6 +1003,7 @@ fun WineProtonVersionPickerSheet(
     isLoadingVersions: Boolean,
     versionsStatus: String?,
     installingReleaseId: String? = null,
+    releaseInstallErrors: Map<String, String> = emptyMap(),
     onRefreshVersions: () -> Unit,
     onSelectInstalledSlot: (BionicWineRuntimeOption) -> Unit,
     onDownloadSpecificVersion: (WineProtonReleaseOption) -> Unit,
@@ -1173,10 +1192,11 @@ fun WineProtonVersionPickerSheet(
                         visibleBuilds.forEach { rel ->
                             val dlState = managedAssets[rel.assetId]
                             val isTrackDownloading = dlState?.phase == AssetDownloadPhase.DOWNLOADING
+                            val isSlotBusy = com.ruralerides.snapvm.engine.VmAssetDownloadManager.activeExtractionSlots.contains(rel.targetSlot) ||
+                                isTrackDownloading || installingReleaseId != null
                             val isThisInstalling = isTrackDownloading &&
                                 (installingReleaseId == null || installingReleaseId == rel.id)
-                            val isOtherInstalling = isTrackDownloading ||
-                                (installingReleaseId != null && installingReleaseId != rel.id)
+                            val inlineError = releaseInstallErrors[rel.id] ?: (if (dlState?.phase == AssetDownloadPhase.ERROR) dlState.errorMessage else null)
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = tokens.elevatedSurfaceColor,
@@ -1236,12 +1256,12 @@ fun WineProtonVersionPickerSheet(
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             FilledTonalButton(
                                                 onClick = { onDownloadSpecificVersion(rel) },
-                                                enabled = !isThisInstalling && !isOtherInstalling,
+                                                enabled = !isThisInstalling && !isSlotBusy,
                                                 modifier = Modifier
                                                     .heightIn(min = 48.dp)
                                                     .testTag("version_picker_download_${rel.id}")
                                             ) {
-                                                Text(if (isThisInstalling) "Installing..." else "Install")
+                                                Text(if (isThisInstalling) "Installing..." else if (isSlotBusy && !isThisInstalling) "Slot busy" else "Install")
                                             }
                                             if (isThisInstalling) {
                                                 OutlinedButton(
@@ -1253,6 +1273,22 @@ fun WineProtonVersionPickerSheet(
                                                     Text("Cancel")
                                                 }
                                             }
+                                        }
+                                    }
+                                    if (!inlineError.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = inlineError,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                     if (isThisInstalling) {

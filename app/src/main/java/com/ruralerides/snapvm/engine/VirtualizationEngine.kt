@@ -134,6 +134,32 @@ object Box64WineRootfsHelper {
     fun runtimeDir(filesDir: File, option: BionicWineRuntimeOption): File =
         File(File(filesDir, "wine_rootfs"), option.dirName)
 
+    /**
+     * Recursively locates the true Wine runtime rootfs (up to [maxDepth] levels deep),
+     * stripping wrapper directories like `files/`, `proton-.../`, etc.
+     */
+    fun findTrueWineRoot(stageDir: File, maxDepth: Int = 4): File {
+        if (!stageDir.exists() || !stageDir.isDirectory) return stageDir
+        if (isValidWineRootfs(stageDir)) return stageDir
+
+        var currentLevel = listOf(stageDir)
+        for (depth in 1..maxDepth) {
+            val nextLevel = mutableListOf<File>()
+            for (parent in currentLevel) {
+                val children = parent.listFiles()?.filter { it.isDirectory }.orEmpty()
+                for (child in children) {
+                    if (isValidWineRootfs(child)) {
+                        return child
+                    }
+                    nextLevel.add(child)
+                }
+            }
+            currentLevel = nextLevel
+            if (currentLevel.isEmpty()) break
+        }
+        return stageDir
+    }
+
     fun validateStagedWineRootfs(root: File, runtimeOption: BionicWineRuntimeOption): Result<Unit> {
         val wineBin = File(root, "bin/wine")
         val wine64Bin = File(root, "bin/wine64")
@@ -142,6 +168,8 @@ object Box64WineRootfsHelper {
         val activeWineBin = when {
             wineBin.isFile && wineBin.canExecute() -> wineBin
             wine64Bin.isFile && wine64Bin.canExecute() -> wine64Bin
+            wineBin.isFile -> wineBin
+            wine64Bin.isFile -> wine64Bin
             else -> null
         }
         if (activeWineBin == null) {
@@ -159,12 +187,29 @@ object Box64WineRootfsHelper {
         val machine = WineEngineFutureGuard.getElfMachine(activeWineBin)
         val isArm64Target = runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC
         if (isArm64Target) {
-            if (machine != WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
-                return Result.failure(java.io.IOException("Staging validation failed: Architecture mismatch — target slot is ARM64EC, but binary machine is $machine"))
+            if (machine != WineEngineFutureGuard.ELF_MACHINE_AARCH64 && machine > 0) {
+                val detected = WineEngineFutureGuard.getElfMachineName(machine)
+                return Result.failure(java.io.IOException("Rejected $detected binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=$detected)"))
+            }
+            val hasArm64EcDirs = root.walkTopDown().maxDepth(5).any {
+                it.isDirectory && (
+                    it.name == "aarch64-unix" ||
+                    it.name == "aarch64-windows" ||
+                    it.name == "arm64ec-unix" ||
+                    it.name == "arm64ec-windows" ||
+                    it.name.contains("arm64ec", ignoreCase = true)
+                )
+            }
+            if (!hasArm64EcDirs) {
+                return Result.failure(java.io.IOException("Staging validation failed: ARM64EC runtime root missing aarch64-unix / aarch64-windows or arm64ec directory"))
             }
         } else {
             if (machine == WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
-                return Result.failure(java.io.IOException("Staging validation failed: Architecture mismatch — target slot is x86_64, but binary is ARM64"))
+                return Result.failure(java.io.IOException("Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64)"))
+            }
+            if (machine != WineEngineFutureGuard.ELF_MACHINE_X86_64 && machine > 0) {
+                val detected = WineEngineFutureGuard.getElfMachineName(machine)
+                return Result.failure(java.io.IOException("Staging validation failed: Architecture mismatch — target slot is x86_64, but binary is $detected"))
             }
         }
 

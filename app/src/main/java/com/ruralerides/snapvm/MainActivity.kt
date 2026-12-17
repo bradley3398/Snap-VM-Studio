@@ -3278,6 +3278,7 @@ private fun WineWorkspaceHost(
     val isLoadingRuntimeVersions by vmViewModel.isLoadingRuntimeVersions.collectAsStateWithLifecycle()
     val runtimeVersionsStatus by vmViewModel.runtimeVersionsStatus.collectAsStateWithLifecycle()
     val installingReleaseId by vmViewModel.installingReleaseId.collectAsStateWithLifecycle()
+    val releaseInstallErrors by vmViewModel.releaseInstallErrors.collectAsStateWithLifecycle()
     var showWineProTools by remember { mutableStateOf(false) }
     var showGuidedDeviceSetup by remember { mutableStateOf(false) }
     var showVersionPicker by remember { mutableStateOf(false) }
@@ -3585,6 +3586,7 @@ private fun WineWorkspaceHost(
             isLoadingVersions = isLoadingRuntimeVersions,
             versionsStatus = runtimeVersionsStatus,
             installingReleaseId = installingReleaseId,
+            releaseInstallErrors = releaseInstallErrors,
             onRefreshVersions = { vmViewModel.refreshLiveRuntimeVersions() },
             onSelectInstalledSlot = { opt -> vmViewModel.switchWineProtonRuntimeAndRefresh(opt, focusedWineVm) },
             onDownloadSpecificVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },
@@ -3611,6 +3613,7 @@ private fun WineWorkspaceHost(
             isLoadingVersions = isLoadingRuntimeVersions,
             versionsStatus = runtimeVersionsStatus,
             installingReleaseId = installingReleaseId,
+            releaseInstallErrors = releaseInstallErrors,
             onRefreshVersions = { vmViewModel.refreshLiveRuntimeVersions() },
             onSelectInstalledSlot = { opt -> vmViewModel.switchWineProtonRuntimeAndRefresh(opt, focusedWineVm) },
             onDownloadSpecificVersion = { rel -> vmViewModel.downloadSpecificRuntimeVersion(rel) },

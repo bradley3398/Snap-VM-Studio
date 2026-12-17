@@ -287,6 +287,10 @@ object WineProtonCatalogAndGuidedSetup {
         val sorted = collected.values
             .sortedWith(
                 compareBy<WineProtonReleaseOption> { it.track.ordinal }
+                    .thenByDescending {
+                        val low = it.fileName.lowercase()
+                        if (low.contains("proton-wine-11") || low.endsWith(".wcp.xz")) 100 else 0
+                    }
                     .thenByDescending { extractMajorMinorSortKey(it.versionLabel) }
                     .thenByDescending { it.publishedAt }
             )

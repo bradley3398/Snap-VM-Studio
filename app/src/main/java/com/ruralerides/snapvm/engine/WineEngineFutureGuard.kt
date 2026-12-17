@@ -1643,5 +1643,11 @@ object WineEngineFutureGuard {
         val log = "[WINE-LOADER-AUDIT] wineArch=$archStr wine64Arch=$arch64Str preloader=$hasPreloader WINELOADER=$loaderPath wrappedWithBox64=$wrapped"
         return WineLoaderAuditInfo(archStr, arch64Str, hasPreloader, loaderPath, wrapped, log)
     }
+
+    fun getElfMachineName(machine: Int): String = when (machine) {
+        ELF_MACHINE_AARCH64 -> "ARM64"
+        ELF_MACHINE_X86_64 -> "x86_64"
+        else -> "UNKNOWN (0x${Integer.toHexString(machine)})"
+    }
 }
 

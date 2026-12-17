@@ -1100,6 +1100,7 @@ class VmAssetDownloadManager(
     val assetsDir: File = File(context.filesDir, "assets").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("snapvm_asset_downloads", Context.MODE_PRIVATE)
     private val activeJobs = ConcurrentHashMap<VmAssetId, Job>()
+    var runtimeLogCallback: ((stream: String, line: String) -> Unit)? = null
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -1347,9 +1348,37 @@ class VmAssetDownloadManager(
         explicitVersionLabel: String? = null,
         onComplete: ((ManagedVmAssetState) -> Unit)? = null
     ) {
+        val targetSlot = when (assetId) {
+            VmAssetId.WINE_VANILLA_BIONIC_ROOTFS -> BionicWineRuntimeOption.VANILLA_WINE
+            VmAssetId.WINE_BOX64_MINIMAL_ROOTFS -> BionicWineRuntimeOption.PROTON_9_0
+            VmAssetId.PROTON_11_X86_64_ROOTFS -> BionicWineRuntimeOption.PROTON_11_X64
+            VmAssetId.PROTON_11_ARM64EC_ROOTFS -> BionicWineRuntimeOption.PROTON_11_ARM64EC
+            else -> null
+        }
+        if (targetSlot != null && !activeExtractionSlots.add(targetSlot)) {
+            val err = "Runtime slot ${targetSlot.label} extraction is already active. Concurrent extractions blocked."
+            runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (lock: $err)")
+            val fail = (_assetsState.value[assetId] ?: ManagedVmAssetState(
+                assetId = assetId,
+                localFilePath = File(assetsDir, assetId.fileName).absolutePath,
+                downloadUrl = assetId.defaultUrl,
+                expectedSha256 = assetId.expectedSha256
+            )).copy(
+                phase = AssetDownloadPhase.ERROR,
+                errorMessage = err,
+                statusMessage = null
+            )
+            updateState(assetId, fail)
+            onComplete?.invoke(fail)
+            return
+        }
+
         activeJobs.remove(assetId)?.cancel()
-        val targetFile = File(assetsDir, assetId.fileName)
-        val partFile = File(assetsDir, "${assetId.fileName}.part")
+        val remoteFileName = explicitUrlOverride?.substringAfterLast('/')?.substringBefore('?')
+            ?.takeIf { it.isNotBlank() && (it.endsWith(".wcp") || it.endsWith(".xz") || it.endsWith(".zst") || it.endsWith(".gz") || it.endsWith(".zip")) }
+        val actualFileName = remoteFileName ?: assetId.fileName
+        val targetFile = File(assetsDir, actualFileName)
+        val partFile = File(assetsDir, "$actualFileName.part")
         val rawCurrent = _assetsState.value[assetId] ?: ManagedVmAssetState(
             assetId = assetId,
             localFilePath = targetFile.absolutePath,
@@ -2102,6 +2131,12 @@ class VmAssetDownloadManager(
                                 partFile.delete()
                             }
 
+                            val magic = detectArchiveFormat(targetFile)
+                            runtimeLogCallback?.invoke(
+                                "SYSTEM",
+                                "[RUNTIME-CATALOG] DOWNLOAD_OK (bytes=${targetFile.length()}, magic=${magic.description})"
+                            )
+
                             updateState(
                                 assetId,
                                 current.copy(
@@ -2195,9 +2230,11 @@ class VmAssetDownloadManager(
                 }
 
                 if (!downloadedOk) {
+                    val err = formatUserFriendlyDownloadError(lastError, assetId)
+                    runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (download: $err)")
                     val fail = current.copy(
                         phase = AssetDownloadPhase.ERROR,
-                        errorMessage = formatUserFriendlyDownloadError(lastError, assetId),
+                        errorMessage = err,
                         statusMessage = null
                     )
                     updateState(assetId, fail)
@@ -2206,14 +2243,17 @@ class VmAssetDownloadManager(
             } catch (_: CancellationException) {
                 // Handled by pauseDownload / cancelDownload
             } catch (t: Throwable) {
+                val err = formatUserFriendlyDownloadError(t, assetId)
+                runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED ($err)")
                 val fail = current.copy(
                     phase = AssetDownloadPhase.ERROR,
-                    errorMessage = formatUserFriendlyDownloadError(t, assetId),
+                    errorMessage = err,
                     statusMessage = null
                 )
                 updateState(assetId, fail)
                 onComplete?.invoke(fail)
             } finally {
+                targetSlot?.let { activeExtractionSlots.remove(it) }
                 activeJobs.remove(assetId)
             }
         }
@@ -2223,11 +2263,15 @@ class VmAssetDownloadManager(
     private fun extractAndVerifyBionicWineRootfs(
         archiveFile: File,
         runtimeOption: BionicWineRuntimeOption,
-        explicitUserChoice: Boolean = (runtimeOption == BionicWineRuntimeOption.VANILLA_WINE)
+        explicitUserChoice: Boolean = (runtimeOption == BionicWineRuntimeOption.VANILLA_WINE),
+        slotLockAlreadyAcquired: Boolean = false
     ): File {
-        if (!activeExtractionSlots.add(runtimeOption)) {
-            throw IOException("Runtime slot ${runtimeOption.label} extraction is already active. Concurrent extractions blocked.")
-        }
+        val acquiredHere = if (!slotLockAlreadyAcquired) {
+            if (!activeExtractionSlots.add(runtimeOption)) {
+                throw IOException("Runtime slot ${runtimeOption.label} extraction is already active. Concurrent extractions blocked.")
+            }
+            true
+        } else false
         val wineBase = File(context.filesDir, "wine_rootfs").apply { mkdirs() }
         runCatching { File(wineBase, "wine-9.21-amd64-wow64").deleteRecursively() }
 
@@ -2239,17 +2283,8 @@ class VmAssetDownloadManager(
         try {
             unpackArchiveToDirectory(archiveFile, stageDir)
 
-            val detectedRoot = if (Box64WineRootfsHelper.isValidWineRootfs(stageDir)) {
-                stageDir
-            } else {
-                stageDir.listFiles()?.firstOrNull { child ->
-                    child.isDirectory && Box64WineRootfsHelper.isValidWineRootfs(child)
-                } ?: stageDir.listFiles()?.asSequence()
-                    ?.filter { it.isDirectory }
-                    ?.flatMap { child -> child.listFiles()?.asSequence().orEmpty() }
-                    ?.firstOrNull { grand -> grand.isDirectory && Box64WineRootfsHelper.isValidWineRootfs(grand) }
-                ?: stageDir
-            }
+            val detectedRoot = Box64WineRootfsHelper.findTrueWineRoot(stageDir, maxDepth = 4)
+            WineEngineFutureGuard.ensureWine64Alias(detectedRoot)
 
             WineRuntimeElfValidator.inspectWinePackCompatibility(detectedRoot).getOrThrow()
 
@@ -2261,9 +2296,13 @@ class VmAssetDownloadManager(
                 stageDir.deleteRecursively()
                 throw IOException("Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot '${runtimeOption.label}' (detected wineArch=ARM64)")
             }
+            if (runtimeOption == BionicWineRuntimeOption.PROTON_11_ARM64EC && loaderAudit.wineArch == "x86_64") {
+                stageDir.deleteRecursively()
+                throw IOException("Rejected x86_64 binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=x86_64)")
+            }
 
             if (!Box64WineRootfsHelper.hasRealWineElfBinaries(detectedRoot)) {
-                throw IOException("Archive ${archiveFile.name} did not contain valid Android Bionic wine/wine64 ELF binaries")
+                throw IOException("Archive ${archiveFile.name} did not contain valid Android Bionic wine/wine64 ELF binaries in root '${detectedRoot.name}'")
             }
 
             val validationRes = Box64WineRootfsHelper.validateStagedWineRootfs(detectedRoot, runtimeOption)
@@ -2287,6 +2326,8 @@ class VmAssetDownloadManager(
                 }
             }
 
+            WineEngineFutureGuard.ensureWine64Alias(destDir)
+
             destDir.walkTopDown()
                 .filter { it.isDirectory && it.name == "x86_64-linux-gnu" }
                 .forEach { runCatching { it.deleteRecursively() } }
@@ -2294,6 +2335,13 @@ class VmAssetDownloadManager(
             destDir.walkTopDown()
                 .filter { it.isFile && (it.parentFile?.name == "bin" || it.name.endsWith(".so")) }
                 .forEach { runCatching { it.setExecutable(true, false) } }
+
+            val activeWine = File(destDir, "bin/wine").takeIf { it.isFile } ?: File(destDir, "bin/wine64")
+            val machine = WineEngineFutureGuard.getElfMachine(activeWine)
+            runtimeLogCallback?.invoke(
+                "SYSTEM",
+                "[RUNTIME-CATALOG] EXTRACT_OK (root=${destDir.name}, bin=${activeWine.name}, e_machine=${WineEngineFutureGuard.getElfMachineName(machine)})"
+            )
 
             if (runtimeOption == BionicWineRuntimeOption.VANILLA_WINE || explicitUserChoice) {
                 Box64WineRootfsHelper.setSelectedBionicRuntime(
@@ -2310,8 +2358,13 @@ class VmAssetDownloadManager(
             }
             WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
             return destDir
+        } catch (t: Throwable) {
+            runtimeLogCallback?.invoke("STDERR", "[RUNTIME-CATALOG] FAILED (extraction: ${t.message})")
+            throw t
         } finally {
-            activeExtractionSlots.remove(runtimeOption)
+            if (acquiredHere) {
+                activeExtractionSlots.remove(runtimeOption)
+            }
             if (stageDir.exists()) {
                 runCatching { stageDir.deleteRecursively() }
             }
@@ -2420,7 +2473,8 @@ class VmAssetDownloadManager(
                 extractAndVerifyBionicWineRootfs(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.VANILLA_WINE,
-                    explicitUserChoice = true
+                    explicitUserChoice = true,
+                    slotLockAlreadyAcquired = true
                 )
             }
 
@@ -2428,7 +2482,8 @@ class VmAssetDownloadManager(
                 extractAndVerifyBionicWineRootfs(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.PROTON_9_0,
-                    explicitUserChoice = false
+                    explicitUserChoice = false,
+                    slotLockAlreadyAcquired = true
                 )
             }
 
@@ -2436,7 +2491,8 @@ class VmAssetDownloadManager(
                 extractAndVerifyBionicWineRootfs(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.PROTON_11_X64,
-                    explicitUserChoice = true
+                    explicitUserChoice = true,
+                    slotLockAlreadyAcquired = true
                 )
             }
 
@@ -2444,7 +2500,8 @@ class VmAssetDownloadManager(
                 extractAndVerifyBionicWineRootfs(
                     archiveFile = targetFile,
                     runtimeOption = BionicWineRuntimeOption.PROTON_11_ARM64EC,
-                    explicitUserChoice = true
+                    explicitUserChoice = true,
+                    slotLockAlreadyAcquired = true
                 )
             }
 
@@ -3668,68 +3725,60 @@ class VmAssetDownloadManager(
         fun pvmImageDir(filesDir: File, assetId: VmAssetId): File =
             File(File(filesDir, "pvm_images"), pvmSlugForAsset(assetId))
 
-        fun isGzipFile(file: File): Boolean {
-            if (!file.exists() || file.length() < 2L) return false
-            return runCatching {
-                FileInputStream(file).use { fis ->
-                    val b0 = fis.read()
-                    val b1 = fis.read()
-                    b0 == 0x1F && b1 == 0x8B
-                }
-            }.getOrDefault(false)
+        enum class ArchiveFormat(val description: String) {
+            ZSTD("zstd (28 B5 2F FD)"),
+            XZ("xz (FD 37 7A 58 5A 00)"),
+            GZIP("gzip (1F 8B)"),
+            ZIP("zip (50 4B 03 04)"),
+            DEB_AR("deb/ar (!<arch>)"),
+            TAR("tar (POSIX ustar / stream)"),
+            UNKNOWN("unknown")
         }
 
-        fun isXzFile(file: File): Boolean {
-            if (!file.exists() || file.length() < 6L) return false
+        fun detectArchiveFormat(file: File): ArchiveFormat {
+            if (!file.exists() || file.length() < 2L) return ArchiveFormat.UNKNOWN
             return runCatching {
                 FileInputStream(file).use { fis ->
-                    val magic = ByteArray(6)
-                    if (fis.read(magic) < 6) return false
-                    magic[0] == 0xFD.toByte() &&
-                        magic[1] == '7'.code.toByte() &&
-                        magic[2] == 'z'.code.toByte() &&
-                        magic[3] == 'X'.code.toByte() &&
-                        magic[4] == 'Z'.code.toByte() &&
-                        magic[5] == 0x00.toByte()
+                    val buf = ByteArray(512)
+                    val read = fis.read(buf)
+                    if (read < 2) return ArchiveFormat.UNKNOWN
+                    when {
+                        read >= 4 && buf[0] == 0x28.toByte() && buf[1] == 0xB5.toByte() && buf[2] == 0x2F.toByte() && buf[3] == 0xFD.toByte() ->
+                            ArchiveFormat.ZSTD
+                        read >= 6 && buf[0] == 0xFD.toByte() && buf[1] == '7'.code.toByte() && buf[2] == 'z'.code.toByte() &&
+                            buf[3] == 'X'.code.toByte() && buf[4] == 'Z'.code.toByte() && buf[5] == 0x00.toByte() ->
+                            ArchiveFormat.XZ
+                        read >= 2 && buf[0] == 0x1F.toByte() && buf[1] == 0x8B.toByte() ->
+                            ArchiveFormat.GZIP
+                        read >= 4 && buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte() && (buf[2] == 0x03.toByte() || buf[2] == 0x05.toByte()) ->
+                            ArchiveFormat.ZIP
+                        read >= 8 && String(buf, 0, 8, Charsets.US_ASCII) == "!<arch>\n" ->
+                            ArchiveFormat.DEB_AR
+                        read >= 262 && buf[257] == 'u'.code.toByte() && buf[258] == 's'.code.toByte() && buf[259] == 't'.code.toByte() &&
+                            buf[260] == 'a'.code.toByte() && buf[261] == 'r'.code.toByte() ->
+                            ArchiveFormat.TAR
+                        read >= 512 && isLikelyTarHeader(buf) ->
+                            ArchiveFormat.TAR
+                        else -> ArchiveFormat.UNKNOWN
+                    }
                 }
-            }.getOrDefault(false)
+            }.getOrDefault(ArchiveFormat.UNKNOWN)
         }
 
-        fun isZstdFile(file: File): Boolean {
-            if (!file.exists() || file.length() < 4L) return false
-            return runCatching {
-                FileInputStream(file).use { fis ->
-                    val magic = ByteArray(4)
-                    if (fis.read(magic) < 4) return false
-                    magic[0] == 0x28.toByte() &&
-                        magic[1] == 0xB5.toByte() &&
-                        magic[2] == 0x2F.toByte() &&
-                        magic[3] == 0xFD.toByte()
-                }
-            }.getOrDefault(false)
+        private fun isLikelyTarHeader(header: ByteArray): Boolean {
+            if (header.size < 512 || header.all { it == 0.toByte() }) return false
+            val chksumStr = String(header, 148, 8, Charsets.US_ASCII).trim('\u0000', ' ')
+            if (chksumStr.isNotEmpty() && chksumStr.all { it in '0'..'7' }) return true
+            val name = String(header, 0, 100, Charsets.US_ASCII).takeWhile { it != '\u0000' }
+            return name.isNotBlank() && name.all { it.code in 32..126 }
         }
 
-        fun isZipFile(file: File): Boolean {
-            if (!file.exists() || file.length() < 4L) return false
-            return runCatching {
-                FileInputStream(file).use { fis ->
-                    val magic = ByteArray(4)
-                    if (fis.read(magic) < 4) return false
-                    magic[0] == 'P'.code.toByte() && magic[1] == 'K'.code.toByte()
-                }
-            }.getOrDefault(false)
-        }
-
-        fun isDebArFile(file: File): Boolean {
-            if (!file.exists() || file.length() < 8L) return false
-            return runCatching {
-                FileInputStream(file).use { fis ->
-                    val magic = ByteArray(8)
-                    if (fis.read(magic) < 8) return false
-                    String(magic, Charsets.US_ASCII) == "!<arch>\n"
-                }
-            }.getOrDefault(false)
-        }
+        fun isGzipFile(file: File): Boolean = detectArchiveFormat(file) == ArchiveFormat.GZIP
+        fun isXzFile(file: File): Boolean = detectArchiveFormat(file) == ArchiveFormat.XZ
+        fun isZstdFile(file: File): Boolean = detectArchiveFormat(file) == ArchiveFormat.ZSTD
+        fun isZipFile(file: File): Boolean = detectArchiveFormat(file) == ArchiveFormat.ZIP
+        fun isDebArFile(file: File): Boolean = detectArchiveFormat(file) == ArchiveFormat.DEB_AR
+        fun isTarFile(file: File): Boolean = detectArchiveFormat(file) == ArchiveFormat.TAR
 
         /**
          * Streaming Zstd frame decompression using Android-native zstd-jni AAR (16 KB aligned, zero sun.misc.Unsafe).
@@ -3741,22 +3790,23 @@ class VmAssetDownloadManager(
         }
 
         fun unpackArchiveToDirectory(archiveFile: File, destDir: File): TarExtractResult {
-            return when {
-                isXzFile(archiveFile) -> unpackTarXzToDirectory(archiveFile, destDir)
-                isGzipFile(archiveFile) -> unpackTarGzToDirectory(archiveFile, destDir)
-                isZstdFile(archiveFile) -> {
+            val format = detectArchiveFormat(archiveFile)
+            return when (format) {
+                ArchiveFormat.XZ -> unpackTarXzToDirectory(archiveFile, destDir)
+                ArchiveFormat.GZIP -> unpackTarGzToDirectory(archiveFile, destDir)
+                ArchiveFormat.ZSTD -> {
                     FileInputStream(archiveFile).buffered(64 * 1024).use { fis ->
                         decompressZstdStreamToInputStream(fis).use { zst ->
                             unpackTarStreamToDirectory(zst, destDir)
                         }
                     }
                 }
-                isDebArFile(archiveFile) -> {
+                ArchiveFormat.DEB_AR -> {
                     val count = WinlatorSysrootProvisioner.unpackDebDataToDirectory(archiveFile, destDir)
                     inspectExtractedPvmDirectory(destDir).copy(extractedFileCount = count)
                 }
-                isZipFile(archiveFile) -> unpackZipToDirectory(archiveFile, destDir)
-                else -> {
+                ArchiveFormat.ZIP -> unpackZipToDirectory(archiveFile, destDir)
+                ArchiveFormat.TAR, ArchiveFormat.UNKNOWN -> {
                     FileInputStream(archiveFile).buffered(64 * 1024).use { fis ->
                         unpackTarStreamToDirectory(fis, destDir)
                     }

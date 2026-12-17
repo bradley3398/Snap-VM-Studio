@@ -554,6 +554,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     val runtimeVersionsStatus: StateFlow<String?> = _runtimeVersionsStatus.asStateFlow()
     private val _installingReleaseId = MutableStateFlow<String?>(null)
     val installingReleaseId: StateFlow<String?> = _installingReleaseId.asStateFlow()
+    private val _releaseInstallErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val releaseInstallErrors: StateFlow<Map<String, String>> = _releaseInstallErrors.asStateFlow()
 
     // Live Wine File Wiring Inspector & Custom .wcp / .so Importer state
     private val _wineFileWiringReport = MutableStateFlow<com.ruralerides.snapvm.engine.WineFileWiringAndCustomImport.WineFileWiringReport?>(null)
@@ -2319,6 +2321,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             processManager.setAudioLatencyMode(AudioLatencyMode.fromId(modeId))
         }
         _customMacros.value = loadCustomMacrosFromPrefs()
+        assetDownloadManager.runtimeLogCallback = { stream, line ->
+            wineProcessManager.appendLog(stream, line)
+        }
         // Restore persisted SnapTPM 2.0 / Secure Boot NVRAM state & wire SnapAccel into SnapCore runtime
         prefs.getString("snap_security_nvram_v1", null)?.let { savedSec ->
             snapSecurity.restoreState(savedSec)
@@ -9457,7 +9462,15 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     fun downloadSpecificRuntimeVersion(
         release: com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.WineProtonReleaseOption
     ) {
+        if (com.ruralerides.snapvm.engine.VmAssetDownloadManager.activeExtractionSlots.contains(release.targetSlot)) {
+            val busyMsg = "Runtime slot ${release.targetSlot.label} is currently busy installing."
+            wineProcessManager.appendLog("STDERR", "[RUNTIME-CATALOG] FAILED (lock: $busyMsg)")
+            _statusBanner.value = busyMsg
+            _releaseInstallErrors.value = _releaseInstallErrors.value + (release.id to busyMsg)
+            return
+        }
         _installingReleaseId.value = release.id
+        _releaseInstallErrors.value = _releaseInstallErrors.value - release.id
         _statusBanner.value = "Downloading ${release.versionLabel} into ${release.targetSlot.label}..."
         wineProcessManager.appendLog("SYSTEM", "[RUNTIME-CATALOG] Starting live download: ${release.versionLabel} (${release.sourceRepo})")
         assetDownloadManager.downloadRuntimeReleaseVersion(release) { state ->
@@ -9469,8 +9482,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                     _selectedBionicWineRuntime.value = release.targetSlot
                     refreshPreFlight()
                     _statusBanner.value = "Installed & activated ${release.versionLabel} (${release.targetSlot.label})."
+                    wineProcessManager.appendLog("SYSTEM", "[RUNTIME-CATALOG] ACTIVATED: ${release.versionLabel} in ${release.targetSlot.label}")
+                    _releaseInstallErrors.value = _releaseInstallErrors.value - release.id
                 } else if (state.phase == AssetDownloadPhase.ERROR) {
-                    _statusBanner.value = "Download failed for ${release.versionLabel}: ${state.errorMessage ?: "Unknown error"}"
+                    val err = state.errorMessage ?: "Unknown error"
+                    _statusBanner.value = "Download failed for ${release.versionLabel}: $err"
+                    _releaseInstallErrors.value = _releaseInstallErrors.value + (release.id to err)
+                    wineProcessManager.appendLog("STDERR", "[RUNTIME-CATALOG] FAILED ($err)")
                 }
             }
         }

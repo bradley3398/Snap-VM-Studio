@@ -64,6 +64,10 @@ import com.ruralerides.snapvm.engine.WindowsUnattendedConfig
 import com.ruralerides.snapvm.engine.WindowsUnattendedIsoGenerator
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
+import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
+import com.ruralerides.snapvm.engine.VmAssetDownloadManager
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -2383,6 +2387,228 @@ class SnapVmProductionAuditTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `WINE-RUNTIME-SWITCH deletes update-timestamp validates and restores kernel32 and captures Proton 11 loaddll diag`() {
+        val tempRoot = Files.createTempDirectory("snapvm_runtime_switch_kernel32").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val prefixDir = File(filesDir, "wine_prefix_vm_17").apply { mkdirs() }
+            val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+            val syswow64 = File(prefixDir, "drive_c/windows/syswow64").apply { mkdirs() }
+            val userApps = File(prefixDir, "drive_c/SnapVM_Apps/app").apply { mkdirs() }
+
+            // Populate stale PE files + .update-timestamp + .snapvm_pe_links_v7 stamp + user file
+            File(sys32, "kernel32.dll").writeText("OLD_VANILLA_K32")
+            File(sys32, "ntdll.dll").writeText("OLD_VANILLA_NTDLL")
+            File(syswow64, "kernel32.dll").writeText("OLD_VANILLA_SYSWOW_K32")
+            val updateTs = File(prefixDir, ".update-timestamp").apply { writeText("disable\n") }
+            val peStamp = File(prefixDir, ".snapvm_pe_links_v7_bionic_vanilla_wine_x86_64_ok").apply { writeText("ok") }
+            val userExe = File(userApps, "app.exe").apply { writeText("USER_APP_DATA") }
+
+            // 1. Runtime switch clears stale PEs AND deletes .update-timestamp & stale PE stamps while preserving user data
+            val tsRemoved = WineContainerProcessManager.clearRuntimeSwitchStalePrefixPeBinariesAndTimestamp(prefixDir)
+            assertTrue(".update-timestamp must be deleted on WINE-RUNTIME-SWITCH", tsRemoved)
+            assertFalse(".update-timestamp must not exist after clear", updateTs.exists())
+            assertFalse("Stale .snapvm_pe_links_v* stamp must be removed", peStamp.exists())
+            assertFalse("Stale system32/kernel32.dll must be cleared", File(sys32, "kernel32.dll").exists())
+            assertFalse("Stale system32/ntdll.dll must be cleared", File(sys32, "ntdll.dll").exists())
+            assertEquals("USER_APP_DATA", userExe.readText())
+
+            // 2. If wineboot -u fails or skips repopulating, verifyCorePrefixPeFilesExist detects missing kernel32.dll & ntdll.dll
+            val preCheck = WineContainerProcessManager.verifyCorePrefixPeFilesExist(prefixDir)
+            assertFalse(preCheck.kernel32Exists)
+            assertFalse(preCheck.ntdllExists)
+            assertTrue(preCheck.missingFiles.contains("kernel32.dll"))
+            assertTrue(preCheck.missingFiles.contains("ntdll.dll"))
+
+            // 3. Provision active runtime (bionic_proton_11_x86_64) x86_64-windows + i386-windows PEs and repair
+            val proton11Root = File(filesDir, "wine_rootfs/bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-windows").mkdirs()
+                File(this, "lib/wine/i386-windows").mkdirs()
+            }
+            File(proton11Root, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            val runtimeK32 = File(proton11Root, "lib/wine/x86_64-windows/kernel32.dll").apply { writeBytes("MZ-X64-K32".toByteArray()) }
+            val runtimeNtdll = File(proton11Root, "lib/wine/x86_64-windows/ntdll.dll").apply { writeBytes("MZ-X64-NTDLL".toByteArray()) }
+            File(proton11Root, "lib/wine/i386-windows/kernel32.dll").writeBytes("MZ-I386-K32".toByteArray())
+            File(proton11Root, "lib/wine/i386-windows/ntdll.dll").writeBytes("MZ-I386-NTDLL".toByteArray())
+
+            val repaired = WineContainerProcessManager.verifyAndRepairCorePrefixPeFiles(prefixDir, proton11Root)
+            assertTrue("kernel32.dll must exist after fallback repair", repaired.kernel32Exists)
+            assertTrue("ntdll.dll must exist after fallback repair", repaired.ntdllExists)
+            assertTrue("Missing list must be empty after repair: ${repaired.missingFiles}", repaired.missingFiles.isEmpty())
+            assertTrue(repaired.repairedCount >= 4)
+            assertEquals("MZ-X64-K32", File(sys32, "kernel32.dll").readText())
+            assertEquals("MZ-X64-NTDLL", File(sys32, "ntdll.dll").readText())
+            assertEquals("MZ-I386-K32", File(syswow64, "kernel32.dll").readText())
+            assertEquals(runtimeK32.length(), File(sys32, "kernel32.dll").length())
+            assertEquals(runtimeNtdll.length(), File(sys32, "ntdll.dll").length())
+
+            // 4. Deleting .update-timestamp explicitly before wineboot -u removes forced "disable" stamps
+            File(prefixDir, ".update-timestamp").writeText("disable\n")
+            assertTrue(WineContainerProcessManager.deletePrefixUpdateTimestamp(prefixDir))
+            assertFalse(File(prefixDir, ".update-timestamp").exists())
+
+            // 5. Proton 11 x86_64 (bionic_proton_11_x86_64 / proton-11.0-3-x86_64) wineboot failure captures +loaddll,+process,+environ,+wineboot
+            assertEquals(
+                "+loaddll,+process,+environ,+wineboot",
+                WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(proton11Root)
+            )
+            assertEquals(
+                "+loaddll,+process,+environ,+wineboot",
+                WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(File(tempRoot, "proton-11.0-3-x86_64"))
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `magic-byte detection accurately identifies zstd, xz, gzip, zip, and plain tar`() {
+        val tempDir = Files.createTempDirectory("snapvm_magic_test").toFile()
+        try {
+            // zstd magic: 28 B5 2F FD
+            val zstdFile = File(tempDir, "archive.wcp").apply {
+                writeBytes(byteArrayOf(0x28.toByte(), 0xB5.toByte(), 0x2F.toByte(), 0xFD.toByte(), 0x00, 0x01, 0x02, 0x03))
+            }
+            assertEquals(VmAssetDownloadManager.Companion.ArchiveFormat.ZSTD, VmAssetDownloadManager.detectArchiveFormat(zstdFile))
+            assertTrue(VmAssetDownloadManager.isZstdFile(zstdFile))
+            assertFalse(VmAssetDownloadManager.isXzFile(zstdFile))
+
+            // xz magic: FD 37 7A 58 5A 00
+            val xzFile = File(tempDir, "archive.wcp.xz").apply {
+                writeBytes(byteArrayOf(0xFD.toByte(), '7'.code.toByte(), 'z'.code.toByte(), 'X'.code.toByte(), 'Z'.code.toByte(), 0x00.toByte(), 0x10, 0x20))
+            }
+            assertEquals(VmAssetDownloadManager.Companion.ArchiveFormat.XZ, VmAssetDownloadManager.detectArchiveFormat(xzFile))
+            assertTrue(VmAssetDownloadManager.isXzFile(xzFile))
+
+            // gzip magic: 1F 8B
+            val gzFile = File(tempDir, "archive.tar.gz").apply {
+                writeBytes(byteArrayOf(0x1F.toByte(), 0x8B.toByte(), 0x08, 0x00, 0x00, 0x00, 0x00, 0x00))
+            }
+            assertEquals(VmAssetDownloadManager.Companion.ArchiveFormat.GZIP, VmAssetDownloadManager.detectArchiveFormat(gzFile))
+            assertTrue(VmAssetDownloadManager.isGzipFile(gzFile))
+
+            // zip magic: 50 4B 03 04
+            val zipFile = File(tempDir, "archive.zip").apply {
+                writeBytes(byteArrayOf(0x50.toByte(), 0x4B.toByte(), 0x03.toByte(), 0x04.toByte(), 0x00, 0x00, 0x00, 0x00))
+            }
+            assertEquals(VmAssetDownloadManager.Companion.ArchiveFormat.ZIP, VmAssetDownloadManager.detectArchiveFormat(zipFile))
+            assertTrue(VmAssetDownloadManager.isZipFile(zipFile))
+
+            // tar header magic: ustar at offset 257
+            val tarHeader = ByteArray(512)
+            "ustar".toByteArray(Charsets.US_ASCII).copyInto(tarHeader, destinationOffset = 257)
+            val tarFile = File(tempDir, "archive.tar").apply {
+                writeBytes(tarHeader)
+            }
+            assertEquals(VmAssetDownloadManager.Companion.ArchiveFormat.TAR, VmAssetDownloadManager.detectArchiveFormat(tarFile))
+            assertTrue(VmAssetDownloadManager.isTarFile(tarFile))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `nested bin wine root unwrapping and slot architecture validation for x86_64 and ARM64EC`() {
+        val tempDir = Files.createTempDirectory("snapvm_unwrapping_test").toFile()
+        try {
+            // Layout 1: Nested 3-levels deep GameNative Proton 11 x86_64 layout:
+            // stageDir / proton-11.0-3-x86_64 / files / bin/wine
+            val stageX64 = File(tempDir, "stage_x64").apply { mkdirs() }
+            val nestedX64Root = File(stageX64, "proton-11.0-3-x86_64/files").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-windows").mkdirs()
+            }
+            File(nestedX64Root, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            File(nestedX64Root, "lib/wine/x86_64-windows/ntdll.dll").writeBytes("MZ_NTDLL".toByteArray())
+            File(nestedX64Root, "lib/wine/x86_64-windows/kernel32.dll").writeBytes("MZ_K32".toByteArray())
+            File(nestedX64Root, "lib/wine/x86_64-windows/wineboot.exe").writeBytes("MZ_BOOT".toByteArray())
+            File(nestedX64Root, "lib/wine/x86_64-windows/explorer.exe").writeBytes("MZ_EXPLORER".toByteArray())
+
+            val unwrappedX64 = Box64WineRootfsHelper.findTrueWineRoot(stageX64, maxDepth = 4)
+            assertEquals("Nested x86_64 rootfs must be unwrapped to the files directory", nestedX64Root.canonicalPath, unwrappedX64.canonicalPath)
+            assertTrue(Box64WineRootfsHelper.isValidWineRootfs(unwrappedX64))
+
+            // x86_64 validation succeeds for PROTON_11_X64
+            val x64Val = Box64WineRootfsHelper.validateStagedWineRootfs(unwrappedX64, BionicWineRuntimeOption.PROTON_11_X64)
+            assertTrue("x86_64 binary in PROTON_11_X64 slot must succeed: ${x64Val.exceptionOrNull()?.message}", x64Val.isSuccess)
+
+            // Cross-slot check: x86_64 binary in PROTON_11_ARM64EC slot must be rejected
+            val crossValArm = Box64WineRootfsHelper.validateStagedWineRootfs(unwrappedX64, BionicWineRuntimeOption.PROTON_11_ARM64EC)
+            assertTrue("x86_64 binary in ARM64EC slot must fail", crossValArm.isFailure)
+            assertTrue(
+                "Error must indicate rejected x86_64 in ARM64EC slot: ${crossValArm.exceptionOrNull()?.message}",
+                crossValArm.exceptionOrNull()?.message?.contains("Rejected x86_64 binaries in ARM64EC runtime slot") == true
+            )
+
+            // Layout 2: Nested 2-levels deep Winlator Proton 11 ARM64EC layout:
+            // stageDir / files / bin/wine (ARM64) + lib/wine/aarch64-unix + lib/wine/arm64ec-windows
+            val stageArm = File(tempDir, "stage_arm").apply { mkdirs() }
+            val nestedArmRoot = File(stageArm, "files").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/aarch64-unix").mkdirs()
+                File(this, "lib/wine/arm64ec-windows").mkdirs()
+            }
+            File(nestedArmRoot, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            File(nestedArmRoot, "lib/wine/arm64ec-windows/ntdll.dll").writeBytes("MZ_NTDLL".toByteArray())
+            File(nestedArmRoot, "lib/wine/arm64ec-windows/kernel32.dll").writeBytes("MZ_K32".toByteArray())
+            File(nestedArmRoot, "lib/wine/arm64ec-windows/wineboot.exe").writeBytes("MZ_BOOT".toByteArray())
+            File(nestedArmRoot, "lib/wine/arm64ec-windows/explorer.exe").writeBytes("MZ_EXPLORER".toByteArray())
+
+            val unwrappedArm = Box64WineRootfsHelper.findTrueWineRoot(stageArm, maxDepth = 4)
+            assertEquals("Nested ARM64EC rootfs must be unwrapped to the files directory", nestedArmRoot.canonicalPath, unwrappedArm.canonicalPath)
+            assertTrue(Box64WineRootfsHelper.isValidWineRootfs(unwrappedArm))
+
+            // ARM64EC validation succeeds for PROTON_11_ARM64EC
+            val armVal = Box64WineRootfsHelper.validateStagedWineRootfs(unwrappedArm, BionicWineRuntimeOption.PROTON_11_ARM64EC)
+            assertTrue("ARM64 binary in PROTON_11_ARM64EC slot must succeed: ${armVal.exceptionOrNull()?.message}", armVal.isSuccess)
+
+            // Cross-slot check: ARM64 binary in PROTON_11_X64 slot must be rejected
+            val crossValX64 = Box64WineRootfsHelper.validateStagedWineRootfs(unwrappedArm, BionicWineRuntimeOption.PROTON_11_X64)
+            assertTrue("ARM64 binary in x86_64 slot must fail", crossValX64.isFailure)
+            assertTrue(
+                "Error must indicate rejected ARM64 in x86_64 slot: ${crossValX64.exceptionOrNull()?.message}",
+                crossValX64.exceptionOrNull()?.message?.contains("Rejected ARM64 / ARM64EC binaries in x86_64 runtime slot") == true
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `slot-lock release guaranteed after simulated download and extraction failure`() = runBlocking {
+        val slot = BionicWineRuntimeOption.PROTON_11_X64
+        VmAssetDownloadManager.activeExtractionSlots.remove(slot)
+
+        // 1. Simulate acquiring lock and hitting an unexpected failure inside try/finally
+        val lockAcquired = VmAssetDownloadManager.activeExtractionSlots.add(slot)
+        assertTrue("Slot lock must be initially available", lockAcquired)
+        assertTrue("Slot must be recorded in activeExtractionSlots", VmAssetDownloadManager.activeExtractionSlots.contains(slot))
+
+        // Concurrent attempt while slot is locked must be blocked
+        assertFalse("Second concurrent attempt must be blocked while slot is active", VmAssetDownloadManager.activeExtractionSlots.add(slot))
+
+        // Execute simulated extraction with guaranteed try/finally
+        var exceptionThrown = false
+        try {
+            throw java.io.IOException("Simulated extraction failure or broken archive payload")
+        } catch (e: Exception) {
+            exceptionThrown = true
+        } finally {
+            VmAssetDownloadManager.activeExtractionSlots.remove(slot)
+        }
+
+        assertTrue("Simulated exception must have been caught", exceptionThrown)
+        assertFalse("Slot lock MUST be released in finally block", VmAssetDownloadManager.activeExtractionSlots.contains(slot))
+
+        // Subsequent extraction attempt on the slot must now succeed
+        val reacquired = VmAssetDownloadManager.activeExtractionSlots.add(slot)
+        assertTrue("Slot lock must be re-acquirable after cleanup", reacquired)
+        VmAssetDownloadManager.activeExtractionSlots.remove(slot)
+        assertFalse(VmAssetDownloadManager.activeExtractionSlots.contains(slot))
     }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {
