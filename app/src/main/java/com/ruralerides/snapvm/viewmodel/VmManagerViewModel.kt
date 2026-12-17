@@ -4593,10 +4593,12 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             wineButtonMask = 0
             vncClient.disconnect()
             wineProcessManager.setAudioMuted(_startVmsMuted.value)
-            wineProcessManager.launchContainer(
-                vm = launchTarget,
-                sandboxSnapshotMode = sandboxSnapshotMode
-            )
+            if (!wineProcessManager.isLaunchInFlight(launchTarget.id)) {
+                wineProcessManager.launchContainer(
+                    vm = launchTarget,
+                    sandboxSnapshotMode = sandboxSnapshotMode
+                )
+            }
             _workspaceMode.value = SnapVmWorkspaceMode.WINE_CONTAINERS
             _selectedWineVmId.value = launchTarget.id
             _wineTab.value = WineWorkspaceTab.VIEWER

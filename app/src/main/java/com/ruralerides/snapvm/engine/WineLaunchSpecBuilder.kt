@@ -136,6 +136,63 @@ object WineRuntimeElfValidator {
         return null
     }
 
+    data class Box64BinaryInterpDiagnosis(
+        val binaryName: String,
+        val eMachine: Int,
+        val ptInterp: String?,
+        val isX86_64: Boolean,
+        val isArm64: Boolean,
+        val isBionicX86_64Linker: Boolean,
+        val isGlibcX86_64Linker: Boolean,
+        val summary: String,
+        val warningMessage: String?
+    )
+
+    /**
+     * Classifies a Wine binary's ELF architecture & `PT_INTERP` so Box64 launches surface a clear
+     * diagnostic when an x86_64 `wine` binary is linked against Android Bionic x86_64 (`/system/bin/linker64`)
+     * vs Linux glibc (`/lib64/ld-linux-x86-64.so.2`) instead of failing silently inside `wineboot --init`.
+     */
+    fun classifyBox64WrappedBinaryInterpreter(wineBinary: File): Box64BinaryInterpDiagnosis {
+        val eMachine = WineEngineFutureGuard.getElfMachine(wineBinary)
+        val interp = readElfInterpreter(wineBinary)
+        val isX86_64 = eMachine == WineEngineFutureGuard.ELF_MACHINE_X86_64
+        val isArm64 = eMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        val lowInterp = interp.orEmpty().lowercase()
+        val isBionicLinker = lowInterp == "/system/bin/linker64" || lowInterp == "/system/bin/linker"
+        val isGlibcLinker = isIncompatibleGlibcInterpreter(interp)
+        val isBionicX86_64 = isX86_64 && isBionicLinker
+        val isGlibcX86_64 = isX86_64 && isGlibcLinker
+        val warning = when {
+            isBionicX86_64 ->
+                "Box64-wrapped x86_64 '${wineBinary.name}' has Android Bionic PT_INTERP=$interp (not Linux glibc). " +
+                    "Standard Box64 cannot execute Android x86_64 /system/bin/linker64 binaries reliably — " +
+                    "wineboot may fail with 'ShellExecuteEx failed: Environment variable not found'. " +
+                    "Use Proton 11 ARM64EC (FEXCore) or a Box64-compatible Vanilla Wine / glibc-wrapped x86_64 runtime."
+            isGlibcX86_64 ->
+                "Box64-wrapped x86_64 '${wineBinary.name}' has desktop Linux glibc PT_INTERP=$interp which is incompatible with Android Bionic Box64."
+            else -> null
+        }
+        val archLabel = when {
+            isArm64 -> "ARM64"
+            isX86_64 -> "x86_64"
+            else -> "e_machine=0x${eMachine.toString(16)}"
+        }
+        val summary = "bin=${wineBinary.name} arch=$archLabel PT_INTERP=${interp ?: "none"}" +
+            if (isBionicX86_64) " [BIONIC-X86_64-LINKER]" else if (isGlibcX86_64) " [GLIBC-X86_64]" else ""
+        return Box64BinaryInterpDiagnosis(
+            binaryName = wineBinary.name,
+            eMachine = eMachine,
+            ptInterp = interp,
+            isX86_64 = isX86_64,
+            isArm64 = isArm64,
+            isBionicX86_64Linker = isBionicX86_64,
+            isGlibcX86_64Linker = isGlibcX86_64,
+            summary = summary,
+            warningMessage = warning
+        )
+    }
+
     fun inspectWinePackCompatibility(wineRootfsDir: File): Result<Unit> {
         val badGlibc = detectIncompatibleGlibcInterpreter(wineRootfsDir)
         if (badGlibc != null) {
@@ -168,8 +225,36 @@ object WineRuntimeElfValidator {
 object WineLaunchSpecBuilder {
 
     const val WINE_DISPLAY = "127.0.0.1:0"
+    const val WINE_DISPLAY_ABSTRACT_UNIX = ":0"
     const val WINE_DEBUG_DEFAULT = "err+all,fixme-all,warn-all"
     const val BOX64_CPU_NAME = "SnapVM Virtual x86_64 CPU"
+
+    fun resolveWineDisplay(abstractUnixBound: Boolean, displayNumber: Int = 0): String =
+        if (abstractUnixBound) ":$displayNumber" else "127.0.0.1:$displayNumber"
+
+    /**
+     * Guarantees `err+x11drv` and `err+module` are enabled (and never negated by `-x11drv`/`-module`)
+     * so `dlopen` or `XOpenDisplay` failures always print their exact root cause in Wine logs.
+     */
+    fun ensureX11AndModuleDebugChannels(rawDebug: String?): String {
+        val tokens = rawDebug.orEmpty()
+            .ifBlank { WINE_DEBUG_DEFAULT }
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .filterNot { tok ->
+                val low = tok.lowercase()
+                low == "-x11drv" || low == "err-x11drv" || low == "-module" || low == "err-module"
+            }
+            .toMutableList()
+        if (tokens.none { it.equals("err+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
+            tokens.add("err+x11drv")
+        }
+        if (tokens.none { it.equals("err+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
+            tokens.add("err+module")
+        }
+        return tokens.distinct().joinToString(",")
+    }
 
     val STRIPPED_ENV_KEYS: List<String> = listOf(
         "LD_PRELOAD",
@@ -239,13 +324,32 @@ object WineLaunchSpecBuilder {
     }
 
     fun buildActiveWineDllPath(wineRootfs: File): String {
-        val libWine = File(wineRootfs, "lib/wine")
-        val lib64Wine = File(wineRootfs, "lib64/wine")
-        val dirs = buildList {
-            if (libWine.isDirectory) add(libWine.absolutePath)
-            if (lib64Wine.isDirectory) add(lib64Wine.absolutePath)
+        val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
+        val isArm64 = wineBin != null &&
+            WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        val candidates = if (isArm64) {
+            listOf(
+                File(wineRootfs, "lib/wine/aarch64-windows"),
+                File(wineRootfs, "lib/wine/x86_64-windows"),
+                File(wineRootfs, "lib/wine/i386-windows"),
+                File(wineRootfs, "lib/wine"),
+                File(wineRootfs, "lib64/wine/aarch64-windows"),
+                File(wineRootfs, "lib64/wine/x86_64-windows"),
+                File(wineRootfs, "lib64/wine/i386-windows"),
+                File(wineRootfs, "lib64/wine")
+            )
+        } else {
+            listOf(
+                File(wineRootfs, "lib/wine/x86_64-windows"),
+                File(wineRootfs, "lib/wine/i386-windows"),
+                File(wineRootfs, "lib/wine"),
+                File(wineRootfs, "lib64/wine/x86_64-windows"),
+                File(wineRootfs, "lib64/wine/i386-windows"),
+                File(wineRootfs, "lib64/wine")
+            )
         }
-        return if (dirs.isNotEmpty()) dirs.joinToString(":") else libWine.absolutePath
+        val dirs = candidates.filter { it.isDirectory }.map { it.absolutePath }.distinct()
+        return if (dirs.isNotEmpty()) dirs.joinToString(":") else File(wineRootfs, "lib/wine").absolutePath
     }
 
     fun sanitizeBox64LdLibraryPath(
@@ -414,14 +518,15 @@ object WineLaunchSpecBuilder {
         disableWineVulkan: Boolean = false,
         isSwLlvmPipe: Boolean? = null,
         wineDebug: String = WINE_DEBUG_DEFAULT,
-        locale: String = "C.UTF-8"
+        locale: String = "C.UTF-8",
+        preferAbstractUnixDisplay: Boolean = false
     ): MutableMap<String, String> {
         STRIPPED_ENV_KEYS.forEach { env.remove(it) }
 
         val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
         val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
         val wrapped = wineLoaderAudit?.wrappedWithBox64 ?: true
-        env["DISPLAY"] = WINE_DISPLAY
+        env["DISPLAY"] = resolveWineDisplay(abstractUnixBound = preferAbstractUnixDisplay)
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
@@ -468,7 +573,11 @@ object WineLaunchSpecBuilder {
         env["BOX64_SHOWSEGV"] = "0"
         env["BOX64_SHOWBT"] = "0"
         env["BOX64_NOBANNER"] = "0"
-        env.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "2")
+        if (isWinebootInit) {
+            env["BOX64_DYNAREC_STRONGMEM"] = "1"
+        } else {
+            env.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "2")
+        }
 
         val sanitizedBox64Ld = sanitizeBox64LdLibraryPath(
             rawPath = env["BOX64_LD_LIBRARY_PATH"],
@@ -493,10 +602,10 @@ object WineLaunchSpecBuilder {
         } else if (swLlvm) {
             env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         }
+        // Place the active runtime's own lib/ and aarch64-unix BEFORE bionic_arm64_sysroot/usr/lib
+        // so sysroot libraries never shadow Proton's bundled libX11.so.6 / libxcb / X11 extensions.
         val activeRuntimeLdDirs = if (wineRootfs != null && isArm64Wine) {
             buildList {
-                val sysrootLib = bionicArmLibDir(filesDir)
-                if (sysrootLib.isDirectory) add(sysrootLib.absolutePath)
                 val protonLib = File(wineRootfs, "lib/wine/bionic_proton_11_arm64ec/lib")
                 if (protonLib.isDirectory) add(protonLib.absolutePath)
                 add(File(wineRootfs, "lib").absolutePath)
@@ -520,7 +629,7 @@ object WineLaunchSpecBuilder {
                         (p.contains("vulkan_khronos") || p.contains("vulkan_system")) &&
                         !p.lowercase().contains("x86_64-unix")
                 }
-            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + hostLdParts + activeRuntimeLdDirs)
+            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + activeRuntimeLdDirs + hostLdParts)
                 .filter { p -> p.isNotBlank() && !p.lowercase().contains("x86_64-unix") }
                 .distinct()
                 .joinToString(":")
@@ -702,7 +811,8 @@ object WineLaunchSpecBuilder {
         prefixDir: File,
         isWinebootInit: Boolean = false,
         disableWineVulkan: Boolean = false,
-        wineDebug: String = WINE_DEBUG_DEFAULT
+        wineDebug: String = WINE_DEBUG_DEFAULT,
+        preferAbstractUnixDisplay: Boolean = false
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
         return applySharedWineBionicEnv(
@@ -713,7 +823,8 @@ object WineLaunchSpecBuilder {
             prefixDir = prefixDir,
             isWinebootInit = isWinebootInit,
             disableWineVulkan = disableWineVulkan,
-            wineDebug = wineDebug
+            wineDebug = wineDebug,
+            preferAbstractUnixDisplay = preferAbstractUnixDisplay
         )
     }
 
@@ -973,8 +1084,15 @@ object WineRuntimeDoctor {
             failures += "TCP 127.0.0.1:$tcpPort unreachable"
         }
         val displayVal = env["DISPLAY"]
-        if (displayVal != WineLaunchSpecBuilder.WINE_DISPLAY) {
-            failures += "DISPLAY=${displayVal ?: "unset"} (expected ${WineLaunchSpecBuilder.WINE_DISPLAY})"
+        val displayNum = (tcpPort - 6000).coerceAtLeast(0)
+        val validDisplays = setOf(
+            WineLaunchSpecBuilder.WINE_DISPLAY,
+            WineLaunchSpecBuilder.WINE_DISPLAY_ABSTRACT_UNIX,
+            "127.0.0.1:$displayNum",
+            ":$displayNum"
+        )
+        if (displayVal !in validDisplays) {
+            failures += "DISPLAY=${displayVal ?: "unset"} (expected :$displayNum or 127.0.0.1:$displayNum)"
         }
         if (env.containsKey("XAUTHORITY") || env.containsKey("WAYLAND_DISPLAY")) {
             failures += "XAUTHORITY/WAYLAND_DISPLAY leaked into env"

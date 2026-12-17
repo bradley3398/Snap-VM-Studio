@@ -2011,7 +2011,9 @@ class EngineAndAssistantLogicTest {
             )
             assertEquals(wineBin.absolutePath, env["WINELOADER"])
             assertEquals(wineserverBin.absolutePath, env["WINESERVER"])
-            assertEquals(File(wineRoot, "lib/wine").absolutePath, env["WINEDLLPATH"])
+            val armDllParts = env["WINEDLLPATH"].orEmpty().split(':')
+            assertTrue(armDllParts.contains(File(wineRoot, "lib/wine/aarch64-windows").absolutePath))
+            assertTrue(armDllParts.contains(File(wineRoot, "lib/wine").absolutePath))
             assertTrue(env["LD_LIBRARY_PATH"].orEmpty().contains("aarch64-unix"))
             assertFalse(env["LD_LIBRARY_PATH"].orEmpty().contains("x86_64-unix"))
             assertNull(env["BOX64_PATH"])
@@ -2713,7 +2715,9 @@ class EngineAndAssistantLogicTest {
                 prefixDir = prefixDir,
                 isWinebootInit = false
             )
-            assertEquals(File(x64Root, "lib/wine").absolutePath, x64Env["WINEDLLPATH"])
+            val x64DllParts = x64Env["WINEDLLPATH"].orEmpty().split(':')
+            assertTrue(x64DllParts.contains(File(x64Root, "lib/wine/x86_64-windows").absolutePath))
+            assertTrue(x64DllParts.contains(File(x64Root, "lib/wine").absolutePath))
             assertEquals(File(x64Root, "bin").absolutePath, x64Env["BOX64_PATH"])
             assertTrue(x64Env["BOX64_LD_LIBRARY_PATH"].orEmpty().contains("${x64Root.absolutePath}/lib/wine/x86_64-unix"))
             assertFalse(x64Env["LD_LIBRARY_PATH"].orEmpty().contains("x86_64-unix"))
@@ -2752,7 +2756,9 @@ class EngineAndAssistantLogicTest {
                 filesDir = tempFilesDir,
                 nativeLibraryDir = nativeDir.absolutePath
             )
-            assertEquals(File(arm64Root, "lib/wine").absolutePath, armEnv["WINEDLLPATH"])
+            val armAuditedDllParts = armEnv["WINEDLLPATH"].orEmpty().split(':')
+            assertTrue(armAuditedDllParts.contains(File(arm64Root, "lib/wine/aarch64-windows").absolutePath))
+            assertTrue(armAuditedDllParts.contains(File(arm64Root, "lib/wine").absolutePath))
             assertTrue(armEnv["LD_LIBRARY_PATH"].orEmpty().contains("${arm64Root.absolutePath}/lib/wine/aarch64-unix"))
             assertFalse(armEnv["LD_LIBRARY_PATH"].orEmpty().contains("x86_64-unix"))
             assertNull(armEnv["BOX64_PATH"])

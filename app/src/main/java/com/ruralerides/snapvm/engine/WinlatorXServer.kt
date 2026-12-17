@@ -420,6 +420,7 @@ class WinlatorXServer(
                             },
                             transportLabel = "TCP 127.0.0.1:$tcpPort"
                         )
+                        onLog("SYSTEM", "[SNAPVM-X11] Incoming client socket #${client.clientId} accepted on ${client.transportLabel}")
                         launch { handleClient(client) }
                     } catch (_: IOException) {
                         if (!running.get()) break
@@ -481,6 +482,7 @@ class WinlatorXServer(
                             },
                             transportLabel = "Unix @$abstractName"
                         )
+                        onLog("SYSTEM", "[SNAPVM-X11] Incoming client socket #${client.clientId} accepted on ${client.transportLabel}")
                         launch { handleClient(client) }
                     } catch (_: IOException) {
                         if (!running.get()) break
@@ -2405,6 +2407,7 @@ class WinlatorXServer(
                 'l'.code -> ByteOrder.LITTLE_ENDIAN
                 'B'.code -> ByteOrder.BIG_ENDIAN
                 else -> {
+                    onLog("STDERR", "[SNAPVM-X11] Client #${client.clientId} via ${client.transportLabel} sent invalid X11 byte order: 0x${byteOrderByte.toString(16)}")
                     client.close()
                     return
                 }

@@ -311,12 +311,17 @@ object ProtonRuntimeAuditor {
                     (!isArm64Wine && path.startsWith(wineRoot.absolutePath))
             }
 
+        val wineBinDir = File(wineRoot, "bin")
+        if (wineBinDir.isDirectory) {
+            val curPathParts = env["PATH"].orEmpty()
+                .split(':')
+                .filter { p -> p.isNotBlank() && !WineLaunchSpecBuilder.isForeignWinePath(p, wineRoot) }
+            env["PATH"] = (listOf(wineBinDir.absolutePath) + curPathParts).distinct().joinToString(":")
+        }
+
         if (isArm64Wine) {
             val sysrootLib = filesDir?.let { File(it, "bionic_arm64_sysroot/usr/lib") }
             val activeArm64LdDirs = buildList {
-                if (sysrootLib != null && sysrootLib.isDirectory) {
-                    add(sysrootLib.absolutePath)
-                }
                 val protonLib = File(wineRoot, "lib/wine/bionic_proton_11_arm64ec/lib")
                 if (protonLib.isDirectory) add(protonLib.absolutePath)
                 add(File(wineRoot, "lib").absolutePath)
@@ -326,7 +331,18 @@ object ProtonRuntimeAuditor {
                 if (lib64.isDirectory) add(lib64.absolutePath)
                 if (lib64Unix.isDirectory) add(lib64Unix.absolutePath)
             }
-            env["LD_LIBRARY_PATH"] = (activeArm64LdDirs + existingLd).distinct().joinToString(":")
+            val vulkanDirs = existingLd.filter { p ->
+                p.contains("vulkan_khronos") || p.contains("vulkan_system")
+            }
+            val otherLd = buildList {
+                if (sysrootLib != null && sysrootLib.isDirectory) {
+                    add(sysrootLib.absolutePath)
+                }
+                addAll(existingLd.filterNot { p ->
+                    p.contains("vulkan_khronos") || p.contains("vulkan_system")
+                })
+            }
+            env["LD_LIBRARY_PATH"] = (vulkanDirs + activeArm64LdDirs + otherLd).distinct().joinToString(":")
             env.remove("BOX64_LD_LIBRARY_PATH")
             env.remove("BOX64_PATH")
         } else {
@@ -339,9 +355,8 @@ object ProtonRuntimeAuditor {
             if (sanitizedBox64Ld.isNotBlank()) {
                 env["BOX64_LD_LIBRARY_PATH"] = sanitizedBox64Ld
             }
-            val binDir = File(wineRoot, "bin")
-            if (binDir.isDirectory) {
-                env["BOX64_PATH"] = binDir.absolutePath
+            if (wineBinDir.isDirectory) {
+                env["BOX64_PATH"] = wineBinDir.absolutePath
             }
             env.remove("HODLL")
             env.remove("SNAPVM_ARM64EC_ACTIVE")

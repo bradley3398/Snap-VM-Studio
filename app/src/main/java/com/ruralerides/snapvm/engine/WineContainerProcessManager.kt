@@ -16,13 +16,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Dedicated Process Manager for **Wine / Proton Containers ONLY** (`EngineMode.WINE_CONTAINER`).
@@ -137,11 +142,22 @@ class WineContainerProcessManager(
     @Volatile
     private var activeHwSafeStageLabel: String = "Standard"
 
+    private val launchInFlight = AtomicBoolean(false)
+    private val inFlightContainerIds = ConcurrentHashMap.newKeySet<Int>()
+    private val containerLaunchMutex = Mutex()
+
     init {
         activeManagerInstances.add(this)
     }
 
     fun isWineSessionActive(): Boolean = activeXServer?.isRunning() == true
+
+    fun isLaunchInFlight(containerId: Int? = null): Boolean =
+        if (containerId != null) {
+            inFlightContainerIds.contains(containerId) || launchInFlight.get()
+        } else {
+            launchInFlight.get()
+        }
 
     fun dismissSafeModeCrashPrompt() {
         _safeModeCrashPrompt.value = null
@@ -447,8 +463,23 @@ class WineContainerProcessManager(
             appendLog("STDERR", msg)
             return
         }
+        if (!launchInFlight.compareAndSet(false, true)) {
+            appendLog(
+                "SYSTEM",
+                "[WINE-LAUNCH-GUARD] Ignored duplicate concurrent launch for container #${vm.id} ('${vm.name}') — launch already in flight"
+            )
+            return
+        }
+        inFlightContainerIds.add(vm.id)
         scope.launch(Dispatchers.IO) {
-            launchContainerInternal(vm, recoveryAttemptCount, sandboxSnapshotMode)
+            containerLaunchMutex.withLock {
+                try {
+                    launchContainerInternal(vm, recoveryAttemptCount, sandboxSnapshotMode)
+                } finally {
+                    inFlightContainerIds.remove(vm.id)
+                    launchInFlight.set(false)
+                }
+            }
         }
     }
 
@@ -864,13 +895,15 @@ class WineContainerProcessManager(
 
         WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
         WineRuntimeDoctor.ensureMachineId(context.filesDir)
+        val abstractUnixListening = xServer.isAbstractUnixListening()
         WineLaunchSpecBuilder.applySharedWineBionicEnv(
             env = env,
             filesDir = context.filesDir,
             wineRootfs = readyWineRootfs,
             nativeLibraryDir = nativeLibDir,
             prefixDir = prefixDir,
-            isWinebootInit = false
+            isWinebootInit = false,
+            preferAbstractUnixDisplay = abstractUnixListening
         )
 
         val detectedRtKind = ProtonRuntimeAuditor.detectRuntimeKind(readyWineRootfs)
@@ -1117,6 +1150,19 @@ class WineContainerProcessManager(
             "DISPLAY=${env["DISPLAY"]} (unix:${xServer.isAbstractUnixListening()}, tcp:${xServer.isTcpListening()}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
         )
 
+        // [WINE-X11-DRV-AUDIT] Parse winex11.so DT_NEEDED against every directory in LD_LIBRARY_PATH
+        val dtAudit = auditWinex11DtNeededAgainstLdPath(readyWineRootfs, env)
+        appendLog(if (dtAudit.missingLibs.isEmpty()) "SYSTEM" else "STDERR", dtAudit.logLine)
+
+        // Surface PT_INTERP classification when Box64 wraps an x86_64 wine ELF
+        readyWineBin?.let { wBin ->
+            val interpDiag = WineRuntimeElfValidator.classifyBox64WrappedBinaryInterpreter(wBin)
+            appendLog("SYSTEM", "[WINE-ELF-INTERP] ${interpDiag.summary}")
+            interpDiag.warningMessage?.let { warn ->
+                appendLog("STDERR", "[WINE-ELF-INTERP-WARN] $warn")
+            }
+        }
+
         // Hardware-level 16KB page-size / 39-bit VA / SIGBUS (135) guard before wineboot & process start
         val hostPageSize = detectHostPageSizeBytes()
         val hostVaBits = runCatching { if (VirtualAddressSpaceProber.probe().is39BitKernel) 39 else 48 }.getOrDefault(48)
@@ -1147,10 +1193,12 @@ class WineContainerProcessManager(
             activeSandbox = activeSandbox
         )
         if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
-            WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir)
+            if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir)) {
+                appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
+            }
         }
 
-        env["WINEDEBUG"] = WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT
+        env["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(env["WINEDEBUG"])
         env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
         // Re-apply hardware guard after wineboot in case any helper modified WINEPRELOADRESERVE or BOX64_*
         applyHardwareSafeWineEnv(
@@ -1317,7 +1365,17 @@ class WineContainerProcessManager(
                     "[WINE-HW-HEAL] Detected early $signalName after ${elapsedExitMs}ms (pageSize=${hostPageSize}B, vaBits=$hostVaBits). Auto-healing -> $nextPlanDesc..."
                 )
                 cleanupAfterExit()
-                launchContainerInternal(vm = vm, recoveryAttemptCount = recoveryAttemptCount + 1)
+                if (launchInFlight.compareAndSet(false, true)) {
+                    inFlightContainerIds.add(vm.id)
+                    containerLaunchMutex.withLock {
+                        try {
+                            launchContainerInternal(vm = vm, recoveryAttemptCount = recoveryAttemptCount + 1)
+                        } finally {
+                            inFlightContainerIds.remove(vm.id)
+                            launchInFlight.set(false)
+                        }
+                    }
+                }
                 return@launch
             }
 
@@ -1459,7 +1517,8 @@ class WineContainerProcessManager(
                     wineRootfs = wineRootfs,
                     nativeLibraryDir = nativeLibDir,
                     prefixDir = prefixDir,
-                    isWinebootInit = true
+                    isWinebootInit = true,
+                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -1469,19 +1528,35 @@ class WineContainerProcessManager(
                 )
                 updateEnv["WINEARCH"] = "win64"
                 updateEnv["WINEPREFIX"] = prefixDir.absolutePath
+                updateEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                updateEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(updateEnv["WINEDEBUG"])
                 updateEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val updateArgs = buildArchRoutedWineCommand(translatorBin, wineElf, listOf("wineboot", "-u"))
-                ProcessBuilder(updateArgs).apply {
+                val updateProc = ProcessBuilder(updateArgs).apply {
                     directory(prefixDir)
+                    redirectErrorStream(true)
                     environment().clear()
                     environment().putAll(updateEnv)
-                }.start().waitFor(35L, TimeUnit.SECONDS)
+                }.start()
+                val updateDrainThread = Thread {
+                    runCatching { updateProc.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { } }
+                }.apply { isDaemon = true; start() }
+                updateProc.waitFor(35L, TimeUnit.SECONDS)
+                if (updateProc.isAlive) runCatching { updateProc.destroyForcibly() }
+                runCatching { updateDrainThread.join(1000L) }
                 WineLaunchSpecBuilder.buildBox64WineserverWaitCommand(translatorBin, wineRootfs)?.let { waitCmd ->
-                    ProcessBuilder(waitCmd).apply {
+                    val wProc = ProcessBuilder(waitCmd).apply {
                         directory(prefixDir)
+                        redirectErrorStream(true)
                         environment().clear()
                         environment().putAll(updateEnv)
-                    }.start().waitFor(20L, TimeUnit.SECONDS)
+                    }.start()
+                    val wDrain = Thread {
+                        runCatching { wProc.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { } }
+                    }.apply { isDaemon = true; start() }
+                    wProc.waitFor(20L, TimeUnit.SECONDS)
+                    if (wProc.isAlive) runCatching { wProc.destroyForcibly() }
+                    runCatching { wDrain.join(1000L) }
                 }
             }
         }
@@ -1499,15 +1574,24 @@ class WineContainerProcessManager(
             }
             WineEngineFutureGuard.clearBrokenRegistryHivesOnly(prefixDir)
 
+            val capturedBootOutput = java.util.Collections.synchronizedList(mutableListOf<String>())
+            var bootExitCode: Int? = null
+            var bootInterpDiag: WineRuntimeElfValidator.Box64BinaryInterpDiagnosis? = null
+
             runCatching {
                 val wineElfInit = WineEngineFutureGuard.resolveWineBinary(wineRootfs) ?: File(wineRootfs, "bin/wine")
+                val diag = WineRuntimeElfValidator.classifyBox64WrappedBinaryInterpreter(wineElfInit)
+                bootInterpDiag = diag
+                appendLog("SYSTEM", "[WINE-INIT-ELF] ${diag.summary}")
+                diag.warningMessage?.let { warn -> appendLog("STDERR", "[WINE-INIT-DIAG] $warn") }
                 val initEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
                     baseEnv = baseEnv,
                     filesDir = context.filesDir,
                     wineRootfs = wineRootfs,
                     nativeLibraryDir = nativeLibDir,
                     prefixDir = prefixDir,
-                    isWinebootInit = true
+                    isWinebootInit = true,
+                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -1517,21 +1601,51 @@ class WineContainerProcessManager(
                 )
                 initEnv["WINEARCH"] = "win64"
                 initEnv["WINEPREFIX"] = prefixDir.absolutePath
+                initEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
+                initEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(initEnv["WINEDEBUG"])
                 initEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot", "--init"))
-                appendLog("SYSTEM", "[WINE-INIT] Running wineboot --init...")
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-INIT] Running wineboot --init (STRONGMEM=${initEnv["BOX64_DYNAREC_STRONGMEM"]} | WINEDLLPATH=${initEnv["WINEDLLPATH"]} | BOX64_LD=${initEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"})..."
+                )
                 val proc = ProcessBuilder(bootArgs).apply {
                     directory(prefixDir)
                     redirectErrorStream(true)
                     environment().clear()
                     environment().putAll(initEnv)
                 }.start()
+                val readerThread = Thread {
+                    runCatching {
+                        BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { reader ->
+                            var line: String?
+                            while (reader.readLine().also { line = it } != null) {
+                                val clean = stripAnsiControlSequences(line ?: "").trimEnd()
+                                if (clean.isNotEmpty() && !isBox64DynarecNoise(clean)) {
+                                    synchronized(capturedBootOutput) {
+                                        if (capturedBootOutput.size >= 120) capturedBootOutput.removeAt(0)
+                                        capturedBootOutput.add(clean)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+
                 var waitedSec = 0L
                 while (waitedSec < 45L) {
                     if (proc.waitFor(1L, TimeUnit.SECONDS)) break
                     waitedSec++
                 }
-                if (proc.isAlive) runCatching { proc.destroyForcibly() }
+                if (proc.isAlive) {
+                    runCatching { proc.destroyForcibly() }
+                    synchronized(capturedBootOutput) {
+                        capturedBootOutput.add("[WINE-INIT] Timed out after 45s and killed wineboot --init")
+                    }
+                } else {
+                    bootExitCode = runCatching { proc.exitValue() }.getOrNull()
+                }
+                runCatching { readerThread.join(1500L) }
 
                 WineLaunchSpecBuilder.buildBox64WineserverWaitCommand(translatorBin, wineRootfs)?.let { waitCmd ->
                     val wProc = ProcessBuilder(waitCmd).apply {
@@ -1540,16 +1654,59 @@ class WineContainerProcessManager(
                         environment().clear()
                         environment().putAll(initEnv)
                     }.start()
+                    val wReader = Thread {
+                        runCatching {
+                            BufferedReader(InputStreamReader(wProc.inputStream, Charsets.UTF_8)).use { r ->
+                                var l: String?
+                                while (r.readLine().also { l = it } != null) {
+                                    val c = stripAnsiControlSequences(l ?: "").trimEnd()
+                                    if (c.isNotEmpty()) {
+                                        synchronized(capturedBootOutput) {
+                                            if (capturedBootOutput.size >= 120) capturedBootOutput.removeAt(0)
+                                            capturedBootOutput.add("[wineserver-w] $c")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }.apply { isDaemon = true; start() }
                     wProc.waitFor(45L, TimeUnit.SECONDS)
                     if (wProc.isAlive) runCatching { wProc.destroyForcibly() }
+                    runCatching { wReader.join(1000L) }
+                }
+            }.onFailure { err ->
+                synchronized(capturedBootOutput) {
+                    capturedBootOutput.add("[WINE-INIT-EX] ${err.javaClass.simpleName}: ${err.message}")
                 }
             }
 
             val newSysBytes = systemRegFile.takeIf { it.isFile }?.length() ?: 0L
             val newHasWin64 = WineContainerConfigStore.hasArchWin64Header(systemRegFile)
-            appendLog("SYSTEM", "[WINE-FIX-V2] Post-init system.reg=${newSysBytes}B (win64=$newHasWin64)")
+            val postHealthy = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)
+            appendLog(
+                if (postHealthy) "SYSTEM" else "STDERR",
+                "[WINE-FIX-V2] Post-init system.reg=${newSysBytes}B (win64Header=$newHasWin64, healthy=$postHealthy, exitCode=${bootExitCode ?: "timeout"})"
+            )
+            if (!postHealthy) {
+                val bootLinesSnap = synchronized(capturedBootOutput) { capturedBootOutput.takeLast(60) }
+                if (bootLinesSnap.isNotEmpty()) {
+                    appendLog(
+                        "STDERR",
+                        "[WINE-INIT-OUTPUT] wineboot --init left incomplete system.reg (${newSysBytes}B < 50000B). Captured output (${bootLinesSnap.size} lines):\n" +
+                            bootLinesSnap.joinToString("\n")
+                    )
+                } else {
+                    appendLog(
+                        "STDERR",
+                        "[WINE-INIT-OUTPUT] wineboot --init left incomplete system.reg (${newSysBytes}B < 50000B) with no stdout/stderr output."
+                    )
+                }
+                bootInterpDiag?.warningMessage?.let { warn ->
+                    appendLog("STDERR", "[WINE-INIT-DIAG] $warn")
+                }
+            }
 
-            if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            if (postHealthy) {
                 prefixHealthy = true
                 if (activeSandbox != null) {
                     SandboxContainerManager.enforceHostStorageIsolation(prefixDir)
@@ -1779,9 +1936,10 @@ class WineContainerProcessManager(
                 wineRootfs = readyWineRootfs,
                 nativeLibraryDir = nativeLibDir,
                 prefixDir = prefixDir,
-                isWinebootInit = false
+                isWinebootInit = false,
+                preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true
             )
-            builtEnv["WINEDEBUG"] = wineCfg.resolveWineDebugChannels()
+            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(wineCfg.resolveWineDebugChannels())
             val resolvedLocale = wineCfg.wineLocale.trim().ifBlank { "C.UTF-8" }
             builtEnv["LC_ALL"] = resolvedLocale
             builtEnv["LANG"] = resolvedLocale
@@ -2667,6 +2825,146 @@ class WineContainerProcessManager(
                 diagAlert = diagAlert,
                 isErrorLine = isErrorLine,
                 isBenign = false
+            )
+        }
+
+        private val ANDROID_SYSTEM_CORE_SONAMES = setOf(
+            "libc.so",
+            "libm.so",
+            "libdl.so",
+            "liblog.so",
+            "libz.so",
+            "libandroid.so",
+            "libvulkan.so",
+            "libEGL.so",
+            "libGLESv2.so",
+            "libGLESv3.so",
+            "libOpenSLES.so",
+            "libaaudio.so",
+            "libstdc++.so",
+            "libc++_shared.so",
+            "ld-android.so",
+            "libnativewindow.so",
+            "libsync.so"
+        )
+
+        data class Winex11DtAuditResult(
+            val winex11Path: String?,
+            val arch: String,
+            val neededLibs: List<String>,
+            val missingLibs: List<String>,
+            val libX11ResolvedPath: String?,
+            val logLine: String
+        )
+
+        /**
+         * `[WINE-X11-DRV-AUDIT]` Parses the ELF `DT_NEEDED` table of the active runtime's
+         * `winex11.so` and resolves every required shared library against `LD_LIBRARY_PATH`
+         * (and `BOX64_LD_LIBRARY_PATH` for x86_64 builds) in exact search order so any missing
+         * `.so` or shadowed `libX11.so.6` is logged explicitly before Wine starts.
+         */
+        fun auditWinex11DtNeededAgainstLdPath(
+            wineRootfs: File,
+            env: Map<String, String>
+        ): Winex11DtAuditResult {
+            val loaderAudit = WineEngineFutureGuard.auditWineLoader(wineRootfs)
+            val orderedCandidates = when (loaderAudit.wineArch) {
+                "ARM64" -> listOf(
+                    File(wineRootfs, "lib/wine/aarch64-unix/winex11.so"),
+                    File(wineRootfs, "lib64/wine/aarch64-unix/winex11.so"),
+                    File(wineRootfs, "lib/wine/x86_64-unix/winex11.so"),
+                    File(wineRootfs, "lib64/wine/x86_64-unix/winex11.so")
+                )
+                "x86_64" -> listOf(
+                    File(wineRootfs, "lib/wine/x86_64-unix/winex11.so"),
+                    File(wineRootfs, "lib64/wine/x86_64-unix/winex11.so"),
+                    File(wineRootfs, "lib/wine/aarch64-unix/winex11.so"),
+                    File(wineRootfs, "lib64/wine/aarch64-unix/winex11.so")
+                )
+                else -> listOf(
+                    File(wineRootfs, "lib/wine/aarch64-unix/winex11.so"),
+                    File(wineRootfs, "lib64/wine/aarch64-unix/winex11.so"),
+                    File(wineRootfs, "lib/wine/x86_64-unix/winex11.so"),
+                    File(wineRootfs, "lib64/wine/x86_64-unix/winex11.so")
+                )
+            }
+            val winex11So = orderedCandidates.firstOrNull {
+                it.isFile || Files.isSymbolicLink(it.toPath())
+            }
+            if (winex11So == null) {
+                val msg = "[WINE-X11-DRV-AUDIT] MISSING winex11.so in ${wineRootfs.name} (arch=${loaderAudit.wineArch}) — Wine will fall back to nodrv_CreateWindow"
+                return Winex11DtAuditResult(
+                    winex11Path = null,
+                    arch = loaderAudit.wineArch,
+                    neededLibs = emptyList(),
+                    missingLibs = listOf("winex11.so"),
+                    libX11ResolvedPath = null,
+                    logLine = msg
+                )
+            }
+
+            val elfInfo = ElfSoInspector.inspect(winex11So)
+            val archLabel = when (elfInfo.eMachine) {
+                WineEngineFutureGuard.ELF_MACHINE_AARCH64 -> "ARM64"
+                WineEngineFutureGuard.ELF_MACHINE_X86_64 -> "x86_64"
+                else -> loaderAudit.wineArch
+            }
+            val ldDirs = env["LD_LIBRARY_PATH"].orEmpty()
+                .split(':')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val box64Dirs = if (archLabel == "x86_64") {
+                env["BOX64_LD_LIBRARY_PATH"].orEmpty()
+                    .split(':')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+            } else {
+                emptyList()
+            }
+            val searchDirs = LinkedHashSet<String>().apply {
+                addAll(box64Dirs)
+                addAll(ldDirs)
+                winex11So.parentFile?.absolutePath?.let { add(it) }
+                add("/system/lib64")
+                add("/vendor/lib64")
+            }.toList()
+
+            val missing = mutableListOf<String>()
+            var libX11Resolved: String? = null
+            for (soname in elfInfo.neededLibs) {
+                if (soname.isBlank()) continue
+                if (soname in ANDROID_SYSTEM_CORE_SONAMES) continue
+                var foundPath: String? = null
+                for (dirPath in searchDirs) {
+                    val candidate = File(dirPath, soname)
+                    if (candidate.exists() || Files.isSymbolicLink(candidate.toPath())) {
+                        foundPath = candidate.absolutePath
+                        break
+                    }
+                }
+                if (foundPath == null) {
+                    missing.add(soname)
+                } else if (libX11Resolved == null && (soname == "libX11.so.6" || soname == "libX11.so")) {
+                    libX11Resolved = foundPath
+                }
+            }
+
+            val logLine = if (missing.isEmpty()) {
+                "[WINE-X11-DRV-AUDIT] OK winex11=${winex11So.absolutePath} arch=$archLabel " +
+                    "DT_NEEDED=${elfInfo.neededLibs.size} libX11=${libX11Resolved ?: "not-required"} " +
+                    "ldDirs=${ldDirs.size}"
+            } else {
+                "[WINE-X11-DRV-AUDIT] MISSING_DT_NEEDED=${missing.joinToString(",")} " +
+                    "winex11=${winex11So.absolutePath} arch=$archLabel " +
+                    "libX11=${libX11Resolved ?: "NOT_FOUND"} ldDirs=${ldDirs.size}"
+            }
+            return Winex11DtAuditResult(
+                winex11Path = winex11So.absolutePath,
+                arch = archLabel,
+                neededLibs = elfInfo.neededLibs,
+                missingLibs = missing,
+                libX11ResolvedPath = libX11Resolved,
+                logLine = logLine
             )
         }
     }
