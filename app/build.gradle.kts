@@ -193,6 +193,7 @@ dependencies {
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.tukaani.xz)
+  implementation(libs.commons.compress)
   implementation("com.github.luben:zstd-jni:${libs.versions.zstdJni.get()}@aar")
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

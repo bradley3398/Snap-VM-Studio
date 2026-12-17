@@ -483,9 +483,34 @@ object Box64WineRootfsHelper {
         return hasWine && hasServerOrLib
     }
 
-    fun hasRealWineElfBinaries(dir: File): Boolean {
-        if (!isValidWineRootfs(dir)) return false
-        return WineEngineFutureGuard.resolveWineBinary(dir) != null
+    fun hasRealWineElfBinaries(dir: File, expectedSlot: BionicWineRuntimeOption? = null): Boolean {
+        if (!dir.exists() || !dir.isDirectory) return false
+        val wine = File(dir, "bin/wine")
+        val wine64 = File(dir, "bin/wine64")
+        val hasServerOrLib = File(dir, "bin/wineserver").exists() ||
+            File(dir, "lib/wine").exists() ||
+            File(dir, "lib64/wine").exists() ||
+            WineEngineFutureGuard.resolveWineserverBinary(dir) != null
+        if (!hasServerOrLib) return false
+
+        val activeWine = when {
+            wine64.exists() && WineEngineFutureGuard.isValidElfMagic(wine64) -> wine64
+            wine.exists() && WineEngineFutureGuard.isValidElfMagic(wine) -> wine
+            else -> WineEngineFutureGuard.resolveWineBinary(dir)
+        } ?: return false
+
+        if (expectedSlot != null) {
+            val machine = WineEngineFutureGuard.getElfMachine(activeWine)
+            val isX64Slot = expectedSlot == BionicWineRuntimeOption.VANILLA_WINE ||
+                expectedSlot == BionicWineRuntimeOption.PROTON_9_0 ||
+                expectedSlot == BionicWineRuntimeOption.PROTON_11_X64
+            val isArm64Slot = expectedSlot == BionicWineRuntimeOption.PROTON_11_ARM64EC
+            if (isX64Slot && machine == WineEngineFutureGuard.ELF_MACHINE_AARCH64) return false
+            if (isArm64Slot && machine == WineEngineFutureGuard.ELF_MACHINE_X86_64) return false
+            if (isX64Slot && machine > 0 && machine != WineEngineFutureGuard.ELF_MACHINE_X86_64) return false
+            if (isArm64Slot && machine > 0 && machine != WineEngineFutureGuard.ELF_MACHINE_AARCH64) return false
+        }
+        return true
     }
 
     fun findReadyWineRootfs(context: Context): File? =

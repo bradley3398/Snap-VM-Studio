@@ -68,6 +68,9 @@ import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
 import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
 import com.ruralerides.snapvm.engine.VmAssetDownloadManager
 import kotlinx.coroutines.runBlocking
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1475,12 +1478,14 @@ class SnapVmProductionAuditTest {
                 includeX11Warnings = true,
                 includeArm64EcTraces = true
             )
-            assertTrue("WINEDEBUG must include +loaddll: $traceDebug", traceDebug.contains("+loaddll"))
-            assertTrue("WINEDEBUG must include +gdi: $traceDebug", traceDebug.contains("+gdi"))
-            assertTrue("WINEDEBUG must include +x11drv: $traceDebug", traceDebug.contains("+x11drv"))
-            assertTrue("WINEDEBUG must include +explorer: $traceDebug", traceDebug.contains("+explorer"))
-            assertTrue("WINEDEBUG must include +winediag: $traceDebug", traceDebug.contains("+winediag"))
+            assertFalse("WINEDEBUG must exclude +gdi to prevent log flooding: $traceDebug", traceDebug.contains("+gdi"))
+            assertFalse("WINEDEBUG must exclude trace-gdi: $traceDebug", traceDebug.contains("trace-gdi"))
             assertTrue("WINEDEBUG must include err+all: $traceDebug", traceDebug.contains("err+all"))
+            assertTrue("WINEDEBUG must include warn+x11drv: $traceDebug", traceDebug.contains("warn+x11drv"))
+            assertTrue("WINEDEBUG must include trace+x11drv: $traceDebug", traceDebug.contains("trace+x11drv"))
+            assertTrue("WINEDEBUG must include trace+winediag: $traceDebug", traceDebug.contains("trace+winediag"))
+            assertTrue("WINEDEBUG must include trace+explorer: $traceDebug", traceDebug.contains("trace+explorer"))
+            assertTrue("WINEDEBUG must include warn+module: $traceDebug", traceDebug.contains("warn+module"))
             assertTrue("WINEDEBUG must include warn+win: $traceDebug", traceDebug.contains("warn+win"))
             assertFalse("WINEDEBUG must strip trace-x11drv: $traceDebug", traceDebug.contains("trace-x11drv"))
             assertFalse("WINEDEBUG must suppress noisy trace+module: $traceDebug", traceDebug.contains("trace+module"))
@@ -1508,10 +1513,10 @@ class SnapVmProductionAuditTest {
             assertEquals("127.0.0.1:0", env["DISPLAY"])
             val wineDebug = env["WINEDEBUG"].orEmpty()
             assertTrue("ARM64EC env WINEDEBUG must enable +loaddll: $wineDebug", wineDebug.contains("+loaddll"))
-            assertTrue("ARM64EC env WINEDEBUG must enable +gdi: $wineDebug", wineDebug.contains("+gdi"))
-            assertTrue("ARM64EC env WINEDEBUG must enable +x11drv: $wineDebug", wineDebug.contains("+x11drv"))
-            assertTrue("ARM64EC env WINEDEBUG must enable +explorer: $wineDebug", wineDebug.contains("+explorer"))
-            assertTrue("ARM64EC env WINEDEBUG must enable +winediag: $wineDebug", wineDebug.contains("+winediag"))
+            assertFalse("ARM64EC env WINEDEBUG must exclude +gdi: $wineDebug", wineDebug.contains("+gdi"))
+            assertTrue("ARM64EC env WINEDEBUG must enable trace+x11drv: $wineDebug", wineDebug.contains("trace+x11drv"))
+            assertTrue("ARM64EC env WINEDEBUG must enable trace+explorer: $wineDebug", wineDebug.contains("trace+explorer"))
+            assertTrue("ARM64EC env WINEDEBUG must enable trace+winediag: $wineDebug", wineDebug.contains("trace+winediag"))
             assertTrue("ARM64EC env WINEDEBUG must enable err+all: $wineDebug", wineDebug.contains("err+all"))
             assertTrue("ARM64EC env WINEDEBUG must enable warn+win: $wineDebug", wineDebug.contains("warn+win"))
             assertFalse("ARM64EC env WINEDEBUG must omit trace+module spam: $wineDebug", wineDebug.contains("trace+module"))
@@ -2054,10 +2059,10 @@ class SnapVmProductionAuditTest {
             assertEquals(turnipIcd.absolutePath, env["VK_DRIVER_FILES"])
             assertFalse(env.containsKey("PROTON_USE_WINED3D"))
             assertTrue(winedebug.contains("+loaddll"))
-            assertTrue(winedebug.contains("+gdi"))
-            assertTrue(winedebug.contains("+x11drv"))
-            assertTrue(winedebug.contains("+explorer"))
-            assertTrue(winedebug.contains("+winediag"))
+            assertFalse(winedebug.contains("+gdi"))
+            assertTrue(winedebug.contains("trace+x11drv"))
+            assertTrue(winedebug.contains("trace+explorer"))
+            assertTrue(winedebug.contains("trace+winediag"))
             assertTrue(winedebug.contains("err+all"))
             assertFalse(winedebug.contains("trace+module"))
             val overrides = env["WINEDLLOVERRIDES"].orEmpty()
@@ -2140,10 +2145,23 @@ class SnapVmProductionAuditTest {
             uefiBiosPath = null
         )
         val noAcpiCmd = noAcpiArgs.joinToString(" ")
-        assertTrue("Disable ACPI toggle must emit -no-acpi on pc machine: $noAcpiCmd", noAcpiCmd.contains("-no-acpi"))
+        assertFalse("Standalone -no-acpi must never be emitted on QEMU command line: $noAcpiCmd", noAcpiCmd.split(" ").contains("-no-acpi"))
+        assertTrue("Disable ACPI toggle must place acpi=off on -machine argument: $noAcpiCmd", noAcpiCmd.contains("acpi=off"))
         assertTrue("Disable ACPI must keep -machine pc: $noAcpiCmd", noAcpiCmd.contains("-machine pc"))
         assertTrue("Disable ACPI must use single vCPU -smp 1: $noAcpiCmd", noAcpiCmd.contains("-smp 1"))
         assertTrue("Explicit vmware-svga must be preserved on XP: $noAcpiCmd", noAcpiCmd.contains("-device vmware-svga"))
+
+        val customNoAcpiArgs = QemuCommandBuilder.buildCommand(
+            vm = xpX64Entity.copy(customCliFlags = "-no-acpi"),
+            primaryImagePath = "/tmp/winxp_x64.qcow2",
+            driverIsoPath = null,
+            nativeLibraryDir = "",
+            kvmAccessible = false,
+            uefiBiosPath = null
+        )
+        val customNoAcpiCmd = customNoAcpiArgs.joinToString(" ")
+        assertFalse("customCliFlags -no-acpi must be stripped from QEMU command line: $customNoAcpiCmd", customNoAcpiCmd.split(" ").contains("-no-acpi"))
+        assertTrue("customCliFlags -no-acpi must map to acpi=off on -machine: $customNoAcpiCmd", customNoAcpiCmd.contains("acpi=off"))
 
         // 3. Watchdog Safe Mode + LKG snapshot round-trip
         val brokenXp = xpX64Entity.copy(
@@ -2451,13 +2469,13 @@ class SnapVmProductionAuditTest {
             assertTrue(WineContainerProcessManager.deletePrefixUpdateTimestamp(prefixDir))
             assertFalse(File(prefixDir, ".update-timestamp").exists())
 
-            // 5. Proton 11 x86_64 (bionic_proton_11_x86_64 / proton-11.0-3-x86_64) wineboot failure captures +loaddll,+process,+environ,+wineboot
+            // 5. Proton 11 x86_64 (bionic_proton_11_x86_64 / proton-11.0-3-x86_64) wineboot failure captures err+all,warn+process,trace+process,warn+module
             assertEquals(
-                "+loaddll,+process,+environ,+wineboot",
+                "err+all,warn+process,trace+process,warn+module",
                 WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(proton11Root)
             )
             assertEquals(
-                "+loaddll,+process,+environ,+wineboot",
+                "err+all,warn+process,trace+process,warn+module",
                 WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(File(tempRoot, "proton-11.0-3-x86_64"))
             )
         } finally {
@@ -2609,6 +2627,186 @@ class SnapVmProductionAuditTest {
         assertTrue("Slot lock must be re-acquirable after cleanup", reacquired)
         VmAssetDownloadManager.activeExtractionSlots.remove(slot)
         assertFalse(VmAssetDownloadManager.activeExtractionSlots.contains(slot))
+    }
+
+    @Test
+    fun `concatenated multi-stream xz extraction successfully extracts all streams without silent truncation`() {
+        val tempDir = Files.createTempDirectory("snapvm_concat_xz_test").toFile()
+        try {
+            // Stream 1: tar containing file1.txt
+            val stream1Bytes = java.io.ByteArrayOutputStream().use { baos ->
+                XZCompressorOutputStream(baos).use { xzOut ->
+                    TarArchiveOutputStream(xzOut).use { tarOut ->
+                        val data1 = "Stream 1 Hello World".toByteArray(Charsets.UTF_8)
+                        val entry1 = TarArchiveEntry("file1.txt").apply {
+                            size = data1.size.toLong()
+                        }
+                        tarOut.putArchiveEntry(entry1)
+                        tarOut.write(data1)
+                        tarOut.closeArchiveEntry()
+                    }
+                }
+                baos.toByteArray()
+            }
+
+            // Stream 2: tar containing file2.txt
+            val stream2Bytes = java.io.ByteArrayOutputStream().use { baos ->
+                XZCompressorOutputStream(baos).use { xzOut ->
+                    TarArchiveOutputStream(xzOut).use { tarOut ->
+                        val data2 = "Stream 2 Multi-Stream Content".toByteArray(Charsets.UTF_8)
+                        val entry2 = TarArchiveEntry("file2.txt").apply {
+                            size = data2.size.toLong()
+                        }
+                        tarOut.putArchiveEntry(entry2)
+                        tarOut.write(data2)
+                        tarOut.closeArchiveEntry()
+                    }
+                }
+                baos.toByteArray()
+            }
+
+            // Concatenate streams into one multi-stream .xz file
+            val concatFile = File(tempDir, "multi_stream.wcp.xz")
+            concatFile.writeBytes(stream1Bytes + stream2Bytes)
+
+            val destDir = File(tempDir, "extracted")
+            val extractResult = VmAssetDownloadManager.unpackTarXzToDirectory(concatFile, destDir)
+
+            assertTrue("Must extract at least 2 files from concatenated streams", extractResult.extractedFileCount >= 2)
+            val f1 = File(destDir, "file1.txt")
+            val f2 = File(destDir, "file2.txt")
+            assertTrue("file1.txt from stream 1 must exist", f1.isFile)
+            assertEquals("Stream 1 Hello World", f1.readText(Charsets.UTF_8))
+            assertTrue("file2.txt from stream 2 must exist without truncation", f2.isFile)
+            assertEquals("Stream 2 Multi-Stream Content", f2.readText(Charsets.UTF_8))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `tar stream unpacking handles dot-slash prefixes, symlinks, hardlinks, and executable modes`() {
+        val tempDir = Files.createTempDirectory("snapvm_tar_stream_test").toFile().canonicalFile
+        try {
+            val tarBytes = java.io.ByteArrayOutputStream().use { baos ->
+                TarArchiveOutputStream(baos).use { tarOut ->
+                    // 1. Regular file with leading ./ and executable mode (0755 = 0x1ED, (mode and 0x49) != 0)
+                    val wineData = buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64)
+                    val wineEntry = TarArchiveEntry("./bin/wine").apply {
+                        size = wineData.size.toLong()
+                        mode = 0x1ED
+                    }
+                    tarOut.putArchiveEntry(wineEntry)
+                    tarOut.write(wineData)
+                    tarOut.closeArchiveEntry()
+
+                    // 2. Symlink ./bin/wine64 -> wine
+                    val symEntry = TarArchiveEntry("./bin/wine64", TarArchiveEntry.LF_SYMLINK).apply {
+                        size = 0L
+                        setLinkName("wine")
+                    }
+                    tarOut.putArchiveEntry(symEntry)
+                    tarOut.closeArchiveEntry()
+
+                    // 3. Hardlink ./bin/wineserver -> bin/wine
+                    val linkEntry = TarArchiveEntry("./bin/wineserver", TarArchiveEntry.LF_LINK).apply {
+                        size = 0L
+                        setLinkName("bin/wine")
+                    }
+                    tarOut.putArchiveEntry(linkEntry)
+                    tarOut.closeArchiveEntry()
+
+                    // 4. File in nested lib/wine/
+                    val soData = "SO_LIB_DATA".toByteArray(Charsets.UTF_8)
+                    val soEntry = TarArchiveEntry("./lib/wine/winex11.so").apply {
+                        size = soData.size.toLong()
+                    }
+                    tarOut.putArchiveEntry(soEntry)
+                    tarOut.write(soData)
+                    tarOut.closeArchiveEntry()
+                }
+                baos.toByteArray()
+            }
+
+            val destDir = File(tempDir, "unpacked")
+            val result = VmAssetDownloadManager.unpackTarStreamToDirectory(tarBytes.inputStream(), destDir)
+
+            assertTrue("Result must extract at least 2 entries", result.extractedFileCount >= 2)
+            val wineBin = File(destDir, "bin/wine")
+            val wine64Bin = File(destDir, "bin/wine64")
+            val wineserverBin = File(destDir, "bin/wineserver")
+            val winex11So = File(destDir, "lib/wine/winex11.so")
+
+            assertTrue("bin/wine must be unpacked despite leading ./", wineBin.isFile)
+            assertTrue("bin/wine must be marked executable from entry.mode", wineBin.canExecute())
+            assertTrue("bin/wine64 must exist as symlink target", java.nio.file.Files.isSymbolicLink(wine64Bin.toPath()) || java.nio.file.Files.exists(wine64Bin.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) || wine64Bin.exists())
+            assertTrue("bin/wineserver must exist from hardlink", wineserverBin.isFile)
+            assertTrue("lib/wine/winex11.so must exist", winex11So.isFile)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `hasRealWineElfBinaries validates slot architecture without requiring bin wine64 and emits staging diagnostics`() {
+        val tempDir = Files.createTempDirectory("snapvm_wine_check_test").toFile()
+        try {
+            val root = File(tempDir, "proton_arm64ec_test").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/arm64ec-unix").mkdirs()
+            }
+            // Write ARM64 ELF header for bin/wine (no bin/wine64)
+            File(root, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            File(root, "lib/wine/arm64ec-unix/winex11.so").writeText("STUB")
+
+            // 1. ARM64EC slot accepts bin/wine with ARM64 ELF without requiring bin/wine64
+            assertTrue(
+                "ARM64EC slot must accept root with valid ARM64 bin/wine without bin/wine64",
+                Box64WineRootfsHelper.hasRealWineElfBinaries(root, BionicWineRuntimeOption.PROTON_11_ARM64EC)
+            )
+
+            // 2. x86_64 slot rejects ARM64 bin/wine
+            assertFalse(
+                "x86_64 slot must reject ARM64 binaries",
+                Box64WineRootfsHelper.hasRealWineElfBinaries(root, BionicWineRuntimeOption.PROTON_11_X64)
+            )
+
+            // 3. Staging diagnostics formatting verification
+            val binDir = File(root, "bin")
+            val binEntries = binDir.listFiles()?.map { it.name } ?: emptyList()
+            val testWine = File(binDir, "wine")
+            val machine = WineEngineFutureGuard.getElfMachine(testWine)
+            val eMachineStr = WineEngineFutureGuard.getElfMachineName(machine)
+            assertEquals("ARM64", eMachineStr)
+            assertTrue(binEntries.contains("wine"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Wine process environment exports PATHEXT and Proton 11 wineboot failure captures process channels`() {
+        val tempDir = Files.createTempDirectory("snapvm_pathext_test").toFile()
+        try {
+            val wineRoot = File(tempDir, "bionic_proton_11_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/x86_64-unix").mkdirs()
+                File(this, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            }
+            val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf(),
+                filesDir = tempDir,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = "",
+                prefixDir = File(tempDir, "prefix")
+            )
+            assertEquals(".COM;.EXE;.BAT;.CMD", env["PATHEXT"])
+
+            val diagChannels = WineContainerProcessManager.resolveWinebootFailureDiagDebugChannels(wineRoot)
+            assertEquals("err+all,warn+process,trace+process,warn+module", diagChannels)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {

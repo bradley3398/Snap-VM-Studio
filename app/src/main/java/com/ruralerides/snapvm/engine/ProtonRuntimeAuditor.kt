@@ -488,8 +488,10 @@ object ProtonRuntimeAuditor {
             listOf(
                 "lib/wine/aarch64-unix",
                 "lib/wine/arm64ec-unix",
+                "lib/wine/x86_64-unix",
                 "lib64/wine/aarch64-unix",
-                "lib64/wine/arm64ec-unix"
+                "lib64/wine/arm64ec-unix",
+                "lib64/wine/x86_64-unix"
             ).forEach { rel ->
                 listOf("winex11.so", "winex11.drv.so").forEach { name ->
                     val f = File(wineRoot, "$rel/$name")
@@ -512,6 +514,65 @@ object ProtonRuntimeAuditor {
             winex11UnixPaths = unixDrvPaths,
             logLine = logLine
         )
+    }
+
+    /**
+     * Pre-launch native linker audit for ARM64EC slots. Probes the native ARM64 wine binary
+     * using /system/bin/linker64 or direct execution, checking for missing symbols or
+     * CANNOT LINK EXECUTABLE errors before launch.
+     */
+    fun auditArm64EcNativeLinker(
+        wineRoot: File,
+        env: Map<String, String>,
+        onDiagnosticLine: (stream: String, line: String) -> Unit
+    ) {
+        val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRoot) ?: File(wineRoot, "bin/wine")
+        if (!wineBin.exists()) return
+        val machine = WineEngineFutureGuard.getElfMachine(wineBin)
+        if (machine != WineEngineFutureGuard.ELF_MACHINE_AARCH64) return
+
+        runCatching {
+            val linkerFile = File("/system/bin/linker64")
+            val linkerCmd = if (linkerFile.canExecute()) {
+                listOf("/system/bin/linker64", wineBin.absolutePath, "--help")
+            } else {
+                listOf(wineBin.absolutePath, "--help")
+            }
+            val pb = ProcessBuilder(linkerCmd).apply {
+                environment().clear()
+                environment().putAll(env)
+                redirectErrorStream(false)
+            }
+            val proc = pb.start()
+            val errorLines = mutableListOf<String>()
+            val thread = Thread {
+                runCatching {
+                    proc.errorStream.bufferedReader().useLines { lines ->
+                        lines.forEach { l ->
+                            val low = l.lowercase()
+                            if (low.contains("cannot link executable") ||
+                                low.contains("cannot locate symbol") ||
+                                low.contains("undefined symbol") ||
+                                low.contains("dlopen") ||
+                                low.contains("relocation error")
+                            ) {
+                                errorLines += l
+                            }
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val finished = proc.waitFor(3L, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                runCatching { proc.destroyForcibly() }
+            }
+            runCatching { thread.join(500L) }
+            for (errLine in errorLines.take(10)) {
+                onDiagnosticLine("STDERR", "[ARM64EC-LINKER-DIAG] $errLine")
+            }
+        }.onFailure { err ->
+            onDiagnosticLine("SYSTEM", "[ARM64EC-LINKER-DIAG] Native probe skipped: ${err.message}")
+        }
     }
 
     /**

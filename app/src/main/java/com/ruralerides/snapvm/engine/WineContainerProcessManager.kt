@@ -1046,6 +1046,13 @@ class WineContainerProcessManager(
             nativeLibraryDir = nativeLibDir
         )
         appendLog(if (x11SoAudit.missingLibs.isEmpty()) "SYSTEM" else "STDERR", x11SoAudit.logLine)
+        val earlyWineBin = WineEngineFutureGuard.resolveWineBinary(readyWineRootfs)
+        val earlyWineMachine = earlyWineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+        if (earlyWineMachine == WineEngineFutureGuard.ELF_MACHINE_AARCH64 || WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)) {
+            ProtonRuntimeAuditor.auditArm64EcNativeLinker(readyWineRootfs, env) { stream, line ->
+                appendLog(stream, line)
+            }
+        }
         val bionicNetOk = WineNetworkBridgeManager.verifyBionicNetworkStack(readyWineRootfs)
         val hidOk = listOf(
             "lib/wine/aarch64-unix",
@@ -2062,10 +2069,14 @@ class WineContainerProcessManager(
                         disableWineVulkan = baseEnv["PROTON_USE_WINED3D"] == "1" || baseEnv["WINE_D3D_CONFIG"] == "renderer=gl",
                         filesDir = context.filesDir
                     )
+                    diagEnv["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
                     val diagArgs = buildArchRoutedWineCommand(translatorBin, wineElfDiag, listOf("wineboot", "--init"))
+                    val hasPreloader = File(wineRootfs, "bin/wine-preloader").exists()
+                    val hasWine = File(wineRootfs, "bin/wine").exists()
+                    val hasWine64 = File(wineRootfs, "bin/wine64").exists()
                     appendLog(
                         "STDERR",
-                        "[WINE-INIT-DIAG] Capturing WINEDEBUG=$diagDebugChannels diagnostics | WINELOADER=${diagEnv["WINELOADER"]} | WINESERVER=${diagEnv["WINESERVER"]} | WINEDLLPATH=${diagEnv["WINEDLLPATH"]} | BOX64_PATH=${diagEnv["BOX64_PATH"] ?: "none"} | BOX64_LD=${diagEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"}"
+                        "[WINE-INIT-DIAG] Capturing WINEDEBUG=$diagDebugChannels diagnostics | WINELOADER=${diagEnv["WINELOADER"]} | WINESERVER=${diagEnv["WINESERVER"]} | WINEDLLPATH=${diagEnv["WINEDLLPATH"]} | PATHEXT=${diagEnv["PATHEXT"]} | winePreloader=$hasPreloader (wine=$hasWine, wine64=$hasWine64) | BOX64_PATH=${diagEnv["BOX64_PATH"] ?: "none"} | BOX64_LD=${diagEnv["BOX64_LD_LIBRARY_PATH"] ?: "none"}"
                     )
                     val diagProc = ProcessBuilder(diagArgs).apply {
                         directory(prefixDir)
@@ -2156,8 +2167,13 @@ class WineContainerProcessManager(
         if (prefixHealthy) {
             val activeWineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
             val isArm64Wine = activeWineBin != null && WineEngineFutureGuard.getElfMachine(activeWineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
-            if (isArm64Wine) {
-                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(vm.id, wineRootfs, prefixDir)
+            val isArm64EcSlot = isArm64Wine || WineLaunchSpecBuilder.isArm64EcRuntime(wineRootfs)
+            if (isArm64EcSlot) {
+                val fexPostSync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(vm.id, wineRootfs, prefixDir)
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-FEX-POST-INIT] Re-ran FEXCore registry wiring: regUpdated=${fexPostSync.registryUpdated} amd64=${fexPostSync.amd64Registered} x86=${fexPostSync.x86Registered} copied=${fexPostSync.copiedDlls}"
+                )
             } else {
                 WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(context.filesDir, prefixDir, wineRootfs)
             }
@@ -3638,7 +3654,7 @@ class WineContainerProcessManager(
          */
         fun resolveWinebootFailureDiagDebugChannels(wineRootfs: File?): String {
             return if (isProton11Runtime(wineRootfs)) {
-                "+loaddll,+process,+environ,+wineboot"
+                "err+all,warn+process,trace+process,warn+module"
             } else {
                 "+loaddll,+process,+environ,+wineboot,err+all"
             }

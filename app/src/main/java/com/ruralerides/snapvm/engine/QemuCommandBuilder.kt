@@ -2534,6 +2534,7 @@ object QemuCommandBuilder {
             vm.architecture == ARCH_X86_64 && !useLegacyPcMachine -> {
                 val q35Opts = StringBuilder("q35")
                 if (vm.noHpetOnX86) q35Opts.append(",hpet=off")
+                if (isAcpiDisabled) q35Opts.append(",acpi=off")
                 if (usesMemfdBacking) q35Opts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(q35Opts.toString())
@@ -2547,12 +2548,10 @@ object QemuCommandBuilder {
             useLegacyPcMachine -> {
                 val pcOpts = StringBuilder("pc")
                 if (vm.noHpetOnX86) pcOpts.append(",hpet=off")
+                if (isAcpiDisabled) pcOpts.append(",acpi=off")
                 if (usesMemfdBacking) pcOpts.append(",memory-backend=mem0")
                 args.add("-machine")
                 args.add(pcOpts.toString())
-                if (isAcpiDisabled && !vm.customCliFlags.contains("-no-acpi")) {
-                    args.add("-no-acpi")
-                }
                 args.add("-cpu")
                 args.add(cpuArg)
                 if (vm.nativeSpeedMode &&
@@ -3792,7 +3791,17 @@ object QemuCommandBuilder {
         var idx = 0
         while (idx < args.size) {
             val token = args[idx]
-            if (token == "-display" && idx + 1 < args.size) {
+            if (token == "-no-acpi") {
+                val machineIdx = sanitizedArgs.indexOf("-machine")
+                if (machineIdx >= 0 && machineIdx + 1 < sanitizedArgs.size) {
+                    val mOpt = sanitizedArgs[machineIdx + 1]
+                    if (!mOpt.contains("acpi=off")) {
+                        sanitizedArgs[machineIdx + 1] = "$mOpt,acpi=off"
+                    }
+                }
+                idx++
+                continue
+            } else if (token == "-display" && idx + 1 < args.size) {
                 val valLow = args[idx + 1].lowercase()
                 if (valLow.startsWith("sdl") || valLow.startsWith("gtk")) {
                     idx += 2

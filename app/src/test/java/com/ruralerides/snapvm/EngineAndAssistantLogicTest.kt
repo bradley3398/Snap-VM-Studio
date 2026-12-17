@@ -2178,7 +2178,7 @@ class EngineAndAssistantLogicTest {
 
     @Test
     fun `WinlatorXServer retries Address already in use and cleanly releases both TCP and abstract Unix sockets on stop`() {
-        val displayNum = 47 // isolated ephemeral port 6047 for test
+        val displayNum = (20 + (System.currentTimeMillis() % 70)).toInt() // isolated ephemeral port for test
         var bindAttempts = 0
         var unixClosedCount = 0
         val latch = java.util.concurrent.CountDownLatch(1)

@@ -286,7 +286,11 @@ object WineLaunchSpecBuilder {
             }
             .toMutableList()
         if (includeArm64EcTraces) {
-            listOf("+loaddll", "+gdi", "+x11drv", "+explorer", "+winediag", "err+all").forEach { channel ->
+            tokens.removeAll { tok ->
+                val low = tok.lowercase()
+                low == "+gdi" || low == "gdi" || low == "trace+gdi" || low == "warn+gdi" || low == "err+gdi"
+            }
+            listOf("+loaddll", "err+all", "warn+x11drv", "trace+x11drv", "trace+winediag", "trace+explorer", "warn+module").forEach { channel ->
                 if (tokens.none { it.equals(channel, ignoreCase = true) }) {
                     tokens.add(channel)
                 }
@@ -624,6 +628,7 @@ object WineLaunchSpecBuilder {
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
+        env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
         if (isWinebootInit) {
             env["WINEBOOT_DISABLE_WINEGECKO"] = "1"
         } else {

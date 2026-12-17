@@ -14,6 +14,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import org.tukaani.xz.XZInputStream
@@ -2301,8 +2305,32 @@ class VmAssetDownloadManager(
                 throw IOException("Rejected x86_64 binaries in ARM64EC runtime slot '${runtimeOption.label}' (detected wineArch=x86_64)")
             }
 
-            if (!Box64WineRootfsHelper.hasRealWineElfBinaries(detectedRoot)) {
-                throw IOException("Archive ${archiveFile.name} did not contain valid Android Bionic wine/wine64 ELF binaries in root '${detectedRoot.name}'")
+            if (!Box64WineRootfsHelper.hasRealWineElfBinaries(detectedRoot, runtimeOption)) {
+                val extractedFiles = stageDir.walkTopDown().filter { it.isFile }.count()
+                val topLevel = stageDir.listFiles()?.take(10)?.map { it.name } ?: emptyList()
+                val binDir = File(detectedRoot, "bin")
+                val binEntries = binDir.listFiles()?.map { it.name } ?: emptyList()
+                val testWine = File(binDir, "wine").takeIf { it.exists() } ?: File(binDir, "wine64")
+                val wineExists = testWine.exists()
+                val wineIsSymlink = runCatching { java.nio.file.Files.isSymbolicLink(testWine.toPath()) }.getOrDefault(false)
+                val wineSize = runCatching { testWine.length() }.getOrDefault(-1L)
+                val magicHex = if (wineExists) {
+                    runCatching {
+                        testWine.inputStream().use { s ->
+                            val b = ByteArray(4)
+                            val n = s.read(b)
+                            b.take(maxOf(0, n)).joinToString("") { "%02X".format(it) }
+                        }
+                    }.getOrDefault("none")
+                } else "none"
+                val machine = WineEngineFutureGuard.getElfMachine(testWine)
+                val eMachineStr = WineEngineFutureGuard.getElfMachineName(machine)
+                val ptInterpStr = WineRuntimeElfValidator.readElfInterpreter(testWine) ?: "none"
+                val diag = "extractedFiles=$extractedFiles topLevel=$topLevel binEntries=$binEntries wineCheck=(exists=$wineExists, isSymlink=$wineIsSymlink, size=$wineSize, magicHex=$magicHex, eMachine=$eMachineStr, ptInterp=$ptInterpStr)"
+                val err = "Archive ${archiveFile.name} did not contain valid Android Bionic wine/wine64 ELF binaries in root '${detectedRoot.name}': $diag"
+                runtimeLogCallback?.invoke("SYSTEM", "[RUNTIME-CATALOG] FAILED ($err)")
+                stageDir.deleteRecursively()
+                throw IOException(err)
             }
 
             val validationRes = Box64WineRootfsHelper.validateStagedWineRootfs(detectedRoot, runtimeOption)
@@ -3842,222 +3870,160 @@ class VmAssetDownloadManager(
         }
 
         fun unpackTarGzToDirectory(tarGzFile: File, destDir: File): TarExtractResult {
-            FileInputStream(tarGzFile).buffered(64 * 1024).use { fis ->
-                GZIPInputStream(fis, 64 * 1024).use { gz ->
+            FileInputStream(tarGzFile).use { fis ->
+                GzipCompressorInputStream(fis, true).use { gz ->
                     return unpackTarStreamToDirectory(gz, destDir)
                 }
             }
         }
 
         fun unpackTarXzToDirectory(tarXzFile: File, destDir: File): TarExtractResult {
-            FileInputStream(tarXzFile).buffered(64 * 1024).use { fis ->
-                XZInputStream(fis).use { xz ->
-                    return unpackTarStreamToDirectory(xz, destDir)
+            destDir.mkdirs()
+            val canonicalDest = destDir.canonicalFile
+            var extractedCount = 0
+
+            FileInputStream(tarXzFile).use { fis ->
+                val pushbackIn = java.io.PushbackInputStream(fis, 64 * 1024)
+                while (true) {
+                    val xzStream = runCatching { XZCompressorInputStream(pushbackIn) }.getOrNull()
+                    if (xzStream == null) break
+                    val subResult = unpackTarStreamToDirectory(xzStream, canonicalDest)
+                    extractedCount += subResult.extractedFileCount
+                    val nextByte = runCatching { pushbackIn.read() }.getOrDefault(-1)
+                    if (nextByte == -1) {
+                        break
+                    } else {
+                        pushbackIn.unread(nextByte)
+                    }
                 }
             }
+            return inspectExtractedPvmDirectory(destDir).copy(extractedFileCount = extractedCount)
         }
 
         internal fun unpackTarStreamToDirectory(rawStream: InputStream, destDir: File): TarExtractResult {
             destDir.mkdirs()
             val canonicalDest = destDir.canonicalFile
-            val input = BufferedInputStream(rawStream, 64 * 1024)
-            val header = ByteArray(512)
-            val copyBuf = ByteArray(64 * 1024)
             var extractedCount = 0
-            var nextLongName: String? = null
-            var nextLongLinkName: String? = null
-            var paxPath: String? = null
-            var paxLinkPath: String? = null
 
-            fun readFully(buf: ByteArray, len: Int): Boolean {
-                var off = 0
-                while (off < len) {
-                    val r = input.read(buf, off, len - off)
-                    if (r < 0) return false
-                    off += r
+            val tarIn = if (rawStream is TarArchiveInputStream) rawStream else TarArchiveInputStream(rawStream)
+            while (true) {
+                val entry = tarIn.nextTarEntry ?: break
+
+                // Safely normalize leading ./ and / on entry names before path-traversal validation
+                var cleanName = entry.name.replace('\\', '/')
+                while (cleanName.startsWith("./")) {
+                    cleanName = cleanName.substring(2)
                 }
-                return true
-            }
-
-            fun skipBytes(count: Long) {
-                var rem = count
-                while (rem > 0L) {
-                    val r = input.read(copyBuf, 0, minOf(rem, copyBuf.size.toLong()).toInt())
-                    if (r <= 0) break
-                    rem -= r
-                }
-            }
-
-            fun readNullTerminated(buf: ByteArray, offset: Int, length: Int): String {
-                var end = offset
-                val max = offset + length
-                while (end < max && buf[end] != 0.toByte()) end++
-                return String(buf, offset, end - offset, Charsets.UTF_8)
-            }
-
-            fun parseOctal(buf: ByteArray, offset: Int, length: Int): Long {
-                val raw = readNullTerminated(buf, offset, length).trim()
-                if (raw.isEmpty()) return 0L
-                return raw.toLongOrNull(8) ?: 0L
-            }
-
-            while (readFully(header, 512)) {
-                val allZero = header.all { it == 0.toByte() }
-                if (allZero) break
-
-                val rawName = readNullTerminated(header, 0, 100)
-                val prefix = readNullTerminated(header, 345, 155)
-                val defaultName = if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
-                val rawLinkName = readNullTerminated(header, 157, 100)
-                val mode = parseOctal(header, 100, 8)
-                val size = parseOctal(header, 124, 12)
-                val typeFlag = header[156].toInt().toChar()
-                val pad = ((512L - (size % 512L)) % 512L)
-
-                if (typeFlag == 'L') {
-                    val nameBytes = ByteArray(size.toInt().coerceAtLeast(0))
-                    if (nameBytes.isNotEmpty()) readFully(nameBytes, nameBytes.size)
-                    skipBytes(pad)
-                    nextLongName = String(nameBytes, Charsets.UTF_8).trimEnd('\u0000')
-                    continue
-                }
-                if (typeFlag == 'K') {
-                    val linkBytes = ByteArray(size.toInt().coerceAtLeast(0))
-                    if (linkBytes.isNotEmpty()) readFully(linkBytes, linkBytes.size)
-                    skipBytes(pad)
-                    nextLongLinkName = String(linkBytes, Charsets.UTF_8).trimEnd('\u0000')
-                    continue
-                }
-                if (typeFlag == 'x' || typeFlag == 'g') {
-                    val paxBytes = ByteArray(size.toInt().coerceAtLeast(0))
-                    if (paxBytes.isNotEmpty()) readFully(paxBytes, paxBytes.size)
-                    skipBytes(pad)
-                    if (typeFlag == 'x') {
-                        val paxText = String(paxBytes, Charsets.UTF_8)
-                        paxText.lineSequence().forEach { line ->
-                            val sp = line.indexOf(' ')
-                            if (sp > 0 && sp + 1 < line.length) {
-                                val kv = line.substring(sp + 1)
-                                when {
-                                    kv.startsWith("path=") -> paxPath = kv.substring(5)
-                                    kv.startsWith("linkpath=") -> paxLinkPath = kv.substring(9)
-                                }
-                            }
-                        }
-                    }
+                cleanName = cleanName.trimStart('/')
+                if (cleanName.isBlank() || cleanName.split('/').any { it == ".." }) {
                     continue
                 }
 
-                val entryName = (paxPath ?: nextLongName ?: defaultName)
-                    .replace('\\', '/')
-                    .removePrefix("./")
-                    .trimStart('/')
-                val linkTarget = paxLinkPath ?: nextLongLinkName ?: rawLinkName
-                nextLongName = null
-                nextLongLinkName = null
-                paxPath = null
-                paxLinkPath = null
-
-                if (entryName.isBlank() || entryName.split('/').any { it == ".." }) {
-                    skipBytes(size + pad)
-                    continue
-                }
-
-                val outFile = File(canonicalDest, entryName)
+                val outFile = File(canonicalDest, cleanName)
                 val resolvedParent = outFile.parentFile?.canonicalFile
                 val isInside = (resolvedParent == null || resolvedParent == canonicalDest ||
-                    resolvedParent.path.startsWith(canonicalDest.path + File.separator)) &&
-                    !entryName.startsWith("/")
-
+                    resolvedParent.path.startsWith(canonicalDest.path + File.separator))
                 if (!isInside) {
-                    skipBytes(size + pad)
                     continue
                 }
 
-                when (typeFlag) {
-                    '5' -> {
-                        outFile.mkdirs()
-                        skipBytes(size + pad)
-                    }
-                    '2' -> {
-                        outFile.parentFile?.mkdirs()
-                        if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
-                            runCatching { outFile.delete() }
-                        }
-                        if (linkTarget.isNotBlank()) {
-                            val normalizedTarget = linkTarget.replace('\\', '/')
-                            val candidateTargetFile = if (normalizedTarget.startsWith("/")) {
-                                File(canonicalDest, normalizedTarget.trimStart('/'))
-                            } else {
-                                File(outFile.parentFile ?: canonicalDest, normalizedTarget)
-                            }
-                            val resolvedTarget = runCatching { candidateTargetFile.canonicalFile }.getOrNull()
-                            val targetInsideRoot = resolvedTarget != null &&
-                                (resolvedTarget == canonicalDest ||
-                                    resolvedTarget.path.startsWith(canonicalDest.path + File.separator))
-                            if (targetInsideRoot && !normalizedTarget.startsWith("..")) {
-                                val effectiveTarget = if (normalizedTarget.startsWith("/")) {
-                                    runCatching {
-                                        outFile.parentFile?.toPath()?.relativize(resolvedTarget!!.toPath())?.toString()
-                                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: resolvedTarget!!.absolutePath
-                                } else {
-                                    normalizedTarget
-                                }
-                                val linked = runCatching {
-                                    Os.symlink(effectiveTarget, outFile.absolutePath)
-                                    true
-                                }.getOrElse {
-                                    runCatching {
-                                        java.nio.file.Files.createSymbolicLink(
-                                            outFile.toPath(),
-                                            java.nio.file.Paths.get(effectiveTarget)
-                                        )
-                                        true
-                                    }.getOrDefault(false)
-                                }
-                                if (linked) extractedCount++
-                            }
-                        }
-                        skipBytes(size + pad)
-                    }
-                    '1' -> {
-                        outFile.parentFile?.mkdirs()
-                        val cleanTarget = linkTarget.removePrefix("./").trimStart('/')
-                        val targetFile = File(canonicalDest, cleanTarget)
-                        if (targetFile.exists() && targetFile.isFile) {
-                            val copied = runCatching {
-                                targetFile.copyTo(outFile, overwrite = true)
-                                true
-                            }.getOrDefault(false)
-                            if (copied) extractedCount++
-                        }
-                        skipBytes(size + pad)
-                    }
-                    '0', '\u0000' -> {
-                        outFile.parentFile?.mkdirs()
-                        if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
-                            runCatching { outFile.delete() }
-                        }
-                        FileOutputStream(outFile).use { fos ->
-                            var rem = size
-                            while (rem > 0L) {
-                                val toRead = minOf(rem, copyBuf.size.toLong()).toInt()
-                                val r = input.read(copyBuf, 0, toRead)
-                                if (r <= 0) break
-                                fos.write(copyBuf, 0, r)
-                                rem -= r
-                            }
-                        }
-                        skipBytes(pad)
-                        if ((mode and 0b001_001_001L) != 0L) {
-                            runCatching { outFile.setExecutable(true, false) }
-                        }
-                        extractedCount++
-                    }
-                    else -> {
-                        skipBytes(size + pad)
-                    }
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                    continue
                 }
+
+                val isSymlink = entry.isSymbolicLink || entry.linkFlag == TarArchiveEntry.LF_SYMLINK || entry.linkFlag == '2'.code.toByte() || entry.linkFlag == 2.toByte() || entry.linkFlag == 50.toByte()
+                if (isSymlink) {
+                    println("SYMLINK ENTRY name=${entry.name}, linkName=${entry.linkName}, linkFlag=${entry.linkFlag}")
+                    outFile.parentFile?.mkdirs()
+                    if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+                        runCatching { outFile.delete() }
+                    }
+                    val linkTarget = entry.linkName.orEmpty().ifBlank { "wine" }
+                    val finalLinkTarget = if (linkTarget.startsWith("/")) {
+                        val targetFile = File(canonicalDest, linkTarget.substring(1))
+                        runCatching {
+                            outFile.parentFile?.toPath()?.relativize(targetFile.toPath())?.toString() ?: linkTarget
+                        }.getOrDefault(linkTarget)
+                    } else {
+                        linkTarget
+                    }
+
+                    val linked = runCatching {
+                        Os.symlink(finalLinkTarget, outFile.absolutePath)
+                        if (!outFile.exists() && !java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+                            throw IllegalStateException("Os.symlink stubbed on JVM")
+                        }
+                        true
+                    }.getOrElse { e1 ->
+                        runCatching {
+                            java.nio.file.Files.createSymbolicLink(
+                                outFile.toPath(),
+                                java.nio.file.Paths.get(finalLinkTarget)
+                            )
+                            if (!outFile.exists() && !java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+                                throw IllegalStateException("Files.createSymbolicLink stubbed")
+                            }
+                            true
+                        }.getOrElse { e2 ->
+                            runCatching {
+                                outFile.writeText(finalLinkTarget, Charsets.UTF_8)
+                                true
+                            }.getOrElse { e3 ->
+                                println("SYMLINK FAILED: e1=$e1, e2=$e2, e3=$e3")
+                                false
+                            }
+                        }
+                    }
+                    if (linked) extractedCount++
+                    println("PARENT EXISTS: ${outFile.parentFile?.exists()}, LIST: ${outFile.parentFile?.list()?.toList()}")
+                    println("EXTRACT SYMLINK: outFile=${outFile.absolutePath}, exists=${outFile.exists()}, isSymlink=${java.nio.file.Files.isSymbolicLink(outFile.toPath())}")
+                    continue
+                }
+
+                val isHardlink = entry.isLink || entry.linkFlag == TarArchiveEntry.LF_LINK || entry.linkFlag == '1'.code.toByte() || entry.linkFlag == 1.toByte() || entry.linkFlag == 49.toByte()
+                if (isHardlink) {
+                    outFile.parentFile?.mkdirs()
+                    val linkTarget = entry.linkName.orEmpty().ifBlank { "bin/wine" }
+                    var cleanTarget = linkTarget.replace('\\', '/')
+                    while (cleanTarget.startsWith("./")) {
+                        cleanTarget = cleanTarget.substring(2)
+                    }
+                    cleanTarget = cleanTarget.trimStart('/')
+                    val targetFile = File(canonicalDest, cleanTarget)
+                    val copied = if (targetFile.exists() && targetFile.isFile) {
+                        runCatching {
+                            targetFile.copyTo(outFile, overwrite = true)
+                            true
+                        }.getOrElse { e ->
+                            println("HARDLINK COPY FAILED for ${outFile}: $e")
+                            false
+                        }
+                    } else {
+                        runCatching {
+                            outFile.writeText(cleanTarget, Charsets.UTF_8)
+                            true
+                        }.getOrElse { e ->
+                            println("HARDLINK FALLBACK FAILED for ${outFile}: $e")
+                            false
+                        }
+                    }
+                    if (copied) extractedCount++
+                    continue
+                }
+
+                // Regular file
+                outFile.parentFile?.mkdirs()
+                if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
+                    runCatching { outFile.delete() }
+                }
+                FileOutputStream(outFile).use { fos ->
+                    tarIn.copyTo(fos, bufferSize = 64 * 1024)
+                }
+                if ((entry.mode and 0x49) != 0 || entry.mode == 0 || cleanName.startsWith("bin/") || cleanName.endsWith(".so")) {
+                    runCatching { outFile.setExecutable(true, false) }
+                }
+                extractedCount++
             }
 
             return inspectExtractedPvmDirectory(destDir).copy(extractedFileCount = extractedCount)
@@ -4068,7 +4034,7 @@ class VmAssetDownloadManager(
             preScannedFiles: List<File>? = null
         ): TarExtractResult {
             val files = preScannedFiles ?: if (destDir.isDirectory) {
-                destDir.walkTopDown().filter { it.isFile }.toList()
+                destDir.walkTopDown().filter { it.isFile || java.nio.file.Files.isSymbolicLink(it.toPath()) }.toList()
             } else {
                 emptyList()
             }

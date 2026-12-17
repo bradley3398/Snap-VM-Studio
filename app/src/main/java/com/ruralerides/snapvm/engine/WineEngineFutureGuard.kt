@@ -143,7 +143,7 @@ object WineEngineFutureGuard {
     const val ELF_MACHINE_386 = 3 // 0x03
 
     fun isValidElfMagic(file: File?): Boolean {
-        if (file == null || !file.isFile || file.length() < 4L) return false
+        if (file == null || !file.exists()) return false
         return runCatching {
             file.inputStream().use { ins ->
                 val b0 = ins.read()
@@ -156,12 +156,17 @@ object WineEngineFutureGuard {
     }
 
     fun getElfMachine(file: File?): Int {
-        if (file == null || !file.isFile || file.length() < 20L) return -1
+        if (file == null || !file.exists()) return -1
         return runCatching {
             file.inputStream().use { ins ->
                 val buf = ByteArray(20)
-                val read = ins.read(buf)
-                if (read < 20) return -1
+                var total = 0
+                while (total < 20) {
+                    val r = ins.read(buf, total, 20 - total)
+                    if (r <= 0) break
+                    total += r
+                }
+                if (total < 20) return -1
                 if (buf[0] != 0x7F.toByte() || buf[1] != 'E'.code.toByte() ||
                     buf[2] != 'L'.code.toByte() || buf[3] != 'F'.code.toByte()
                 ) {
@@ -185,7 +190,7 @@ object WineEngineFutureGuard {
         if (!binDir.isDirectory) return false
         val wineBin = File(binDir, "wine")
         val wine64Bin = File(binDir, "wine64")
-        if (!wineBin.isFile || !isValidElfMagic(wineBin)) return false
+        if (!wineBin.exists() || !isValidElfMagic(wineBin)) return false
         runCatching { wineBin.setExecutable(true, false) }
         val wine64Path = wine64Bin.toPath()
         val isBrokenLink = runCatching {
@@ -211,7 +216,7 @@ object WineEngineFutureGuard {
         if (wineRoot == null || !wineRoot.isDirectory) return null
         val wine64 = File(wineRoot, "bin/wine64")
         val wine = File(wineRoot, "bin/wine")
-        val wine64IsAliasToWine = wine64.isFile && wine.isFile && isValidElfMagic(wine) && isValidElfMagic(wine64) && (
+        val wine64IsAliasToWine = wine64.exists() && wine.exists() && isValidElfMagic(wine) && isValidElfMagic(wine64) && (
             runCatching {
                 java.nio.file.Files.isSameFile(wine64.toPath(), wine.toPath()) ||
                     wine64.canonicalFile == wine.canonicalFile
@@ -220,7 +225,7 @@ object WineEngineFutureGuard {
                     runCatching { wine64.readBytes().contentEquals(wine.readBytes()) }.getOrDefault(false))
             )
         val candidates = (if (wine64IsAliasToWine) listOf(wine, wine64) else listOf(wine64, wine))
-            .filter { it.isFile && isValidElfMagic(it) }
+            .filter { it.exists() && isValidElfMagic(it) }
 
         // Prefer x86_64 binary if present so Box64 / FEX x86_64 translation executes cleanly
         val x64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_X86_64 }
@@ -247,7 +252,7 @@ object WineEngineFutureGuard {
         val candidates = listOf(
             File(wineRoot, "bin/wineserver"),
             File(wineRoot, "bin/wineserver.elf")
-        ).filter { it.isFile && isValidElfMagic(it) }
+        ).filter { it.exists() && isValidElfMagic(it) }
 
         val x64 = candidates.firstOrNull { getElfMachine(it) == ELF_MACHINE_X86_64 }
         if (x64 != null) {
