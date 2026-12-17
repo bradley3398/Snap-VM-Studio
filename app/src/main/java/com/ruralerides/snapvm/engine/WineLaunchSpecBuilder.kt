@@ -229,6 +229,18 @@ object WineLaunchSpecBuilder {
     const val WINE_DEBUG_DEFAULT = "err+all,fixme-all,warn-all"
     const val BOX64_CPU_NAME = "SnapVM Virtual x86_64 CPU"
 
+    fun isArm64EcRuntime(wineRootfs: File?): Boolean {
+        if (wineRootfs == null) return false
+        val loaderAudit = WineEngineFutureGuard.auditWineLoader(wineRootfs)
+        if (loaderAudit.wineArch == "ARM64") return true
+        val lowName = wineRootfs.name.lowercase()
+        if (lowName.contains("arm64ec") || lowName.contains("aarch64")) return true
+        if (lowName == "bionic_proton_x86_64" && File(wineRootfs, "lib/wine/aarch64-unix").isDirectory) {
+            return true
+        }
+        return File(wineRootfs, "lib/wine/arm64ec-windows").isDirectory
+    }
+
     fun resolveWineDisplay(
         abstractUnixBound: Boolean,
         displayNumber: Int = 0,
@@ -237,9 +249,13 @@ object WineLaunchSpecBuilder {
         filesystemUnixBound: Boolean = false
     ): String {
         if (isArm64EcRuntime) {
+            // ARM64EC Bionic Proton resolves Termux sysroot libX11.so/libxcb.so whose compiled
+            // UNIX_PATH ignores $TMPDIR and looks for /data/data/com.termux/files/usr/tmp/.X11-unix/X0.
+            // Prefer loopback TCP 127.0.0.1:0 whenever TCP 127.0.0.1:6000 is listening so XOpenDisplay
+            // connects identically across all OEM SELinux policies and libX11 builds.
             return when {
-                filesystemUnixBound -> ":$displayNumber"
                 tcpBound -> "127.0.0.1:$displayNumber"
+                filesystemUnixBound -> ":$displayNumber"
                 abstractUnixBound -> ":$displayNumber"
                 else -> "127.0.0.1:$displayNumber"
             }
@@ -249,12 +265,14 @@ object WineLaunchSpecBuilder {
 
     /**
      * Guarantees `err+x11drv` and `err+module` (plus `warn+x11drv,warn+win` when [includeX11Warnings]
-     * is enabled) are present and never negated by `-x11drv`/`-module`/`-win`, so `dlopen` or
-     * `XOpenDisplay` failures always print their exact root cause in Wine logs.
+     * is enabled and `trace+x11drv,trace+module` when [includeArm64EcTraces] is enabled) are present
+     * and never negated by `-x11drv`/`-module`/`-win`, so `wine_dlopen`, `unix_lib`, `XOpenDisplay`,
+     * and `WM_NCCREATE` calls right before `nodrv_CreateWindow` always appear in Wine logs.
      */
     fun ensureX11AndModuleDebugChannels(
         rawDebug: String?,
-        includeX11Warnings: Boolean = true
+        includeX11Warnings: Boolean = true,
+        includeArm64EcTraces: Boolean = false
     ): String {
         val tokens = rawDebug.orEmpty()
             .ifBlank { WINE_DEBUG_DEFAULT }
@@ -265,7 +283,8 @@ object WineLaunchSpecBuilder {
                 val low = tok.lowercase()
                 low == "-x11drv" || low == "err-x11drv" ||
                     low == "-module" || low == "err-module" ||
-                    (includeX11Warnings && (low == "warn-x11drv" || low == "-win" || low == "warn-win"))
+                    (includeX11Warnings && (low == "warn-x11drv" || low == "-win" || low == "warn-win")) ||
+                    (includeArm64EcTraces && (low == "trace-x11drv" || low == "trace-module"))
             }
             .toMutableList()
         if (tokens.none { it.equals("err+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
@@ -280,6 +299,14 @@ object WineLaunchSpecBuilder {
             }
             if (tokens.none { it.equals("warn+win", ignoreCase = true) || it.equals("+win", ignoreCase = true) }) {
                 tokens.add("warn+win")
+            }
+        }
+        if (includeArm64EcTraces) {
+            if (tokens.none { it.equals("trace+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
+                tokens.add("trace+x11drv")
+            }
+            if (tokens.none { it.equals("trace+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
+                tokens.add("trace+module")
             }
         }
         return tokens.distinct().joinToString(",")
@@ -359,10 +386,13 @@ object WineLaunchSpecBuilder {
         val candidates = if (isArm64) {
             listOf(
                 File(wineRootfs, "lib/wine/aarch64-windows"),
+                File(wineRootfs, "lib/wine/arm64ec-windows"),
+                File(wineRootfs, "aarch64-windows"),
                 File(wineRootfs, "lib/wine/x86_64-windows"),
                 File(wineRootfs, "lib/wine/i386-windows"),
                 File(wineRootfs, "lib/wine"),
                 File(wineRootfs, "lib64/wine/aarch64-windows"),
+                File(wineRootfs, "lib64/wine/arm64ec-windows"),
                 File(wineRootfs, "lib64/wine/x86_64-windows"),
                 File(wineRootfs, "lib64/wine/i386-windows"),
                 File(wineRootfs, "lib64/wine")
@@ -488,6 +518,23 @@ object WineLaunchSpecBuilder {
                 (mode.isEmpty() || mode == "d")
         }
 
+        // Never allow winex11.drv to be disabled, and disable winewayland.drv/winemac.drv
+        // so Proton 10/11 ARM64EC always initializes X11 rather than failing over to nodrv.
+        tokens.removeAll { token ->
+            val key = token.substringBefore('=').trim().lowercase()
+            val mode = token.substringAfter('=', "").trim().lowercase()
+            (key == "winex11" || key == "winex11.drv") && (mode.isEmpty() || mode == "d")
+        }
+        if (tokens.none { it.substringBefore('=').trim().equals("winex11.drv", ignoreCase = true) }) {
+            tokens.add("winex11.drv=b")
+        }
+        if (tokens.none { it.substringBefore('=').trim().equals("winewayland.drv", ignoreCase = true) }) {
+            tokens.add("winewayland.drv=d")
+        }
+        if (tokens.none { it.substringBefore('=').trim().equals("winemac.drv", ignoreCase = true) }) {
+            tokens.add("winemac.drv=d")
+        }
+
         if (disableWineVulkan) {
             val hasWineVulkan = tokens.any {
                 it.substringBefore('=').trim().equals("winevulkan", ignoreCase = true)
@@ -556,10 +603,7 @@ object WineLaunchSpecBuilder {
 
         val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
         val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
-        val isArm64EcProton = isArm64Wine ||
-            wineRootfs?.name?.contains("arm64ec", ignoreCase = true) == true ||
-            (wineRootfs?.name?.equals("bionic_proton_x86_64", ignoreCase = true) == true &&
-                File(wineRootfs, "lib/wine/aarch64-unix").isDirectory)
+        val isArm64EcProton = isArm64EcRuntime(wineRootfs)
         val wrapped = wineLoaderAudit?.wrappedWithBox64 ?: true
         env["DISPLAY"] = resolveWineDisplay(
             abstractUnixBound = preferAbstractUnixDisplay,
@@ -586,8 +630,12 @@ object WineLaunchSpecBuilder {
             env["PROTON_NO_NTSYNC"] = "1"
         }
         val baseWineDebug = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
-        env["WINEDEBUG"] = if (!wrapped) {
-            ensureX11AndModuleDebugChannels(baseWineDebug, includeX11Warnings = true)
+        env["WINEDEBUG"] = if (!wrapped || isArm64EcProton) {
+            ensureX11AndModuleDebugChannels(
+                baseWineDebug,
+                includeX11Warnings = true,
+                includeArm64EcTraces = isArm64EcProton
+            )
         } else {
             baseWineDebug
         }

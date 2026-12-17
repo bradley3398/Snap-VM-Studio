@@ -3091,8 +3091,10 @@ object WinlatorSysrootProvisioner {
             if (wineRootfs != null && wineRootfs.isDirectory) {
                 File(wineRootfs, "lib").takeIf { it.isDirectory }?.let { add(it) }
                 File(wineRootfs, "lib64").takeIf { it.isDirectory }?.let { add(it) }
+                File(wineRootfs, "usr/lib").takeIf { it.isDirectory }?.let { add(it) }
+                File(wineRootfs, "lib/wine/bionic_proton_11_arm64ec/lib").takeIf { it.isDirectory }?.let { add(it) }
             }
-        }
+        }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
         for (dir in aliasDirs) {
             for ((versioned, unversioned) in X11_BIDIRECTIONAL_SONAME_PAIRS) {
                 val verFile = File(dir, versioned)
@@ -3339,7 +3341,15 @@ object WinlatorSysrootProvisioner {
         }
 
         val winRelDirs = if (isArm64) {
-            listOf("lib/wine/aarch64-windows", "lib64/wine/aarch64-windows", "lib/wine/x86_64-windows", "lib64/wine/x86_64-windows")
+            listOf(
+                "lib/wine/aarch64-windows",
+                "lib/wine/arm64ec-windows",
+                "aarch64-windows",
+                "lib64/wine/aarch64-windows",
+                "lib64/wine/arm64ec-windows",
+                "lib/wine/x86_64-windows",
+                "lib64/wine/x86_64-windows"
+            )
         } else {
             listOf("lib/wine/x86_64-windows", "lib64/wine/x86_64-windows")
         }
@@ -3377,6 +3387,15 @@ object WinlatorSysrootProvisioner {
                 }
         }
 
+        fun formatPeMachineTag(f: File): String = when (val pe = WineEngineFutureGuard.inspectPeMachine(f)) {
+            WineEngineFutureGuard.PE_MACHINE_AMD64 -> "AMD64"
+            WineEngineFutureGuard.PE_MACHINE_ARM64 -> "ARM64"
+            0xA641 -> "ARM64EC"
+            0x014C -> "I386"
+            null -> "non-PE"
+            else -> "0x${pe.toString(16)}"
+        }
+
         // Find best matching winex11.drv (PE DLL)
         val expectedPeMachine = if (isArm64) null else WineEngineFutureGuard.PE_MACHINE_AMD64
         fun isUsableWinDrv(f: File): Boolean {
@@ -3392,8 +3411,9 @@ object WinlatorSysrootProvisioner {
             ?: sys32Drv?.takeIf { isUsableWinDrv(it) }
 
         if (bestWinDrvSource != null) {
-            val primaryWinRel = if (isArm64 && File(wineRootfs, "lib/wine/aarch64-windows").isDirectory) {
-                "lib/wine/aarch64-windows"
+            val primaryWinRel = if (isArm64) {
+                listOf("lib/wine/aarch64-windows", "lib/wine/arm64ec-windows", "lib/wine/x86_64-windows")
+                    .firstOrNull { File(wineRootfs, it).isDirectory } ?: "lib/wine/aarch64-windows"
             } else {
                 "lib/wine/x86_64-windows"
             }
@@ -3406,9 +3426,19 @@ object WinlatorSysrootProvisioner {
                     }
                 }
             }
-            if (sys32Drv != null && sys32Drv.parentFile?.isDirectory == true && (!sys32Drv.isFile || sys32Drv.length() == 0L)) {
-                if (runCatching { bestWinDrvSource.copyTo(sys32Drv, overwrite = true); sys32Drv.setReadable(true, false); true }.getOrDefault(false)) {
-                    repaired += "system32/winex11.drv<-${bestWinDrvSource.parentFile?.name}"
+            if (sys32Drv != null && sys32Drv.parentFile?.isDirectory == true) {
+                val srcPe = WineEngineFutureGuard.inspectPeMachine(bestWinDrvSource)
+                val sys32Pe = WineEngineFutureGuard.inspectPeMachine(sys32Drv)
+                val sys32MissingOrMismatch = !sys32Drv.isFile ||
+                    sys32Drv.length() == 0L ||
+                    (srcPe != null && sys32Pe != srcPe) ||
+                    (bestWinDrvSource.absolutePath != sys32Drv.absolutePath && sys32Drv.length() != bestWinDrvSource.length())
+                if (sys32MissingOrMismatch) {
+                    ContainerLockManager.unlinkBeforeWrite(sys32Drv)
+                    if (ContainerLockManager.atomicCopy(bestWinDrvSource, sys32Drv)) {
+                        runCatching { sys32Drv.setReadable(true, false) }
+                        repaired += "system32/winex11.drv<-${bestWinDrvSource.parentFile?.name}(${formatPeMachineTag(bestWinDrvSource)})"
+                    }
                 }
             }
         }
@@ -3453,10 +3483,10 @@ object WinlatorSysrootProvisioner {
         val foundDrvPaths = buildList {
             winRelDirs.forEach { rel ->
                 val f = File(wineRootfs, "$rel/winex11.drv")
-                if (f.isFile && f.length() > 0L) add("$rel/winex11.drv(${f.length()}B)")
+                if (f.isFile && f.length() > 0L) add("$rel/winex11.drv(${f.length()}B:${formatPeMachineTag(f)})")
             }
             if (sys32Drv != null && sys32Drv.isFile && sys32Drv.length() > 0L) {
-                add("system32/winex11.drv(${sys32Drv.length()}B)")
+                add("system32/winex11.drv(${sys32Drv.length()}B:${formatPeMachineTag(sys32Drv)})")
             }
         }
         val foundSoPaths = buildList {

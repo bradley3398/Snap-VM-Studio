@@ -41,12 +41,15 @@ object AdrenoToolsDriverManager {
         val errorMessage: String? = null
     )
 
+    private val REGEX_GEN_8XX = Regex("""(?<![0-9])(a8xx|8xx|830|8\s*elite|gen\s*4|v26)(?![0-9])""")
+    private val REGEX_GEN_7XX = Regex("""(?<![0-9])(a7xx|7xx|740|750)(?![0-9])""")
+    private val REGEX_GEN_6XX = Regex("""(?<![0-9])(a6xx|6xx|650|660)(?![0-9])""")
+
     fun classifyDriverGeneration(name: String, driverVersion: String, soFileName: String): DriverTargetGeneration {
         val text = "$name $driverVersion $soFileName".lowercase(Locale.ROOT)
-        val mentions8xx = text.contains("a8xx") || text.contains("8xx") || text.contains("830") ||
-            text.contains("8 elite") || text.contains("gen 4") || text.contains("v26")
-        val mentions7xx = text.contains("a7xx") || text.contains("7xx") || text.contains("740") || text.contains("750")
-        val mentions6xx = text.contains("a6xx") || text.contains("6xx") || text.contains("650") || text.contains("660")
+        val mentions8xx = REGEX_GEN_8XX.containsMatchIn(text)
+        val mentions7xx = REGEX_GEN_7XX.containsMatchIn(text)
+        val mentions6xx = REGEX_GEN_6XX.containsMatchIn(text)
 
         return when {
             text.contains("unified") || (mentions8xx && (mentions7xx || mentions6xx)) ->

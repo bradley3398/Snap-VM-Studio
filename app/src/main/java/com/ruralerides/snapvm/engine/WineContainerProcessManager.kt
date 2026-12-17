@@ -929,8 +929,19 @@ class WineContainerProcessManager(
         WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
         WineRuntimeDoctor.ensureMachineId(context.filesDir)
         val rtX11Aliases = BionicSoRepositoryManager.ensureRuntimeX11SonameAliases(readyWineRootfs)
+        val runtimeHasBundledLibX11 = listOf(
+            File(readyWineRootfs, "lib/libX11.so.6"),
+            File(readyWineRootfs, "lib/libX11.so"),
+            File(readyWineRootfs, "lib64/libX11.so.6"),
+            File(readyWineRootfs, "lib64/libX11.so"),
+            File(readyWineRootfs, "usr/lib/libX11.so.6"),
+            File(readyWineRootfs, "usr/lib/libX11.so"),
+            File(readyWineRootfs, "lib/wine/bionic_proton_11_arm64ec/lib/libX11.so.6")
+        ).any { it.exists() && it.length() > 0L }
         if (rtX11Aliases.isNotEmpty()) {
             appendLog("SYSTEM", "[WINE-X11-ALIASES] Created ${rtX11Aliases.size} runtime-local X11 SONAME alias(es): ${rtX11Aliases.joinToString(", ")}")
+        } else if (!runtimeHasBundledLibX11) {
+            appendLog("SYSTEM", "[WINE-X11-ALIASES] ${readyWineRootfs.name} does not bundle libX11.so.6 in lib/ — delegating X11 client libs to bionic_arm64_sysroot/usr/lib (TCP 127.0.0.1:0 preferred)")
         }
         val abstractUnixListening = xServer.isAbstractUnixListening()
         val tcpListening = xServer.isTcpListening()
@@ -1239,10 +1250,13 @@ class WineContainerProcessManager(
             }
         }
 
+        val isArm64EcLaunch = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
         env["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
             env["WINEDEBUG"],
-            includeX11Warnings = true
+            includeX11Warnings = true,
+            includeArm64EcTraces = isArm64EcLaunch
         )
+        appendLog("CMD", "WINEDEBUG=${env["WINEDEBUG"]} | WINEDLLOVERRIDES=${env["WINEDLLOVERRIDES"]}")
         env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
         // Re-apply hardware guard after wineboot in case any helper modified WINEPRELOADRESERVE or BOX64_*
         applyHardwareSafeWineEnv(
@@ -1577,7 +1591,8 @@ class WineContainerProcessManager(
                 updateEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 updateEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
                     updateEnv["WINEDEBUG"],
-                    includeX11Warnings = true
+                    includeX11Warnings = true,
+                    includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(wineRootfs)
                 )
                 updateEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val updateArgs = buildArchRoutedWineCommand(translatorBin, wineElf, listOf("wineboot", "-u"))
@@ -1654,7 +1669,8 @@ class WineContainerProcessManager(
                 initEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 initEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
                     initEnv["WINEDEBUG"],
-                    includeX11Warnings = true
+                    includeX11Warnings = true,
+                    includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(wineRootfs)
                 )
                 initEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot", "--init"))
@@ -2010,7 +2026,8 @@ class WineContainerProcessManager(
             )
             builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
                 wineCfg.resolveWineDebugChannels(),
-                includeX11Warnings = true
+                includeX11Warnings = true,
+                includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
             )
             val resolvedLocale = wineCfg.wineLocale.trim().ifBlank { "C.UTF-8" }
             builtEnv["LC_ALL"] = resolvedLocale

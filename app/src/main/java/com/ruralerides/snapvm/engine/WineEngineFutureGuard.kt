@@ -488,7 +488,9 @@ object WineEngineFutureGuard {
         val inspectedFiles = listOf(
             File(sys32Dir, "kernel32.dll"),
             File(sys32Dir, "wineboot.exe"),
-            File(sys32Dir, "winefile.exe")
+            File(sys32Dir, "winefile.exe"),
+            File(sys32Dir, "winex11.drv"),
+            File(sys32Dir, "win32u.dll")
         )
         val existingInspected = inspectedFiles.filter { it.exists() || java.nio.file.Files.isSymbolicLink(it.toPath()) }
         if (existingInspected.isEmpty()) {
@@ -1097,10 +1099,17 @@ object WineEngineFutureGuard {
         if (wantsTurnip) {
             val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(filesDir, nativeLibraryDir, config)
             val verifiedIcdFile = verifyIcdJsonAndLibrary(resolvedGpu.icdJsonPath)
+            val driverPathHints = buildList {
+                config.customTurnipDriverId?.let { add(it) }
+                resolvedGpu.extraLdLibraryPath
+                    ?.split(':')
+                    ?.filter { it.isNotBlank() }
+                    ?.forEach { add(File(it).name) }
+            }.joinToString(" ")
             val driverGen = AdrenoToolsDriverManager.classifyDriverGeneration(
                 resolvedGpu.driverDisplayName,
-                listOfNotNull(config.customTurnipDriverId, resolvedGpu.extraLdLibraryPath).joinToString(" "),
-                verifiedIcdFile?.absolutePath.orEmpty()
+                driverPathHints,
+                verifiedIcdFile?.name.orEmpty()
             )
             val genCompat = if (
                 gpuCaps.gpuFamily == VulkanCapabilityProber.GpuFamily.UNKNOWN &&

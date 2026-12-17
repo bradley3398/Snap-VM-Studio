@@ -1198,8 +1198,10 @@ object BionicSoRepositoryManager {
         val created = mutableListOf<String>()
         val runtimeLibDirs = listOf(
             File(runtimeRootfs, "lib"),
-            File(runtimeRootfs, "lib64")
-        ).filter { it.isDirectory }
+            File(runtimeRootfs, "lib64"),
+            File(runtimeRootfs, "usr/lib"),
+            File(runtimeRootfs, "lib/wine/bionic_proton_11_arm64ec/lib")
+        ).filter { it.isDirectory }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
 
         for (dir in runtimeLibDirs) {
             for ((versioned, unversioned) in X11_RUNTIME_SONAME_PAIRS) {

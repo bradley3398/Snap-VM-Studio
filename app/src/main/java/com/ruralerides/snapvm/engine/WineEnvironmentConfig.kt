@@ -3157,6 +3157,7 @@ object WineContainerConfigStore {
             val lines = baseText.lines().toMutableList()
             var inDriversSection = false
             var inX11DriverSection = false
+            var inDllOverridesSection = false
             var foundDriversSection = false
             var driversInsertIdx = -1
             var hasGraphicsKey = false
@@ -3173,6 +3174,7 @@ object WineContainerConfigStore {
                     val secName = trimmed.substringAfter("[").substringBefore("]").trim().lowercase(Locale.ROOT)
                     inDriversSection = secName == "software\\\\wine\\\\drivers" || secName == "software\\wine\\drivers"
                     inX11DriverSection = secName == "software\\\\wine\\\\x11 driver" || secName == "software\\wine\\x11 driver"
+                    inDllOverridesSection = secName == "software\\\\wine\\\\dlloverrides" || secName == "software\\wine\\dlloverrides"
                     if (inDriversSection) {
                         foundDriversSection = true
                         driversInsertIdx = i + 1
@@ -3191,6 +3193,13 @@ object WineContainerConfigStore {
                 } else if (inX11DriverSection && trimmed.startsWith("\"") && trimmed.contains("=")) {
                     val keyName = trimmed.substringAfter("\"").substringBefore("\"").trim().lowercase(Locale.ROOT)
                     if (keyName in brokenX11DisplayKeys) {
+                        lines.removeAt(i)
+                        continue
+                    }
+                } else if (inDllOverridesSection && trimmed.startsWith("\"") && trimmed.contains("=")) {
+                    val keyName = trimmed.substringAfter("\"").substringBefore("\"").trim().lowercase(Locale.ROOT)
+                    val value = trimmed.substringAfter("=").trim().trim('"').lowercase(Locale.ROOT)
+                    if ((keyName == "winex11" || keyName == "winex11.drv") && (value.isEmpty() || value == "d")) {
                         lines.removeAt(i)
                         continue
                     }
