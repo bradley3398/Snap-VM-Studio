@@ -284,7 +284,11 @@ object WineLaunchSpecBuilder {
                 low == "-x11drv" || low == "err-x11drv" ||
                     low == "-module" || low == "err-module" ||
                     (includeX11Warnings && (low == "warn-x11drv" || low == "-win" || low == "warn-win")) ||
-                    (includeArm64EcTraces && (low == "trace-x11drv" || low == "trace-module"))
+                    (includeArm64EcTraces && (
+                        low == "trace-x11drv" || low == "trace-module" ||
+                            low == "warn-module" || low == "-system" ||
+                            low == "warn-system" || low == "trace-system"
+                        ))
             }
             .toMutableList()
         if (tokens.none { it.equals("err+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
@@ -302,6 +306,12 @@ object WineLaunchSpecBuilder {
             }
         }
         if (includeArm64EcTraces) {
+            if (tokens.none { it.equals("warn+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
+                tokens.add("warn+module")
+            }
+            if (tokens.none { it.equals("warn+system", ignoreCase = true) || it.equals("+system", ignoreCase = true) }) {
+                tokens.add("warn+system")
+            }
             if (tokens.none { it.equals("trace+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
                 tokens.add("trace+x11drv")
             }
@@ -465,7 +475,7 @@ object WineLaunchSpecBuilder {
         filesDir: File? = null
     ): String {
         if (isWinebootInit) {
-            return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
+            return "mscoree,mshtml=;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winex11.drv=b;winemac.drv=d;winewayland.drv=d"
         }
         val tokens = existingOverrides.orEmpty()
             .split(';')
@@ -518,12 +528,13 @@ object WineLaunchSpecBuilder {
                 (mode.isEmpty() || mode == "d")
         }
 
-        // Never allow winex11.drv to be disabled, and disable winewayland.drv/winemac.drv
+        // Never allow winex11.drv (or wildcard *winex11*) to be disabled, and disable winewayland.drv/winemac.drv
         // so Proton 10/11 ARM64EC always initializes X11 rather than failing over to nodrv.
         tokens.removeAll { token ->
             val key = token.substringBefore('=').trim().lowercase()
             val mode = token.substringAfter('=', "").trim().lowercase()
-            (key == "winex11" || key == "winex11.drv") && (mode.isEmpty() || mode == "d")
+            (key == "winex11" || key == "winex11.drv" || key == "*winex11" || key == "*winex11.drv") &&
+                (mode.isEmpty() || mode == "d" || mode == "disabled" || mode == "n" || mode == "native")
         }
         if (tokens.none { it.substringBefore('=').trim().equals("winex11.drv", ignoreCase = true) }) {
             tokens.add("winex11.drv=b")

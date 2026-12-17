@@ -486,8 +486,12 @@ object WineEngineFutureGuard {
         val syswow64Dir = File(winDir, "syswow64")
 
         val inspectedFiles = listOf(
+            File(sys32Dir, "ntdll.dll"),
             File(sys32Dir, "kernel32.dll"),
+            File(sys32Dir, "user32.dll"),
+            File(sys32Dir, "gdi32.dll"),
             File(sys32Dir, "wineboot.exe"),
+            File(sys32Dir, "explorer.exe"),
             File(sys32Dir, "winefile.exe"),
             File(sys32Dir, "winex11.drv"),
             File(sys32Dir, "win32u.dll")

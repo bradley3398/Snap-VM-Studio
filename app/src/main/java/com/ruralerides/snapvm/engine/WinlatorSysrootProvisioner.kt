@@ -3534,9 +3534,12 @@ object WinlatorSysrootProvisioner {
         triggerLine: String = ""
     ): String {
         val sys32Drv = prefixDir?.let { File(it, "drive_c/windows/system32/winex11.drv") }
+        val sys32Explorer = prefixDir?.let { File(it, "drive_c/windows/system32/explorer.exe") }
         val rtWinDrv = wineRootfs?.let { root ->
             listOf(
                 File(root, "lib/wine/aarch64-windows/winex11.drv"),
+                File(root, "lib/wine/arm64ec-windows/winex11.drv"),
+                File(root, "aarch64-windows/winex11.drv"),
                 File(root, "lib/wine/x86_64-windows/winex11.drv"),
                 File(root, "lib64/wine/x86_64-windows/winex11.drv")
             ).firstOrNull { it.isFile }
@@ -3552,13 +3555,33 @@ object WinlatorSysrootProvisioner {
             ).firstOrNull { it.isFile }
         }
         val sysLibX11 = sysrootDir?.let { File(it, "usr/lib/libX11.so.6") }
-        fun fmt(label: String, f: File?): String = when {
+        fun peArch(f: File): String = when (val m = WineEngineFutureGuard.inspectPeMachine(f)) {
+            WineEngineFutureGuard.PE_MACHINE_AMD64 -> ":AMD64"
+            WineEngineFutureGuard.PE_MACHINE_ARM64 -> ":ARM64"
+            0xA641 -> ":ARM64EC"
+            0x014C -> ":I386"
+            null -> ""
+            else -> ":0x${m.toString(16)}"
+        }
+        fun elfArch(f: File): String = when (WineEngineFutureGuard.getElfMachine(f)) {
+            WineEngineFutureGuard.ELF_MACHINE_AARCH64 -> ":ARM64"
+            WineEngineFutureGuard.ELF_MACHINE_X86_64 -> ":x86_64"
+            else -> ""
+        }
+        fun fmt(label: String, f: File?, isPe: Boolean = false, isElf: Boolean = false): String = when {
             f == null -> "$label=n/a"
-            f.isFile -> "$label=exists(${f.length()}B:${f.parentFile?.name}/${f.name})"
+            f.isFile -> {
+                val arch = when {
+                    isPe -> peArch(f)
+                    isElf -> elfArch(f)
+                    else -> ""
+                }
+                "$label=exists(${f.length()}B:${f.parentFile?.name}/${f.name}$arch)"
+            }
             else -> "$label=MISSING"
         }
         val cleanTrigger = triggerLine.replace("\n", " ").trim().take(72)
-        return "[WINE-X11-DEBUG] trigger=\"$cleanTrigger\" | ${fmt("sys32_winex11.drv", sys32Drv)} | ${fmt("rt_winex11.drv", rtWinDrv)} | ${fmt("rt_winex11.so", rtUnixSo)} | ${fmt("libX11.so.6", sysLibX11)}"
+        return "[WINE-X11-DEBUG] trigger=\"$cleanTrigger\" | ${fmt("sys32_winex11.drv", sys32Drv, isPe = true)} | ${fmt("sys32_explorer.exe", sys32Explorer, isPe = true)} | ${fmt("rt_winex11.drv", rtWinDrv, isPe = true)} | ${fmt("rt_winex11.so", rtUnixSo, isElf = true)} | ${fmt("libX11.so.6", sysLibX11, isElf = true)}"
     }
 
     fun ensureBionicX11Aliases(filesDir: File, wineRootfs: File?): Int {

@@ -667,6 +667,26 @@ class WineContainerProcessManager(
         } else {
             basePrefixDir
         }
+        val preSweepKilled = sweepOrphanWinePrefixProcesses(prefixDir)
+        var staleSocketsRemoved = 0
+        runCatching {
+            val uid = AndroidProcess.myUid()
+            val wineUidDir = File(File(prefixDir, "tmp"), ".wine-$uid")
+            if (wineUidDir.isDirectory) {
+                wineUidDir.listFiles()?.forEach { serverDir ->
+                    if (serverDir.isDirectory && serverDir.name.startsWith("server-")) {
+                        if (File(serverDir, "socket").delete()) staleSocketsRemoved++
+                        if (File(serverDir, "lock").delete()) staleSocketsRemoved++
+                    }
+                }
+            }
+        }
+        if (preSweepKilled > 0 || staleSocketsRemoved > 0) {
+            appendLog(
+                "SYSTEM",
+                "[WINE-PRELAUNCH-SWEEP] Cleared orphan processes=$preSweepKilled and stale wineserver files=$staleSocketsRemoved for ${prefixDir.name}"
+            )
+        }
         val isWineDirectSafe = vm.customCliFlags.contains("--snapvm-wine-direct-safe")
         val isSystemRegInitialized = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)
         val wineCfg = WineContainerConfigStore.loadOrCreate(context, vm)
@@ -1242,12 +1262,18 @@ class WineContainerProcessManager(
             translatorBin = File(plan.binaryPath),
             nativeLibDir = nativeLibDir,
             baseEnv = env,
-            activeSandbox = activeSandbox
+            activeSandbox = activeSandbox,
+            prelaunchNeedsWinebootUpdate = prelaunchArchHeal.needsWinebootUpdate
         )
         if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir)) {
-                appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
+                appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg/system.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
             }
+            val displayConfigDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
+                prefixDir = prefixDir,
+                screenSize = wineCfg.screenSize
+            )
+            appendLog("SYSTEM", displayConfigDiag.logLine)
         }
 
         val isArm64EcLaunch = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
@@ -1295,6 +1321,7 @@ class WineContainerProcessManager(
         )
 
         val stderrBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val recentDiagnosticTraceLines = java.util.Collections.synchronizedList(mutableListOf<String>())
         val stdoutJob = scope.launch(Dispatchers.IO) {
             val reportedDiagCategories = java.util.Collections.synchronizedSet(mutableSetOf<String>())
             try {
@@ -1321,9 +1348,21 @@ class WineContainerProcessManager(
                                     recentExplorerX11Lines.add(clean.take(240))
                                 }
                             }
-                            val isTraceLine = low.contains(":trace:") || low.startsWith("trace:")
-                            val suppressStartupTrace = isTraceLine && !classification.isErrorLine
-                            if (!suppressStartupTrace) {
+                            if (low.contains("x11drv") ||
+                                low.contains("module") ||
+                                low.contains(":system:") ||
+                                low.contains("trace:") ||
+                                low.contains("warn:") ||
+                                low.contains("win32u") ||
+                                low.contains("explorer") ||
+                                low.contains("dlopen")
+                            ) {
+                                synchronized(recentDiagnosticTraceLines) {
+                                    if (recentDiagnosticTraceLines.size >= 60) recentDiagnosticTraceLines.removeAt(0)
+                                    recentDiagnosticTraceLines.add(clean.take(240))
+                                }
+                            }
+                            if (shouldEmitWineDiagnosticLogLine(clean, classification)) {
                                 appendLog(if (classification.isErrorLine) "STDERR" else "STDOUT", clean)
                             }
                             classification.diagAlert?.let { alert ->
@@ -1332,9 +1371,11 @@ class WineContainerProcessManager(
                                     _wineErrorBanner.value = alert.second
                                 }
                             }
-                            if ((low.contains("nodrv_createwindow") || low.contains("the explorer process failed to start")) &&
-                                reportedDiagCategories.add("x11_debug_files")
-                            ) {
+                            val isX11FailureTrigger = low.contains("nodrv_createwindow") ||
+                                low.contains("the explorer process failed to start") ||
+                                low.contains("lock_display_devices") ||
+                                low.contains("aborted by wm_nccreate")
+                            if (isX11FailureTrigger && reportedDiagCategories.add("x11_debug_files")) {
                                 val x11DebugLine = WinlatorSysrootProvisioner.buildWineX11DebugDiagnostic(
                                     wineRootfs = readyWineRootfs,
                                     prefixDir = prefixDir,
@@ -1342,6 +1383,24 @@ class WineContainerProcessManager(
                                     triggerLine = clean
                                 )
                                 appendLog("STDERR", x11DebugLine)
+                                val displayDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
+                                    prefixDir = prefixDir,
+                                    screenSize = wineCfg.screenSize
+                                )
+                                appendLog("STDERR", displayDiag.logLine)
+                            }
+                            if (isX11FailureTrigger && reportedDiagCategories.add("x11_trace_tail")) {
+                                val tailSnapshot = synchronized(recentDiagnosticTraceLines) {
+                                    recentDiagnosticTraceLines.takeLast(30)
+                                }
+                                if (tailSnapshot.isNotEmpty()) {
+                                    appendLog(
+                                        "STDERR",
+                                        "[WINE-X11-TRACE-TAIL] (${tailSnapshot.size} recent lines) ${tailSnapshot.joinToString(" || ")}"
+                                    )
+                                } else {
+                                    appendLog("STDERR", "[WINE-X11-TRACE-TAIL] (0 trace/warn lines captured prior to $clean)")
+                                }
                             }
                         }
                     }
@@ -1498,7 +1557,8 @@ class WineContainerProcessManager(
         translatorBin: File,
         nativeLibDir: String,
         baseEnv: Map<String, String>,
-        activeSandbox: SandboxContainerManager.ActiveSandboxSession?
+        activeSandbox: SandboxContainerManager.ActiveSandboxSession?,
+        prelaunchNeedsWinebootUpdate: Boolean = false
     ) {
         val systemRegFile = File(prefixDir, "system.reg")
         val sysBytes = systemRegFile.takeIf { it.isFile }?.length() ?: 0L
@@ -1520,6 +1580,18 @@ class WineContainerProcessManager(
         ) { stream, msg -> appendLog(stream, msg) }
         if (archHealResult.healed) {
             appendLog("SYSTEM", archHealResult.logLine)
+        }
+        val preBootDisplayDiag = if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
+                prefixDir = prefixDir,
+                screenSize = wineCfg.screenSize
+            ).also { diag ->
+                if (diag.repaired || diag.needsWinebootUpdate) {
+                    appendLog("SYSTEM", diag.logLine)
+                }
+            }
+        } else {
+            null
         }
         val runtimeChanged = previousRuntimeId.isNotBlank() && previousRuntimeId != currentRuntimeId
         val familyOrArchChanged = runtimeChanged && (
@@ -1545,10 +1617,14 @@ class WineContainerProcessManager(
             }
         }
 
-        if ((runtimeChanged || archHealResult.needsWinebootUpdate) && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+        val needsWinebootRefresh = runtimeChanged ||
+            archHealResult.needsWinebootUpdate ||
+            prelaunchNeedsWinebootUpdate ||
+            (preBootDisplayDiag?.needsWinebootUpdate == true)
+        if (needsWinebootRefresh && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             appendLog(
                 "SYSTEM",
-                "[WINE-RUNTIME-SWITCH] Refreshing prefix (${previousRuntimeId.ifBlank { "existing" }} -> $currentRuntimeId, archHealed=${archHealResult.healed}) — backing up registry & running wineboot -u"
+                "[WINE-RUNTIME-SWITCH] Refreshing prefix (${previousRuntimeId.ifBlank { "existing" }} -> $currentRuntimeId, archHealed=${archHealResult.healed || prelaunchNeedsWinebootUpdate}, displayNeedsBoot=${preBootDisplayDiag?.needsWinebootUpdate == true}) — backing up registry & running wineboot -u"
             )
             val targetWineBin = WineEngineFutureGuard.resolveWineBinary(wineRootfs)
             if (targetWineBin == null || WineEngineFutureGuard.getElfMachine(targetWineBin) != WineEngineFutureGuard.ELF_MACHINE_AARCH64) {
@@ -2183,7 +2259,9 @@ class WineContainerProcessManager(
                                     lastErrLine = trimmed
                                 }
                                 if (lowLine.contains("nodrv_createwindow") ||
-                                    lowLine.contains("the explorer process failed to start")
+                                    lowLine.contains("the explorer process failed to start") ||
+                                    lowLine.contains("lock_display_devices") ||
+                                    lowLine.contains("aborted by wm_nccreate")
                                 ) {
                                     val x11DebugLine = WinlatorSysrootProvisioner.buildWineX11DebugDiagnostic(
                                         wineRootfs = readyWineRootfs,
@@ -2192,6 +2270,11 @@ class WineContainerProcessManager(
                                         triggerLine = trimmed
                                     )
                                     appendLog("STDERR", x11DebugLine)
+                                    val displayDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
+                                        prefixDir = prefixDir,
+                                        screenSize = wineCfg.screenSize
+                                    )
+                                    appendLog("STDERR", displayDiag.logLine)
                                 }
                                 WineMissingDllDetector.parseLine(line)?.let { missing ->
                                     _detectedMissingDll.value = missing
@@ -3117,6 +3200,59 @@ class WineContainerProcessManager(
                 isErrorLine = isErrorLine,
                 isBenign = false
             )
+        }
+
+        private val RELEVANT_MODULE_TRACE_KEYWORDS = listOf(
+            "winex11",
+            "x11",
+            "win32u",
+            "user32",
+            "gdi32",
+            "explorer",
+            "nulldrv",
+            "nodrv",
+            "vulkan",
+            "fex",
+            "wow64",
+            "drv",
+            ".so",
+            "unix",
+            "dlopen",
+            "fail",
+            "not found",
+            "error",
+            "abort",
+            "status_",
+            "0044:"
+        )
+
+        /**
+         * Determines whether a Wine stdout/stderr line should be emitted to `_wineLogs`.
+         * Preserves `:trace:x11drv:`, `:trace:system:`, `:trace:driver:`, and relevant
+         * `:trace:module:` lines (e.g., `winex11`, `win32u`, `dlopen`, `.so`, `wow64`, `0044:`)
+         * while filtering noisy generic module traces so the 400-line log ring stays focused.
+         */
+        fun shouldEmitWineDiagnosticLogLine(
+            clean: String,
+            classification: WineStdoutClassification = classifyWineDiagnosticLine(clean)
+        ): Boolean {
+            if (classification.isErrorLine) return true
+            val low = clean.lowercase(Locale.ROOT)
+            val isTraceLine = low.contains(":trace:") || low.startsWith("trace:")
+            if (!isTraceLine) return true
+            if (low.contains(":trace:x11drv:") ||
+                low.startsWith("trace:x11drv") ||
+                low.contains(":trace:system:") ||
+                low.startsWith("trace:system") ||
+                low.contains(":trace:driver:") ||
+                low.startsWith("trace:driver")
+            ) {
+                return true
+            }
+            if (low.contains(":trace:module:") || low.startsWith("trace:module")) {
+                return RELEVANT_MODULE_TRACE_KEYWORDS.any { low.contains(it) }
+            }
+            return false
         }
 
         private val ANDROID_SYSTEM_CORE_SONAMES = setOf(

@@ -1451,9 +1451,9 @@ class SnapVmProductionAuditTest {
                 WineLaunchSpecBuilder.isArm64EcRuntime(proton11Slot)
             )
 
-            // 2. ensureX11AndModuleDebugChannels strips negations and adds trace+x11drv, trace+module, err+x11drv, err+module, warn+x11drv, warn+win
+            // 2. ensureX11AndModuleDebugChannels strips negations and adds trace+x11drv, trace+module, err+x11drv, err+module, warn+x11drv, warn+win, warn+module, warn+system
             val traceDebug = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
-                rawDebug = "-all,-x11drv,-module,trace-x11drv,trace-module,fixme-all",
+                rawDebug = "-all,-x11drv,-module,trace-x11drv,trace-module,warn-module,-system,warn-system,trace-system,fixme-all",
                 includeX11Warnings = true,
                 includeArm64EcTraces = true
             )
@@ -1461,12 +1461,17 @@ class SnapVmProductionAuditTest {
             assertTrue("WINEDEBUG must include err+module: $traceDebug", traceDebug.contains("err+module"))
             assertTrue("WINEDEBUG must include warn+x11drv: $traceDebug", traceDebug.contains("warn+x11drv"))
             assertTrue("WINEDEBUG must include warn+win: $traceDebug", traceDebug.contains("warn+win"))
+            assertTrue("WINEDEBUG must include warn+module: $traceDebug", traceDebug.contains("warn+module"))
+            assertTrue("WINEDEBUG must include warn+system: $traceDebug", traceDebug.contains("warn+system"))
             assertTrue("WINEDEBUG must include trace+x11drv: $traceDebug", traceDebug.contains("trace+x11drv"))
             assertTrue("WINEDEBUG must include trace+module: $traceDebug", traceDebug.contains("trace+module"))
             assertFalse("WINEDEBUG must strip trace-x11drv: $traceDebug", traceDebug.contains("trace-x11drv"))
             assertFalse("WINEDEBUG must strip trace-module: $traceDebug", traceDebug.contains("trace-module"))
+            assertFalse("WINEDEBUG must strip warn-module: $traceDebug", traceDebug.contains("warn-module"))
+            assertFalse("WINEDEBUG must strip warn-system: $traceDebug", traceDebug.contains("warn-system"))
             assertFalse("WINEDEBUG must strip -x11drv: $traceDebug", traceDebug.contains("-x11drv"))
             assertFalse("WINEDEBUG must strip -module: $traceDebug", traceDebug.contains("-module"))
+            assertFalse("WINEDEBUG must strip -system: $traceDebug", traceDebug.contains("-system"))
 
             // 3. buildWineProcessEnv sets DISPLAY=127.0.0.1:0, ARM64EC WINEDEBUG traces, WINEDLLOVERRIDES winex11.drv=b, and arm64ec-windows WINEDLLPATH
             val prefixDir = File(tempRoot, "wine_prefix_vm_13").apply {
@@ -1490,6 +1495,8 @@ class SnapVmProductionAuditTest {
             val wineDebug = env["WINEDEBUG"].orEmpty()
             assertTrue("ARM64EC env WINEDEBUG must enable trace+x11drv: $wineDebug", wineDebug.contains("trace+x11drv"))
             assertTrue("ARM64EC env WINEDEBUG must enable trace+module: $wineDebug", wineDebug.contains("trace+module"))
+            assertTrue("ARM64EC env WINEDEBUG must enable warn+module: $wineDebug", wineDebug.contains("warn+module"))
+            assertTrue("ARM64EC env WINEDEBUG must enable warn+system: $wineDebug", wineDebug.contains("warn+system"))
             assertTrue("ARM64EC env WINEDEBUG must enable err+x11drv: $wineDebug", wineDebug.contains("err+x11drv"))
             assertTrue("ARM64EC env WINEDEBUG must enable err+module: $wineDebug", wineDebug.contains("err+module"))
             assertTrue("ARM64EC env WINEDEBUG must enable warn+x11drv: $wineDebug", wineDebug.contains("warn+x11drv"))
@@ -1525,9 +1532,12 @@ class SnapVmProductionAuditTest {
                 audit.repairedActions.any { it.contains("system32/winex11.drv") }
             )
 
-            // 5. ensureWineDriversAndCleanX11Reg must strip disabled "winex11.drv"="" from [Software\\Wine\\DllOverrides]
-            File(prefixDir, "system.reg").writeText(
-                "WINE REGISTRY Version 2\n#arch=win64\n\n[System\\\\CurrentControlSet\\\\Control]\n\"System\"=\"ok\"\n" +
+            // 5. ensureWineDriversAndCleanX11Reg must strip disabled "winex11.drv"="" and "*winex11.drv"="" from user.reg & system.reg
+            val systemReg = File(prefixDir, "system.reg")
+            systemReg.writeText(
+                "WINE REGISTRY Version 2\n#arch=win64\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n\"Graphics\"=\"null\"\n\n" +
+                    "[Software\\\\Wine\\\\DllOverrides] 1700000000\n\"*winex11.drv\"=\"d\"\n\n" +
+                    "[System\\\\CurrentControlSet\\\\Control]\n\"System\"=\"ok\"\n" +
                     " ".repeat(WineEngineFutureGuard.MIN_HEALTHY_WIN64_SYSTEM_REG_BYTES.toInt() + 128)
             )
             val userReg = File(prefixDir, "user.reg")
@@ -1542,19 +1552,92 @@ class SnapVmProductionAuditTest {
                 [Software\\Wine\\DllOverrides] 1700000000
                 "winex11.drv"=""
                 "winex11"=""
+                "*winex11.drv"="d"
                 "d3d11"="native,builtin"
+
+                [Software\\Wine\\AppDefaults\\explorer.exe\\DllOverrides] 1700000000
+                "winex11.drv"=""
                 """.trimIndent() + "\n"
             )
             assertTrue(WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir))
             val cleanedReg = userReg.readText()
+            val cleanedSysReg = systemReg.readText()
             assertTrue("Graphics must be restored to x11", cleanedReg.contains("\"Graphics\"=\"x11\""))
+            assertTrue("system.reg Graphics must be restored to x11", cleanedSysReg.contains("\"Graphics\"=\"x11\""))
             assertFalse("Disabled winex11.drv override must be removed", cleanedReg.contains("\"winex11.drv\"=\"\""))
             assertFalse("Disabled winex11 override must be removed", cleanedReg.contains("\"winex11\"=\"\""))
+            assertFalse("Wildcard *winex11.drv override must be removed", cleanedReg.contains("\"*winex11.drv\"=\"d\""))
+            assertFalse("system.reg wildcard *winex11.drv override must be removed", cleanedSysReg.contains("\"*winex11.drv\"=\"d\""))
             assertTrue("Unrelated DllOverrides must be preserved", cleanedReg.contains("\"d3d11\"=\"native,builtin\""))
         } finally {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `WineContainerProcessManager preserves ARM64EC x11drv and system traces and audits Control Video display config`() {
+        val tempRoot = Files.createTempDirectory("snapvm_display_diag_audit").toFile()
+        try {
+            // 1. Trace filter must keep x11drv/system/driver traces and relevant module traces, while suppressing generic module noise
+            assertTrue(
+                "Must preserve :trace:x11drv: lines",
+                WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:x11drv:x11drv_init Failed to open display 127.0.0.1:0")
+            )
+            assertTrue(
+                "Must preserve :trace:system: lines",
+                WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:system:update_display_devices updating registry")
+            )
+            assertTrue(
+                "Must preserve relevant :trace:module: winex11/dlopen/win32u lines",
+                WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:trace:module:load_dll loading L\"C:\\\\windows\\\\system32\\\\winex11.drv\"")
+            )
+            assertTrue(
+                "Must preserve :warn:win: and :err:system: lines",
+                WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0044:warn:win:NtUserCreateWindowEx hwnd=0x0: aborted by WM_NCCREATE")
+            )
+            assertFalse(
+                "Should suppress routine unrelated :trace:module: lines so 400-line console stays focused",
+                WineContainerProcessManager.shouldEmitWineDiagnosticLogLine("0024:trace:module:LdrGetDllHandleEx kernelbase.dll")
+            )
+
+            // 2. auditAndRepairSystemDisplayConfig respects healthy guard
+            val uninitPrefix = File(tempRoot, "uninit_prefix").apply { mkdirs() }
+            val uninitAudit = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(uninitPrefix, "1920x1080")
+            assertFalse(uninitAudit.healthySystemReg)
+            assertFalse(uninitAudit.repaired)
+
+            // 3. auditAndRepairSystemDisplayConfig detects missing Control\Video & Hardware Profiles and repairs system.reg
+            val healthyPrefix = File(tempRoot, "healthy_prefix").apply { mkdirs() }
+            val sysReg = File(healthyPrefix, "system.reg")
+            sysReg.writeText(
+                "WINE REGISTRY Version 2\n#arch=win64\n\n[Software\\\\Wine\\\\Drivers] 1700000000\n\"Graphics\"=\"null\"\n\n" +
+                    "[System\\\\CurrentControlSet\\\\Control]\n\"System\"=\"ok\"\n; " +
+                    "A".repeat(WineEngineFutureGuard.MIN_HEALTHY_WIN64_SYSTEM_REG_BYTES.toInt() + 128) + "\n"
+            )
+            val repairAudit = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(healthyPrefix, "1920x1080")
+            assertTrue(repairAudit.healthySystemReg)
+            assertFalse(repairAudit.hadControlVideo)
+            assertFalse(repairAudit.hadHardwareProfileVideo)
+            assertTrue(repairAudit.repaired)
+            assertTrue(repairAudit.needsWinebootUpdate)
+            assertTrue("Expected [WINE-DISPLAY-CONFIG-DIAG] prefix: ${repairAudit.logLine}", repairAudit.logLine.contains("[WINE-DISPLAY-CONFIG-DIAG]"))
+
+            val repairedSysText = sysReg.readText()
+            assertTrue("system.reg must contain Control\\\\Video after repair", repairedSysText.contains("Control\\\\Video\\\\{00000000-0000-0000-0000-000000000000}\\\\0000"))
+            assertTrue("system.reg must contain Hardware Profiles Video after repair", repairedSysText.contains("Hardware Profiles\\\\Current\\\\System\\\\CurrentControlSet\\\\Control\\\\Video"))
+            assertTrue("system.reg must enforce Graphics=x11", repairedSysText.contains("\"Graphics\"=\"x11\""))
+
+            // 4. Subsequent audit sees Control\Video & Hardware Profiles present and does not request another wineboot update
+            val secondAudit = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(healthyPrefix, "1920x1080")
+            assertTrue(secondAudit.healthySystemReg)
+            assertTrue(secondAudit.hadControlVideo)
+            assertTrue(secondAudit.hadHardwareProfileVideo)
+            assertFalse(secondAudit.needsWinebootUpdate)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }
+
 
 
