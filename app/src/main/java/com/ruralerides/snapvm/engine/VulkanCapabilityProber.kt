@@ -123,13 +123,27 @@ object VulkanCapabilityProber {
         }
     }
 
+    private val ADRENO_8XX_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:8\d\d|8xx)\b""")
+    private val ADRENO_7XX_REGEX = Regex("""\badreno\s*(?:\(tm\))?\s*(?:7\d\d|7xx)\b""")
+    private val ADRENO_8XX_PLATFORM_REGEX = Regex("""\b(sm8750|qcs8750|sun|pakala)\b""")
+    private val ADRENO_7XX_PLATFORM_REGEX = Regex("""\b(sm8650|sm8550|sm8450|kalama|pineapple)\b""")
+
     fun classifyGpuFamily(rendererOrHardware: String): GpuFamily {
         val low = rendererOrHardware.lowercase(Locale.ROOT)
         return when {
-            low.contains("adreno") && (low.contains("830") || low.contains("825") || low.contains("8xx") || low.contains("8 elite") || low.contains("sm8750")) ->
+            // Check Adreno 8xx / Snapdragon 8 Elite FIRST so Build.HARDWARE="qcom" NEVER
+            // shadows SM8750 / QCS8750 / sun / pakala / Adreno (TM) 830!
+            ADRENO_8XX_REGEX.containsMatchIn(low) ||
+                low.contains("sm8750") ||
+                low.contains("qcs8750") ||
+                low.contains("8 elite") ||
+                ADRENO_8XX_PLATFORM_REGEX.containsMatchIn(low) ->
                 GpuFamily.ADRENO_8XX
-            low.contains("adreno") && (low.contains("750") || low.contains("740") || low.contains("730") || low.contains("725") || low.contains("7xx")) ->
+
+            ADRENO_7XX_REGEX.containsMatchIn(low) ||
+                ADRENO_7XX_PLATFORM_REGEX.containsMatchIn(low) ->
                 GpuFamily.ADRENO_7XX
+
             low.contains("adreno") ->
                 GpuFamily.ADRENO_6XX
             low.contains("mali") || low.contains("immortalis") ->
@@ -138,10 +152,8 @@ object VulkanCapabilityProber {
                 GpuFamily.XCLIPSE_RDNA
             low.contains("powervr") || low.contains("rogue") || low.contains("bxs") ->
                 GpuFamily.POWERVR
-            low.contains("qcom") || low.contains("kalama") || low.contains("pineapple") ->
+            low.contains("qcom") ->
                 GpuFamily.ADRENO_7XX
-            low.contains("sun") || low.contains("pakala") ->
-                GpuFamily.ADRENO_8XX
             else -> GpuFamily.UNKNOWN
         }
     }
@@ -452,10 +464,29 @@ object VulkanCapabilityProber {
     fun getShaderCacheDir(prefixDir: File): File =
         File(prefixDir, ".shader_cache").apply { mkdirs() }
 
+    internal fun readSystemProperty(key: String): String? = runCatching {
+        val clazz = Class.forName("android.os.SystemProperties")
+        val getMethod = clazz.getMethod("get", String::class.java, String::class.java)
+        (getMethod.invoke(null, key, "") as? String)?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("unknown", ignoreCase = true)
+        }
+    }.getOrNull()
+
     private fun detectHostGpuString(): String {
+        val eglRenderer = runCatching { VulkanDriverManager.queryEglGlRendererString() }.getOrNull()
         val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
-        val props = listOf(Build.HARDWARE, socModel, Build.BOARD, Build.MODEL)
-            .filter { !it.isNullOrBlank() && !it.equals("unknown", ignoreCase = true) }
+        val boardPlatform = readSystemProperty("ro.board.platform")
+        val propSocModel = readSystemProperty("ro.soc.model")
+        val props = listOf(
+            eglRenderer,
+            socModel,
+            propSocModel,
+            boardPlatform,
+            Build.BOARD,
+            Build.HARDWARE,
+            Build.MODEL
+        ).filter { !it.isNullOrBlank() && !it.equals("unknown", ignoreCase = true) }
+            .distinct()
         return props.joinToString(" ").ifBlank { "Generic Mobile GPU" }
     }
 }

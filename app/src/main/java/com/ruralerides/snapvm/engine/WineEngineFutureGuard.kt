@@ -1010,7 +1010,8 @@ object WineEngineFutureGuard {
         env: MutableMap<String, String>,
         forceSafeMode: Boolean = false,
         systemVulkanPath: String = "/system/lib64/libvulkan.so",
-        onLog: (String, String) -> Unit = { _, _ -> }
+        onLog: (String, String) -> Unit = { _, _ -> },
+        gpuCapabilitiesOverride: VulkanCapabilityProber.VulkanCapabilities? = null
     ): VerifiedGpuResolution {
         val pageSize = probeHostPageSizeBytes()
         val effectiveSource = config.effectiveGpuDriverSource()
@@ -1085,13 +1086,15 @@ object WineEngineFutureGuard {
         }
 
         // Apply auto-gated leegao-style BCn wrapper controls (NEVER enable software BCn on Adreno)
-        val gpuCaps = VulkanCapabilityProber.probeHostCapabilities()
+        val gpuCaps = gpuCapabilitiesOverride ?: VulkanCapabilityProber.probeHostCapabilities()
         val bcnPolicy = VulkanCapabilityProber.computeBcnWrapperPolicy(gpuCaps.gpuFamily)
         VulkanCapabilityProber.applyBcnWrapperEnvironment(bcnPolicy, env)
 
         // Tier 1: Turnip Vulkan (STRICT: Khronos loader ELF + valid ICD JSON + valid ICD .so ELF + Adreno gen match)
+        // NEVER load Turnip on Mali, Immortalis, Xclipse, PowerVR, or Unknown GPUs (except explicit user CUSTOM_TURNIP
+        // on generic/headless test environments).
+        val khronosLib = VulkanLoaderManager.findKhronosLoader(filesDir)
         if (wantsTurnip) {
-            val khronosLib = VulkanLoaderManager.findKhronosLoader(filesDir)
             val resolvedGpu = TurnipDriverManager.resolveVulkanIcdAndLdPaths(filesDir, nativeLibraryDir, config)
             val verifiedIcdFile = verifyIcdJsonAndLibrary(resolvedGpu.icdJsonPath)
             val driverGen = AdrenoToolsDriverManager.classifyDriverGeneration(
@@ -1099,8 +1102,11 @@ object WineEngineFutureGuard {
                 listOfNotNull(config.customTurnipDriverId, resolvedGpu.extraLdLibraryPath).joinToString(" "),
                 verifiedIcdFile?.absolutePath.orEmpty()
             )
-            val genCompat = if (gpuCaps.gpuFamily == VulkanCapabilityProber.GpuFamily.UNKNOWN) {
-                AdrenoToolsDriverManager.CompatibilityCheck(true, driverGen, gpuCaps.gpuFamily, "Generic host")
+            val genCompat = if (
+                gpuCaps.gpuFamily == VulkanCapabilityProber.GpuFamily.UNKNOWN &&
+                effectiveSource == WineGpuDriverSource.CUSTOM_TURNIP
+            ) {
+                AdrenoToolsDriverManager.CompatibilityCheck(true, driverGen, gpuCaps.gpuFamily, "Explicit custom Turnip driver")
             } else {
                 AdrenoToolsDriverManager.checkCompatibility(driverGen, gpuCaps.gpuFamily)
             }
@@ -1113,7 +1119,7 @@ object WineEngineFutureGuard {
                 env["BOX64_VULKAN"] = "1"
                 stripBox64EmulatedVulkan()
                 val logLine =
-                    "[WINE-VULKAN] loader=khronos | tier=turnip | path=${khronosLib.absolutePath} | icd=${verifiedIcdFile.absolutePath} | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
+                    "[WINE-VULKAN] loader=khronos | tier=turnip | path=${khronosLib.absolutePath} | icd=${verifiedIcdFile.absolutePath} | gpu=${gpuCaps.gpuFamily.name} | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
                 onLog("SYSTEM", logLine)
                 return VerifiedGpuResolution(
                     tier = VerifiedGpuTier.TURNIP_VULKAN,
@@ -1126,13 +1132,13 @@ object WineEngineFutureGuard {
                     logLine = logLine
                 )
             }
-            if (!genCompat.isCompatible) {
-                onLog("SYSTEM", "[WINE-VULKAN] ${genCompat.reason} — stepping down to System Vulkan Wrapper.")
-            } else if (khronosLib == null) {
+            if (khronosLib == null) {
                 onLog(
                     "STDERR",
                     "[WINE-VULKAN] Khronos libvulkan.so.1 not downloaded yet; temporarily using system libvulkan.so.1 symlink (System Vulkan Wrapper)"
                 )
+            } else if (!genCompat.isCompatible) {
+                onLog("SYSTEM", "[WINE-VULKAN] ${genCompat.reason} — stepping down to System Vulkan Wrapper.")
             } else {
                 onLog(
                     "SYSTEM",
@@ -1141,8 +1147,11 @@ object WineEngineFutureGuard {
             }
         }
 
-        // Tier 2 & 3: System Vulkan Wrapper (BCn/Mali/Adreno-8xx-safe) or System Vulkan Direct
-        // ALWAYS unset VK_ICD_FILENAMES & VK_DRIVER_FILES so Khronos ICD is NEVER paired with system loader
+        // Tier 2: System Vulkan Wrapper / Direct
+        // First validate systemVulkanPath; if Android namespace/ELF/16KB restrictions reject
+        // vulkan_system/libvulkan.so.1, prefer Khronos Bionic loader + verified OEM vendor ICD JSON
+        // (if present), otherwise cleanly step down to WINED3D_OPENGL so Wine never spams
+        // "Failed to load libvulkan.so.1".
         env.remove("VK_ICD_FILENAMES")
         env.remove("VK_DRIVER_FILES")
         val sysLib = VulkanLoaderManager.ensureSystemLoader(filesDir, systemVulkanPath)
@@ -1161,7 +1170,7 @@ object WineEngineFutureGuard {
             }
             val tierTag = if (useWrapperTier) "system_vulkan_wrapper" else "system_vulkan"
             val logLine =
-                "[WINE-VULKAN] loader=system | tier=$tierTag | path=${sysLib.absolutePath} | icd=system | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
+                "[WINE-VULKAN] loader=system | tier=$tierTag | path=${sysLib.absolutePath} | icd=system | gpu=${gpuCaps.gpuFamily.name} | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
             onLog("SYSTEM", logLine)
             return VerifiedGpuResolution(
                 tier = resolvedTier,
@@ -1175,11 +1184,41 @@ object WineEngineFutureGuard {
             )
         }
 
-        // Tier 4 fallback: WineD3D OpenGL when no Vulkan loader is present
+        // Tier 2b: If systemVulkanPath failed validation (e.g. Android linker-namespace private DT_NEEDED),
+        // use validated Khronos Bionic loader paired with a verified OEM vendor ICD JSON if available.
+        if (khronosLib != null && isValidElfMagic(khronosLib)) {
+            val vendorOemIcd = VulkanLoaderManager.ensureVendorOemIcdJson(filesDir)
+            if (vendorOemIcd != null) {
+                val khronosDir = khronosLib.parentFile ?: VulkanLoaderManager.khronosLoaderDir(filesDir)
+                prependLdDir(khronosDir, "vulkan_system")
+                env["VK_ICD_FILENAMES"] = vendorOemIcd.absolutePath
+                env["VK_DRIVER_FILES"] = vendorOemIcd.absolutePath
+                env["BOX64_VULKAN"] = "1"
+                stripBox64EmulatedVulkan()
+                val logLine =
+                    "[WINE-VULKAN] loader=khronos | tier=system_vulkan_wrapper | path=${khronosLib.absolutePath} | icd=${vendorOemIcd.absolutePath} | gpu=${gpuCaps.gpuFamily.name} | pageSize=$pageSize | bcn=${bcnPolicy.summary}"
+                onLog("SYSTEM", logLine)
+                return VerifiedGpuResolution(
+                    tier = VerifiedGpuTier.SYSTEM_VULKAN_WRAPPER,
+                    loaderType = VulkanLoaderType.KHRONOS,
+                    loaderLib = khronosLib,
+                    loaderDir = khronosDir,
+                    icdJsonPath = vendorOemIcd.absolutePath,
+                    pageSizeBytes = pageSize,
+                    isFallback = wantsTurnip,
+                    logLine = logLine
+                )
+            }
+        }
+
+        // Tier 4 fallback: WineD3D OpenGL when no valid Vulkan loader/ICD can be staged
         env.remove("BOX64_VULKAN")
+        env.remove("VK_ICD_FILENAMES")
+        env.remove("VK_DRIVER_FILES")
+        env["PROTON_USE_WINED3D"] = "1"
         env["WINE_D3D_CONFIG"] = "renderer=gl"
         env["WINEDLLOVERRIDES"] = appendOverrideEntries(env["WINEDLLOVERRIDES"], WINED3D_BUILTIN_OVERRIDES)
-        val logLine = "[WINE-VULKAN] loader=none | tier=wined3d_opengl | icd=wined3d_fallback | pageSize=$pageSize"
+        val logLine = "[WINE-VULKAN] loader=none | tier=wined3d_opengl | icd=wined3d_fallback | reason=no_valid_libvulkan | gpu=${gpuCaps.gpuFamily.name} | pageSize=$pageSize"
         onLog("SYSTEM", logLine)
         return VerifiedGpuResolution(
             tier = VerifiedGpuTier.WINED3D_OPENGL,

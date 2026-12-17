@@ -104,17 +104,26 @@ object VulkanDriverManager {
     fun probeHostGpu(): HostGpuProbeResult {
         val eglRenderer = queryEglGlRendererString()
         val kgslModel = readKgslGpuModel()
-        val fallbackStr = listOfNotNull(
+        val boardPlatform = VulkanCapabilityProber.readSystemProperty("ro.board.platform")
+        val propSoc = VulkanCapabilityProber.readSystemProperty("ro.soc.model")
+        val allSignals = listOfNotNull(
             eglRenderer?.takeIf { it.isNotBlank() },
             kgslModel?.takeIf { it.isNotBlank() },
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.takeIf { it.isNotBlank() } else null,
-            Build.HARDWARE.takeIf { it.isNotBlank() },
-            Build.BOARD.takeIf { it.isNotBlank() }
-        ).firstOrNull().orEmpty().ifBlank { "Android GLES/Vulkan GPU" }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) } else null,
+            propSoc,
+            boardPlatform,
+            Build.BOARD.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) },
+            Build.HARDWARE.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) }
+        ).distinct()
+        val combinedSignals = allSignals.joinToString(" ").ifBlank { "Android GLES/Vulkan GPU" }
+        val displayRenderer = eglRenderer?.takeIf { it.isNotBlank() }
+            ?: kgslModel?.takeIf { it.isNotBlank() }
+            ?: allSignals.firstOrNull()
+            ?: "Android GLES/Vulkan GPU"
 
-        val (family, modelNum) = classifyGpuRenderer(fallbackStr)
+        val (family, modelNum) = classifyGpuRenderer(combinedSignals)
         return HostGpuProbeResult(
-            rendererString = fallbackStr,
+            rendererString = displayRenderer,
             family = family,
             modelNumber = modelNum,
             probedViaEgl = !eglRenderer.isNullOrBlank()
@@ -134,11 +143,12 @@ object VulkanDriverManager {
                 else -> AdrenoGpuFamily.NON_ADRENO to modelNum
             }
         }
+        val adreno8xxPlatformRegex = Regex("""\b(sm8750|qcs8750|sun|pakala|830|825|829|840|810|8xx)\b""")
         return when {
-            low.contains("830") || low.contains("825") || low.contains("829") ||
-                low.contains("840") || low.contains("810") || low.contains("sm8750") ||
-                low.contains("elite") -> AdrenoGpuFamily.ADRENO_8XX to 830
-            low.contains("sm8650") || low.contains("sm8550") || low.contains("sm8450") ->
+            low.contains("8 elite") ||
+                adreno8xxPlatformRegex.containsMatchIn(low) -> AdrenoGpuFamily.ADRENO_8XX to 830
+            low.contains("sm8650") || low.contains("sm8550") || low.contains("sm8450") ||
+                low.contains("kalama") || low.contains("pineapple") ->
                 AdrenoGpuFamily.ADRENO_7XX to 750
             low.contains("mali") || low.contains("immortalis") || low.contains("xclipse") ||
                 low.contains("powervr") || low.contains("tegra") ->
@@ -671,7 +681,7 @@ object VulkanDriverManager {
         }
     }
 
-    private fun queryEglGlRendererString(): String? {
+    internal fun queryEglGlRendererString(): String? {
         return try {
             val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
             if (dpy == EGL14.EGL_NO_DISPLAY) return null

@@ -3,9 +3,14 @@ package com.ruralerides.snapvm
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import com.ruralerides.snapvm.engine.AdrenoGpuFamily
 import com.ruralerides.snapvm.engine.AdrenoToolsDriverManager
+import com.ruralerides.snapvm.engine.BionicSoRepositoryManager
 import com.ruralerides.snapvm.engine.ContainerLockManager
 import com.ruralerides.snapvm.engine.DeviceHardwareProfile
+import com.ruralerides.snapvm.engine.DeviceHardwareProfiler
 import com.ruralerides.snapvm.engine.ElfSoInspector
 import com.ruralerides.snapvm.engine.HostCpuFeatureFlags
 import com.ruralerides.snapvm.engine.HostCpuTopologyClass
@@ -19,10 +24,13 @@ import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner
 import com.ruralerides.snapvm.engine.SnappyContextPacker
 import com.ruralerides.snapvm.engine.ThermalThrottleGovernor
 import com.ruralerides.snapvm.engine.TurnipDriverManager
+import com.ruralerides.snapvm.engine.UniversalAutoConfigEngine
 import com.ruralerides.snapvm.engine.VirtualAddressSpaceProber
 import com.ruralerides.snapvm.engine.VmBootWatchdog
 import com.ruralerides.snapvm.engine.VulkanCapabilityProber
+import com.ruralerides.snapvm.engine.VulkanDriverManager
 import com.ruralerides.snapvm.engine.VulkanLoaderManager
+import com.ruralerides.snapvm.engine.VulkanLoaderType
 import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
 import com.ruralerides.snapvm.engine.WineContainerConfig
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
@@ -42,6 +50,7 @@ import com.ruralerides.snapvm.engine.WineToolsLauncher
 import com.ruralerides.snapvm.engine.WindowsUnattendedConfig
 import com.ruralerides.snapvm.engine.WindowsUnattendedIsoGenerator
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
+import com.ruralerides.snapvm.engine.WinlatorXServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -491,6 +500,24 @@ class SnapVmProductionAuditTest {
         try {
             assertEquals(":0", WineLaunchSpecBuilder.resolveWineDisplay(abstractUnixBound = true))
             assertEquals("127.0.0.1:0", WineLaunchSpecBuilder.resolveWineDisplay(abstractUnixBound = false))
+            assertEquals(
+                "127.0.0.1:0",
+                WineLaunchSpecBuilder.resolveWineDisplay(
+                    abstractUnixBound = true,
+                    isArm64EcRuntime = true,
+                    tcpBound = true,
+                    filesystemUnixBound = false
+                )
+            )
+            assertEquals(
+                ":0",
+                WineLaunchSpecBuilder.resolveWineDisplay(
+                    abstractUnixBound = true,
+                    isArm64EcRuntime = true,
+                    tcpBound = true,
+                    filesystemUnixBound = true
+                )
+            )
 
             val sysrootLib = File(tempRoot, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
             val protonRoot = File(tempRoot, "bionic_proton_11_arm64ec").apply {
@@ -510,6 +537,21 @@ class SnapVmProductionAuditTest {
             )
 
             val prefixDir = File(tempRoot, "wine_prefix_vm_13").apply { mkdirs() }
+            // ARM64EC Proton prefers TCP 127.0.0.1:0 when filesystem Unix socket is not bound
+            val envTcp = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf("LD_LIBRARY_PATH" to sysrootLib.absolutePath),
+                filesDir = tempRoot,
+                wineRootfs = protonRoot,
+                nativeLibraryDir = tempRoot.absolutePath,
+                prefixDir = prefixDir,
+                isWinebootInit = false,
+                preferAbstractUnixDisplay = true,
+                tcpDisplayBound = true,
+                filesystemUnixDisplayBound = false
+            )
+            assertEquals("127.0.0.1:0", envTcp["DISPLAY"])
+
+            // ARM64EC Proton switches to :0 when filesystem Unix socket ($TMPDIR/.X11-unix/X0) is bound
             val env = WineLaunchSpecBuilder.buildWineProcessEnv(
                 baseEnv = mutableMapOf("LD_LIBRARY_PATH" to sysrootLib.absolutePath),
                 filesDir = tempRoot,
@@ -517,7 +559,9 @@ class SnapVmProductionAuditTest {
                 nativeLibraryDir = tempRoot.absolutePath,
                 prefixDir = prefixDir,
                 isWinebootInit = false,
-                preferAbstractUnixDisplay = true
+                preferAbstractUnixDisplay = true,
+                tcpDisplayBound = true,
+                filesystemUnixDisplayBound = true
             )
             assertEquals(":0", env["DISPLAY"])
 
@@ -566,10 +610,12 @@ class SnapVmProductionAuditTest {
             assertTrue(docTcp.passed)
             assertEquals("127.0.0.1:0", env["DISPLAY"])
 
-            // WINEDEBUG helper must enforce err+x11drv and err+module
+            // WINEDEBUG helper must enforce err+x11drv, err+module, warn+x11drv, and warn+win
             val sanitizedDebug = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels("-all,-x11drv,fixme-all")
             assertTrue(sanitizedDebug.contains("err+x11drv"))
             assertTrue(sanitizedDebug.contains("err+module"))
+            assertTrue(sanitizedDebug.contains("warn+x11drv"))
+            assertTrue(sanitizedDebug.contains("warn+win"))
             assertFalse(sanitizedDebug.contains("-x11drv"))
 
             // [WINE-X11-DRV-AUDIT] parses DT_NEEDED, resolves libX11.so.6 from Proton lib/, and flags missing libxcb.so.1
@@ -961,5 +1007,390 @@ class SnapVmProductionAuditTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `Universal multi-GPU classification matrix routes Adreno 8xx 7xx 6xx Mali Xclipse and Unknown safely without ADRENO_7XX fallback`() {
+        // 1. Adreno 830 / Snapdragon 8 Elite (SM8750 / sun / pakala) MUST classify as ADRENO_8XX even when "qcom" appears first
+        assertEquals(VulkanCapabilityProber.GpuFamily.ADRENO_8XX, VulkanCapabilityProber.classifyGpuFamily("qcom SM8750 sun SM-S936U"))
+        assertEquals(VulkanCapabilityProber.GpuFamily.ADRENO_8XX, VulkanCapabilityProber.classifyGpuFamily("Adreno (TM) 830"))
+        assertEquals(VulkanCapabilityProber.GpuFamily.ADRENO_8XX, VulkanCapabilityProber.classifyGpuFamily("QCS8750 pakala"))
+        assertEquals(HostGpuFamily.ADRENO_8XX, DeviceHardwareProfiler.classifyGpuFamily("qcom", "Qualcomm", "SM8750 sun"))
+        assertEquals(AdrenoGpuFamily.ADRENO_8XX, VulkanDriverManager.classifyGpuRenderer("qcom SM8750 sun").first)
+
+        // 2. Adreno 7xx & 6xx
+        assertEquals(VulkanCapabilityProber.GpuFamily.ADRENO_7XX, VulkanCapabilityProber.classifyGpuFamily("Adreno (TM) 740"))
+        assertEquals(VulkanCapabilityProber.GpuFamily.ADRENO_7XX, VulkanCapabilityProber.classifyGpuFamily("SM8550 kalama"))
+        assertEquals(HostGpuFamily.ADRENO_7XX, DeviceHardwareProfiler.classifyGpuFamily("Adreno (TM) 740", "Qualcomm", "SM8550"))
+        assertEquals(VulkanCapabilityProber.GpuFamily.ADRENO_6XX, VulkanCapabilityProber.classifyGpuFamily("Adreno (TM) 650"))
+        assertEquals(HostGpuFamily.ADRENO_6XX, DeviceHardwareProfiler.classifyGpuFamily("Adreno (TM) 650", "Qualcomm", "SM8250"))
+
+        // 3. Mali / Immortalis & Samsung Xclipse RDNA & PowerVR
+        assertEquals(VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS, VulkanCapabilityProber.classifyGpuFamily("Mali-G715"))
+        assertEquals(VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS, VulkanCapabilityProber.classifyGpuFamily("Immortalis-G720 MC12"))
+        assertEquals(HostGpuFamily.ARM_MALI_IMMORTALIS, DeviceHardwareProfiler.classifyGpuFamily("Immortalis-G720", "ARM", "Dimensity 9300"))
+        assertEquals(VulkanCapabilityProber.GpuFamily.XCLIPSE_RDNA, VulkanCapabilityProber.classifyGpuFamily("Samsung Xclipse 940"))
+        assertEquals(HostGpuFamily.SAMSUNG_XCLIPSE_RDNA, DeviceHardwareProfiler.classifyGpuFamily("Samsung Xclipse 940", "Samsung", "Exynos 2400"))
+        assertEquals(VulkanCapabilityProber.GpuFamily.POWERVR, VulkanCapabilityProber.classifyGpuFamily("PowerVR Rogue GE8320"))
+        assertEquals(HostGpuFamily.POWERVR, DeviceHardwareProfiler.classifyGpuFamily("PowerVR Rogue GE8320", "Imagination", "MT6765"))
+
+        // 4. Generic / Unknown GPU MUST stay UNKNOWN / OTHER_SOFTWARE (NEVER silently ADRENO_7XX)
+        assertEquals(VulkanCapabilityProber.GpuFamily.UNKNOWN, VulkanCapabilityProber.classifyGpuFamily("Custom Unknown GPU 9000"))
+        assertEquals(HostGpuFamily.OTHER_SOFTWARE, DeviceHardwareProfiler.classifyGpuFamily("Custom Unknown GPU 9000", "Generic", "GenericSoC"))
+        assertEquals(AdrenoGpuFamily.NON_ADRENO, VulkanDriverManager.classifyGpuRenderer("Custom Unknown GPU 9000").first)
+
+        // 5. Turnip MUST NEVER load on Mali, Xclipse, or Unknown GPUs; A8xx Turnip MUST be rejected on Adreno 7xx
+        val tempRoot = Files.createTempDirectory("snapvm_multigpu_turnip_gate").toFile()
+        try {
+            val khronosDir = File(tempRoot, "custom_so/arm64_bionic").apply { mkdirs() }
+            File(khronosDir, "libvulkan.so.1").writeBytes(
+                buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64, loadAlign = 0x4000L)
+            )
+            val a8xxDir = File(tempRoot, "wine_turnip_a8xx").apply { mkdirs() }
+            File(a8xxDir, "libvulkan_freedreno_a8xx.so").writeBytes(
+                buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64, loadAlign = 0x4000L)
+            )
+            val cfg = WineContainerConfig(
+                containerId = 77,
+                graphicsDriver = WineGraphicsDriverOption.TURNIP_ADRENO_8XX_GEN,
+                gpuDriverSource = WineGpuDriverSource.BUNDLED_TURNIP_A8XX,
+                dxWrapper = WineDxWrapperOption.DXVK_GPLASYNC
+            )
+
+            fun caps(name: String, family: VulkanCapabilityProber.GpuFamily) =
+                VulkanCapabilityProber.VulkanCapabilities(
+                    gpuRendererName = name,
+                    gpuFamily = family,
+                    vulkanApiMajor = 1,
+                    vulkanApiMinor = 3,
+                    hasGraphicsPipelineLibrary = true,
+                    hasRobustness2 = true,
+                    hasPushDescriptor = true,
+                    hasMapMemoryPlaced = true,
+                    hasMutableDescriptorType = true,
+                    hasUpdateAfterBind = true,
+                    pageSizeBytes = 4096L
+                )
+
+            // Adreno 830 succeeds on Tier 1 Turnip
+            val envAdreno830 = mutableMapOf<String, String>()
+            val resAdreno830 = WineEngineFutureGuard.resolveVerifiedGpuStack(
+                filesDir = tempRoot,
+                nativeLibraryDir = tempRoot.absolutePath,
+                config = cfg,
+                env = envAdreno830,
+                systemVulkanPath = File(tempRoot, "no_sys_vk.so").absolutePath,
+                gpuCapabilitiesOverride = caps("Adreno (TM) 830", VulkanCapabilityProber.GpuFamily.ADRENO_8XX)
+            )
+            assertEquals(WineEngineFutureGuard.VerifiedGpuTier.TURNIP_VULKAN, resAdreno830.tier)
+
+            // Mali, Xclipse, Unknown, and Adreno 740 (vs A8xx-only Turnip) MUST NOT load Turnip
+            listOf(
+                VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS to "Mali-G715",
+                VulkanCapabilityProber.GpuFamily.XCLIPSE_RDNA to "Samsung Xclipse 940",
+                VulkanCapabilityProber.GpuFamily.UNKNOWN to "Unknown GPU",
+                VulkanCapabilityProber.GpuFamily.ADRENO_7XX to "Adreno (TM) 740"
+            ).forEach { (family, name) ->
+                val env = mutableMapOf<String, String>()
+                val res = WineEngineFutureGuard.resolveVerifiedGpuStack(
+                    filesDir = tempRoot,
+                    nativeLibraryDir = tempRoot.absolutePath,
+                    config = cfg,
+                    env = env,
+                    systemVulkanPath = File(tempRoot, "no_sys_vk.so").absolutePath,
+                    gpuCapabilitiesOverride = caps(name, family)
+                )
+                assertTrue(
+                    "Turnip A8xx must NOT load on $name ($family), got ${res.tier}",
+                    res.tier != WineEngineFutureGuard.VerifiedGpuTier.TURNIP_VULKAN
+                )
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Invalid missing or namespace-blocked vulkan_system libvulkan steps down cleanly to WineD3D OpenGL`() {
+        val tempRoot = Files.createTempDirectory("snapvm_vulkan_loader_guard").toFile()
+        try {
+            fun caps(name: String, family: VulkanCapabilityProber.GpuFamily) =
+                VulkanCapabilityProber.VulkanCapabilities(
+                    gpuRendererName = name,
+                    gpuFamily = family,
+                    vulkanApiMajor = 1,
+                    vulkanApiMinor = 3,
+                    hasGraphicsPipelineLibrary = true,
+                    hasRobustness2 = true,
+                    hasPushDescriptor = true,
+                    hasMapMemoryPlaced = true,
+                    hasMutableDescriptorType = true,
+                    hasUpdateAfterBind = true,
+                    pageSizeBytes = 4096L
+                )
+
+            // 1. Missing systemVulkanPath -> ensureSystemLoader returns null & resolves to WINED3D_OPENGL
+            val missingPath = File(tempRoot, "missing_libvulkan.so").absolutePath
+            assertNull(VulkanLoaderManager.ensureSystemLoader(tempRoot, missingPath))
+
+            val cfg = WineContainerConfig(
+                containerId = 88,
+                graphicsDriver = WineGraphicsDriverOption.VORTEK_UNIVERSAL,
+                gpuDriverSource = WineGpuDriverSource.SYSTEM_VULKAN,
+                dxWrapper = WineDxWrapperOption.DXVK_GPLASYNC
+            )
+            val envMissing = mutableMapOf<String, String>()
+            val resMissing = WineEngineFutureGuard.resolveVerifiedGpuStack(
+                filesDir = tempRoot,
+                nativeLibraryDir = tempRoot.absolutePath,
+                config = cfg,
+                env = envMissing,
+                systemVulkanPath = missingPath,
+                gpuCapabilitiesOverride = caps("Mali-G715", VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS)
+            )
+            assertEquals(WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL, resMissing.tier)
+            assertEquals(VulkanLoaderType.MISSING, resMissing.loaderType)
+            assertEquals("1", envMissing["PROTON_USE_WINED3D"])
+            assertEquals("renderer=gl", envMissing["WINE_D3D_CONFIG"])
+            assertTrue(envMissing["WINEDLLOVERRIDES"].orEmpty().contains("d3d11=b"))
+
+            // 2. Android linker-namespace private DT_NEEDED (libgraphicsenv.so, libvndksupport.so) -> rejected & purged
+            val privateSysVk = File(tempRoot, "fake_system_libvulkan.so")
+            privateSysVk.writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                    dtNeeded = listOf("libc.so", "libgraphicsenv.so", "libvndksupport.so"),
+                    loadAlign = 0x4000L
+                )
+            )
+            val validation = VulkanLoaderManager.validateVulkanLoaderFile(
+                file = privateSysVk,
+                hostPageSizeBytes = 4096L,
+                rejectPrivateSystemDeps = true
+            )
+            assertFalse("Private platform DT_NEEDED must be rejected for vulkan_system", validation.isValid)
+            assertTrue(validation.privateSystemDeps.contains("libgraphicsenv.so"))
+
+            // Pre-seed a stale wrapper and verify ensureSystemLoader purges it
+            val staleWrapper = File(VulkanLoaderManager.systemLoaderDir(tempRoot), VulkanLoaderManager.LOADER_SONAME)
+            staleWrapper.writeText("stale")
+            assertNull(VulkanLoaderManager.ensureSystemLoader(tempRoot, privateSysVk.absolutePath))
+            assertFalse("Stale vulkan_system/libvulkan.so.1 must be purged on validation failure", staleWrapper.exists())
+
+            val envPrivate = mutableMapOf<String, String>()
+            val resPrivate = WineEngineFutureGuard.resolveVerifiedGpuStack(
+                filesDir = tempRoot,
+                nativeLibraryDir = tempRoot.absolutePath,
+                config = cfg,
+                env = envPrivate,
+                systemVulkanPath = privateSysVk.absolutePath,
+                gpuCapabilitiesOverride = caps("Adreno (TM) 830", VulkanCapabilityProber.GpuFamily.ADRENO_8XX)
+            )
+            assertEquals(WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL, resPrivate.tier)
+            assertEquals("1", envPrivate["PROTON_USE_WINED3D"])
+
+            // 3. 4KB-aligned libvulkan.so.1 passes on 4KB host but fails page-size validation on 16KB host
+            val align4kVk = File(tempRoot, "libvulkan_4k.so.1")
+            align4kVk.writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                    dtNeeded = listOf("libc.so"),
+                    loadAlign = 0x1000L
+                )
+            )
+            assertTrue(
+                VulkanLoaderManager.validateVulkanLoaderFile(align4kVk, hostPageSizeBytes = 4096L).isPageSizeCompliant
+            )
+            assertFalse(
+                VulkanLoaderManager.validateVulkanLoaderFile(align4kVk, hostPageSizeBytes = 16384L).isPageSizeCompliant
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Runtime-local X11 SONAME aliases resolve ahead of sysroot and WinlatorXServer binds filesystem Unix socket`() {
+        val tempRoot = Files.createTempDirectory("snapvm_x11_runtime_alias").toFile()
+        try {
+            val sysrootLib = File(tempRoot, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+            val protonRoot = File(tempRoot, "bionic_proton_11_arm64ec").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/aarch64-unix").mkdirs()
+            }
+            val elfStub = buildElf64WithInterpAndNeeded(WineEngineFutureGuard.ELF_MACHINE_AARCH64, loadAlign = 0x4000L)
+            File(protonRoot, "bin/wine").writeBytes(elfStub)
+            File(protonRoot, "bin/wineserver").writeBytes(elfStub)
+            File(protonRoot, "lib/libX11.so.6").writeBytes(elfStub)
+            File(protonRoot, "lib/libXext.so.6").writeBytes(elfStub)
+            File(protonRoot, "lib/libxcb.so.1").writeBytes(elfStub)
+            File(sysrootLib, "libX11.so").writeBytes(elfStub)
+            File(sysrootLib, "libX11.so.6").writeBytes(elfStub)
+            File(protonRoot, "lib/wine/aarch64-unix/winex11.so").writeBytes(
+                buildElf64WithInterpAndNeeded(
+                    eMachine = WineEngineFutureGuard.ELF_MACHINE_AARCH64,
+                    dtNeeded = listOf("libc.so", "libX11.so", "libX11.so.6", "libXext.so", "libxcb.so")
+                )
+            )
+
+            // Create bidirectional X11 SONAME aliases inside Proton's own lib/
+            val createdAliases = BionicSoRepositoryManager.ensureRuntimeX11SonameAliases(protonRoot)
+            assertTrue("Expected runtime-local libX11.so alias", File(protonRoot, "lib/libX11.so").exists())
+            assertTrue("Expected runtime-local libXext.so alias", File(protonRoot, "lib/libXext.so").exists())
+            assertTrue("Expected runtime-local libxcb.so alias", File(protonRoot, "lib/libxcb.so").exists())
+            assertTrue("Expected at least 3 runtime-local X11 aliases created", createdAliases.size >= 3)
+
+            // Audit winex11.so DT_NEEDED against LD_LIBRARY_PATH — must resolve Proton's libX11 ahead of sysroot
+            val env = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf("LD_LIBRARY_PATH" to sysrootLib.absolutePath),
+                filesDir = tempRoot,
+                wineRootfs = protonRoot,
+                nativeLibraryDir = tempRoot.absolutePath,
+                prefixDir = File(tempRoot, "prefix").apply { mkdirs() },
+                isWinebootInit = false,
+                preferAbstractUnixDisplay = true,
+                tcpDisplayBound = true,
+                filesystemUnixDisplayBound = false
+            )
+            assertEquals("127.0.0.1:0", env["DISPLAY"])
+            val audit = WineContainerProcessManager.auditWinex11DtNeededAgainstLdPath(protonRoot, env)
+            assertTrue("All runtime-local X11 DT_NEEDED must resolve cleanly, missing=${audit.missingLibs}", audit.missingLibs.isEmpty())
+            assertEquals(File(protonRoot, "lib/libX11.so").absolutePath, audit.libX11ResolvedPath)
+
+            // Verify WinlatorXServer filesystem Unix socket lifecycle using injected test factory
+            val x11TmpDir = File(tempRoot, "t").apply { mkdirs() }
+            var boundSocketFile: File? = null
+            var closed = false
+            val server = WinlatorXServer(
+                screenWidth = 1280,
+                screenHeight = 720,
+                displayNumber = 0,
+                filesystemUnixTmpDir = x11TmpDir
+            ).apply {
+                abstractUnixSocketFactory = { _ -> throw java.io.IOException("simulated SELinux abstract bind deny") }
+                filesystemUnixSocketFactory = { sockFile ->
+                    sockFile.parentFile?.mkdirs()
+                    sockFile.writeText("sock")
+                    boundSocketFile = sockFile
+                    object : WinlatorXServer.AbstractUnixX11Handle {
+                        override val localServerSocket: LocalServerSocket? = null
+                        override fun acceptClient(): LocalSocket? {
+                            try {
+                                Thread.sleep(250)
+                            } catch (_: InterruptedException) {
+                                // stop requested
+                            }
+                            return null
+                        }
+                        override fun close() {
+                            closed = true
+                            sockFile.delete()
+                        }
+                    }
+                }
+            }
+            try {
+                assertTrue("WinlatorXServer should start with TCP + UnixFS", server.start())
+                assertTrue("Filesystem Unix socket should report listening", server.isFilesystemUnixListening())
+                assertEquals(File(x11TmpDir, ".X11-unix/X0").absolutePath, server.filesystemUnixSocketPath())
+                assertEquals(File(x11TmpDir, ".X11-unix/X0").absolutePath, boundSocketFile?.absolutePath)
+            } finally {
+                server.stop()
+            }
+            assertTrue("Filesystem Unix handle should be closed on stop()", closed)
+            assertFalse("Filesystem Unix listening flag should reset on stop()", server.isFilesystemUnixListening())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Universal CPU pinning and RAM scaling adapt safely across 4-core 6-core 8-core and 10-core profiles`() {
+        fun makeProfile(
+            cores: Int,
+            bigCores: List<Int>,
+            littleCores: List<Int>,
+            topology: HostCpuTopologyClass,
+            totalRamMb: Long,
+            ramTier: HostRamTier,
+            gpuFamily: HostGpuFamily
+        ) = DeviceHardwareProfile(
+            deviceModel = "TestDevice-${cores}c-${totalRamMb}mb",
+            socModel = "TestSoC",
+            primaryAbi = "arm64-v8a",
+            supportedAbis = listOf("arm64-v8a"),
+            coreCount = cores,
+            bigCoreIndices = bigCores,
+            littleCoreIndices = littleCores,
+            clusterMaxFreqKhz = listOf(1800000L, 2800000L),
+            cpuTopology = topology,
+            cpuFeatures = HostCpuFeatureFlags(hasAsimd = true, hasAtomicsLse = true, hasPac = false, hasSsbs = false, hasSve = false),
+            glRenderer = "TestGPU",
+            glVendor = "TestVendor",
+            gpuFamily = gpuFamily,
+            vulkanApiVersion = "1.3.0",
+            supportsAhbExternalMemory = true,
+            supportsNativeBcnCompression = gpuFamily == HostGpuFamily.ADRENO_8XX || gpuFamily == HostGpuFamily.ADRENO_7XX,
+            totalRamMb = totalRamMb,
+            availableRamMb = totalRamMb / 2L,
+            ramTier = ramTier,
+            virtualizationTier = HostVirtualizationTier.TIER_4_USERSPACE_QEMU_TCG_ONLY,
+            supportedRefreshRatesHz = listOf(60),
+            supportsLtpoVariableRefresh = false,
+            nativeAudioSampleRateHz = 48000,
+            nativeAudioFramesPerBurst = 192,
+            supportsLowLatencyAAudioMmap = false
+        )
+
+        val p4c4g = makeProfile(4, listOf(2, 3), listOf(0, 1), HostCpuTopologyClass.BUDGET_ENTRY, 4096L, HostRamTier.LOW_4_6GB, HostGpuFamily.POWERVR)
+        val p6c6g = makeProfile(6, listOf(4, 5), listOf(0, 1, 2, 3), HostCpuTopologyClass.BIG_LITTLE, 6144L, HostRamTier.LOW_4_6GB, HostGpuFamily.ADRENO_6XX)
+        val p8c8g = makeProfile(8, listOf(4, 5, 6, 7), listOf(0, 1, 2, 3), HostCpuTopologyClass.BIG_LITTLE, 8192L, HostRamTier.MID_8GB, HostGpuFamily.ARM_MALI_IMMORTALIS)
+        val p10c12g = makeProfile(10, listOf(4, 5, 6, 7, 8, 9), listOf(0, 1, 2, 3), HostCpuTopologyClass.ALL_BIG, 12288L, HostRamTier.FLAGSHIP_12GB, HostGpuFamily.ADRENO_8XX)
+
+        val c4 = UniversalAutoConfigEngine.computeOptimalConfig(p4c4g)
+        val c6 = UniversalAutoConfigEngine.computeOptimalConfig(p6c6g)
+        val c8 = UniversalAutoConfigEngine.computeOptimalConfig(p8c8g)
+        val c10 = UniversalAutoConfigEngine.computeOptimalConfig(p10c12g)
+
+        // All pinned CPU cores MUST stay strictly inside 0 until coreCount (never hardcoding cores 6,7 on 4-core/6-core CPUs)
+        listOf(p4c4g to c4, p6c6g to c6, p8c8g to c8, p10c12g to c10).forEach { (prof, cfg) ->
+            assertTrue("Guest affinity non-empty for ${prof.deviceModel}", cfg.guestVCpuAffinityCores.isNotEmpty())
+            assertTrue("I/O affinity non-empty for ${prof.deviceModel}", cfg.ioAudioThreadAffinityCores.isNotEmpty())
+            assertTrue(
+                "Guest affinity out of bounds for ${prof.deviceModel}: ${cfg.guestVCpuAffinityCores}",
+                cfg.guestVCpuAffinityCores.all { it in 0 until prof.coreCount }
+            )
+            assertTrue(
+                "I/O affinity out of bounds for ${prof.deviceModel}: ${cfg.ioAudioThreadAffinityCores}",
+                cfg.ioAudioThreadAffinityCores.all { it in 0 until prof.coreCount }
+            )
+        }
+
+        // WineSyncAndTopologyEngine must also adapt cleanly to 4-core, 6-core, 8-core, and 10-core frequency maps
+        val topo4 = WineSyncAndTopologyEngine.probeCpuTopology(mapOf(0 to 1_800_000L, 1 to 1_800_000L, 2 to 2_200_000L, 3 to 2_200_000L))
+        assertEquals(listOf(2, 3), topo4.recommendedCores)
+        val topo6 = WineSyncAndTopologyEngine.probeCpuTopology(mapOf(0 to 1_800_000L, 1 to 1_800_000L, 2 to 1_800_000L, 3 to 1_800_000L, 4 to 2_400_000L, 5 to 2_400_000L))
+        assertEquals(listOf(4, 5), topo6.recommendedCores)
+        val topo10 = WineSyncAndTopologyEngine.probeCpuTopology((0..9).associateWith { if (it < 4) 1_900_000L else if (it < 8) 2_900_000L else 3_300_000L })
+        assertEquals(listOf(4, 5, 6, 7, 8, 9), topo10.recommendedCores)
+
+        // RAM, TCG TB cache, and QCOW2 L2 cache must scale cleanly from 4GB -> 6GB -> 8GB -> 12GB+
+        assertEquals(2048, c4.recommendedGuestRamMb)
+        assertEquals(256, c4.recommendedTcgTbSizeMb)
+        assertEquals(8, c4.recommendedQcow2L2CacheMb)
+        assertEquals(3072, c6.recommendedGuestRamMb)
+        assertEquals(384, c6.recommendedTcgTbSizeMb)
+        assertEquals(12, c6.recommendedQcow2L2CacheMb)
+        assertEquals(4096, c8.recommendedGuestRamMb)
+        assertEquals(512, c8.recommendedTcgTbSizeMb)
+        assertEquals(16, c8.recommendedQcow2L2CacheMb)
+        assertTrue(c10.recommendedGuestRamMb >= c8.recommendedGuestRamMb)
+        assertTrue(c10.recommendedQcow2L2CacheMb == 32)
+        if (VirtualAddressSpaceProber.is39BitKernel()) {
+            assertTrue("39-bit VA must cap guest RAM <= 4096MB", c10.recommendedGuestRamMb <= 4096)
+        } else {
+            assertEquals(6144, c10.recommendedGuestRamMb)
+        }
+    }
 }
+
 

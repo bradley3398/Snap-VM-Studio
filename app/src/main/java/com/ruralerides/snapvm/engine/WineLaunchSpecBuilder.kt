@@ -229,14 +229,33 @@ object WineLaunchSpecBuilder {
     const val WINE_DEBUG_DEFAULT = "err+all,fixme-all,warn-all"
     const val BOX64_CPU_NAME = "SnapVM Virtual x86_64 CPU"
 
-    fun resolveWineDisplay(abstractUnixBound: Boolean, displayNumber: Int = 0): String =
-        if (abstractUnixBound) ":$displayNumber" else "127.0.0.1:$displayNumber"
+    fun resolveWineDisplay(
+        abstractUnixBound: Boolean,
+        displayNumber: Int = 0,
+        isArm64EcRuntime: Boolean = false,
+        tcpBound: Boolean = true,
+        filesystemUnixBound: Boolean = false
+    ): String {
+        if (isArm64EcRuntime) {
+            return when {
+                filesystemUnixBound -> ":$displayNumber"
+                tcpBound -> "127.0.0.1:$displayNumber"
+                abstractUnixBound -> ":$displayNumber"
+                else -> "127.0.0.1:$displayNumber"
+            }
+        }
+        return if (abstractUnixBound) ":$displayNumber" else "127.0.0.1:$displayNumber"
+    }
 
     /**
-     * Guarantees `err+x11drv` and `err+module` are enabled (and never negated by `-x11drv`/`-module`)
-     * so `dlopen` or `XOpenDisplay` failures always print their exact root cause in Wine logs.
+     * Guarantees `err+x11drv` and `err+module` (plus `warn+x11drv,warn+win` when [includeX11Warnings]
+     * is enabled) are present and never negated by `-x11drv`/`-module`/`-win`, so `dlopen` or
+     * `XOpenDisplay` failures always print their exact root cause in Wine logs.
      */
-    fun ensureX11AndModuleDebugChannels(rawDebug: String?): String {
+    fun ensureX11AndModuleDebugChannels(
+        rawDebug: String?,
+        includeX11Warnings: Boolean = true
+    ): String {
         val tokens = rawDebug.orEmpty()
             .ifBlank { WINE_DEBUG_DEFAULT }
             .split(',')
@@ -244,7 +263,9 @@ object WineLaunchSpecBuilder {
             .filter { it.isNotEmpty() }
             .filterNot { tok ->
                 val low = tok.lowercase()
-                low == "-x11drv" || low == "err-x11drv" || low == "-module" || low == "err-module"
+                low == "-x11drv" || low == "err-x11drv" ||
+                    low == "-module" || low == "err-module" ||
+                    (includeX11Warnings && (low == "warn-x11drv" || low == "-win" || low == "warn-win"))
             }
             .toMutableList()
         if (tokens.none { it.equals("err+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
@@ -252,6 +273,14 @@ object WineLaunchSpecBuilder {
         }
         if (tokens.none { it.equals("err+module", ignoreCase = true) || it.equals("+module", ignoreCase = true) }) {
             tokens.add("err+module")
+        }
+        if (includeX11Warnings) {
+            if (tokens.none { it.equals("warn+x11drv", ignoreCase = true) || it.equals("+x11drv", ignoreCase = true) }) {
+                tokens.add("warn+x11drv")
+            }
+            if (tokens.none { it.equals("warn+win", ignoreCase = true) || it.equals("+win", ignoreCase = true) }) {
+                tokens.add("warn+win")
+            }
         }
         return tokens.distinct().joinToString(",")
     }
@@ -519,14 +548,25 @@ object WineLaunchSpecBuilder {
         isSwLlvmPipe: Boolean? = null,
         wineDebug: String = WINE_DEBUG_DEFAULT,
         locale: String = "C.UTF-8",
-        preferAbstractUnixDisplay: Boolean = false
+        preferAbstractUnixDisplay: Boolean = false,
+        tcpDisplayBound: Boolean = true,
+        filesystemUnixDisplayBound: Boolean = false
     ): MutableMap<String, String> {
         STRIPPED_ENV_KEYS.forEach { env.remove(it) }
 
         val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
         val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
+        val isArm64EcProton = isArm64Wine ||
+            wineRootfs?.name?.contains("arm64ec", ignoreCase = true) == true ||
+            (wineRootfs?.name?.equals("bionic_proton_x86_64", ignoreCase = true) == true &&
+                File(wineRootfs, "lib/wine/aarch64-unix").isDirectory)
         val wrapped = wineLoaderAudit?.wrappedWithBox64 ?: true
-        env["DISPLAY"] = resolveWineDisplay(abstractUnixBound = preferAbstractUnixDisplay)
+        env["DISPLAY"] = resolveWineDisplay(
+            abstractUnixBound = preferAbstractUnixDisplay,
+            isArm64EcRuntime = isArm64EcProton,
+            tcpBound = tcpDisplayBound,
+            filesystemUnixBound = filesystemUnixDisplayBound
+        )
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
@@ -547,7 +587,7 @@ object WineLaunchSpecBuilder {
         }
         val baseWineDebug = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
         env["WINEDEBUG"] = if (!wrapped) {
-            if (baseWineDebug.contains("+x11drv")) baseWineDebug else "$baseWineDebug,+x11drv"
+            ensureX11AndModuleDebugChannels(baseWineDebug, includeX11Warnings = true)
         } else {
             baseWineDebug
         }
@@ -812,7 +852,9 @@ object WineLaunchSpecBuilder {
         isWinebootInit: Boolean = false,
         disableWineVulkan: Boolean = false,
         wineDebug: String = WINE_DEBUG_DEFAULT,
-        preferAbstractUnixDisplay: Boolean = false
+        preferAbstractUnixDisplay: Boolean = false,
+        tcpDisplayBound: Boolean = true,
+        filesystemUnixDisplayBound: Boolean = false
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
         return applySharedWineBionicEnv(
@@ -824,7 +866,9 @@ object WineLaunchSpecBuilder {
             isWinebootInit = isWinebootInit,
             disableWineVulkan = disableWineVulkan,
             wineDebug = wineDebug,
-            preferAbstractUnixDisplay = preferAbstractUnixDisplay
+            preferAbstractUnixDisplay = preferAbstractUnixDisplay,
+            tcpDisplayBound = tcpDisplayBound,
+            filesystemUnixDisplayBound = filesystemUnixDisplayBound
         )
     }
 

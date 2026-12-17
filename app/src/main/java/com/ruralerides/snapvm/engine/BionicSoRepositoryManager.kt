@@ -1176,18 +1176,94 @@ object BionicSoRepositoryManager {
         )
     }
 
-    fun healSoSymlinks(filesDir: File): Int {
+    val X11_RUNTIME_SONAME_PAIRS: List<Pair<String, String>> = listOf(
+        "libX11.so.6" to "libX11.so",
+        "libX11-xcb.so.1" to "libX11-xcb.so",
+        "libXext.so.6" to "libXext.so",
+        "libXrandr.so.2" to "libXrandr.so",
+        "libXfixes.so.3" to "libXfixes.so",
+        "libXcursor.so.1" to "libXcursor.so",
+        "libXi.so.6" to "libXi.so",
+        "libxcb.so.1" to "libxcb.so"
+    )
+
+    /**
+     * Ensures bidirectional unversioned <-> versioned X11 SONAME aliases (e.g. `libX11.so` <->
+     * `libX11.so.6`, `libXext.so` <-> `libXext.so.6`, `libxcb.so` <-> `libxcb.so.1`, etc.)
+     * exist directly inside the active Wine/Proton runtime's own `lib/` and `lib64/` directories
+     * so `winex11.so` resolves Proton's bundled X11 stack first instead of falling through to sysroot.
+     */
+    fun ensureRuntimeX11SonameAliases(runtimeRootfs: File): List<String> {
+        if (!runtimeRootfs.isDirectory) return emptyList()
+        val created = mutableListOf<String>()
+        val runtimeLibDirs = listOf(
+            File(runtimeRootfs, "lib"),
+            File(runtimeRootfs, "lib64")
+        ).filter { it.isDirectory }
+
+        for (dir in runtimeLibDirs) {
+            for ((versioned, unversioned) in X11_RUNTIME_SONAME_PAIRS) {
+                val verFile = File(dir, versioned)
+                val unvFile = File(dir, unversioned)
+                val verValid = verFile.exists() && verFile.length() > 0L
+                val unvValid = unvFile.exists() && unvFile.length() > 0L
+                if (verValid && !unvValid) {
+                    if (createRelativeAliasVerified(unvFile, versioned, dir)) {
+                        created.add("${runtimeRootfs.name}/${dir.name}/$unversioned->$versioned")
+                    }
+                } else if (unvValid && !verValid) {
+                    if (createRelativeAliasVerified(verFile, unversioned, dir)) {
+                        created.add("${runtimeRootfs.name}/${dir.name}/$versioned->$unversioned")
+                    }
+                }
+            }
+            repairSonameLinksInFlatDir(dir)
+        }
+        return created
+    }
+
+    private fun createRelativeAliasVerified(linkFile: File, targetFileName: String, dir: File): Boolean {
+        if (linkFile.exists() || Files.isSymbolicLink(linkFile.toPath())) {
+            runCatching { Files.deleteIfExists(linkFile.toPath()) }
+        }
+        val linked = runCatching {
+            Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(targetFileName))
+            Files.isSymbolicLink(linkFile.toPath())
+        }.getOrDefault(false) || runCatching {
+            Os.symlink(targetFileName, linkFile.absolutePath)
+            Files.isSymbolicLink(linkFile.toPath())
+        }.getOrDefault(false)
+        if (linked && linkFile.exists() && linkFile.length() > 0L) return true
+        val target = File(dir, targetFileName)
+        if (target.exists() && target.length() > 0L) {
+            return runCatching {
+                target.copyTo(linkFile, overwrite = true)
+                chmod0755(linkFile)
+                linkFile.exists() && linkFile.length() > 0L
+            }.getOrDefault(false)
+        }
+        return false
+    }
+
+    fun healSoSymlinks(filesDir: File, extraRuntimeRootfs: List<File> = emptyList()): Int {
         var total = 0
-        val targets = listOf(
-            arm64BionicDir(filesDir),
-            x86_64Dir(filesDir),
-            x86_32Dir(filesDir),
-            File(filesDir, "bionic_arm64_sysroot/usr/lib")
-        )
+        val targets = buildList {
+            add(arm64BionicDir(filesDir))
+            add(x86_64Dir(filesDir))
+            add(x86_32Dir(filesDir))
+            add(File(filesDir, "bionic_arm64_sysroot/usr/lib"))
+            extraRuntimeRootfs.forEach { rt ->
+                add(File(rt, "lib"))
+                add(File(rt, "lib64"))
+            }
+        }
         for (dir in targets) {
             if (dir.isDirectory) {
                 total += repairSonameLinksInFlatDir(dir)
             }
+        }
+        for (rt in extraRuntimeRootfs) {
+            total += ensureRuntimeX11SonameAliases(rt).size
         }
         return total
     }
@@ -1226,20 +1302,9 @@ object BionicSoRepositoryManager {
                 if (linkName == realTarget.name) continue
                 val linkFile = File(dir, linkName)
                 if (!linkFile.exists() && !Files.isSymbolicLink(linkFile.toPath())) {
-                    val linked = runCatching {
-                        Files.createSymbolicLink(linkFile.toPath(), java.nio.file.Paths.get(realTarget.name))
-                        true
-                    }.recoverCatching {
-                        Os.symlink(realTarget.name, linkFile.absolutePath)
-                        true
-                    }.getOrDefault(false)
-                    if (!linked) {
-                        runCatching {
-                            realTarget.copyTo(linkFile, overwrite = true)
-                            chmod0755(linkFile)
-                        }
+                    if (createRelativeAliasVerified(linkFile, realTarget.name, dir)) {
+                        healed++
                     }
-                    healed++
                 }
             }
         }

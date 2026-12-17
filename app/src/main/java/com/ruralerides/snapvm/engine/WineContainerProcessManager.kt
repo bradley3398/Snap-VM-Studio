@@ -864,7 +864,8 @@ class WineContainerProcessManager(
                 WineLaunchSpecBuilder.shortTmpDir(context.filesDir),
                 File(context.filesDir, "tmp"),
                 File(context.filesDir, "bionic_arm64_sysroot/tmp")
-            )
+            ),
+            filesystemUnixTmpDir = WineLaunchSpecBuilder.shortTmpDir(context.filesDir)
         )
         xServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
         xServer.addFrameListener { bmp, _, _ ->
@@ -927,7 +928,13 @@ class WineContainerProcessManager(
 
         WineRuntimeDoctor.quarantineGstGlIfNoLibGl(context.filesDir)
         WineRuntimeDoctor.ensureMachineId(context.filesDir)
+        val rtX11Aliases = BionicSoRepositoryManager.ensureRuntimeX11SonameAliases(readyWineRootfs)
+        if (rtX11Aliases.isNotEmpty()) {
+            appendLog("SYSTEM", "[WINE-X11-ALIASES] Created ${rtX11Aliases.size} runtime-local X11 SONAME alias(es): ${rtX11Aliases.joinToString(", ")}")
+        }
         val abstractUnixListening = xServer.isAbstractUnixListening()
+        val tcpListening = xServer.isTcpListening()
+        val fsUnixListening = xServer.isFilesystemUnixListening()
         WineLaunchSpecBuilder.applySharedWineBionicEnv(
             env = env,
             filesDir = context.filesDir,
@@ -935,7 +942,9 @@ class WineContainerProcessManager(
             nativeLibraryDir = nativeLibDir,
             prefixDir = prefixDir,
             isWinebootInit = false,
-            preferAbstractUnixDisplay = abstractUnixListening
+            preferAbstractUnixDisplay = abstractUnixListening,
+            tcpDisplayBound = tcpListening,
+            filesystemUnixDisplayBound = fsUnixListening
         )
 
         val detectedRtKind = ProtonRuntimeAuditor.detectRuntimeKind(readyWineRootfs)
@@ -1175,11 +1184,11 @@ class WineContainerProcessManager(
         appendLog("CMD", "WINEVERPATH=${env["WINEVERPATH"]} | WINELOADER=${env["WINELOADER"]} | WINESERVER=${env["WINESERVER"]} | WINEDLLPATH=${env["WINEDLLPATH"]}")
         appendLog("CMD", "LD_LIBRARY_PATH=${env["LD_LIBRARY_PATH"]}")
         appendLog("CMD", "BOX64_LD_LIBRARY_PATH=${env["BOX64_LD_LIBRARY_PATH"]} | BOX64_PATH=${env["BOX64_PATH"]} | HODLL=${env["HODLL"]}")
-        val fsSocketPath = "/tmp/.X11-unix/X${xServer.displayNumber}"
+        val fsSocketPath = xServer.filesystemUnixSocketPath() ?: "/tmp/.X11-unix/X${xServer.displayNumber}"
         val fsSocketExists = runCatching { File(fsSocketPath).exists() }.getOrDefault(false)
         appendLog(
             "CMD",
-            "DISPLAY=${env["DISPLAY"]} (unix:${xServer.isAbstractUnixListening()}, tcp:${xServer.isTcpListening()}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
+            "DISPLAY=${env["DISPLAY"]} (unix:${xServer.isAbstractUnixListening()}, fsUnix:${xServer.isFilesystemUnixListening()}, tcp:${xServer.isTcpListening()}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
         )
 
         // [WINE-X11-DRV-AUDIT] Parse winex11.so DT_NEEDED against every directory in LD_LIBRARY_PATH
@@ -1230,7 +1239,10 @@ class WineContainerProcessManager(
             }
         }
 
-        env["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(env["WINEDEBUG"])
+        env["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
+            env["WINEDEBUG"],
+            includeX11Warnings = true
+        )
         env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
         // Re-apply hardware guard after wineboot in case any helper modified WINEPRELOADRESERVE or BOX64_*
         applyHardwareSafeWineEnv(
@@ -1550,7 +1562,9 @@ class WineContainerProcessManager(
                     nativeLibraryDir = nativeLibDir,
                     prefixDir = prefixDir,
                     isWinebootInit = true,
-                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true
+                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
+                    tcpDisplayBound = activeXServer?.isTcpListening() != false,
+                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -1561,7 +1575,10 @@ class WineContainerProcessManager(
                 updateEnv["WINEARCH"] = "win64"
                 updateEnv["WINEPREFIX"] = prefixDir.absolutePath
                 updateEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
-                updateEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(updateEnv["WINEDEBUG"])
+                updateEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
+                    updateEnv["WINEDEBUG"],
+                    includeX11Warnings = true
+                )
                 updateEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val updateArgs = buildArchRoutedWineCommand(translatorBin, wineElf, listOf("wineboot", "-u"))
                 val updateProc = ProcessBuilder(updateArgs).apply {
@@ -1622,7 +1639,9 @@ class WineContainerProcessManager(
                     nativeLibraryDir = nativeLibDir,
                     prefixDir = prefixDir,
                     isWinebootInit = true,
-                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true
+                    preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
+                    tcpDisplayBound = activeXServer?.isTcpListening() != false,
+                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -1633,7 +1652,10 @@ class WineContainerProcessManager(
                 initEnv["WINEARCH"] = "win64"
                 initEnv["WINEPREFIX"] = prefixDir.absolutePath
                 initEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
-                initEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(initEnv["WINEDEBUG"])
+                initEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
+                    initEnv["WINEDEBUG"],
+                    includeX11Warnings = true
+                )
                 initEnv["WINEDLLOVERRIDES"] = "mscoree,mshtml=d;winemenubuilder.exe=d;winegstreamer=d;winebth=d;winebus=d;winevulkan=d;winemac.drv=d;winewayland.drv=d"
                 val bootArgs = buildArchRoutedWineCommand(translatorBin, wineElfInit, listOf("wineboot", "--init"))
                 appendLog(
@@ -1982,9 +2004,14 @@ class WineContainerProcessManager(
                 nativeLibraryDir = nativeLibDir,
                 prefixDir = prefixDir,
                 isWinebootInit = false,
-                preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true
+                preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
+                tcpDisplayBound = activeXServer?.isTcpListening() != false,
+                filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
             )
-            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(wineCfg.resolveWineDebugChannels())
+            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
+                wineCfg.resolveWineDebugChannels(),
+                includeX11Warnings = true
+            )
             val resolvedLocale = wineCfg.wineLocale.trim().ifBlank { "C.UTF-8" }
             builtEnv["LC_ALL"] = resolvedLocale
             builtEnv["LANG"] = resolvedLocale

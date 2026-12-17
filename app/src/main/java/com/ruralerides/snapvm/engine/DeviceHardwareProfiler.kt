@@ -368,31 +368,19 @@ object DeviceHardwareProfiler {
         socModel: String
     ): HostGpuFamily {
         val combined = "$glRenderer $glVendor $socModel".lowercase()
+        val adreno8xxRegex = Regex("""\badreno\s*(?:\(tm\))?\s*(?:8\d\d|8xx)\b""")
+        val adreno7xxRegex = Regex("""\badreno\s*(?:\(tm\))?\s*(?:7\d\d|7xx)\b""")
+        val adreno8xxPlatformRegex = Regex("""\b(sm8750|qcs8750|sun|pakala)\b""")
+        val adreno7xxPlatformRegex = Regex("""\b(sm8650|sm8550|sm8450|kalama|pineapple)\b""")
         return when {
-            combined.contains("adreno") && (
-                combined.contains("830") ||
-                    combined.contains("840") ||
-                    combined.contains("820") ||
-                    combined.contains("810") ||
-                    Regex("adreno\\s*\\(tm\\)\\s*8\\d\\d").containsMatchIn(combined) ||
-                    Regex("adreno\\s*8\\d\\d").containsMatchIn(combined) ||
-                    combined.contains("sm8750") ||
-                    combined.contains("8 elite")
-                ) -> HostGpuFamily.ADRENO_8XX
+            adreno8xxRegex.containsMatchIn(combined) ||
+                combined.contains("sm8750") ||
+                combined.contains("qcs8750") ||
+                combined.contains("8 elite") ||
+                adreno8xxPlatformRegex.containsMatchIn(combined) -> HostGpuFamily.ADRENO_8XX
 
-            combined.contains("adreno") && (
-                combined.contains("750") ||
-                    combined.contains("740") ||
-                    combined.contains("730") ||
-                    combined.contains("725") ||
-                    combined.contains("720") ||
-                    combined.contains("710") ||
-                    Regex("adreno\\s*\\(tm\\)\\s*7\\d\\d").containsMatchIn(combined) ||
-                    Regex("adreno\\s*7\\d\\d").containsMatchIn(combined) ||
-                    combined.contains("sm8650") ||
-                    combined.contains("sm8550") ||
-                    combined.contains("sm8450")
-                ) -> HostGpuFamily.ADRENO_7XX
+            adreno7xxRegex.containsMatchIn(combined) ||
+                adreno7xxPlatformRegex.containsMatchIn(combined) -> HostGpuFamily.ADRENO_7XX
 
             combined.contains("adreno") -> HostGpuFamily.ADRENO_6XX
 
@@ -420,9 +408,18 @@ object DeviceHardwareProfiler {
 
     private fun readSocModel(): String {
         val sdkSoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Build.SOC_MODEL?.takeIf { it.isNotBlank() && it != Build.UNKNOWN }
+            Build.SOC_MODEL?.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) }
         } else null
-        return sdkSoc ?: Build.HARDWARE ?: Build.BOARD ?: "ARM64 SoC"
+        val boardPlatform = VulkanCapabilityProber.readSystemProperty("ro.board.platform")
+        val propSoc = VulkanCapabilityProber.readSystemProperty("ro.soc.model")
+        val parts = listOfNotNull(
+            sdkSoc,
+            propSoc,
+            boardPlatform,
+            Build.BOARD?.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) },
+            Build.HARDWARE?.takeIf { it.isNotBlank() && !it.equals(Build.UNKNOWN, ignoreCase = true) }
+        ).distinct()
+        return parts.joinToString(" ").ifBlank { "ARM64 SoC" }
     }
 
     private fun readPerCoreMaxFreqsKhz(coreCount: Int): List<Long> {

@@ -3521,14 +3521,23 @@ object WineDeviceAutoDetector {
         profile: DeviceHardwareProfile?,
         envType: WineEnvironmentType
     ): WineDeviceAutoTuneReport {
-        val gpu = profile?.gpuFamily ?: HostGpuFamily.ADRENO_7XX
+        val gpu = profile?.gpuFamily ?: when (VulkanCapabilityProber.probeHostCapabilities().gpuFamily) {
+            VulkanCapabilityProber.GpuFamily.ADRENO_8XX -> HostGpuFamily.ADRENO_8XX
+            VulkanCapabilityProber.GpuFamily.ADRENO_7XX -> HostGpuFamily.ADRENO_7XX
+            VulkanCapabilityProber.GpuFamily.ADRENO_6XX -> HostGpuFamily.ADRENO_6XX
+            VulkanCapabilityProber.GpuFamily.MALI_IMMORTALIS -> HostGpuFamily.ARM_MALI_IMMORTALIS
+            VulkanCapabilityProber.GpuFamily.XCLIPSE_RDNA -> HostGpuFamily.SAMSUNG_XCLIPSE_RDNA
+            VulkanCapabilityProber.GpuFamily.POWERVR -> HostGpuFamily.POWERVR
+            VulkanCapabilityProber.GpuFamily.UNKNOWN -> HostGpuFamily.OTHER_SOFTWARE
+        }
         val ramTier = profile?.ramTier ?: HostRamTier.MID_8GB
-        val cores = (profile?.coreCount ?: 8).coerceIn(4, 16)
+        val cores = (profile?.coreCount ?: Runtime.getRuntime().availableProcessors()).coerceIn(2, 16)
         val allCoresMask = ((1 shl cores) - 1)
         val bigCoreMask = if (profile != null && profile.bigCoreIndices.isNotEmpty()) {
-            profile.bigCoreIndices.fold(0) { acc, idx ->
-                if (idx in 0 until cores) acc or (1 shl idx) else acc
-            }.takeIf { it != 0 } ?: allCoresMask
+            profile.bigCoreIndices
+                .filter { it in 0 until cores }
+                .fold(0) { acc, idx -> acc or (1 shl idx) }
+                .takeIf { it != 0 } ?: allCoresMask
         } else {
             val upperHalfStart = (cores / 2).coerceAtLeast(0)
             (upperHalfStart until cores).fold(0) { acc, idx -> acc or (1 shl idx) }

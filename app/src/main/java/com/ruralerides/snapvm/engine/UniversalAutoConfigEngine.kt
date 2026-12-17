@@ -203,36 +203,53 @@ object UniversalAutoConfigEngine {
             else -> "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt"
         }
 
+        val safeCoreCount = profile.coreCount.coerceIn(2, 16)
+        val validBigCores = profile.bigCoreIndices.filter { it in 0 until safeCoreCount }.distinct()
+        val validLittleCores = profile.littleCoreIndices.filter { it in 0 until safeCoreCount }.distinct()
+        val upperHalf = ((safeCoreCount / 2) until safeCoreCount).toList().ifEmpty { listOf(safeCoreCount - 1) }
+        val lowerHalf = (0 until (safeCoreCount / 2).coerceAtLeast(1)).toList()
+
         val (vCpuCount, vCpuAffinity, ioAffinity) = when (profile.cpuTopology) {
             HostCpuTopologyClass.ALL_BIG -> {
-                val count = (profile.coreCount - 2).coerceIn(4, 6)
-                val guestCores = profile.bigCoreIndices.takeLast(count)
-                    .ifEmpty { (2 until (2 + count).coerceAtMost(profile.coreCount)).toList() }
-                val ioCores = (0 until profile.coreCount).filter { it !in guestCores }.ifEmpty { listOf(0, 1) }
-                Triple(count, guestCores, ioCores)
+                val maxVcpus = (safeCoreCount - if (safeCoreCount >= 6) 2 else 1).coerceIn(2, 6).coerceAtMost(safeCoreCount)
+                val guestCores = validBigCores.takeLast(maxVcpus)
+                    .ifEmpty { ((safeCoreCount - maxVcpus).coerceAtLeast(0) until safeCoreCount).toList() }
+                val ioCores = (0 until safeCoreCount).filter { it !in guestCores }.ifEmpty { listOf(0) }
+                Triple(guestCores.size.coerceIn(2, 6), guestCores, ioCores)
             }
             HostCpuTopologyClass.BIG_LITTLE -> {
-                val bigCores = profile.bigCoreIndices.ifEmpty { (4 until profile.coreCount).toList() }
-                val littleCores = profile.littleCoreIndices.ifEmpty { (0 until 4).toList() }
-                val count = bigCores.size.coerceIn(2, 6)
-                Triple(count, bigCores.take(count), littleCores)
+                val bigCores = validBigCores.ifEmpty { upperHalf }
+                val littleCores = validLittleCores.ifEmpty { lowerHalf }
+                val count = bigCores.size.coerceIn(2, 6).coerceAtMost(safeCoreCount)
+                val selectedGuest = if (bigCores.size >= count) {
+                    bigCores.take(count)
+                } else {
+                    (bigCores + littleCores.reversed()).distinct().take(count).sorted()
+                }
+                Triple(selectedGuest.size, selectedGuest, littleCores)
             }
             HostCpuTopologyClass.BUDGET_ENTRY -> {
-                val count = (profile.coreCount / 2).coerceIn(2, 4)
-                val bigCores = profile.bigCoreIndices.ifEmpty { (0 until count).toList() }
-                val littleCores = profile.littleCoreIndices.ifEmpty { listOf(0) }
-                Triple(count, bigCores.take(count), littleCores)
+                val count = (safeCoreCount / 2).coerceIn(2, 4).coerceAtMost(safeCoreCount)
+                val guestCores = validBigCores.take(count).ifEmpty {
+                    ((safeCoreCount - count).coerceAtLeast(0) until safeCoreCount).toList()
+                }
+                val ioCores = validLittleCores.ifEmpty { listOf(0) }
+                Triple(guestCores.size, guestCores, ioCores)
             }
             HostCpuTopologyClass.NATIVE_X86_64 -> {
-                val count = (profile.coreCount - 2).coerceIn(2, 8)
+                val count = (safeCoreCount - if (safeCoreCount >= 4) 2 else 1).coerceIn(2, 8).coerceAtMost(safeCoreCount)
                 val guestCores = (0 until count).toList()
-                val ioCores = (count until profile.coreCount).toList().ifEmpty { listOf(0) }
-                Triple(count, guestCores, ioCores)
+                val ioCores = (count until safeCoreCount).toList().ifEmpty { listOf(0) }
+                Triple(guestCores.size, guestCores, ioCores)
             }
         }
 
         val (rawGuestRamMb, rawTbSizeMb, l2CacheStr, l2CacheMb, useHugepage) = when (profile.ramTier) {
-            HostRamTier.LOW_4_6GB -> Quint(2048, 256, "8M", 8, false)
+            HostRamTier.LOW_4_6GB -> when {
+                profile.totalRamMb in 1L..3_584L -> Quint(1536, 192, "4M", 4, false)
+                profile.totalRamMb >= 5_500L -> Quint(3072, 384, "12M", 12, false)
+                else -> Quint(2048, 256, "8M", 8, false)
+            }
             HostRamTier.MID_8GB -> Quint(4096, 512, "16M", 16, true)
             HostRamTier.FLAGSHIP_12GB -> Quint(6144, 1024, "32M", 32, true)
             HostRamTier.ULTRA_16GB_PLUS -> Quint(8192, 1024, "32M", 32, true)

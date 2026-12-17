@@ -61,22 +61,50 @@ object VulkanLoaderManager {
     fun systemLoaderDir(filesDir: File): File =
         File(filesDir, SYSTEM_SUBDIR).apply { mkdirs() }
 
+    data class VulkanLoaderValidation(
+        val file: File,
+        val exists: Boolean,
+        val isArm64BionicElf: Boolean,
+        val isPageSizeCompliant: Boolean,
+        val dtNeeded: List<String>,
+        val privateSystemDeps: List<String>,
+        val missingDeps: List<String>,
+        val isValid: Boolean,
+        val reason: String
+    )
+
+    private val PRIVATE_ANDROID_PLATFORM_LIBS = setOf(
+        "libgraphicsenv.so",
+        "libvndksupport.so",
+        "libhidlbase.so",
+        "libandroid_runtime.so",
+        "libutils.so",
+        "libbase.so",
+        "libbinder.so"
+    )
+
+    private val PUBLIC_ANDROID_BIONIC_LIBS = setOf(
+        "libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so",
+        "libnativewindow.so", "libsync.so", "libEGL.so", "libGLESv2.so", "libGLESv3.so",
+        "libstdc++.so", "libc++_shared.so", "libpthread.so", "librt.so", "ld-android.so"
+    )
+
     fun createRelativeSymlinkOrCopy(linkFile: File, target: String, parentDir: File) {
         if (linkFile.exists() || Files.isSymbolicLink(linkFile.toPath())) {
             runCatching { Files.deleteIfExists(linkFile.toPath()) }
         }
         val created = runCatching {
             Files.createSymbolicLink(linkFile.toPath(), Paths.get(target))
-            true
-        }.recoverCatching {
+            Files.isSymbolicLink(linkFile.toPath())
+        }.getOrDefault(false) || runCatching {
             Os.symlink(target, linkFile.absolutePath)
-            true
+            Files.isSymbolicLink(linkFile.toPath())
         }.getOrDefault(false)
 
         if (!created) {
             val targetFile = if (target.startsWith("/")) File(target) else File(parentDir, target)
             if (targetFile.isFile) {
-                targetFile.copyTo(linkFile, overwrite = true)
+                runCatching { targetFile.copyTo(linkFile, overwrite = true) }
             }
         }
     }
@@ -88,8 +116,99 @@ object VulkanLoaderManager {
     }
 
     /**
+     * Validates ELF magic/architecture (ARM64 Bionic), 16 KB page alignment on 16 KB kernels,
+     * and `DT_NEEDED` resolvability before exposing any `libvulkan.so.1` to Wine.
+     */
+    fun validateVulkanLoaderFile(
+        file: File,
+        searchDirs: List<File> = emptyList(),
+        hostPageSizeBytes: Long = WineEngineFutureGuard.probeHostPageSizeBytes(),
+        rejectPrivateSystemDeps: Boolean = false
+    ): VulkanLoaderValidation {
+        val exists = file.exists() && file.length() > 0L
+        if (!exists) {
+            return VulkanLoaderValidation(
+                file = file,
+                exists = false,
+                isArm64BionicElf = false,
+                isPageSizeCompliant = false,
+                dtNeeded = emptyList(),
+                privateSystemDeps = emptyList(),
+                missingDeps = emptyList(),
+                isValid = false,
+                reason = "Missing or 0-byte Vulkan loader (${file.absolutePath})"
+            )
+        }
+        val elf = ElfSoInspector.inspect(file)
+        val isArm64Bionic = elf.isValidElf && elf.classification == ElfClassification.ARM64_BIONIC_COMPATIBLE
+        if (!isArm64Bionic) {
+            return VulkanLoaderValidation(
+                file = file,
+                exists = true,
+                isArm64BionicElf = false,
+                isPageSizeCompliant = false,
+                dtNeeded = emptyList(),
+                privateSystemDeps = emptyList(),
+                missingDeps = emptyList(),
+                isValid = false,
+                reason = "Invalid ARM64 Bionic ELF (${elf.diagnosticNote})"
+            )
+        }
+        val alignReport = QemuElf16KbInspector.inspectElfLoadAlignment(file)
+        val needs16Kb = hostPageSizeBytes >= QemuElf16KbInspector.PAGE_SIZE_16KB
+        val pageCompliant = alignReport.is64BitElf && (
+            !needs16Kb || alignReport.segmentCount == 0 || alignReport.is16KbAligned
+        )
+        if (!pageCompliant) {
+            return VulkanLoaderValidation(
+                file = file,
+                exists = true,
+                isArm64BionicElf = true,
+                isPageSizeCompliant = false,
+                dtNeeded = emptyList(),
+                privateSystemDeps = emptyList(),
+                missingDeps = emptyList(),
+                isValid = false,
+                reason = "4KB-only ELF on ${hostPageSizeBytes}B kernel (minAlign=0x${alignReport.minLoadAlignment.toString(16)})"
+            )
+        }
+        val needed = elf.neededLibs
+        val privateDeps = needed.filter { it in PRIVATE_ANDROID_PLATFORM_LIBS }
+        val effectiveDirs = buildList {
+            file.parentFile?.let { add(it) }
+            addAll(searchDirs)
+            add(File("/system/lib64"))
+            add(File("/vendor/lib64"))
+        }.distinct()
+        val missingDeps = needed.filter { dep ->
+            dep !in PUBLIC_ANDROID_BIONIC_LIBS &&
+                dep !in PRIVATE_ANDROID_PLATFORM_LIBS &&
+                effectiveDirs.none { d -> File(d, dep).let { it.exists() && it.length() > 0L } }
+        }
+        val valid = missingDeps.isEmpty() && (!rejectPrivateSystemDeps || privateDeps.isEmpty())
+        val reason = when {
+            rejectPrivateSystemDeps && privateDeps.isNotEmpty() ->
+                "References namespace-restricted Android platform DT_NEEDED: ${privateDeps.joinToString(",")}"
+            missingDeps.isNotEmpty() ->
+                "Missing DT_NEEDED: ${missingDeps.joinToString(",")}"
+            else -> "Verified ARM64 Bionic Vulkan loader (pageSize=${hostPageSizeBytes}B, dtNeeded=${needed.size})"
+        }
+        return VulkanLoaderValidation(
+            file = file,
+            exists = true,
+            isArm64BionicElf = true,
+            isPageSizeCompliant = true,
+            dtNeeded = needed,
+            privateSystemDeps = privateDeps,
+            missingDeps = missingDeps,
+            isValid = valid,
+            reason = reason
+        )
+    }
+
+    /**
      * Checks whether [file] is a genuine Khronos ARM64 Bionic `libvulkan.so.1` (NOT a symlink
-     * to `/system/` or `/vendor/`).
+     * to `/system/` or `/vendor/`), valid ELF64, and compliant with host page size.
      */
     fun isKhronosLoader(file: File): Boolean {
         if (!file.exists() && !Files.isSymbolicLink(file.toPath())) return false
@@ -102,9 +221,8 @@ object VulkanLoaderManager {
             }
         }
 
-        val insp = ElfSoInspector.inspect(file)
-        if (!insp.isValidElf) return false
-        return insp.classification == ElfClassification.ARM64_BIONIC_COMPATIBLE
+        val validation = validateVulkanLoaderFile(file)
+        return validation.isArm64BionicElf && validation.isPageSizeCompliant && validation.missingDeps.isEmpty()
     }
 
     /**
@@ -142,8 +260,43 @@ object VulkanLoaderManager {
     }
 
     /**
+     * Searches `/vendor/lib64/hw/` for an OEM Vulkan HAL ICD (e.g. `vulkan.adreno.so`,
+     * `vulkan.mali.so`, `vulkan.samsung.so`) and generates an ICD JSON so the Khronos Bionic
+     * loader can drive OEM System Vulkan cleanly without Android namespace-blocked `/system/lib64/libvulkan.so`.
+     */
+    fun ensureVendorOemIcdJson(
+        filesDir: File,
+        vendorHwDirs: List<File> = listOf(File("/vendor/lib64/hw"), File("/odm/lib64/hw"))
+    ): File? {
+        val candidate = vendorHwDirs
+            .filter { it.isDirectory }
+            .flatMap { dir ->
+                dir.listFiles { f ->
+                    f.isFile && f.name.startsWith("vulkan.") && f.name.endsWith(".so") && f.canRead() && f.length() > 0L
+                }.orEmpty().toList()
+            }
+            .firstOrNull { f ->
+                val v = validateVulkanLoaderFile(f)
+                v.isArm64BionicElf && v.isPageSizeCompliant
+            } ?: return null
+        val icdDir = File(filesDir, "gpu_drivers/system_oem").apply { mkdirs() }
+        val icdFile = File(icdDir, "system_oem_icd.json")
+        val json = JSONObject().apply {
+            put("file_format_version", "1.0.0")
+            put("ICD", JSONObject().apply {
+                put("library_path", candidate.absolutePath)
+                put("api_version", "1.3.296")
+            })
+        }
+        ContainerLockManager.atomicWriteText(icdFile, json.toString(2))
+        return icdFile.takeIf { it.isFile && it.length() > 0L }
+    }
+
+    /**
      * Creates or updates the `<filesDir>/bionic_arm64_sysroot/usr/lib/vulkan_system/` directory
-     * containing a POSIX symlink `libvulkan.so.1 -> /system/lib64/libvulkan.so`.
+     * containing a verified POSIX symlink `libvulkan.so.1 -> /system/lib64/libvulkan.so`.
+     * Purges any broken/dangling/invalid `vulkan_system/libvulkan.so.1` and returns `null` if
+     * the system library cannot be validated so callers cleanly step down to `WINED3D_OPENGL`.
      */
     fun ensureSystemLoader(
         filesDir: File,
@@ -154,13 +307,32 @@ object VulkanLoaderManager {
         val symlinkBase = File(sysDir, LOADER_BASE)
         val hostSysLib = File(systemVulkanPath)
 
+        fun purgeStaleWrapper() {
+            runCatching { Files.deleteIfExists(targetLink.toPath()) }
+            runCatching { Files.deleteIfExists(symlinkBase.toPath()) }
+        }
+
         if (!hostSysLib.exists() && !Files.isSymbolicLink(hostSysLib.toPath())) {
-            return if (targetLink.exists() || Files.isSymbolicLink(targetLink.toPath())) targetLink else null
+            purgeStaleWrapper()
+            return null
+        }
+
+        val validation = validateVulkanLoaderFile(
+            file = hostSysLib,
+            searchDirs = listOf(File(filesDir, "bionic_arm64_sysroot/usr/lib")),
+            rejectPrivateSystemDeps = true
+        )
+        if (!validation.isValid) {
+            purgeStaleWrapper()
+            return null
         }
 
         createRelativeSymlinkOrCopy(targetLink, systemVulkanPath, sysDir)
         createRelativeSymlinkOrCopy(symlinkBase, LOADER_SONAME, sysDir)
-        return targetLink
+        return if (targetLink.exists() && targetLink.length() > 0L) targetLink else {
+            purgeStaleWrapper()
+            null
+        }
     }
 
     fun parseFilenameForPackage(packagesBody: String, packageName: String): String? {

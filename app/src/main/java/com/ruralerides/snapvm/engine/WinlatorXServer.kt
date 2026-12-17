@@ -9,6 +9,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.net.LocalSocketAddress
+import android.system.Os
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,7 +85,8 @@ class WinlatorXServer(
     private val onZeroMappedWindowsWarning: ((clientId: Int, elapsedSec: Int) -> Unit)? = null,
     private val clipboardTextProvider: () -> String? = { null },
     private val onClipboardTextCopied: (String) -> Unit = {},
-    private val tmpDirsForSocketCleanup: List<File> = emptyList()
+    private val tmpDirsForSocketCleanup: List<File> = emptyList(),
+    private val filesystemUnixTmpDir: File? = null
 ) {
     fun interface FrameListener {
         fun onFrameUpdated(bitmap: Bitmap, width: Int, height: Int)
@@ -106,8 +109,42 @@ class WinlatorXServer(
         }
     }
 
+    private class RealFilesystemLocalServerSocketHandle(
+        private val boundSocket: LocalSocket,
+        override val localServerSocket: LocalServerSocket,
+        private val socketFile: File
+    ) : AbstractUnixX11Handle {
+        override fun acceptClient(): LocalSocket = localServerSocket.accept()
+        override fun close() {
+            runCatching { localServerSocket.close() }
+            runCatching { boundSocket.close() }
+            runCatching { socketFile.delete() }
+        }
+    }
+
     internal var abstractUnixSocketFactory: (String) -> AbstractUnixX11Handle = { name ->
         RealLocalServerSocketHandle(LocalServerSocket(name))
+    }
+
+    internal var filesystemUnixSocketFactory: (File) -> AbstractUnixX11Handle = { socketFile ->
+        socketFile.parentFile?.let { dir ->
+            if (!dir.exists()) dir.mkdirs()
+            runCatching { Os.chmod(dir.absolutePath, 0x1FF /* 0777 */) }
+        }
+        if (socketFile.exists()) {
+            runCatching { socketFile.delete() }
+        }
+        val boundSocket = LocalSocket(LocalSocket.SOCKET_STREAM)
+        try {
+            boundSocket.bind(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+            runCatching { Os.chmod(socketFile.absolutePath, 0x1B6 /* 0666 */) }
+            val srv = LocalServerSocket(boundSocket.fileDescriptor)
+            RealFilesystemLocalServerSocketHandle(boundSocket, srv, socketFile)
+        } catch (e: Exception) {
+            runCatching { boundSocket.close() }
+            runCatching { socketFile.delete() }
+            throw e
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -119,10 +156,15 @@ class WinlatorXServer(
     private var abstractUnixSocket: LocalServerSocket? = null
     @Volatile
     private var abstractUnixHandle: AbstractUnixX11Handle? = null
+    @Volatile
+    private var filesystemUnixHandle: AbstractUnixX11Handle? = null
+    @Volatile
+    private var boundFilesystemUnixPath: String? = null
     private val activeLocalClientSockets = CopyOnWriteArrayList<LocalSocket>()
     private val activeTcpClientSockets = CopyOnWriteArrayList<java.net.Socket>()
     private var tcpAcceptJob: Job? = null
     private var unixAcceptJob: Job? = null
+    private var filesystemUnixAcceptJob: Job? = null
     private var inputEventChannel: Channel<() -> Unit>? = null
     private var inputDispatchJob: Job? = null
 
@@ -340,8 +382,13 @@ class WinlatorXServer(
     fun isAbstractUnixListening(): Boolean =
         running.get() && (abstractUnixHandle != null || abstractUnixSocket != null)
 
+    fun isFilesystemUnixListening(): Boolean =
+        running.get() && filesystemUnixHandle != null && !boundFilesystemUnixPath.isNullOrBlank()
+
+    fun filesystemUnixSocketPath(): String? = boundFilesystemUnixPath
+
     internal fun hasActiveSocketHandles(): Boolean =
-        tcpServerSocket != null || abstractUnixSocket != null || abstractUnixHandle != null
+        tcpServerSocket != null || abstractUnixSocket != null || abstractUnixHandle != null || filesystemUnixHandle != null
 
     private val _mappedWindowCount = MutableStateFlow(0)
     val mappedWindowCountFlow: StateFlow<Int> = _mappedWindowCount.asStateFlow()
@@ -496,16 +543,63 @@ class WinlatorXServer(
             onLog("SYSTEM", "[SNAPVM-X11] Abstract Unix socket skipped (${lastUnixBindError.message}); using TCP $displayEnvValue")
         }
 
-        val fsSocketFile = File("/tmp/.X11-unix/X$displayNumber")
+        // 3. Bind filesystem Unix domain socket at $TMPDIR/.X11-unix/X<displayNumber> if permitted
+        val resolvedFsTmpDir = filesystemUnixTmpDir ?: tmpDirsForSocketCleanup.firstOrNull()
+        var boundFsHandle: AbstractUnixX11Handle? = null
+        var boundFsFile: File? = null
+        if (resolvedFsTmpDir != null) {
+            val fsDir = File(resolvedFsTmpDir, ".X11-unix")
+            val fsSockTarget = File(fsDir, "X$displayNumber")
+            try {
+                if (fsSockTarget.exists() || java.nio.file.Files.isSymbolicLink(fsSockTarget.toPath())) {
+                    runCatching { java.nio.file.Files.deleteIfExists(fsSockTarget.toPath()) }
+                }
+                val handle = filesystemUnixSocketFactory(fsSockTarget)
+                boundFsHandle = handle
+                boundFsFile = fsSockTarget
+                filesystemUnixHandle = handle
+                boundFilesystemUnixPath = fsSockTarget.absolutePath
+                onLog("SYSTEM", "[SNAPVM-X11] Filesystem Unix X11 socket bound: ${fsSockTarget.absolutePath} (DISPLAY=:$displayNumber)")
+                filesystemUnixAcceptJob = scope.launch(Dispatchers.IO) {
+                    while (running.get() && isActive) {
+                        try {
+                            val localSock: LocalSocket = handle.acceptClient() ?: break
+                            activeLocalClientSockets.add(localSock)
+                            val client = X11ClientSession(
+                                clientId = nextClientId.getAndIncrement(),
+                                input = BufferedInputStream(localSock.inputStream, 65536),
+                                output = BufferedOutputStream(localSock.outputStream, 65536),
+                                closeAction = {
+                                    activeLocalClientSockets.remove(localSock)
+                                    runCatching { localSock.close() }
+                                },
+                                transportLabel = "UnixFS ${fsSockTarget.absolutePath}"
+                            )
+                            onLog("SYSTEM", "[SNAPVM-X11] Incoming client socket #${client.clientId} accepted on ${client.transportLabel}")
+                            launch { handleClient(client) }
+                        } catch (_: IOException) {
+                            if (!running.get()) break
+                        } catch (_: Exception) {
+                            if (!running.get()) break
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                boundFilesystemUnixPath = null
+                onLog("SYSTEM", "[SNAPVM-X11] Filesystem Unix socket ${fsSockTarget.absolutePath} skipped (${e.message}); TCP $displayEnvValue remains active")
+            }
+        }
+
+        val fsSocketFile = boundFsFile ?: File("/tmp/.X11-unix/X$displayNumber")
         val fsSocketExists = runCatching { fsSocketFile.exists() }.getOrDefault(false)
-        val activeDisplayLog = if (boundHandle != null) ":$displayNumber / $displayEnvValue" else displayEnvValue
+        val activeDisplayLog = if (boundHandle != null || boundFsHandle != null) ":$displayNumber / $displayEnvValue" else displayEnvValue
         onLog(
             "SYSTEM",
-            "[SNAPVM-X11] Display bind summary: activeDISPLAY=$activeDisplayLog | tcp=$tcpBound (127.0.0.1:$tcpPort) | abstractUnix=${boundHandle != null} (@$abstractName) | ${fsSocketFile.absolutePath} exists=$fsSocketExists"
+            "[SNAPVM-X11] Display bind summary: activeDISPLAY=$activeDisplayLog | tcp=$tcpBound (127.0.0.1:$tcpPort) | abstractUnix=${boundHandle != null} (@$abstractName) | fsUnix=${boundFsHandle != null} (${fsSocketFile.absolutePath} exists=$fsSocketExists)"
         )
 
         notifyFrameListeners()
-        return tcpBound || abstractUnixHandle != null || abstractUnixSocket != null
+        return tcpBound || abstractUnixHandle != null || abstractUnixSocket != null || filesystemUnixHandle != null
     }
 
     fun shutdown() = stop()
@@ -513,7 +607,7 @@ class WinlatorXServer(
     fun stop() {
         synchronized(socketLifecycleLock) {
             val wasRunning = running.compareAndSet(true, false)
-            if (!wasRunning && tcpServerSocket == null && abstractUnixSocket == null && abstractUnixHandle == null) {
+            if (!wasRunning && tcpServerSocket == null && abstractUnixSocket == null && abstractUnixHandle == null && filesystemUnixHandle == null) {
                 return
             }
             try {
@@ -525,6 +619,8 @@ class WinlatorXServer(
                 tcpAcceptJob = null
                 unixAcceptJob?.cancel()
                 unixAcceptJob = null
+                filesystemUnixAcceptJob?.cancel()
+                filesystemUnixAcceptJob = null
 
                 clients.forEach { runCatching { it.close() } }
                 clients.clear()
@@ -538,11 +634,17 @@ class WinlatorXServer(
                 _mappedWindowCount.value = 0
                 _mappedWindows.value = emptyList()
             } finally {
-                // Explicitly close BOTH LocalServerSocket (abstract Unix handle) and TCP ServerSocket
+                // Explicitly close TCP, abstract Unix, and filesystem Unix handles
                 // before clearing references so repeat container launches never hit Address already in use.
+                runCatching { filesystemUnixHandle?.close() }
                 runCatching { abstractUnixHandle?.close() }
                 runCatching { abstractUnixSocket?.close() }
                 runCatching { tcpServerSocket?.close() }
+                boundFilesystemUnixPath?.let { path ->
+                    runCatching { java.nio.file.Files.deleteIfExists(File(path).toPath()) }
+                }
+                filesystemUnixHandle = null
+                boundFilesystemUnixPath = null
                 abstractUnixHandle = null
                 abstractUnixSocket = null
                 tcpServerSocket = null
