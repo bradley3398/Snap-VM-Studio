@@ -98,6 +98,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.util.Rational
@@ -220,11 +222,9 @@ class MainActivity : FragmentActivity() {
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) return
         val uri = incoming.data ?: @Suppress("DEPRECATION") incoming.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM) ?: return
         val appCtx = applicationContext
-        Thread {
+        lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val staged = kotlinx.coroutines.runBlocking {
-                    com.ruralerides.snapvm.engine.CrossOsSmartBridge.stageContentUri(appCtx, uri)
-                }
+                val staged = com.ruralerides.snapvm.engine.CrossOsSmartBridge.stageContentUri(appCtx, uri)
                 val file = staged.stagedFile ?: return@runCatching
                 val container = vmViewModel.virtualMachines.value.firstOrNull {
                     it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
@@ -238,7 +238,7 @@ class MainActivity : FragmentActivity() {
                     notificationId = 7100
                 )
             }
-        }.start()
+        }
     }
 
     private fun handleLaunchShortcutIntent(incoming: Intent?) {
@@ -268,7 +268,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         // Automatically sweep orphaned <cacheDir>/sandbox_* folders left behind by a force-close
         val appCacheDir = cacheDir
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        lifecycleScope.launch(Dispatchers.IO) {
             com.ruralerides.snapvm.engine.SandboxContainerManager.sweepOrphanedSandboxes(appCacheDir)
         }
         handleLaunchShortcutIntent(intent)

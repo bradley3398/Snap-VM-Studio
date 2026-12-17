@@ -571,13 +571,23 @@ class VmDriverManager(
                             }
                             fos.flush()
                         }
-                        if (partFile.exists() && partFile.length() > 1024L) {
-                            if (outFile.exists()) outFile.delete()
+                        if (!isActive) {
+                            partFile.delete()
+                            throw CancellationException()
+                        }
+                        val complete = total <= 0L || downloaded >= total
+                        if (complete && partFile.exists() && partFile.length() > 1024L) {
+                            ContainerLockManager.unlinkBeforeWrite(outFile)
                             if (!partFile.renameTo(outFile)) {
                                 partFile.copyTo(outFile, overwrite = true)
                                 partFile.delete()
                             }
                             downloadedFile = outFile
+                        } else {
+                            partFile.delete()
+                            if (!complete) {
+                                lastError = "Incomplete download ($downloaded / $total bytes)"
+                            }
                         }
                     }
                     if (downloadedFile != null) break
@@ -878,41 +888,36 @@ class VmDriverManager(
             return fallbackPair
         }
 
-        // 1. Try /releases/latest first
+        // 1. Try /releases/latest first via UpstreamRepoCacheManager (ETag + 60m TTL + rate-limit fallback)
         runCatching {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/$repo/releases/latest")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "SnapVM-Studio/11.1.4")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val jsonText = resp.body?.string()
-                    if (!jsonText.isNullOrBlank()) {
-                        matchFromRelease(JSONObject(jsonText))?.let { return it }
-                    }
-                }
+            val cached = UpstreamRepoCacheManager.fetchText(
+                cacheDir = context.cacheDir,
+                url = "https://api.github.com/repos/$repo/releases/latest",
+                acceptHeader = "application/vnd.github+json",
+                client = httpClient
+            ).getOrNull()
+            val jsonText = cached?.bodyText
+            if (!jsonText.isNullOrBlank()) {
+                matchFromRelease(JSONObject(jsonText))?.let { return it }
             }
         }
 
-        // 2. Fallback to /releases?per_page=5 (covers repos with prereleases or non-latest tags)
+        // 2. Fallback to /releases?per_page=5 via UpstreamRepoCacheManager (covers prereleases/non-latest tags)
         return runCatching {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/$repo/releases?per_page=5")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "SnapVM-Studio/11.1.4")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val jsonText = resp.body?.string()?.trim().orEmpty()
-                if (!jsonText.startsWith("[")) return null
-                val arr = JSONArray(jsonText)
-                for (r in 0 until arr.length()) {
-                    val rel = arr.optJSONObject(r) ?: continue
-                    matchFromRelease(rel)?.let { return it }
-                }
-                null
+            val cached = UpstreamRepoCacheManager.fetchText(
+                cacheDir = context.cacheDir,
+                url = "https://api.github.com/repos/$repo/releases?per_page=5",
+                acceptHeader = "application/vnd.github+json",
+                client = httpClient
+            ).getOrNull() ?: return null
+            val jsonText = cached.bodyText.trim()
+            if (!jsonText.startsWith("[")) return null
+            val arr = JSONArray(jsonText)
+            for (r in 0 until arr.length()) {
+                val rel = arr.optJSONObject(r) ?: continue
+                matchFromRelease(rel)?.let { return it }
             }
+            null
         }.getOrNull()
     }
 

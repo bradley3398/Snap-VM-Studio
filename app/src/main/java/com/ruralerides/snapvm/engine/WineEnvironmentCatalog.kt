@@ -512,6 +512,9 @@ object WineDllCatalog {
         }
         if (wineRootfs != null) {
             scanDir(File(wineRootfs, "lib/wine/x86_64-windows"), "rootfs/x86_64-windows", "C:\\windows\\system32")
+            scanDir(File(wineRootfs, "lib64/wine/x86_64-windows"), "rootfs/x86_64-windows", "C:\\windows\\system32")
+            scanDir(File(wineRootfs, "lib/wine/aarch64-windows"), "rootfs/aarch64-windows", "C:\\windows\\system32")
+            scanDir(File(wineRootfs, "lib64/wine/aarch64-windows"), "rootfs/aarch64-windows", "C:\\windows\\system32")
             scanDir(File(wineRootfs, "lib/wine/i386-windows"), "rootfs/i386-windows", "C:\\windows\\syswow64")
         }
         return found.values.toList()
@@ -708,6 +711,9 @@ object WineBuiltinExeCatalog {
         }
         if (wineRootfs != null) {
             scanDir(File(wineRootfs, "lib/wine/x86_64-windows"), "rootfs/x86_64-windows", "C:\\windows\\system32")
+            scanDir(File(wineRootfs, "lib64/wine/x86_64-windows"), "rootfs/x86_64-windows", "C:\\windows\\system32")
+            scanDir(File(wineRootfs, "lib/wine/aarch64-windows"), "rootfs/aarch64-windows", "C:\\windows\\system32")
+            scanDir(File(wineRootfs, "lib64/wine/aarch64-windows"), "rootfs/aarch64-windows", "C:\\windows\\system32")
         }
         return found.values.toList()
     }
@@ -968,8 +974,9 @@ object WineFileExtensionRegistry {
             return tokens
         }
 
-        // Single path (possibly containing spaces, e.g. `C:\Program Files\App\setup.msi`) or bare file target
-        val targetPath = if (tokens.size == 1) tokens.first() else trimmed.trim('"')
+        // Single path (possibly containing spaces) or target + trailing args (e.g. `setup.msi /qn`, `run.bat --flag`)
+        val targetPath = tokens.first()
+        val extraArgs = if (tokens.size > 1) tokens.drop(1) else emptyList()
         val ext = targetPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
         if (ext.isEmpty() || ext == targetPath.lowercase(Locale.ROOT)) {
             return tokens
@@ -977,13 +984,21 @@ object WineFileExtensionRegistry {
 
         return when (ext) {
             "zip" -> emptyList()
-            "msi" -> listOf("msiexec.exe", "/i", targetPath, "/qb", "/norestart")
-            "msp" -> listOf("msiexec.exe", "/p", targetPath, "/qb", "/norestart")
+            "msi" -> if (extraArgs.isEmpty()) {
+                listOf("msiexec.exe", "/i", targetPath, "/qb", "/norestart")
+            } else {
+                listOf("msiexec.exe", "/i", targetPath) + extraArgs
+            }
+            "msp" -> if (extraArgs.isEmpty()) {
+                listOf("msiexec.exe", "/p", targetPath, "/qb", "/norestart")
+            } else {
+                listOf("msiexec.exe", "/p", targetPath) + extraArgs
+            }
             "reg" -> listOf("regedit.exe", "/S", targetPath)
-            "cpl" -> listOf("control.exe", targetPath)
-            "bat", "cmd" -> listOf("cmd.exe", "/c", targetPath)
-            "vbs", "vbe", "js", "jse", "wsf", "wsh" -> listOf("wscript.exe", targetPath)
-            "hta" -> listOf("mshta.exe", targetPath)
+            "cpl" -> listOf("control.exe", targetPath) + extraArgs
+            "bat", "cmd" -> listOf("cmd.exe", "/c", targetPath) + extraArgs
+            "vbs", "vbe", "js", "jse", "wsf", "wsh" -> listOf("wscript.exe", targetPath) + extraArgs
+            "hta" -> listOf("mshta.exe", targetPath) + extraArgs
             "chm" -> listOf("hh.exe", targetPath)
             "hlp" -> listOf("winhlp32.exe", targetPath)
             "inf" -> listOf("rundll32.exe", "setupapi.dll,InstallHinfSection", "DefaultInstall", "128", targetPath)
@@ -991,7 +1006,7 @@ object WineFileExtensionRegistry {
             "lnk", "url", "pif" -> listOf("cmd.exe", "/c", "start", "", targetPath)
             "ini", "cfg", "txt", "log" -> listOf("notepad.exe", targetPath)
             "rtf" -> listOf("write.exe", targetPath)
-            "scr" -> listOf(targetPath, "/s")
+            "scr" -> if (extraArgs.isEmpty()) listOf(targetPath, "/s") else listOf(targetPath) + extraArgs
             else -> tokens
         }
     }

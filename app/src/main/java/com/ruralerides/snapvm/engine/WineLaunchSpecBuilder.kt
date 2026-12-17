@@ -421,8 +421,7 @@ object WineLaunchSpecBuilder {
         val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
         val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
         val wrapped = wineLoaderAudit?.wrappedWithBox64 ?: true
-        val unixSocketBound = File("/tmp/.X11-unix/X0").exists() || File(File(filesDir, "tmp"), ".X11-unix/X0").exists()
-        env["DISPLAY"] = if (!wrapped && unixSocketBound) ":0" else WINE_DISPLAY
+        env["DISPLAY"] = WINE_DISPLAY
         env["XMODIFIERS"] = "@im=none"
         env["STAGING_SHARED_MEMORY"] = "0"
         env["WINEARCH"] = "win64"
@@ -431,13 +430,16 @@ object WineLaunchSpecBuilder {
         } else {
             env.remove("WINEBOOT_DISABLE_WINEGECKO")
         }
-        env["WINEESYNC"] = "0"
-        env["WINEFSYNC"] = "0"
-        env["WINENTSYNC"] = "0"
-        env["WINE_NTSYNC"] = "0"
-        env["PROTON_NO_ESYNC"] = "1"
-        env["PROTON_NO_FSYNC"] = "1"
-        env["PROTON_NO_NTSYNC"] = "1"
+        val explicitKernelSyncOptIn = env["SNAPVM_KERNEL_SYNC_VERIFIED"] == "1"
+        if (!explicitKernelSyncOptIn) {
+            env["WINEESYNC"] = "0"
+            env["WINEFSYNC"] = "0"
+            env["WINENTSYNC"] = "0"
+            env["WINE_NTSYNC"] = "0"
+            env["PROTON_NO_ESYNC"] = "1"
+            env["PROTON_NO_FSYNC"] = "1"
+            env["PROTON_NO_NTSYNC"] = "1"
+        }
         val baseWineDebug = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
         env["WINEDEBUG"] = if (!wrapped) {
             if (baseWineDebug.contains("+x11drv")) baseWineDebug else "$baseWineDebug,+x11drv"
@@ -598,7 +600,7 @@ object WineLaunchSpecBuilder {
             env["TEMP"] = resolvedTmp
             env["XDG_RUNTIME_DIR"] = resolvedTmp
 
-            // Apply network bridge & OLE shims for prefix apps and installers
+            // Apply network bridge & OLE environment shims (pure env mutations; registry writes happen in locked prefix prep)
             WineNetworkBridgeManager.applyNetworkEnvironment(
                 filesDir = filesDir,
                 envMap = env,
@@ -606,12 +608,7 @@ object WineLaunchSpecBuilder {
                 prefixDir = prefixDir,
                 wineRoot = wineRootfs
             )
-            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
             WineOleShortcutShim.applyDllOverrides(env)
-            WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
-            if (!isWinebootInit) {
-                WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
-            }
         }
         val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
         env["LC_ALL"] = resolvedLocale
@@ -797,15 +794,18 @@ object WineLaunchSpecBuilder {
         wineInfFile: File
     ): List<String> {
         val winPath = "Z:" + wineInfFile.absolutePath.replace('/', '\\')
-        return listOf(
-            translatorBinary.absolutePath,
-            wineElf.absolutePath,
-            "rundll32.exe",
-            "setupapi,InstallHinfSection",
-            "DefaultInstall",
-            "128",
-            winPath
-        )
+        val isArm64Elf = WineEngineFutureGuard.getElfMachine(wineElf) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+        return buildList {
+            if (!isArm64Elf && translatorBinary.absolutePath != wineElf.absolutePath) {
+                add(translatorBinary.absolutePath)
+            }
+            add(wineElf.absolutePath)
+            add("rundll32.exe")
+            add("setupapi,InstallHinfSection")
+            add("DefaultInstall")
+            add("128")
+            add(winPath)
+        }
     }
 }
 
@@ -973,7 +973,7 @@ object WineRuntimeDoctor {
             failures += "TCP 127.0.0.1:$tcpPort unreachable"
         }
         val displayVal = env["DISPLAY"]
-        if (displayVal != WineLaunchSpecBuilder.WINE_DISPLAY && displayVal != ":0") {
+        if (displayVal != WineLaunchSpecBuilder.WINE_DISPLAY) {
             failures += "DISPLAY=${displayVal ?: "unset"} (expected ${WineLaunchSpecBuilder.WINE_DISPLAY})"
         }
         if (env.containsKey("XAUTHORITY") || env.containsKey("WAYLAND_DISPLAY")) {

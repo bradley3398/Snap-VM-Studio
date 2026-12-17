@@ -1977,7 +1977,7 @@ class SnapCoreX86Runtime(private val scope: CoroutineScope) {
         pcSpeakerEnabled: Boolean = true,
         firmwareModeLabel: String
     ) {
-        cpu.configuredRamMb = ramMb.coerceIn(1, 512)
+        cpu.configuredRamMb = ramMb.coerceIn(1, 16384)
         cpu.gopWidth = gopWidth
         cpu.gopHeight = gopHeight
         cpu.serialCom1Enabled = serialCom1Enabled

@@ -137,7 +137,13 @@ object Box64WineRootfsHelper {
     fun validateStagedWineRootfs(root: File, runtimeOption: BionicWineRuntimeOption): Result<Unit> {
         val wineBin = File(root, "bin/wine")
         val wine64Bin = File(root, "bin/wine64")
-        val activeWineBin = if (wineBin.isFile && wineBin.canExecute()) wineBin else if (wine64Bin.isFile && wine64Bin.canExecute()) wine64Bin else null
+        if (wineBin.isFile) runCatching { wineBin.setExecutable(true, false) }
+        if (wine64Bin.isFile) runCatching { wine64Bin.setExecutable(true, false) }
+        val activeWineBin = when {
+            wineBin.isFile && wineBin.canExecute() -> wineBin
+            wine64Bin.isFile && wine64Bin.canExecute() -> wine64Bin
+            else -> null
+        }
         if (activeWineBin == null) {
             return Result.failure(java.io.IOException("Staging validation failed: Missing executable bin/wine or bin/wine64 in runtime root"))
         }
@@ -576,12 +582,29 @@ object NativeProcessEnvironment {
         env["MESA_DISK_CACHE_SINGLE_FILE"] = "1"
         env["MESA_SHADER_CACHE_MAX_SIZE"] = "256M"
 
-        if (gpuMode == "ZINK_TURNIP" || vm.turnipZinkEnabled) {
+        val isQemuVm = EngineModeRouter.isQemuVm(vm)
+        val explicitZinkTurnip = gpuMode == "ZINK_TURNIP" || gpuMode == "TURNIP_ZINK_DXVK"
+        val allowZinkOverride = if (isQemuVm) {
+            // Never leak default turnipZinkEnabled=true into standard QEMU VIRTIO_2D / VIRGL VMs.
+            // Only apply Zink if the VM explicitly selects ZINK_TURNIP mode.
+            gpuMode == "ZINK_TURNIP"
+        } else {
+            explicitZinkTurnip || (vm.turnipZinkEnabled && gpuMode != "VIRTIO_2D" &&
+                !gpuMode.contains("MALI", ignoreCase = true) &&
+                !gpuMode.contains("LLVMPIPE", ignoreCase = true))
+        }
+        if (allowZinkOverride) {
             env["GALLIUM_DRIVER"] = "zink"
             env["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
             env["MESA_GL_VERSION_OVERRIDE"] = "4.6"
             env["MESA_GLSL_VERSION_OVERRIDE"] = "460"
             env["TU_DEBUG"] = "noconform"
+        } else if (isQemuVm) {
+            env.remove("GALLIUM_DRIVER")
+            env.remove("MESA_LOADER_DRIVER_OVERRIDE")
+            env.remove("TU_DEBUG")
+            env.remove("VK_ICD_FILENAMES")
+            env.remove("VK_DRIVER_FILES")
         }
         if (gpuMode == "VIRGL_OPENGL_ES" || gpuMode == "VIRGL_HOST_BLOBS" ||
             vm.virglOpenGlEs || vm.vgaCard == "virtio-gpu-gl-pci" || vm.vgaCard == "virtio-vga-gl"
@@ -754,7 +777,10 @@ class QemuVirtualizationEngine : VirtualizationEngine {
             am?.getMemoryInfo(mi)
             val availMb = (mi.availMem / (1024L * 1024L)).toInt()
             val totalMb = (mi.totalMem / (1024L * 1024L)).toInt()
-            val effectiveMb = maxOf(availMb, (totalMb * 0.62).toInt())
+            // Never inflate available RAM above actual free memory; cap to 85% of real availMem
+            // (and never exceed 62% of totalMem) to prevent Android LMK / OOM kills.
+            val safeCapFromTotal = if (totalMb > 0) (totalMb * 0.62).toInt() else availMb
+            val effectiveMb = minOf((availMb * 0.85).toInt(), safeCapFromTotal)
             if (effectiveMb > 256) effectiveMb else null
         } catch (_: Exception) {
             null
@@ -1545,21 +1571,26 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             filesDir = context.filesDir,
             preference = effectiveTranslatorPref,
             forceBundledUserspace = forceBundledUserspace
-        ) ?: throw IllegalStateException(
-            "No runnable ARM64 x86_64 userspace translator found (checked Box64, FEX-Emu, and bundled libqemu-x86_64.so)."
         )
+        if (resolved == null && !isArm64WineBinary) {
+            throw IllegalStateException(
+                "No runnable ARM64 x86_64 userspace translator found (checked Box64, FEX-Emu, and bundled libqemu-x86_64.so)."
+            )
+        }
 
-        val binaryPath = resolved.binary.absolutePath
+        val binaryPath = resolved?.binary?.absolutePath
+            ?: preResolvedWineBin?.absolutePath
+            ?: throw IllegalStateException("No runnable ARM64 Wine binary found for ARM64EC launch.")
         val isWineWorkload = WineContainerConfigStore.isWineEnvironment(vm) ||
             primaryImagePath.isBlank() ||
             Box64WineRootfsHelper.isWindowsBinary(primaryImagePath)
-        val sysrootDir = if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+        val sysrootDir = if (resolved?.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
             WinlatorXServer.findGlibcSysroot(context.filesDir)
                 ?: File(context.filesDir, "winlator_sysroot_amd64").apply { mkdirs() }
         } else {
             File(context.filesDir, "bionic_arm64_sysroot")
         }
-        val prefixDir = File(context.filesDir, "wine_prefix_vm_${vm.id}").apply { mkdirs() }
+        val prefixDir = EngineModeRouter.winePrefixDir(context.filesDir, vm.id).apply { mkdirs() }
 
         val allowTurnipZink = vm.turnipZinkEnabled && wineConfig.graphicsDriver in setOf(
             WineGraphicsDriverOption.TURNIP_ADRENO,
@@ -1580,7 +1611,7 @@ class Box64FexTranslationEngine : VirtualizationEngine {
         }
 
         if (isWineWorkload && wineRootfs != null) {
-            if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+            if (resolved?.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
                 WinlatorSysrootProvisioner.ensureQuickSysrootLoaderAndTmp(sysrootDir, prefixDir)
             }
             WinlatorSysrootProvisioner.ensureWineRootfsRelativeTmpPaths(wineRootfs)
@@ -1610,7 +1641,7 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                 .filterNot { it.equals("--snapvm-force-userspace-x86", ignoreCase = true) }
             guestArgs.addAll(extraFlags)
 
-            if (resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
+            if (resolved != null && resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.BUNDLED_USERSPACE_X86_64) {
                 val (userspaceArgs, hostEnv) = WineUserspaceTranslatorPipeline.buildBundledUserspaceInvocation(
                     translatorBinary = resolved.binary,
                     nativeLibraryDir = nativeLibraryDir,
@@ -1648,30 +1679,30 @@ class Box64FexTranslationEngine : VirtualizationEngine {
             env["WINESERVER"] = wineServerBin.absolutePath
             env["WINEDLLPATH"] = WineLaunchSpecBuilder.buildActiveWineDllPath(wineRootfs)
 
-            // 1-line native dlopen pre-check
+            // Safe ELF header pre-check (never call System.load() on guest/sysroot .so libraries inside the host JVM)
             val sysrootLibDir = File(context.filesDir, "bionic_arm64_sysroot/usr/lib")
-            val dlopenNotes = mutableListOf<String>()
+            val elfPrecheckNotes = mutableListOf<String>()
             listOf("libpng16.so.16", "libfreetype.so.6", "libfontconfig.so.1", "libX11.so.6", "libuuid.so", "libz.so").forEach { soname ->
                 val soFile = File(sysrootLibDir, soname)
                 if (soFile.exists()) {
-                    runCatching {
-                        System.load(soFile.absolutePath)
-                        dlopenNotes.add("$soname=OK")
-                    }.onFailure { err ->
-                        dlopenNotes.add("$soname=${err.message?.take(60)}")
-                    }
+                    val machine = WineEngineFutureGuard.getElfMachine(soFile)
+                    elfPrecheckNotes.add(
+                        if (machine == WineEngineFutureGuard.ELF_MACHINE_AARCH64) "$soname=ELF_ARM64_OK"
+                        else "$soname=ELF_MACHINE_$machine"
+                    )
                 } else {
-                    dlopenNotes.add("$soname=MISSING")
+                    elfPrecheckNotes.add("$soname=MISSING")
                 }
             }
-            env["SNAPVM_DLOPEN_PRECHECK"] = dlopenNotes.joinToString(", ")
+            env["SNAPVM_DLOPEN_PRECHECK"] = elfPrecheckNotes.joinToString(", ")
 
             env["FEX_ROOTFS"] = sysrootDir.absolutePath
-            env["SNAPVM_WINE_PROBE_NOTES"] = resolved.probeNotes.joinToString(" | ")
+            env["SNAPVM_WINE_PROBE_NOTES"] = resolved?.probeNotes?.joinToString(" | ")
+                ?: "Native ARM64EC Wine direct launch"
             env["SNAPVM_WINE_TRANSLATOR_KIND"] = if (isWineBinArm64 && isArm64EcSlot) {
                 WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU.name
             } else {
-                resolved.kind.name
+                resolved?.kind?.name ?: WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU.name
             }
             resolvedRuntime?.slot?.let { env["SNAPVM_WINE_RUNTIME_SLOT"] = it.id }
             val tunedWineEnv = wineConfig.buildRuntimeEnvironment(

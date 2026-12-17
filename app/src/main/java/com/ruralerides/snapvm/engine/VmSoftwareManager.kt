@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -1796,7 +1797,7 @@ class VmSoftwareManager(
                         body.byteStream().use { input ->
                             FileOutputStream(partFile).use { fos ->
                                 val buf = ByteArray(64 * 1024)
-                                while (true) {
+                                while (isActive) {
                                     val n = input.read(buf)
                                     if (n < 0) break
                                     if (copied == 0L && looksLikeHtmlPayload(buf, n)) {
@@ -1827,8 +1828,13 @@ class VmSoftwareManager(
                                 fos.flush()
                             }
                         }
-                        if (partFile.exists() && partFile.length() > 1024L && copied > 1024L) {
-                            if (outFile.exists()) outFile.delete()
+                        if (!isActive) {
+                            partFile.delete()
+                            throw CancellationException()
+                        }
+                        val complete = total <= 0L || copied >= total
+                        if (complete && partFile.exists() && partFile.length() > 1024L && copied > 1024L) {
+                            ContainerLockManager.unlinkBeforeWrite(outFile)
                             if (!partFile.renameTo(outFile)) {
                                 partFile.copyTo(outFile, overwrite = true)
                                 partFile.delete()
@@ -1836,6 +1842,9 @@ class VmSoftwareManager(
                             downloadedFile = outFile
                         } else {
                             partFile.delete()
+                            if (!complete) {
+                                lastError = "Incomplete download ($copied / $total bytes)"
+                            }
                         }
                     }
                     if (downloadedFile != null) break
@@ -2189,19 +2198,12 @@ class VmSoftwareManager(
     }
 
     private fun fetchSmallTextPage(url: String): String? {
-        return try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", DOWNLOAD_BROWSER_UA)
-                .header("Accept", "text/html,application/xhtml+xml,*/*")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                resp.body?.string()?.take(512_000)
-            }
-        } catch (_: Exception) {
-            null
-        }
+        return UpstreamRepoCacheManager.fetchText(
+            cacheDir = context.cacheDir,
+            url = url,
+            acceptHeader = "text/html,application/xhtml+xml,*/*",
+            client = httpClient
+        ).getOrNull()?.bodyText?.take(512_000)
     }
 
     private fun pickHighestSemver(matches: Sequence<String>): String? =
@@ -2433,41 +2435,35 @@ class VmSoftwareManager(
             return fallbackPair
         }
 
-        // 1. Try /releases/latest first
+        // 1. Try /releases/latest first via UpstreamRepoCacheManager
         try {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/$repo/releases/latest")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "SnapVMStudio-Android/1.0")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string()
-                    if (!body.isNullOrBlank()) {
-                        extractAsset(JSONObject(body))?.let { return it }
-                    }
-                }
+            val body = UpstreamRepoCacheManager.fetchText(
+                cacheDir = context.cacheDir,
+                url = "https://api.github.com/repos/$repo/releases/latest",
+                acceptHeader = "application/vnd.github+json",
+                client = httpClient
+            ).getOrNull()?.bodyText
+            if (!body.isNullOrBlank()) {
+                extractAsset(JSONObject(body))?.let { return it }
             }
         } catch (_: Exception) {
         }
 
-        // 2. Fallback to /releases?per_page=5 (handles repos with prereleases or no "latest" flag)
+        // 2. Fallback to /releases?per_page=5 via UpstreamRepoCacheManager
         return try {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/$repo/releases?per_page=5")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "SnapVMStudio-Android/1.0")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val body = resp.body?.string() ?: return null
-                val arr = JSONArray(body)
-                for (i in 0 until arr.length()) {
-                    val rel = arr.optJSONObject(i) ?: continue
-                    extractAsset(rel)?.let { return it }
-                }
-                null
+            val body = UpstreamRepoCacheManager.fetchText(
+                cacheDir = context.cacheDir,
+                url = "https://api.github.com/repos/$repo/releases?per_page=5",
+                acceptHeader = "application/vnd.github+json",
+                client = httpClient
+            ).getOrNull()?.bodyText?.trim() ?: return null
+            if (!body.startsWith("[")) return null
+            val arr = JSONArray(body)
+            for (i in 0 until arr.length()) {
+                val rel = arr.optJSONObject(i) ?: continue
+                extractAsset(rel)?.let { return it }
             }
+            null
         } catch (_: Exception) {
             null
         }

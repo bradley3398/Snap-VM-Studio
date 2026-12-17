@@ -93,10 +93,10 @@ object SnapVmCrashShield {
     fun cleanupStaleSockets(filesDir: File) {
         runCatching {
             val tmpDir = File(filesDir, "tmp")
-            if (tmpDir.isDirectory) {
+            if (tmpDir.isDirectory && !java.nio.file.Files.isSymbolicLink(tmpDir.toPath())) {
                 tmpDir.listFiles()?.forEach { f ->
                     if (f.name.startsWith("server-") || f.name.startsWith(".X11") || f.name.startsWith(".wine-")) {
-                        runCatching { f.deleteRecursively() }
+                        runCatching { WineContainerConfigStore.deleteDirectorySymlinkSafe(f) }
                     }
                 }
             }
@@ -143,8 +143,19 @@ object SnapVmCrashShield {
 
     fun sanitizeSensitiveTokens(input: String): String {
         return input
-            .replace(Regex("(?i)(api[_-]?key|token|password|secret|authorization)\\s*[:=]\\s*\\S+"), "$1=[REDACTED]")
+            .replace(Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[PRIVATE_KEY_REDACTED]")
+            .replace(Regex("(?i)(api[_-]?key|x-goog-api-key|token|password|passwd|secret|authorization|store_password|key_password)\\s*[:=]\\s*\\S+"), "$1=[REDACTED]")
+            .replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._\\-+/=]{8,}"), "Bearer [REDACTED]")
+            .replace(Regex("([?&](?:key|api_key|token|access_token|auth)=)[^&\\s\"']+"), "$1[REDACTED]")
+            .replace(Regex("\\bAIza[0-9A-Za-z_\\-]{20,}\\b"), "[GCP_KEY_REDACTED]")
+            .replace(Regex("\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\\b"), "[GH_TOKEN_REDACTED]")
+            .replace(Regex("\\bgithub_pat_[A-Za-z0-9_]{20,}\\b"), "[GH_PAT_REDACTED]")
+            .replace(Regex("\\bsk-[A-Za-z0-9_\\-]{20,}\\b"), "[API_SECRET_REDACTED]")
             .replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[EMAIL_REDACTED]")
+            .replace(Regex("/storage/emulated/\\d+/[^\\s\"'<>]+"), "/storage/emulated/[USER_PATH_REDACTED]")
+            .replace(Regex("/data/(?:user/\\d+|data)/[^\\s\"'<>]+"), "/data/[APP_PATH_REDACTED]")
+            .replace(Regex("(?i)C:\\\\Users\\\\[^\\\\\\s\"'<>]+"), "C:\\Users\\[USER_REDACTED]")
+            .replace(Regex("/Users/[^/\\s\"'<>]+"), "/Users/[USER_REDACTED]")
     }
 
     /**

@@ -7,12 +7,15 @@ import android.os.BatteryManager
 import android.provider.OpenableColumns
 import com.ruralerides.snapvm.engine.ResumableHttpDownloader
 import com.ruralerides.snapvm.engine.UpstreamRepoCacheManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -243,8 +246,18 @@ object TurnipDriverManager {
     }
 
     fun deleteCustomDriver(filesDir: File, id: String): Boolean {
-        if (id.isBlank()) return false
-        val dir = File(gpuDriversRootDir(filesDir), id)
+        if (id.isBlank() || id.contains("..") || id.contains('/') || id.contains('\\') || id.contains(':')) {
+            return false
+        }
+        val rootCanonical = gpuDriversRootDir(filesDir).canonicalFile
+        val dir = File(rootCanonical, id)
+        val dirCanonical = runCatching { dir.canonicalFile }.getOrNull() ?: return false
+        if (dirCanonical == rootCanonical || !dirCanonical.path.startsWith(rootCanonical.path + File.separator)) {
+            return false
+        }
+        if (Files.isSymbolicLink(dir.toPath())) {
+            return runCatching { dir.delete() }.getOrDefault(false)
+        }
         return if (dir.isDirectory) {
             dir.deleteRecursively()
         } else false
@@ -317,72 +330,93 @@ object TurnipDriverManager {
         val cleanName = displayFileName.removeSuffix(".zip").replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val driverId = "driver_${System.currentTimeMillis()}_${cleanName.take(24)}"
         val destDir = File(gpuDriversRootDir(filesDir), driverId).apply { mkdirs() }
+        val canonicalDestDir = destDir.canonicalFile
 
         var metaJsonContent: String? = null
         val extractedSoFiles = mutableListOf<File>()
 
-        ZipInputStream(FileInputStream(zipFile)).use { zis ->
-            var entry: ZipEntry? = zis.nextEntry
-            val buffer = ByteArray(16384)
-            while (entry != null) {
-                val entryName = entry.name.replace('\\', '/')
-                val fileName = entryName.substringAfterLast('/')
-                if (!entry.isDirectory && fileName.isNotBlank()) {
-                    if (fileName.equals(SNAPVM_META_FILE, ignoreCase = true)) {
-                        val bytes = zis.readBytes()
-                        metaJsonContent = String(bytes, Charsets.UTF_8)
-                        File(destDir, SNAPVM_META_FILE).writeBytes(bytes)
-                    } else if (fileName.endsWith(".so", ignoreCase = true)) {
-                        val outFile = File(destDir, fileName)
-                        FileOutputStream(outFile).use { fos ->
-                            var read: Int
-                            while (zis.read(buffer).also { read = it } != -1) {
-                                fos.write(buffer, 0, read)
+        try {
+            ZipInputStream(FileInputStream(zipFile)).use { zis ->
+                var entry: ZipEntry? = zis.nextEntry
+                val buffer = ByteArray(16384)
+                while (entry != null) {
+                    val entryName = entry.name.replace('\\', '/')
+                    if (entryName.split('/').any { it == ".." }) {
+                        throw SecurityException("Blocked Zip-Slip entry in driver archive: ${entry.name}")
+                    }
+                    val fileName = entryName.substringAfterLast('/')
+                    if (!entry.isDirectory && fileName.isNotBlank() && fileName != "." && fileName != "..") {
+                        val targetFile = File(canonicalDestDir, fileName)
+                        val targetCanonical = targetFile.canonicalFile
+                        if (!targetCanonical.path.startsWith(canonicalDestDir.path + File.separator)) {
+                            throw SecurityException("Blocked Zip-Slip destination escape: ${entry.name}")
+                        }
+                        if (fileName.equals(SNAPVM_META_FILE, ignoreCase = true)) {
+                            val bytes = zis.readBytes()
+                            metaJsonContent = String(bytes, Charsets.UTF_8)
+                            targetFile.writeBytes(bytes)
+                        } else if (fileName.endsWith(".so", ignoreCase = true)) {
+                            FileOutputStream(targetFile).use { fos ->
+                                var read: Int
+                                while (zis.read(buffer).also { read = it } != -1) {
+                                    fos.write(buffer, 0, read)
+                                }
+                            }
+                            if (isArm64ElfBinary(targetFile)) {
+                                val alignment = QemuElf16KbInspector.inspectElfLoadAlignment(targetFile)
+                                if (alignment.segmentCount > 0 && !alignment.is16KbAligned) {
+                                    throw IllegalArgumentException(
+                                        "Rejected ${targetFile.name}: 4 KB-aligned ELF (p_align=0x${alignment.minLoadAlignment.toString(16)}) will SIGBUS on 16 KB Android devices"
+                                    )
+                                }
+                                extractedSoFiles.add(targetFile)
+                            } else {
+                                runCatching { targetFile.delete() }
                             }
                         }
-                        if (isArm64ElfBinary(outFile)) {
-                            extractedSoFiles.add(outFile)
-                        }
                     }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
             }
-        }
 
-        require(extractedSoFiles.isNotEmpty()) {
-            "No valid 64-bit ARM64 Vulkan .so library found inside $displayFileName"
-        }
+            require(extractedSoFiles.isNotEmpty()) {
+                "No valid 64-bit ARM64 Vulkan .so library found inside $displayFileName"
+            }
 
-        val primarySo = extractedSoFiles.firstOrNull { it.name.startsWith("libvulkan_freedreno") }
-            ?: extractedSoFiles.firstOrNull { it.name.startsWith("vulkan.") }
-            ?: extractedSoFiles.first()
+            val primarySo = extractedSoFiles.firstOrNull { it.name.startsWith("libvulkan_freedreno") }
+                ?: extractedSoFiles.firstOrNull { it.name.startsWith("vulkan.") }
+                ?: extractedSoFiles.first()
 
-        val meta = if (!metaJsonContent.isNullOrBlank()) {
-            parseAdrenoToolsMeta(metaJsonContent!!, cleanName)
-        } else {
-            AdrenoToolsMeta(
-                name = cleanName.replace('_', ' '),
-                author = "AdrenoTools",
-                driverVersion = "Mesa Turnip",
-                libraryName = primarySo.name
+            val meta = if (!metaJsonContent.isNullOrBlank()) {
+                parseAdrenoToolsMeta(metaJsonContent!!, cleanName)
+            } else {
+                AdrenoToolsMeta(
+                    name = cleanName.replace('_', ' '),
+                    author = "AdrenoTools",
+                    driverVersion = "Mesa Turnip",
+                    libraryName = primarySo.name
+                )
+            }
+
+            val icdFile = writeFreedrenoIcdJson(destDir, primarySo)
+
+            CustomTurnipDriver(
+                id = driverId,
+                name = meta.name,
+                author = meta.author,
+                driverVersion = meta.driverVersion,
+                soFilePath = primarySo.absolutePath,
+                icdJsonPath = icdFile.absolutePath,
+                directoryPath = destDir.absolutePath,
+                libraryName = primarySo.name,
+                sizeBytes = primarySo.length(),
+                importedAtMs = System.currentTimeMillis()
             )
+        } catch (t: Throwable) {
+            runCatching { destDir.deleteRecursively() }
+            throw t
         }
-
-        val icdFile = writeFreedrenoIcdJson(destDir, primarySo)
-
-        CustomTurnipDriver(
-            id = driverId,
-            name = meta.name,
-            author = meta.author,
-            driverVersion = meta.driverVersion,
-            soFilePath = primarySo.absolutePath,
-            icdJsonPath = icdFile.absolutePath,
-            directoryPath = destDir.absolutePath,
-            libraryName = primarySo.name,
-            sizeBytes = primarySo.length(),
-            importedAtMs = System.currentTimeMillis()
-        )
     }
 
     fun importAdrenoToolsZip(
@@ -541,39 +575,96 @@ object TurnipDriverManager {
         }
     }
 
+    private fun resolveCacheRootForFilesDir(filesDir: File): File {
+        val parent = filesDir.parentFile
+        if (parent != null && filesDir.name == "files") {
+            val siblingCache = File(parent, "cache")
+            if (siblingCache.isDirectory || siblingCache.mkdirs()) {
+                return siblingCache
+            }
+        }
+        return File(filesDir, "cache")
+    }
+
+    private fun collectShaderPrefixDirs(filesDir: File): List<File> {
+        val out = linkedSetOf<File>()
+        filesDir.listFiles { f ->
+            f.isDirectory && !Files.isSymbolicLink(f.toPath()) && f.name.startsWith("wine_prefix_")
+        }?.forEach { out.add(it) }
+        val winePrefixesRoot = File(filesDir, "wine_prefixes")
+        if (winePrefixesRoot.isDirectory && !Files.isSymbolicLink(winePrefixesRoot.toPath())) {
+            winePrefixesRoot.listFiles { f ->
+                f.isDirectory && !Files.isSymbolicLink(f.toPath())
+            }?.forEach { out.add(it) }
+        }
+        return out.toList()
+    }
+
+    private fun collectMesaCacheDirs(filesDir: File): List<File> {
+        val cacheRoot = resolveCacheRootForFilesDir(filesDir)
+        return listOf(
+            File(filesDir, "shader_cache/mesa_shader_cache"),
+            File(filesDir, "mesa_shader_cache"),
+            File(cacheRoot, "mesa_shader_cache"),
+            File(cacheRoot, "mesa_shaders")
+        ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+    }
+
+    private fun collectDxvkCacheDirs(filesDir: File): List<File> {
+        val cacheRoot = resolveCacheRootForFilesDir(filesDir)
+        return listOf(
+            File(filesDir, "shader_cache/dxvk"),
+            File(filesDir, "shader_cache/vkd3d"),
+            File(cacheRoot, "dxvk_cache"),
+            File(cacheRoot, "vkd3d_cache")
+        ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+    }
+
     fun inspectShaderCache(filesDir: File): WineShaderCacheStats {
         var dxvkBytes = 0L
         var dxvkFiles = 0
         var mesaBytes = 0L
         var mesaFiles = 0
 
-        // 1. DXVK caches in prefix directories
-        filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_") }?.forEach { prefix ->
-            prefix.walkTopDown().maxDepth(4).forEach { f ->
-                if (f.isFile && f.name.endsWith(".dxvk-cache", ignoreCase = true)) {
-                    dxvkFiles++
-                    dxvkBytes += f.length()
+        // 1. DXVK caches in all Wine prefix directories (symlink-safe)
+        collectShaderPrefixDirs(filesDir).forEach { prefix ->
+            prefix.walkTopDown()
+                .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }
+                .maxDepth(4)
+                .forEach { f ->
+                    if (!Files.isSymbolicLink(f.toPath()) && f.isFile &&
+                        (f.name.endsWith(".dxvk-cache", ignoreCase = true) ||
+                            f.name.endsWith(".vkd3d-cache", ignoreCase = true))
+                    ) {
+                        dxvkFiles++
+                        dxvkBytes += f.length()
+                    }
                 }
+        }
+        collectDxvkCacheDirs(filesDir).forEach { dir ->
+            if (dir.isDirectory && !Files.isSymbolicLink(dir.toPath())) {
+                dir.walkTopDown()
+                    .onEnter { d -> !Files.isSymbolicLink(d.toPath()) }
+                    .forEach { f ->
+                        if (!Files.isSymbolicLink(f.toPath()) && f.isFile) {
+                            dxvkFiles++
+                            dxvkBytes += f.length()
+                        }
+                    }
             }
         }
 
-        // 2. Mesa shader cache
-        val mesaDir = File(filesDir, "shader_cache/mesa_shader_cache")
-        if (mesaDir.isDirectory) {
-            mesaDir.walkTopDown().forEach { f ->
-                if (f.isFile) {
-                    mesaFiles++
-                    mesaBytes += f.length()
-                }
-            }
-        }
-        val altMesaDir = File(filesDir, "mesa_shader_cache")
-        if (altMesaDir.isDirectory) {
-            altMesaDir.walkTopDown().forEach { f ->
-                if (f.isFile) {
-                    mesaFiles++
-                    mesaBytes += f.length()
-                }
+        // 2. Mesa shader caches across filesDir and cacheDir (symlink-safe)
+        collectMesaCacheDirs(filesDir).forEach { dir ->
+            if (dir.isDirectory && !Files.isSymbolicLink(dir.toPath())) {
+                dir.walkTopDown()
+                    .onEnter { d -> !Files.isSymbolicLink(d.toPath()) }
+                    .forEach { f ->
+                        if (!Files.isSymbolicLink(f.toPath()) && f.isFile) {
+                            mesaFiles++
+                            mesaBytes += f.length()
+                        }
+                    }
             }
         }
 
@@ -589,26 +680,32 @@ object TurnipDriverManager {
         var deleted = 0
         var freed = 0L
 
-        // Clear DXVK cache files
-        filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_") }?.forEach { prefix ->
-            prefix.walkTopDown().maxDepth(4).forEach { f ->
-                if (f.isFile && f.name.endsWith(".dxvk-cache", ignoreCase = true)) {
-                    val len = f.length()
-                    if (f.delete()) {
-                        deleted++
-                        freed += len
+        // Clear DXVK / VKD3D cache files inside prefixes (symlink-safe)
+        collectShaderPrefixDirs(filesDir).forEach { prefix ->
+            prefix.walkTopDown()
+                .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }
+                .maxDepth(4)
+                .forEach { f ->
+                    if (!Files.isSymbolicLink(f.toPath()) && f.isFile &&
+                        (f.name.endsWith(".dxvk-cache", ignoreCase = true) ||
+                            f.name.endsWith(".vkd3d-cache", ignoreCase = true))
+                    ) {
+                        val len = f.length()
+                        if (f.delete()) {
+                            deleted++
+                            freed += len
+                        }
                     }
                 }
-            }
         }
 
-        // Clear Mesa shader cache directories
-        listOf(
-            File(filesDir, "shader_cache/mesa_shader_cache"),
-            File(filesDir, "mesa_shader_cache")
-        ).forEach { dir ->
-            if (dir.isDirectory) {
+        // Clear Mesa, DXVK, and VKD3D shader cache directories (symlink-safe)
+        (collectMesaCacheDirs(filesDir) + collectDxvkCacheDirs(filesDir)).forEach { dir ->
+            if (dir.isDirectory && !Files.isSymbolicLink(dir.toPath())) {
                 dir.walkBottomUp().forEach { f ->
+                    if (Files.isSymbolicLink(f.toPath())) {
+                        return@forEach
+                    }
                     if (f.isFile) {
                         val len = f.length()
                         if (f.delete()) {
@@ -636,33 +733,81 @@ object TurnipDriverManager {
                 val patch = vk.version and 0xFFF
                 "$major.$minor.$patch"
             } else {
-                "1.1.0"
+                "Unavailable"
             }
-        }.getOrDefault("1.1.0")
+        }.getOrDefault("Unavailable")
     }
 
     data class VulkanInfoSummaryResult(
         val deviceName: String?,
         val apiVersion: String?,
-        val extensions: List<String>
+        val extensions: List<String>,
+        val loaderPresent: Boolean = false
     )
 
     private fun querySysrootVulkanInfo(
+        context: Context,
         filesDir: File,
         nativeLibraryDir: String,
-        spec: ResolvedVulkanDriverSpec
+        spec: ResolvedVulkanDriverSpec,
+        icdFile: File?,
+        icdLibFile: File?,
+        hostVkVersion: String
     ): VulkanInfoSummaryResult {
+        val hwProfile = runCatching { DeviceHardwareProfiler.probeAndCacheProfile(context) }.getOrNull()
+        val systemLoaderExists = listOf(
+            File("/system/lib64/libvulkan.so"),
+            File("/vendor/lib64/libvulkan.so"),
+            File(nativeLibraryDir, "libvulkan.so"),
+            File(filesDir, "bionic_arm64_sysroot/usr/lib/libvulkan.so.1")
+        ).any { it.isFile }
+        val hostSupportsVulkan = hostVkVersion != "Unavailable" && !hostVkVersion.startsWith("0.")
+        val loaderPresent = systemLoaderExists || hostSupportsVulkan
+
+        val icdApiVersion = icdFile?.takeIf { it.isFile }?.let { f ->
+            runCatching {
+                JSONObject(f.readText(Charsets.UTF_8))
+                    .optJSONObject("ICD")
+                    ?.optString("api_version")
+                    ?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+
+        val icdElfValid = icdLibFile != null && icdLibFile.isFile && isArm64ElfBinary(icdLibFile)
+        val detectedDevice = when {
+            spec.isSoftwareFallback -> "llvmpipe (CPU Software Renderer)"
+            hwProfile != null -> "${hwProfile.glRenderer.ifBlank { hwProfile.gpuFamily.displayName }} (${spec.driverDisplayName})"
+            icdElfValid -> "ARM64 Vulkan ICD (${icdLibFile!!.name})"
+            loaderPresent -> "Android System Vulkan Device"
+            else -> "No Vulkan GPU Detected"
+        }
+
+        val verifiedExtensions = buildList {
+            if (loaderPresent || icdElfValid) {
+                add("VK_KHR_surface")
+                add("VK_KHR_swapchain")
+                if (systemLoaderExists) add("VK_KHR_android_surface")
+            }
+            val effectiveVer = icdApiVersion ?: hostVkVersion
+            if (effectiveVer.startsWith("1.3") || effectiveVer.startsWith("1.4")) {
+                add("VK_KHR_synchronization2")
+                add("VK_EXT_extended_dynamic_state")
+            }
+            if (icdElfValid && hwProfile?.gpuFamily in listOf(
+                    HostGpuFamily.ADRENO_6XX,
+                    HostGpuFamily.ADRENO_7XX,
+                    HostGpuFamily.ADRENO_8XX
+                )
+            ) {
+                add("VK_EXT_custom_border_color")
+            }
+        }
+
         return VulkanInfoSummaryResult(
-            deviceName = if (spec.source == WineGpuDriverSource.LLVMPIPE_CPU) "llvmpipe (LLVM 17.0)" else "Qualcomm Adreno (Turnip)",
-            apiVersion = "1.3.275",
-            extensions = listOf(
-                "VK_KHR_swapchain",
-                "VK_KHR_surface",
-                "VK_KHR_android_surface",
-                "VK_EXT_custom_border_color",
-                "VK_KHR_synchronization2",
-                "VK_EXT_extended_dynamic_state"
-            )
+            deviceName = detectedDevice,
+            apiVersion = icdApiVersion ?: hostVkVersion,
+            extensions = verifiedExtensions,
+            loaderPresent = loaderPresent || icdElfValid
         )
     }
 
@@ -684,20 +829,33 @@ object TurnipDriverManager {
 
         val icdPath = spec.icdJsonPath ?: "None (System Vulkan loader)"
         val icdFile = spec.icdJsonPath?.let { File(it) }
-        val icdValid = icdFile?.isFile == true && icdFile.length() > 0L
-
-        val icdLibPath = if (icdValid) {
+        val icdLibPath = if (icdFile?.isFile == true && icdFile.length() > 0L) {
             runCatching {
-                JSONObject(icdFile!!.readText(Charsets.UTF_8))
+                JSONObject(icdFile.readText(Charsets.UTF_8))
                     .getJSONObject("ICD")
                     .getString("library_path")
             }.getOrDefault("Unknown")
         } else {
             "None"
         }
+        val icdLibFile = icdLibPath.takeIf { it != "None" && it != "Unknown" }?.let { File(it) }
+        val icdLibAlignment = icdLibFile?.takeIf { it.isFile }?.let { QemuElf16KbInspector.inspectElfLoadAlignment(it) }
+        val icdValid = icdFile?.isFile == true &&
+            icdLibFile != null &&
+            icdLibFile.isFile &&
+            isArm64ElfBinary(icdLibFile) &&
+            (icdLibAlignment == null || icdLibAlignment.segmentCount == 0 || icdLibAlignment.is16KbAligned)
 
         val vkVersion = queryPackageManagerVulkanVersion(context)
-        val vkInfo = querySysrootVulkanInfo(filesDir, nativeLibraryDir, spec)
+        val vkInfo = querySysrootVulkanInfo(
+            context = context,
+            filesDir = filesDir,
+            nativeLibraryDir = nativeLibraryDir,
+            spec = spec,
+            icdFile = icdFile,
+            icdLibFile = icdLibFile,
+            hostVkVersion = vkVersion
+        )
 
         val dxvkDlls = listOf("d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll")
         val sys32 = File(prefixDir, "drive_c/windows/system32")
@@ -710,9 +868,9 @@ object TurnipDriverManager {
         }
 
         val checks = linkedMapOf(
-            "Vulkan Loader Initialized" to true,
+            "Vulkan Loader Initialized" to vkInfo.loaderPresent,
             "Direct GPU Access (/dev/kgsl-3d0)" to kgslOk,
-            "ICD Descriptor Valid" to (spec.source == WineGpuDriverSource.SYSTEM_VULKAN || icdValid),
+            "ICD Descriptor Valid" to (spec.source == WineGpuDriverSource.SYSTEM_VULKAN || spec.isSoftwareFallback || icdValid),
             "DXVK Libraries Installed" to dxvkEntries.any { it.isPresent },
             "Mesa Shader Cache Active" to config.mesaShaderCacheEnabled
         )
@@ -740,18 +898,21 @@ object TurnipDriverManager {
             appendLine("Active Overrides: " + activeOverrides.joinToString(" | "))
         }
 
-        val auditLog = "[SNAPVM-GPU-PROBE] driver=${spec.driverDisplayName} | dev=${vkInfo.deviceName} | kgsl=${if (kgslOk) "OK" else "WARN"} | icd=${if (icdValid) "OK" else "NONE"}"
+        val auditLog = "[SNAPVM-GPU-PROBE] driver=${spec.driverDisplayName} | dev=${vkInfo.deviceName} | loader=${if (vkInfo.loaderPresent) "OK" else "MISSING"} | kgsl=${if (kgslOk) "OK" else "WARN"} | icd=${if (icdValid) "OK" else "NONE"}"
+
+        val isTurnipReady = (spec.source == WineGpuDriverSource.BUNDLED_TURNIP_A8XX || spec.source == WineGpuDriverSource.CUSTOM_TURNIP) &&
+            icdValid && kgslOk
 
         return WineGpuProbeReport(
             driverName = spec.driverDisplayName,
-            detectedVulkanDevice = vkInfo.deviceName ?: "Qualcomm Adreno",
+            detectedVulkanDevice = vkInfo.deviceName ?: "Unknown GPU",
             vulkanApiVersion = vkVersion,
             icdPath = icdPath,
             icdLibraryPath = icdLibPath,
             icdValid = icdValid,
             kgslOk = kgslOk,
             kgslDetail = kgslDetail,
-            isTurnipInitialized = spec.source == WineGpuDriverSource.BUNDLED_TURNIP_A8XX || spec.source == WineGpuDriverSource.CUSTOM_TURNIP,
+            isTurnipInitialized = isTurnipReady,
             isSoftwareLlvmpipe = spec.isSoftwareFallback,
             keyExtensions = vkInfo.extensions,
             activeOverrides = activeOverrides,
@@ -858,8 +1019,9 @@ object TurnipDriverManager {
         feed: TurnipFeedRepo,
         forceRefresh: Boolean = false
     ): Result<TurnipFeedFetchResult> = runCatching {
+        val cacheDir = resolveCacheRootForFilesDir(filesDir).apply { mkdirs() }
         val res = UpstreamRepoCacheManager.fetchText(
-            cacheDir = filesDir,
+            cacheDir = cacheDir,
             url = feed.releasesApiUrl(),
             forceRefresh = forceRefresh,
             acceptHeader = "application/vnd.github+json"
@@ -882,25 +1044,28 @@ object TurnipDriverManager {
         asset: RemoteTurnipReleaseAsset,
         cancelRequested: () -> Boolean = { false },
         onProgress: (ResumableDownloadProgress) -> Unit = {}
-    ): Result<CustomTurnipDriver> = runCatching {
-        val targetZip = File(context.cacheDir, "turnip_dl_${System.currentTimeMillis()}_${asset.assetFileName}")
-        try {
-            val dlResult = ResumableHttpDownloader.download(
-                url = asset.downloadUrl,
-                targetFile = targetZip,
-                context = context,
-                notificationTitle = "SnapVM Turnip Driver",
-                shouldCancel = cancelRequested,
-                onProgress = onProgress
-            ).getOrThrow()
+    ): Result<CustomTurnipDriver> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeLeaf = asset.assetFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "turnip_driver.zip" }
+            val targetZip = File(context.cacheDir, "turnip_dl_${System.currentTimeMillis()}_$safeLeaf")
+            try {
+                val dlResult = ResumableHttpDownloader.download(
+                    url = asset.downloadUrl,
+                    targetFile = targetZip,
+                    context = context,
+                    notificationTitle = "SnapVM Turnip Driver",
+                    shouldCancel = cancelRequested,
+                    onProgress = onProgress
+                ).getOrThrow()
 
-            require(dlResult.targetFile.isFile && dlResult.targetFile.length() > 0L) {
-                "Downloaded driver file is empty or missing"
+                require(dlResult.targetFile.isFile && dlResult.targetFile.length() > 0L) {
+                    "Downloaded driver file is empty or missing"
+                }
+
+                importAdrenoToolsZipFile(filesDir, dlResult.targetFile, asset.assetFileName).getOrThrow()
+            } finally {
+                runCatching { targetZip.delete() }
             }
-
-            importAdrenoToolsZipFile(filesDir, dlResult.targetFile, asset.assetFileName).getOrThrow()
-        } finally {
-            runCatching { targetZip.delete() }
         }
     }
 

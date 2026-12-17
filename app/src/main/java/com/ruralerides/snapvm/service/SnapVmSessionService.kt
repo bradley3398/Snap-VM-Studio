@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -26,18 +27,55 @@ class SnapVmSessionService : Service() {
         when (intent?.action) {
             ACTION_STOP_SESSION -> {
                 WineProcessHibernator.resumeAll()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopForegroundCompat(removeNotification = true)
+                runCatching { stopSelf() }
+                return START_NOT_STICKY
+            }
+            null -> {
+                // Avoid resurrecting a stale notification after system process kill
+                stopForegroundCompat(removeNotification = true)
+                runCatching { stopSelf() }
                 return START_NOT_STICKY
             }
             else -> {
-                val containerName = intent?.getStringExtra(EXTRA_CONTAINER_NAME) ?: "Windows Container"
-                val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT) ?: "Running in SnapVM Studio"
+                val containerName = intent.getStringExtra(EXTRA_CONTAINER_NAME) ?: "Windows Container"
+                val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT) ?: "Running in SnapVM Studio"
                 ensureChannel()
-                startForeground(NOTIFICATION_ID, buildNotification(containerName, statusText))
+                startForegroundSpecialUse(buildNotification(containerName, statusText))
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundSpecialUse(notification: Notification) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
+    }
+
+    private fun stopForegroundCompat(removeNotification: Boolean) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(if (removeNotification) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(removeNotification)
+            }
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        WineProcessHibernator.resumeAll()
+        stopForegroundCompat(removeNotification = false)
+        runCatching { stopSelf(startId) }
     }
 
     override fun onDestroy() {

@@ -26,9 +26,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -74,8 +79,21 @@ class UsbOtgHelper(private val context: Context) {
         }
     }
 
+    private val appContext: Context = context.applicationContext ?: context
     private val usbManager: UsbManager? =
-        context.getSystemService(Context.USB_SERVICE) as? UsbManager
+        appContext.getSystemService(Context.USB_SERVICE) as? UsbManager
+    private val activeReceivers = ConcurrentHashMap<Int, Pair<BroadcastReceiver, Runnable>>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun release() {
+        val snapshot = activeReceivers.keys.toList()
+        for (id in snapshot) {
+            activeReceivers.remove(id)?.let { (rx, timeoutRunnable) ->
+                mainHandler.removeCallbacks(timeoutRunnable)
+                runCatching { appContext.unregisterReceiver(rx) }
+            }
+        }
+    }
 
     fun enumerateDevices(): List<UsbOtgDeviceInfo> {
         val mgr = usbManager ?: return emptyList()
@@ -113,32 +131,46 @@ class UsbOtgHelper(private val context: Context) {
             onResult(true)
             return true
         }
-        val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
+        // Clean up any stale pending permission receiver for this device first.
+        activeReceivers.remove(deviceId)?.let { (oldRx, oldTimeout) ->
+            mainHandler.removeCallbacks(oldTimeout)
+            runCatching { appContext.unregisterReceiver(oldRx) }
+        }
+        val intent = Intent(ACTION_USB_PERMISSION).setPackage(appContext.packageName)
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        val pi = PendingIntent.getBroadcast(context, deviceId, intent, flags)
+        val pi = PendingIntent.getBroadcast(appContext, deviceId, intent, flags)
+        val completed = AtomicBoolean(false)
+        lateinit var timeoutRunnable: Runnable
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, rxIntent: Intent?) {
                 if (rxIntent?.action == ACTION_USB_PERMISSION) {
-                    try {
-                        context.unregisterReceiver(this)
-                    } catch (_: Exception) {
-                    }
+                    if (!completed.compareAndSet(false, true)) return
+                    activeReceivers.remove(deviceId)
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    runCatching { appContext.unregisterReceiver(this) }
                     val granted = rxIntent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     onResult(granted || mgr.hasPermission(target))
                 }
             }
         }
+        timeoutRunnable = Runnable {
+            if (completed.compareAndSet(false, true)) {
+                activeReceivers.remove(deviceId)
+                runCatching { appContext.unregisterReceiver(receiver) }
+                onResult(mgr.hasPermission(target))
+            }
+        }
         val filter = IntentFilter(ACTION_USB_PERMISSION)
         val registered = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                context.registerReceiver(receiver, filter)
+                appContext.registerReceiver(receiver, filter)
             }
             true
         }.getOrDefault(false)
@@ -146,12 +178,18 @@ class UsbOtgHelper(private val context: Context) {
             onResult(false)
             return false
         }
+        activeReceivers[deviceId] = receiver to timeoutRunnable
+        mainHandler.postDelayed(timeoutRunnable, 60_000L)
         val requested = runCatching {
             mgr.requestPermission(target, pi)
             true
         }.getOrDefault(false)
         if (!requested) {
-            runCatching { context.unregisterReceiver(receiver) }
+            if (completed.compareAndSet(false, true)) {
+                activeReceivers.remove(deviceId)
+                mainHandler.removeCallbacks(timeoutRunnable)
+                runCatching { appContext.unregisterReceiver(receiver) }
+            }
             onResult(false)
             return false
         }
@@ -364,10 +402,9 @@ class AndroidAudioInputBridge(
         }
 
         val targetFile = outputPcmFile ?: File(
-            File(context.cacheDir, "audio").apply { mkdirs() },
+            File(context.cacheDir, "audio"),
             "snapvm_mic_in.pcm"
         )
-        targetFile.parentFile?.mkdirs()
 
         _isCapturing.value = true
         _capturedBytes.value = 0L
@@ -379,6 +416,10 @@ class AndroidAudioInputBridge(
             var rollingWritten = 0L
             var out: FileOutputStream? = null
             try {
+                targetFile.parentFile?.mkdirs()
+                if (runCatching { Files.isSymbolicLink(targetFile.toPath()) }.getOrDefault(false)) {
+                    targetFile.delete()
+                }
                 var stream = FileOutputStream(targetFile, false)
                 out = stream
                 recorder.startRecording()

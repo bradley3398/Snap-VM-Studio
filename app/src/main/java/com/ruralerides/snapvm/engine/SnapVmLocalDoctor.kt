@@ -2,6 +2,7 @@ package com.ruralerides.snapvm.engine
 
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.Locale
 
 /**
@@ -671,12 +672,12 @@ object SnapVmLocalDoctor {
             File(filesDir, "wine_rootfs"),
             File(filesDir, "wine_codecs_amd64")
         ).forEach { root ->
-            if (!root.exists()) return@forEach
+            if (!root.exists() || Files.isSymbolicLink(root.toPath())) return@forEach
             root.walkTopDown()
                 .maxDepth(8)
-                .onEnter { it != quarantineDir }
+                .onEnter { it != quarantineDir && !Files.isSymbolicLink(it.toPath()) }
                 .forEach { f ->
-                    if (f.name.startsWith("libgstgl-1.0.so", ignoreCase = true)) {
+                    if (!Files.isSymbolicLink(f.toPath()) && f.name.startsWith("libgstgl-1.0.so", ignoreCase = true)) {
                         count++
                     }
                 }
@@ -709,10 +710,10 @@ object SnapVmLocalDoctor {
         }
         runCatching {
             val tmpDir = File(prefixDir, "tmp")
-            if (tmpDir.isDirectory) {
+            if (tmpDir.isDirectory && !Files.isSymbolicLink(tmpDir.toPath())) {
                 tmpDir.listFiles()?.forEach { f ->
                     if (f.name.startsWith(".wine-") || f.name.startsWith("server-") || f.isDirectory) {
-                        f.deleteRecursively()
+                        WineContainerConfigStore.deleteDirectorySymlinkSafe(f)
                     }
                 }
             }
@@ -927,31 +928,57 @@ object SnapVmLocalDoctor {
      * Safely writes `[Software\\Wine\\WineDbg]` -> `"ShowCrashDialog"=dword:00000000` into `user.reg`
      * ONLY after [WineEngineFutureGuard.hasHealthyWin64SystemReg] passes.
      */
-    fun writeShowCrashDialogZero(prefixDir: File): Boolean {
-        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
-        val userReg = File(prefixDir, "user.reg")
-        return runCatching {
-            val existing = if (userReg.isFile) userReg.readText(StandardCharsets.UTF_8) else ""
-            if (existing.contains("\"ShowCrashDialog\"=dword:00000000", ignoreCase = true)) {
-                return@runCatching true
-            }
-            val updated = if (existing.contains(SHOW_CRASH_DIALOG_SECTION, ignoreCase = true)) {
-                val replaced = existing.replace(
-                    Regex(""""ShowCrashDialog"=dword:[0-9a-fA-F]{8}"""),
-                    "\"ShowCrashDialog\"=dword:00000000"
-                )
-                if (replaced.contains("\"ShowCrashDialog\"=dword:00000000", ignoreCase = true)) {
-                    replaced
+    fun writeShowCrashDialogZero(prefixDir: File): Boolean =
+        ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return@withSyncPrefixLock false
+            val userReg = File(prefixDir, "user.reg")
+            runCatching {
+                val lines = if (userReg.isFile) {
+                    userReg.readLines(StandardCharsets.UTF_8).toMutableList()
                 } else {
-                    existing + "\n$SHOW_CRASH_DIALOG_SECTION\n\"ShowCrashDialog\"=dword:00000000\n"
+                    mutableListOf("WINE REGISTRY Version 2", "#arch=win64", "")
                 }
-            } else {
-                val prefix = if (existing.isEmpty() || existing.endsWith("\n")) existing else "$existing\n"
-                prefix + "\n$SHOW_CRASH_DIALOG_SECTION\n\"ShowCrashDialog\"=dword:00000000\n"
-            }
-            ContainerLockManager.atomicWriteText(userReg, updated)
-        }.getOrDefault(false)
-    }
+                val targetHeader = SHOW_CRASH_DIALOG_SECTION.lowercase(Locale.ROOT)
+                var sectionStart = -1
+                var sectionEnd = lines.size
+                for (i in lines.indices) {
+                    val trimmed = lines[i].trim()
+                    if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                        val bracket = "[" + trimmed.substringAfter("[").substringBefore("]") + "]"
+                        if (sectionStart < 0 && bracket.lowercase(Locale.ROOT) == targetHeader) {
+                            sectionStart = i
+                        } else if (sectionStart >= 0) {
+                            sectionEnd = i
+                            break
+                        }
+                    }
+                }
+                val desiredLine = "\"ShowCrashDialog\"=dword:00000000"
+                if (sectionStart < 0) {
+                    lines.add("")
+                    lines.add("$SHOW_CRASH_DIALOG_SECTION ${System.currentTimeMillis() / 1000L}")
+                    lines.add(desiredLine)
+                } else {
+                    var replaced = false
+                    for (i in (sectionStart + 1) until sectionEnd) {
+                        if (lines[i].trim().startsWith("\"ShowCrashDialog\"=", ignoreCase = true)) {
+                            lines[i] = desiredLine
+                            replaced = true
+                            break
+                        }
+                    }
+                    if (!replaced) {
+                        var insertAt = sectionEnd
+                        while (insertAt > sectionStart + 1 && lines[insertAt - 1].isBlank()) {
+                            insertAt--
+                        }
+                        lines.add(insertAt, desiredLine)
+                    }
+                }
+                ContainerLockManager.unlinkBeforeWrite(userReg)
+                ContainerLockManager.atomicWriteText(userReg, lines.joinToString("\n") + "\n")
+            }.getOrDefault(false)
+        }
 
     fun matchSymptomIntent(query: String): SnapVmAssistantExpertEngine.SymptomMatchResult =
         SnapVmAssistantExpertEngine.matchSymptomIntent(query)

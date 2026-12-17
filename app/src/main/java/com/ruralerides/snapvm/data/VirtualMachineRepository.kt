@@ -10,9 +10,14 @@ class VirtualMachineRepository(private val dao: VirtualMachineDao) {
 
     suspend fun updateVm(vm: VirtualMachineEntity) = dao.updateVm(vm)
 
-    suspend fun deleteVmById(id: Int) = dao.deleteVmById(id)
+    suspend fun deleteVmById(id: Int) {
+        dao.deleteSnapshotsForVm(id)
+        dao.deleteVmById(id)
+    }
 
     suspend fun insertSnapshot(snapshot: VmSnapshotEntity): Long = dao.insertSnapshot(snapshot)
 
     suspend fun deleteSnapshotById(id: Int) = dao.deleteSnapshotById(id)
+
+    suspend fun deleteSnapshotsForVm(vmId: Int) = dao.deleteSnapshotsForVm(vmId)
 }

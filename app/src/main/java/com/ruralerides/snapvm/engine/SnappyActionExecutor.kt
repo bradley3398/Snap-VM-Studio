@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.Locale
 
 /**
@@ -75,7 +76,8 @@ object SnappyActionExecutor {
         val recipe: AutoRecipeSynthesizer.SynthesizedRecipe?,
         val warnings: List<String>,
         val explanation: String,
-        val applied: Boolean
+        val applied: Boolean,
+        val updatedConfig: WineContainerConfig? = null
     )
 
     data class StorageCleanupReport(
@@ -151,7 +153,12 @@ object SnappyActionExecutor {
 
         val okCount = results.count { it.success }
         if (execCtx.context != null && execCtx.recentLogLines.isNotEmpty()) {
-            SnappyContextPacker.setLastAcknowledgedLogOffset(execCtx.context, execCtx.containerId, execCtx.recentLogLines.size)
+            SnappyContextPacker.setLastAcknowledgedLogOffset(
+                context = execCtx.context,
+                containerId = execCtx.containerId,
+                offset = execCtx.recentLogLines.size,
+                lastAcknowledgedLine = execCtx.recentLogLines.lastOrNull()
+            )
         }
         PlaybookExecutionResult(
             success = okCount == results.size,
@@ -371,7 +378,7 @@ object SnappyActionExecutor {
                 val raw = ctx.snapRecipeInput ?: step.params["recipe"] ?: ""
                 val vkCaps = VulkanCapabilityProber.probeHostCapabilities(ctx.context)
                 val audit = inspectAndImportSnapRecipe(raw, ctx.filesDir, ctx.prefixDir, ctx.config, vkCaps)
-                SingleStepOutcome(audit.applied, ctx.config, audit.explanation)
+                SingleStepOutcome(audit.applied, audit.updatedConfig ?: ctx.config, audit.explanation)
             }
 
             SnappyAiOrchestrator.SnappyActionId.SAFE_RUNTIME_UPGRADE_MIGRATION -> {
@@ -473,8 +480,8 @@ object SnappyActionExecutor {
             SnappyAiOrchestrator.SnappyActionId.TUNE_PERFORMANCE_MACRO -> {
                 val macro = step.params["macro"]?.uppercase(Locale.ROOT) ?: "BALANCED"
                 val preset = when (macro) {
-                    "BOOST_FPS" -> SnapVmAssistantAdvisor.SmartTunePresetId.GAMING_TURNIP_DXVK
-                    "COOL_DOWN_ECO" -> SnapVmAssistantAdvisor.SmartTunePresetId.LOW_RAM_39BIT_GUARD
+                    "BOOST_FPS", "PERFORMANCE", "HIGH_PERFORMANCE" -> SnapVmAssistantAdvisor.SmartTunePresetId.GAMING_TURNIP_DXVK
+                    "COOL_DOWN_ECO", "ECO", "BATTERY_ECO" -> SnapVmAssistantAdvisor.SmartTunePresetId.LOW_RAM_39BIT_GUARD
                     else -> SnapVmAssistantAdvisor.SmartTunePresetId.DESKTOP_OPENGL_SAFE
                 }
                 val res = SnapVmAssistantAdvisor.applyPreset(ctx.filesDir, ctx.prefixDir, ctx.config, preset)
@@ -751,13 +758,14 @@ object SnappyActionExecutor {
             }
         }
         WineEngineFutureGuard.writeBox64Rc(prefixDir, recipe.exeFileName, recipe.box64Rc)
-        runCatching { WineContainerConfigStore.save(filesDir, config.copy(customEnvVars = safeEnv)) }
+        val updatedConfig = config.copy(customEnvVars = safeEnv)
+        runCatching { WineContainerConfigStore.save(filesDir, updatedConfig) }
 
         val explanation = buildString {
             append("Imported '${recipe.appName}' (${recipe.detectedEngine}, score ${recipe.compatibilityScore}/100).")
             if (warnings.isNotEmpty()) append(" Warnings: ${warnings.joinToString(" | ")}")
         }
-        return SnapRecipeAuditResult(recipe, warnings, explanation, true)
+        return SnapRecipeAuditResult(recipe, warnings, explanation, true, updatedConfig = updatedConfig)
     }
 
     /**
@@ -774,10 +782,15 @@ object SnappyActionExecutor {
         var freed = 0L
         var deleted = 0
 
+        fun isSymlink(file: File): Boolean =
+            runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+
         fun wipeDirContents(dir: File) {
-            if (!dir.isDirectory) return
+            if (!dir.isDirectory || isSymlink(dir)) return
             dir.listFiles()?.forEach { child ->
-                if (child.isDirectory) {
+                if (isSymlink(child)) {
+                    if (child.delete()) deleted++
+                } else if (child.isDirectory) {
                     wipeDirContents(child)
                     child.delete()
                 } else {
@@ -794,16 +807,13 @@ object SnappyActionExecutor {
             wipeDirContents(File(prefixDir, ".shader_cache"))
         }
 
-        // Keep the 2 newest .reg_backups checkpoints; clean older ones
+        // Keep the 2 newest .reg_backups checkpoints; clean older ones (symlink-safe)
         val backupsDir = File(prefixDir, ".reg_backups")
-        if (backupsDir.isDirectory) {
-            val sorted = backupsDir.listFiles()?.filter { it.isDirectory }?.sortedByDescending { it.lastModified() }.orEmpty()
+        if (backupsDir.isDirectory && !isSymlink(backupsDir)) {
+            val sorted = backupsDir.listFiles()?.filter { it.isDirectory && !isSymlink(it) }?.sortedByDescending { it.lastModified() }.orEmpty()
             sorted.drop(2).forEach { old ->
-                old.walkTopDown().filter { it.isFile }.forEach { f ->
-                    freed += f.length()
-                    if (f.delete()) deleted++
-                }
-                old.deleteRecursively()
+                wipeDirContents(old)
+                old.delete()
             }
         }
 
@@ -880,13 +890,16 @@ object SnappyActionExecutor {
         var copied = 0
         relativeDirs.forEach { rel ->
             val srcDir = File(sourcePrefix, rel)
-            if (!srcDir.isDirectory) return@forEach
-            srcDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".reg", true) }.forEach { f ->
-                val sub = f.relativeTo(srcDir).path
-                val dest = File(File(targetPrefix, rel), sub)
-                dest.parentFile?.mkdirs()
-                if (ContainerLockManager.atomicCopy(f, dest)) copied++
-            }
+            if (!srcDir.isDirectory || runCatching { Files.isSymbolicLink(srcDir.toPath()) }.getOrDefault(false)) return@forEach
+            srcDir.walkTopDown()
+                .onEnter { dir -> !runCatching { Files.isSymbolicLink(dir.toPath()) }.getOrDefault(false) }
+                .filter { it.isFile && !it.name.endsWith(".reg", true) && !runCatching { Files.isSymbolicLink(it.toPath()) }.getOrDefault(false) }
+                .forEach { f ->
+                    val sub = f.relativeTo(srcDir).path
+                    val dest = File(File(targetPrefix, rel), sub)
+                    dest.parentFile?.mkdirs()
+                    if (ContainerLockManager.atomicCopy(f, dest)) copied++
+                }
         }
         return copied
     }

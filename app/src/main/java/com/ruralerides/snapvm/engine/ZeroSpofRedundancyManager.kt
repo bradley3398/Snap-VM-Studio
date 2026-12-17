@@ -87,28 +87,25 @@ object ZeroSpofRedundancyManager {
         prefixDir: File
     ): File? = withContext(Dispatchers.IO) {
         ContainerLockManager.withContainerLock(containerId) {
-            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
-                return@withContainerLock null
-            }
-            val backupsRoot = File(prefixDir, ".reg_backups").apply { mkdirs() }
-            val snapDir = File(backupsRoot, "snap_${System.currentTimeMillis()}").apply { mkdirs() }
-            listOf("system.reg", "user.reg", "userdef.reg").forEach { name ->
-                val src = File(prefixDir, name)
-                if (src.isFile && src.length() > 0L) {
-                    ContainerLockManager.atomicCopy(src, File(snapDir, name))
+            ContainerLockManager.withSyncPrefixLock(prefixDir) {
+                if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+                    return@withSyncPrefixLock null
                 }
+                val backupsRoot = File(prefixDir, WineEngineFutureGuard.REG_BACKUPS_DIR_NAME).apply { mkdirs() }
+                val snapDir = File(backupsRoot, "snap_${System.currentTimeMillis()}").apply { mkdirs() }
+                listOf("system.reg", "user.reg", "userdef.reg").forEach { name ->
+                    val src = File(prefixDir, name)
+                    if (src.isFile && src.length() > 0L) {
+                        ContainerLockManager.atomicCopy(src, File(snapDir, name))
+                    }
+                }
+                if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(snapDir)) {
+                    WineContainerConfigStore.deleteDirectorySymlinkSafe(snapDir)
+                    return@withSyncPrefixLock null
+                }
+                WineEngineFutureGuard.pruneRegBackups(backupsRoot, WineEngineFutureGuard.MAX_REG_BACKUPS)
+                snapDir
             }
-            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(snapDir)) {
-                snapDir.deleteRecursively()
-                return@withContainerLock null
-            }
-            // Keep newest 5 healthy snapshots
-            val allSnaps = backupsRoot.listFiles()
-                ?.filter { it.isDirectory && it.name.startsWith("snap_") }
-                ?.sortedByDescending { it.name }
-                .orEmpty()
-            allSnaps.drop(5).forEach { old -> old.deleteRecursively() }
-            snapDir
         }
     }
 
@@ -120,24 +117,7 @@ object ZeroSpofRedundancyManager {
         prefixDir: File
     ): Boolean = withContext(Dispatchers.IO) {
         ContainerLockManager.withContainerLock(containerId) {
-            val backupsRoot = File(prefixDir, ".reg_backups")
-            val candidate = backupsRoot.listFiles()
-                ?.filter { it.isDirectory && WineEngineFutureGuard.hasHealthyWin64SystemReg(it) }
-                ?.maxByOrNull { it.lastModified() }
-                ?: return@withContainerLock false
-
-            var restoredAny = false
-            listOf("system.reg", "user.reg", "userdef.reg").forEach { name ->
-                val src = File(candidate, name)
-                if (src.isFile && src.length() > 0L) {
-                    val dest = File(prefixDir, name)
-                    ContainerLockManager.unlinkBeforeWrite(dest)
-                    if (ContainerLockManager.atomicCopy(src, dest)) {
-                        restoredAny = true
-                    }
-                }
-            }
-            restoredAny && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)
+            WineEngineFutureGuard.restoreLatestHealthyRegBackup(prefixDir)
         }
     }
 }

@@ -126,8 +126,8 @@ object WineAppTileCoordinator {
     ): Intent = Intent(context, MainActivity::class.java).apply {
         action = MainActivity.ACTION_LAUNCH_PINNED_VM
         putExtra(MainActivity.EXTRA_LAUNCH_VM_ID, vmId)
-        putExtra(MainActivity.EXTRA_LAUNCH_GUEST_CMD, guestCommand)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        putExtra(MainActivity.EXTRA_LAUNCH_GUEST_CMD, guestCommand.trim())
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 
     fun requestPinWineAppShortcut(
@@ -159,13 +159,14 @@ object WineAppTileCoordinator {
     }
 
     fun resolveGuestExeFile(prefixDir: File, guestCommand: String): File? {
-        val cleaned = guestCommand.trim()
-            .removePrefix("\"")
-            .substringBefore("\" ")
-            .trim('"', '\'')
-            .replace('\\', '/')
+        val tokens = WineFileExtensionRegistry.buildLaunchTokensForTarget(guestCommand)
+        val rawFirst = tokens.firstOrNull { tok ->
+            tok.contains(":\\") || tok.contains(":/") || tok.startsWith("/") || tok.endsWith(".exe", ignoreCase = true)
+        } ?: guestCommand.trim()
+        val cleaned = rawFirst.trim('"', '\'').replace('\\', '/')
         val relative = when {
             cleaned.startsWith("C:/", ignoreCase = true) -> "drive_c/${cleaned.substring(3)}"
+            cleaned.startsWith("E:/", ignoreCase = true) -> "drive_c/SnapVM_Apps/${cleaned.substring(3)}"
             cleaned.startsWith("/") -> return File(cleaned).takeIf { it.exists() }
             else -> return null
         }

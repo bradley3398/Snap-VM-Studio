@@ -115,7 +115,7 @@ object VectrasCvbiImporter {
                 totalBytes = extractTarArchive(buffered, targetDir, extractedFiles, onProgress)
             }
             else -> {
-                targetDir.deleteRecursively()
+                WineContainerConfigStore.deleteDirectorySymlinkSafe(targetDir)
                 throw IllegalArgumentException(
                     "'$archiveDisplayName' is not a valid Vectras .cvbi archive (expected ZIP or TAR.GZ container)."
                 )
@@ -123,7 +123,7 @@ object VectrasCvbiImporter {
         }
 
         if (extractedFiles.isEmpty()) {
-            targetDir.deleteRecursively()
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(targetDir)
             throw IllegalStateException("No files found inside '$archiveDisplayName'.")
         }
 
@@ -175,6 +175,7 @@ object VectrasCvbiImporter {
                     val outFile = resolveSafeChildFile(destDir, canonicalDest, entryName)
                     if (outFile != null) {
                         outFile.parentFile?.mkdirs()
+                        ContainerLockManager.unlinkBeforeWrite(outFile)
                         FileOutputStream(outFile).use { fos ->
                             var read: Int
                             var lastReportBytes = totalBytes
@@ -229,6 +230,7 @@ object VectrasCvbiImporter {
                 val outFile = resolveSafeChildFile(destDir, canonicalDest, fullName)
                 if (outFile != null) {
                     outFile.parentFile?.mkdirs()
+                    ContainerLockManager.unlinkBeforeWrite(outFile)
                     FileOutputStream(outFile).use { fos ->
                         var lastReportBytes = totalBytes
                         while (remaining > 0L) {
@@ -285,7 +287,12 @@ object VectrasCvbiImporter {
 
     private fun resolveSafeChildFile(destDir: File, canonicalDest: String, rawEntryName: String): File? {
         val normalized = rawEntryName.replace('\\', '/').trimStart('/')
-        if (normalized.isBlank() || normalized.contains("..")) return null
+        if (normalized.isBlank() ||
+            normalized.contains('\u0000') ||
+            normalized.split('/').any { it == ".." || it.contains(':') }
+        ) {
+            return null
+        }
         val candidate = File(destDir, normalized)
         val canonicalCandidate = candidate.canonicalPath
         if (!canonicalCandidate.startsWith(canonicalDest + File.separator) && canonicalCandidate != canonicalDest) {
@@ -493,6 +500,12 @@ object VectrasCvbiImporter {
 
         val bootOrder = if (matchedIso != null || primaryFormat == "ISO") "dc" else "cd"
         val safeCustomFlags = extractSafeCustomFlags(qemuParams)
+        val explicit3dRequested = !isWindows && (
+            parsedVga.contains("-gl", ignoreCase = true) ||
+                parsedVga.contains("venus", ignoreCase = true) ||
+                qemuParams.contains("virgl", ignoreCase = true) ||
+                qemuParams.contains("venus", ignoreCase = true)
+            )
 
         return VirtualMachineEntity(
             name = title,
@@ -513,8 +526,8 @@ object VectrasCvbiImporter {
             displayBackend = QemuCommandBuilder.DISPLAY_VNC,
             displayPort = 5900,
             vGpuEnabled = true,
-            virglOpenGlEs = !isWindows,
-            gpuAccelMode = if (isWindows) "VIRTIO_2D" else "VIRGL_OPENGL_ES",
+            virglOpenGlEs = explicit3dRequested,
+            gpuAccelMode = if (explicit3dRequested) "VIRGL_OPENGL_ES" else "VIRTIO_2D",
             displayResolution = "1280x720",
             audioBackend = "android_live",
             audioDevice = audioDevice,
@@ -530,13 +543,14 @@ object VectrasCvbiImporter {
             ioThreadEnabled = true,
             virtioMultiQueue = true,
             vgaCard = parsedVga,
-            enable3dAcceleration = !isWindows,
+            enable3dAcceleration = explicit3dRequested,
             nicModel = nicModel,
             storageController = storageController,
             usbController = "qemu-xhci",
             hidDeviceMode = "VIRTIO_AND_USB",
             cpuModel = if (isArm64 && isWindows) "SNAPDRAGON_X2_ELITE" else "AUTO_FAST",
             nativeSpeedMode = true,
+            wineEnvironmentType = "",
             customCliFlags = safeCustomFlags
         )
     }

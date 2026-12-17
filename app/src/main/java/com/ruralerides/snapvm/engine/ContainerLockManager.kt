@@ -9,12 +9,15 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock as withReentrantLock
 
 /**
  * Concurrency & atomic persistence layer for SnapVM Studio containers.
  *
- * - Provides per-container coroutine [Mutex] locking so concurrent provisioning, registry sync,
- *   delta journal checkpoints, and Smart Assistant repairs never corrupt a Wine prefix.
+ * - Provides per-container coroutine [Mutex] and synchronous [ReentrantLock] locking so concurrent
+ *   provisioning, registry sync, delta journal checkpoints, and Smart Assistant repairs never
+ *   corrupt a Wine prefix.
  * - Guarantees atomic writes (`.tmp` -> `fsync` -> atomic move) for `.reg`, `.json`, `box64rc`,
  *   `dxvk.conf`, and `.snaprecipe` artifacts.
  * - Safely unlinks read-only Proton prefix symlinks (`unlinkBeforeWrite`) before writing native DLLs.
@@ -22,12 +25,25 @@ import java.util.concurrent.ConcurrentHashMap
 object ContainerLockManager {
 
     private val containerMutexes = ConcurrentHashMap<Int, Mutex>()
+    private val syncContainerLocks = ConcurrentHashMap<Int, ReentrantLock>()
+    private val syncPrefixLocks = ConcurrentHashMap<String, ReentrantLock>()
 
     fun mutexFor(containerId: Int): Mutex =
         containerMutexes.computeIfAbsent(containerId) { Mutex() }
 
     suspend fun <T> withContainerLock(containerId: Int, block: suspend () -> T): T =
         mutexFor(containerId).withLock { block() }
+
+    fun syncLockFor(containerId: Int): ReentrantLock =
+        syncContainerLocks.computeIfAbsent(containerId) { ReentrantLock() }
+
+    fun <T> withSyncContainerLock(containerId: Int, block: () -> T): T =
+        syncLockFor(containerId).withReentrantLock(block)
+
+    fun <T> withSyncPrefixLock(prefixDir: File, block: () -> T): T {
+        val key = runCatching { prefixDir.canonicalPath }.getOrElse { prefixDir.absolutePath }
+        return syncPrefixLocks.computeIfAbsent(key) { ReentrantLock() }.withReentrantLock(block)
+    }
 
     /**
      * Safely unlinks [target] if it is a symbolic link (even a dangling or read-only Proton symlink)

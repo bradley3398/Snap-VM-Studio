@@ -435,6 +435,7 @@ object UtmBundleCodec {
             fexTsoMode = if (cfg.tsoEnabled) "STRICT" else "FAST",
             tpm2Enabled = cfg.tpm2Enabled,
             customCliFlags = cfg.customCliFlags,
+            wineEnvironmentType = "",
             vmFolderTag = "UTM"
         )
     }
@@ -755,6 +756,7 @@ object UtmBundleCodec {
                             val outFile = resolveSafeChildFile(targetDir, canonicalDest, entryName)
                             if (outFile != null) {
                                 outFile.parentFile?.mkdirs()
+                                ContainerLockManager.unlinkBeforeWrite(outFile)
                                 if (outFile.name.equals("config.plist", ignoreCase = true)) {
                                     val baos = ByteArrayOutputStream()
                                     var r: Int
@@ -795,11 +797,12 @@ object UtmBundleCodec {
                 val rawXml = String(bytes, StandardCharsets.UTF_8)
                 plistXml = rawXml
                 val outPlist = File(targetDir, "config.plist")
+                ContainerLockManager.unlinkBeforeWrite(outPlist)
                 outPlist.writeText(rawXml, StandardCharsets.UTF_8)
                 extractedFiles.add(outPlist)
             }
             else -> {
-                targetDir.deleteRecursively()
+                WineContainerConfigStore.deleteDirectorySymlinkSafe(targetDir)
                 throw IllegalArgumentException(
                     "'$archiveDisplayName' is not a valid UTM bundle (.utm.zip / .zip / config.plist)."
                 )
@@ -807,7 +810,7 @@ object UtmBundleCodec {
         }
 
         if (extractedFiles.isEmpty()) {
-            targetDir.deleteRecursively()
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(targetDir)
             throw IllegalStateException("No files found inside UTM bundle '$archiveDisplayName'.")
         }
 
@@ -1042,7 +1045,12 @@ object UtmBundleCodec {
 
     private fun resolveSafeChildFile(destDir: File, canonicalDest: String, entryName: String): File? {
         val normalized = entryName.replace('\\', '/').trimStart('/')
-        if (normalized.isBlank() || normalized.contains("../")) return null
+        if (normalized.isBlank() ||
+            normalized.contains('\u0000') ||
+            normalized.split('/').any { it == ".." || it.contains(':') }
+        ) {
+            return null
+        }
         val out = File(destDir, normalized)
         return try {
             val canonicalOut = out.canonicalPath
@@ -1231,7 +1239,7 @@ class UtmVirtualizationEngine : VirtualizationEngine {
         luksPassphrase: String?,
         lanVncBindAll: Boolean
     ): EngineLaunchPlan {
-        val shareDirPath = QemuFirmwareManager.getQemuShareDir(context).absolutePath
+        val shareDirPath = QemuFirmwareManager.ensureFirmwareExtracted(context).absolutePath
         val tunedVm = vm.copy(
             vgaCard = vm.vgaCard.ifBlank {
                 if (vm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true)) {
@@ -1244,13 +1252,30 @@ class UtmVirtualizationEngine : VirtualizationEngine {
             hidDeviceMode = if (vm.hidDeviceMode == "PS2_LEGACY") "VIRTIO_AND_USB" else vm.hidDeviceMode
         )
 
+        val resolvedBiosPath = uefiBiosPath?.takeIf { it.isNotBlank() && File(it).exists() }
+            ?: QemuFirmwareManager.resolveFirmwarePath(
+                context = context,
+                architecture = tunedVm.architecture,
+                bootloaderMode = tunedVm.bootloaderMode,
+                biosFirmwareOption = tunedVm.biosFirmwareOption,
+                explicitBiosPath = tunedVm.uefiBiosUri
+            )
+        val resolvedNvramVarsPath = QemuFirmwareManager.resolvePerVmNvramVarsPath(
+            context = context,
+            vmId = tunedVm.id,
+            architecture = tunedVm.architecture,
+            bootloaderMode = tunedVm.bootloaderMode,
+            isWindows = tunedVm.osFamily.equals("Windows", ignoreCase = true)
+        )
+
         val cmd = QemuCommandBuilder.buildCommand(
             vm = tunedVm,
             nativeLibraryDir = nativeLibraryDir,
             kvmAccessible = kvmAccessible,
             primaryImagePath = primaryImagePath,
             driverIsoPath = driverIsoPath,
-            uefiBiosPath = uefiBiosPath,
+            uefiBiosPath = resolvedBiosPath,
+            uefiVarsPath = resolvedNvramVarsPath,
             qmpSocketPath = qmpSocketPath,
             qemuShareDirPath = shareDirPath,
             sharedFolderHostPath = sharedFolderHostPath,

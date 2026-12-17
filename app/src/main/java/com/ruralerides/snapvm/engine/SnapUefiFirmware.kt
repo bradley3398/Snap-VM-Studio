@@ -270,7 +270,17 @@ class AndroidSnapUefiNvramStorage(context: Context) : SnapUefiNvramStorage {
 
     override fun write(payload: String) {
         prefs.edit().putString(KEY_NVRAM, payload).apply()
-        runCatching { nvramFile.writeText(payload, Charsets.UTF_8) }
+        runCatching {
+            nvramFile.parentFile?.mkdirs()
+            val tmp = File(nvramFile.parentFile, "${nvramFile.name}.tmp")
+            ContainerLockManager.unlinkBeforeWrite(tmp)
+            tmp.writeText(payload, Charsets.UTF_8)
+            ContainerLockManager.unlinkBeforeWrite(nvramFile)
+            if (!tmp.renameTo(nvramFile)) {
+                tmp.copyTo(nvramFile, overwrite = true)
+                tmp.delete()
+            }
+        }
     }
 
     override fun clear() {
@@ -301,7 +311,14 @@ class FileSnapUefiNvramStorage(private val file: File) : SnapUefiNvramStorage {
     override fun read(): String? = if (file.exists()) file.readText(Charsets.UTF_8) else null
     override fun write(payload: String) {
         file.parentFile?.mkdirs()
-        file.writeText(payload, Charsets.UTF_8)
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        ContainerLockManager.unlinkBeforeWrite(tmp)
+        tmp.writeText(payload, Charsets.UTF_8)
+        ContainerLockManager.unlinkBeforeWrite(file)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
     }
     override fun clear() {
         if (file.exists()) file.delete()
@@ -800,7 +817,18 @@ class SnapUefiFirmwareController(
         }
         runtime.cpu.attachDriveSlot(slot, null)
         syncMediaSlotsFromManager()
-        _uiState.value = _uiState.value.copy(statusBanner = "Ejected ${slot.shortName}.")
+        _uiState.value = _uiState.value.copy(
+            virtualHddName = virtualHddImage?.name,
+            virtualHddSizeBytes = mediaManager?.slots?.value?.hd0?.totalSizeBytes ?: virtualHddImage?.bytes?.size?.toLong() ?: 0L,
+            virtualHddValidMbr = virtualHddImage?.hasValidMbrSignature ?: false,
+            floppyFd0Name = floppyFd0Image?.name,
+            floppyFd0SizeBytes = mediaManager?.slots?.value?.fd0?.totalSizeBytes ?: floppyFd0Image?.bytes?.size?.toLong() ?: 0L,
+            floppyFd0ValidMbr = floppyFd0Image?.hasValidMbrSignature ?: false,
+            mountedImgName = mountedDiskImage?.name,
+            mountedImgSizeBytes = mediaManager?.slots?.value?.cd0?.totalSizeBytes ?: mountedDiskImage?.bytes?.size?.toLong() ?: 0L,
+            mountedImgValidMbr = mountedDiskImage?.hasValidMbrSignature ?: false,
+            statusBanner = "Ejected ${slot.shortName}."
+        )
         appendShellLine("[BLK] Ejected ${slot.shortName}.")
     }
 

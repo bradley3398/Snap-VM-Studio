@@ -231,12 +231,15 @@ object UniversalAutoConfigEngine {
             }
         }
 
-        val (guestRamMb, tbSizeMb, l2CacheStr, l2CacheMb, useHugepage) = when (profile.ramTier) {
+        val (rawGuestRamMb, rawTbSizeMb, l2CacheStr, l2CacheMb, useHugepage) = when (profile.ramTier) {
             HostRamTier.LOW_4_6GB -> Quint(2048, 256, "8M", 8, false)
             HostRamTier.MID_8GB -> Quint(4096, 512, "16M", 16, true)
             HostRamTier.FLAGSHIP_12GB -> Quint(6144, 1024, "32M", 32, true)
             HostRamTier.ULTRA_16GB_PLUS -> Quint(8192, 1024, "32M", 32, true)
         }
+        val is39BitVa = VirtualAddressSpaceProber.is39BitKernel()
+        val guestRamMb = if (is39BitVa) rawGuestRamMb.coerceAtMost(4096) else rawGuestRamMb
+        val tbSizeMb = if (is39BitVa) rawTbSizeMb.coerceAtMost(512) else rawTbSizeMb
 
         val (gpuRoute, allowTurnip, forceSysmem, wrapperBlit, disableSwBcn) = when (profile.gpuFamily) {
             HostGpuFamily.ADRENO_8XX -> Quint(
@@ -462,7 +465,7 @@ object UniversalAutoConfigEngine {
                     mountsSnapVmSoftwareFolder = true,
                     mountedWindowsSoftwareDrivePath = "C:\\SnapVM_Software",
                     userspaceExecutionMode = baseOpt.recommendedUserspaceContainerProfile,
-                    box64DynarecPreset = "INTERMEDIATE",
+                    box64DynarecPreset = "PERFORMANCE",
                     box64StrongMem = 1,
                     fexTsoMode = "ENABLED_SAFE",
                     fexMultiblockEnabled = true,
@@ -500,7 +503,7 @@ object UniversalAutoConfigEngine {
                     mountsSnapVmSoftwareFolder = true,
                     mountedWindowsSoftwareDrivePath = "C:\\SnapVM_Software",
                     userspaceExecutionMode = baseOpt.recommendedUserspaceContainerProfile,
-                    box64DynarecPreset = "COMPATIBILITY",
+                    box64DynarecPreset = "SAFE_DEFAULT",
                     box64StrongMem = 1,
                     fexTsoMode = "ENABLED_SAFE",
                     fexMultiblockEnabled = true,
@@ -538,7 +541,7 @@ object UniversalAutoConfigEngine {
                     mountsSnapVmSoftwareFolder = false,
                     mountedWindowsSoftwareDrivePath = null,
                     userspaceExecutionMode = baseOpt.recommendedUserspaceContainerProfile,
-                    box64DynarecPreset = "STABILITY",
+                    box64DynarecPreset = "SAFE_DEFAULT",
                     box64StrongMem = 2,
                     fexTsoMode = "ENABLED_SAFE",
                     fexMultiblockEnabled = true,
@@ -576,7 +579,7 @@ object UniversalAutoConfigEngine {
                     mountsSnapVmSoftwareFolder = true,
                     mountedWindowsSoftwareDrivePath = "C:\\SnapVM_Software",
                     userspaceExecutionMode = baseOpt.recommendedUserspaceContainerProfile,
-                    box64DynarecPreset = "STABILITY",
+                    box64DynarecPreset = "SAFE_DEFAULT",
                     box64StrongMem = 2,
                     fexTsoMode = "ENABLED_SAFE",
                     fexMultiblockEnabled = false,
@@ -657,15 +660,26 @@ object UniversalAutoConfigEngine {
         profile: DeviceHardwareProfile,
         environmentType: WineEnvironmentType
     ): VirtualMachineEntity {
+        val baseOpt = computeOptimalConfig(profile)
         val baseVm = applyOptimalConfigToVm(vm, profile)
         val wineCfg = computeWineEnvironmentConfig(profile, environmentType)
+        val allowTurnip = baseOpt.allowAdrenoTurnipControls
+        val resolvedGpuAccelMode = if (allowTurnip) {
+            "TURNIP_ZINK_DXVK"
+        } else {
+            when (baseOpt.gpuDriverRoute) {
+                UniversalGpuDriverRoute.MALI_IMMORTALIS_SYSTEM_VULKAN_ZINK -> "MALI_VULKAN_ZINK"
+                UniversalGpuDriverRoute.SAMSUNG_XCLIPSE_RDNA_NATIVE_VULKAN -> "XCLIPSE_RDNA_VULKAN"
+                else -> "VIRGL_LLVMPIPE_SAFE"
+            }
+        }
         return baseVm.copy(
             osFamily = "Windows",
             engineType = VirtualizationEngineType.FEX_WINE_DXVK,
             bootloaderMode = "WINE_USER_SPACE",
-            gpuAccelMode = "TURNIP_ZINK_DXVK",
+            gpuAccelMode = resolvedGpuAccelMode,
             enable3dAcceleration = true,
-            turnipZinkEnabled = true,
+            turnipZinkEnabled = allowTurnip,
             wineEnvironmentType = environmentType.id,
             userspaceExecutionMode = wineCfg.userspaceExecutionMode,
             box64DynarecPreset = wineCfg.box64DynarecPreset,
@@ -711,10 +725,11 @@ object UniversalAutoConfigEngine {
         val wineCfg = computeWineEnvironmentConfig(profile, environmentType)
         val filesDir = context.filesDir
         val wineRootfs = Box64WineRootfsHelper.findWineRootfs(context)
-        val prefixDir = File(filesDir, wineCfg.thinPrefixRelativePath).apply { mkdirs() }
+        val containerId = if (environmentType == WineEnvironmentType.SOFTWARE) 9001 else 9002
+        val prefixDir = EngineModeRouter.winePrefixDir(filesDir, containerId).apply { mkdirs() }
 
         val fakeVm = VirtualMachineEntity(
-            id = if (environmentType == WineEnvironmentType.SOFTWARE) 9001 else 9002,
+            id = containerId,
             name = wineCfg.presetTitle,
             osFamily = "Windows",
             engineType = VirtualizationEngineType.FEX_WINE_DXVK,

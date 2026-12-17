@@ -35,4 +35,7 @@ interface VirtualMachineDao {
 
     @Query("DELETE FROM vm_snapshots WHERE id = :id")
     suspend fun deleteSnapshotById(id: Int)
+
+    @Query("DELETE FROM vm_snapshots WHERE vmId = :vmId")
+    suspend fun deleteSnapshotsForVm(vmId: Int)
 }

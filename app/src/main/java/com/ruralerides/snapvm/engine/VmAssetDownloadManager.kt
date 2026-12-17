@@ -1130,7 +1130,7 @@ class VmAssetDownloadManager(
                 throw IOException("HTTP $code redirect missing valid Location header")
             }
             val nextBuilder = currentReq.newBuilder().url(resolvedUrl)
-            if (code == 303 || resolvedUrl.host != currentReq.url.host) {
+            if (code == 303) {
                 nextBuilder.removeHeader("Range")
             }
             currentReq = nextBuilder.build()
@@ -1999,62 +1999,95 @@ class VmAssetDownloadManager(
                         }
                         val reqBuilder = Request.Builder()
                             .url(url)
-                            .header("User-Agent", "SnapVM-Studio/1.0")
+                            .header("User-Agent", UpstreamRepoCacheManager.userAgent())
                         if (existingBytes > 0L) {
                             reqBuilder.header("Range", "bytes=$existingBytes-")
                         }
 
-                        executeWithManualRedirects(reqBuilder.build()).use { resp ->
-                            if (!resp.isSuccessful && resp.code != 206) {
-                                throw IOException("HTTP ${resp.code} downloading ${assetId.fileName}")
+                        var resp = executeWithManualRedirects(reqBuilder.build())
+                        if (resp.code == 416 && existingBytes > 0L) {
+                            val cr = resp.header("Content-Range").orEmpty()
+                            val serverTotal = cr.substringAfter('/', "").toLongOrNull()
+                            resp.close()
+                            if (serverTotal != null && serverTotal > 0L && existingBytes == serverTotal) {
+                                // Already downloaded in full
+                                resp = executeWithManualRedirects(
+                                    Request.Builder()
+                                        .url(url)
+                                        .header("User-Agent", UpstreamRepoCacheManager.userAgent())
+                                        .head()
+                                        .build()
+                                )
+                            } else {
+                                runCatching { partFile.delete() }
+                                resp = executeWithManualRedirects(
+                                    Request.Builder()
+                                        .url(url)
+                                        .header("User-Agent", UpstreamRepoCacheManager.userAgent())
+                                        .build()
+                                )
                             }
-                            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                        }
+
+                        resp.use { activeResp ->
+                            if (!activeResp.isSuccessful && activeResp.code != 206) {
+                                throw IOException("HTTP ${activeResp.code} downloading ${assetId.fileName}")
+                            }
+                            val contentType = activeResp.header("Content-Type").orEmpty().lowercase()
                             if (contentType.contains("text/html")) {
                                 throw IOException("Mirror returned HTML webpage instead of ${assetId.fileName}")
                             }
-                            val body = resp.body ?: throw IOException("Empty HTTP response for ${assetId.fileName}")
-                            val appendMode = resp.code == 206 && existingBytes > 0L
-                            val contentLen = body.contentLength()
-                            val totalBytes = if (contentLen > 0L) {
-                                if (appendMode) existingBytes + contentLen else contentLen
+                            if (activeResp.request.method.equals("HEAD", ignoreCase = true) && partFile.isFile && partFile.length() > 0L) {
+                                // Already completed from HTTP 416 exact-size match
                             } else {
-                                -1L
-                            }
+                                val body = activeResp.body ?: throw IOException("Empty HTTP response for ${assetId.fileName}")
+                                val appendMode = activeResp.code == 206 && existingBytes > 0L && partFile.isFile
+                                val contentLen = body.contentLength()
+                                val totalBytes = ResumableHttpDownloader.parseTotalLengthFromResponse(
+                                    contentRange = activeResp.header("Content-Range"),
+                                    segmentLength = contentLen,
+                                    appendMode = appendMode,
+                                    existingBytes = existingBytes
+                                )
 
-                            var written = if (appendMode) existingBytes else 0L
-                            if (!appendMode && partFile.exists()) partFile.delete()
-                            partFile.parentFile?.mkdirs()
+                                var written = if (appendMode) existingBytes else 0L
+                                if (!appendMode && partFile.exists()) partFile.delete()
+                                partFile.parentFile?.mkdirs()
 
-                            RandomAccessFile(partFile, "rw").use { raf ->
-                                if (appendMode) {
-                                    raf.seek(existingBytes)
-                                } else {
-                                    raf.setLength(0L)
-                                }
-                                val buf = ByteArray(64 * 1024)
-                                var lastEmitMs = 0L
-                                body.byteStream().use { input ->
-                                    while (true) {
-                                        val read = input.read(buf)
-                                        if (read <= 0) break
-                                        raf.write(buf, 0, read)
-                                        written += read
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastEmitMs >= 150L) {
-                                            lastEmitMs = now
-                                            updateState(
-                                                assetId,
-                                                current.copy(
-                                                    downloadUrl = url,
-                                                    downloadedBytes = written,
-                                                    totalBytes = totalBytes,
-                                                    phase = AssetDownloadPhase.DOWNLOADING,
-                                                    errorMessage = null,
-                                                    statusMessage = null
+                                RandomAccessFile(partFile, "rw").use { raf ->
+                                    if (appendMode) {
+                                        raf.seek(existingBytes)
+                                    } else {
+                                        raf.setLength(0L)
+                                    }
+                                    val buf = ByteArray(64 * 1024)
+                                    var lastEmitMs = 0L
+                                    body.byteStream().use { input ->
+                                        while (true) {
+                                            val read = input.read(buf)
+                                            if (read <= 0) break
+                                            raf.write(buf, 0, read)
+                                            written += read
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastEmitMs >= 150L) {
+                                                lastEmitMs = now
+                                                updateState(
+                                                    assetId,
+                                                    current.copy(
+                                                        downloadUrl = url,
+                                                        downloadedBytes = written,
+                                                        totalBytes = totalBytes,
+                                                        phase = AssetDownloadPhase.DOWNLOADING,
+                                                        errorMessage = null,
+                                                        statusMessage = null
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
                                     }
+                                }
+                                if (totalBytes > 0L && written != totalBytes) {
+                                    throw IOException("Incomplete download for ${assetId.fileName}: received $written of $totalBytes bytes")
                                 }
                             }
 
@@ -2464,22 +2497,26 @@ class VmAssetDownloadManager(
             VmAssetId.TURNIP_A8XX_ADRENO_PACK -> {
                 val outDir = File(context.filesDir, "wine_turnip_a8xx").apply { mkdirs() }
                 if (targetFile.name.endsWith(".zip", ignoreCase = true)) {
-                    runCatching {
-                        TurnipDriverManager.importAdrenoToolsZipFile(context.filesDir, targetFile, targetFile.name)
-                    }
+                    TurnipDriverManager.importAdrenoToolsZipFile(context.filesDir, targetFile, targetFile.name).getOrThrow()
                 }
                 unpackArchiveToDirectory(targetFile, outDir)
-                val soFiles = outDir.walkTopDown().filter { it.isFile && it.name.endsWith(".so", ignoreCase = true) }.toList()
+                val soFiles = outDir.walkTopDown()
+                    .filter { it.isFile && it.name.endsWith(".so", ignoreCase = true) && TurnipDriverManager.isArm64ElfBinary(it) }
+                    .toList()
                 val primarySo = soFiles.firstOrNull { it.name.startsWith("libvulkan_freedreno") }
                     ?: soFiles.firstOrNull { it.name.startsWith("vulkan.") }
                     ?: soFiles.firstOrNull()
-                if (primarySo != null) {
-                    TurnipDriverManager.writeFreedrenoIcdJson(outDir, primarySo)
-                    runCatching {
-                        val driverDir = File(TurnipDriverManager.gpuDriversRootDir(context.filesDir), "turnip_a8xx_pack").apply { mkdirs() }
-                        primarySo.copyTo(File(driverDir, primarySo.name), overwrite = true)
-                        TurnipDriverManager.writeFreedrenoIcdJson(driverDir, File(driverDir, primarySo.name))
-                    }
+                    ?: throw IOException("Turnip driver pack contained no valid ARM64 Vulkan .so binary")
+                val alignCheck = QemuElf16KbInspector.inspectElfLoadAlignment(primarySo)
+                if (alignCheck.segmentCount > 0 && !alignCheck.is16KbAligned) {
+                    runCatching { outDir.deleteRecursively() }
+                    throw IOException("Turnip driver ${primarySo.name} is not 16 KB page-aligned (p_align=0x${alignCheck.minLoadAlignment.toString(16)})")
+                }
+                TurnipDriverManager.writeFreedrenoIcdJson(outDir, primarySo)
+                runCatching {
+                    val driverDir = File(TurnipDriverManager.gpuDriversRootDir(context.filesDir), "turnip_a8xx_pack").apply { mkdirs() }
+                    primarySo.copyTo(File(driverDir, primarySo.name), overwrite = true)
+                    TurnipDriverManager.writeFreedrenoIcdJson(driverDir, File(driverDir, primarySo.name))
                 }
             }
 
@@ -3898,27 +3935,38 @@ class VmAssetDownloadManager(
                             runCatching { outFile.delete() }
                         }
                         if (linkTarget.isNotBlank()) {
-                            val effectiveTarget = if (linkTarget.startsWith("/")) {
-                                val insideTarget = File(canonicalDest, linkTarget.trimStart('/'))
-                                runCatching {
-                                    outFile.parentFile?.toPath()?.relativize(insideTarget.toPath())?.toString()
-                                }.getOrNull()?.takeIf { it.isNotBlank() } ?: insideTarget.absolutePath
+                            val normalizedTarget = linkTarget.replace('\\', '/')
+                            val candidateTargetFile = if (normalizedTarget.startsWith("/")) {
+                                File(canonicalDest, normalizedTarget.trimStart('/'))
                             } else {
-                                linkTarget
+                                File(outFile.parentFile ?: canonicalDest, normalizedTarget)
                             }
-                            val linked = runCatching {
-                                Os.symlink(effectiveTarget, outFile.absolutePath)
-                                true
-                            }.getOrElse {
-                                runCatching {
-                                    java.nio.file.Files.createSymbolicLink(
-                                        outFile.toPath(),
-                                        java.nio.file.Paths.get(effectiveTarget)
-                                    )
+                            val resolvedTarget = runCatching { candidateTargetFile.canonicalFile }.getOrNull()
+                            val targetInsideRoot = resolvedTarget != null &&
+                                (resolvedTarget == canonicalDest ||
+                                    resolvedTarget.path.startsWith(canonicalDest.path + File.separator))
+                            if (targetInsideRoot && !normalizedTarget.startsWith("..")) {
+                                val effectiveTarget = if (normalizedTarget.startsWith("/")) {
+                                    runCatching {
+                                        outFile.parentFile?.toPath()?.relativize(resolvedTarget!!.toPath())?.toString()
+                                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: resolvedTarget!!.absolutePath
+                                } else {
+                                    normalizedTarget
+                                }
+                                val linked = runCatching {
+                                    Os.symlink(effectiveTarget, outFile.absolutePath)
                                     true
-                                }.getOrDefault(false)
+                                }.getOrElse {
+                                    runCatching {
+                                        java.nio.file.Files.createSymbolicLink(
+                                            outFile.toPath(),
+                                            java.nio.file.Paths.get(effectiveTarget)
+                                        )
+                                        true
+                                    }.getOrDefault(false)
+                                }
+                                if (linked) extractedCount++
                             }
-                            if (linked) extractedCount++
                         }
                         skipBytes(size + pad)
                     }
@@ -4106,29 +4154,46 @@ class VmAssetDownloadManager(
                             dll.copyTo(outFile, overwrite = true)
                             copiedDlls += outFile
                         }
-                        // Propagate FEXCore ARM64EC/WoW64 DLLs into any installed Wine 10/11 or Proton 10/11 runtimes
+                        // Propagate FEXCore ARM64EC/WoW64 DLLs strictly into ARM64EC/FEX runtimes (NEVER x86_64 Vanilla/Proton)
                         val wineBase = File(filesDir, "wine_rootfs")
                         if (wineBase.isDirectory) {
-                            wineBase.listFiles()?.filter { it.isDirectory }?.forEach { runtimeDir ->
+                            wineBase.listFiles()?.filter { runtimeDir ->
+                                if (!runtimeDir.isDirectory) return@filter false
+                                val wineBin = WineEngineFutureGuard.resolveWineBinary(runtimeDir)
+                                val isArm64Runtime = (wineBin != null && WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64) ||
+                                    runtimeDir.name.contains("arm64ec", ignoreCase = true)
+                                isArm64Runtime
+                            }?.forEach { runtimeDir ->
                                 val archWinDir = listOf(
                                     File(runtimeDir, "lib/wine/aarch64-windows"),
                                     File(runtimeDir, "aarch64-windows")
                                 ).firstOrNull { it.isDirectory } ?: File(runtimeDir, "aarch64-windows").apply { mkdirs() }
                                 copiedDlls.forEach { outDll ->
-                                    runCatching { outDll.copyTo(File(archWinDir, outDll.name), overwrite = true) }
+                                    runCatching {
+                                        val dst = File(archWinDir, outDll.name)
+                                        ContainerLockManager.unlinkBeforeWrite(dst)
+                                        ContainerLockManager.atomicCopy(outDll, dst)
+                                    }
                                 }
                             }
                         }
-                        // Also wire existing healthy 64-bit prefixes cleanly
+                        // Only wire prefixes explicitly configured for ARM64EC / FEX under ContainerLockManager
                         filesDir.listFiles { f -> f.isDirectory && f.name.startsWith("wine_prefix_") }?.forEach { prefix ->
-                            copiedDlls.forEach { outDll ->
-                                val sys32 = File(prefix, "drive_c/windows/system32").apply { mkdirs() }
-                                val dest = File(sys32, outDll.name)
-                                ContainerLockManager.unlinkBeforeWrite(dest)
-                                ContainerLockManager.atomicCopy(outDll, dest)
-                            }
-                            runCatching {
-                                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(null, prefix)
+                            val containerId = prefix.name.removePrefix("wine_prefix_vm_").toIntOrNull()
+                            val cfg = containerId?.let { WineContainerConfigStore.loadConfig(filesDir, it) }
+                            val isArm64EcPrefix = cfg?.preferredBionicRuntime?.contains("arm64ec", ignoreCase = true) == true ||
+                                cfg?.translatorEngine == WineTranslatorOption.FEX_EMU
+                            if (!isArm64EcPrefix) return@forEach
+                            ContainerLockManager.withSyncPrefixLock(prefix) {
+                                copiedDlls.forEach { outDll ->
+                                    val sys32 = File(prefix, "drive_c/windows/system32").apply { mkdirs() }
+                                    val dest = File(sys32, outDll.name)
+                                    ContainerLockManager.unlinkBeforeWrite(dest)
+                                    ContainerLockManager.atomicCopy(outDll, dest)
+                                }
+                                runCatching {
+                                    WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(null, prefix)
+                                }
                             }
                         }
                         val candidates = stageDir.walkTopDown()

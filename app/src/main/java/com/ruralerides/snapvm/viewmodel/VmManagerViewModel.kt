@@ -2545,7 +2545,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             currentTempC = specs.batteryTempC,
             thresholdC = thresholdC,
             thermalStatusCode = specs.thermalStatusCode,
-            batteryLevelPercent = specs.batteryPercent
+            batteryLevelPercent = specs.batteryPercent,
+            isCharging = specs.batteryCharging
         )
 
         val baseVcpus = activeVm?.cpuCores ?: 0
@@ -2574,7 +2575,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 thresholdC = thresholdC,
                 thermalStatusCode = specs.thermalStatusCode,
                 thermalStatusLabel = specs.thermalStatusLabel,
-                batteryLevelPercent = specs.batteryPercent
+                batteryLevelPercent = specs.batteryPercent,
+                isCharging = specs.batteryCharging
             )
             _statusBanner.value = "Eco Guard Active: $reason -> ${actionMode.label}"
         } else if (wasThrottled && !shouldThrottle) {
@@ -2605,12 +2607,14 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 thresholdC = thresholdC,
                 thermalStatusCode = specs.thermalStatusCode,
                 thermalStatusLabel = specs.thermalStatusLabel,
-                batteryLevelPercent = specs.batteryPercent
+                batteryLevelPercent = specs.batteryPercent,
+                isCharging = specs.batteryCharging
             )
         } else {
             null
         }
-        val batteryLow = specs.batteryPercent in 1..ThermalThrottleGovernor.DEFAULT_LOW_BATTERY_PERCENT
+        val batteryLow = !specs.batteryCharging &&
+            specs.batteryPercent in 1..ThermalThrottleGovernor.DEFAULT_LOW_BATTERY_PERCENT
 
         _thermalThrottleStatus.value = ThermalThrottleStatus(
             enabled = enabled,
@@ -2622,6 +2626,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             thermalStatusCode = specs.thermalStatusCode,
             batteryLevelPercent = specs.batteryPercent,
             batteryTriggered = batteryLow,
+            isCharging = specs.batteryCharging,
             actionMode = actionMode,
             originalFps = _preThrottleTargetFps,
             effectiveFps = vncClient.targetFps.value,
@@ -4394,7 +4399,21 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                 vncClient.disconnect()
                 processManager.stopActiveVm()
             }
+            if (wineProcessManager.activeWineContainerId.value == vm.id) {
+                wineProcessManager.stopActiveContainer(force = true) {}
+            }
             repository.deleteVmById(vm.id)
+            runCatching {
+                val appFilesDir = getApplication<Application>().filesDir
+                val nvramFile = java.io.File(appFilesDir, "firmware/nvram/vm_${vm.id}_vars.fd")
+                if (nvramFile.exists() && !java.nio.file.Files.isSymbolicLink(nvramFile.toPath())) {
+                    nvramFile.delete()
+                }
+                val unattendIso = java.io.File(appFilesDir, "unattend/vm_${vm.id}_autounattend.iso")
+                if (unattendIso.exists() && !java.nio.file.Files.isSymbolicLink(unattendIso.toPath())) {
+                    unattendIso.delete()
+                }
+            }
             _statusBanner.value = "Deleted '${vm.name}'"
         }
     }
@@ -9415,7 +9434,9 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             _isLoadingRuntimeVersions.value = true
             _runtimeVersionsStatus.value = "Fetching live Vanilla Wine, Proton x86_64 & Proton ARM64EC builds from GitHub..."
-            val result = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.fetchLiveRuntimeVersions()
+            val result = com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.fetchLiveRuntimeVersions(
+                cacheDir = getApplication<Application>().cacheDir
+            )
             _liveRuntimeVersions.value = result.releases
             _runtimeVersionsStatus.value = when {
                 result.releases.isNotEmpty() ->
@@ -9705,6 +9726,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         shareServer.stop()
         lanNsdEngine.shutdown()
         voiceAutoTunerEngine.release()
+        usbHelper.release()
         // Keep SnapVmRuntimeHost (QemuProcessManager & VncClient) alive so active VMs keep running in the background.
     }
 }

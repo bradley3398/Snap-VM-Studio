@@ -2,10 +2,17 @@ package com.ruralerides.snapvm.engine
 
 import android.content.Context
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.TimeUnit
 
 data class QemuBinaryProbeResult(
@@ -65,6 +72,57 @@ object SystemToolsRunner {
         "libqemu-img.so"
     )
 
+    private data class SubprocessCaptureResult(
+        val finished: Boolean,
+        val exitCode: Int,
+        val output: String
+    )
+
+    /**
+     * Starts a subprocess with merged stderr->stdout and drains its output concurrently on a
+     * background thread so large output (>64 KB pipe buffer) can never deadlock `waitFor()`.
+     */
+    private fun runProcessWithConcurrentDrain(
+        pb: ProcessBuilder,
+        timeoutSeconds: Long,
+        maxOutputBytes: Int = 256 * 1024
+    ): SubprocessCaptureResult {
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val buffer = ByteArrayOutputStream()
+        val readerThread = Thread({
+            runCatching {
+                proc.inputStream.use { input ->
+                    val chunk = ByteArray(4096)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read <= 0) break
+                        val remaining = maxOutputBytes - total
+                        if (remaining > 0) {
+                            buffer.write(chunk, 0, minOf(read, remaining))
+                            total += minOf(read, remaining)
+                        }
+                    }
+                }
+            }
+        }, "SnapVM-ProcDrain").apply {
+            isDaemon = true
+            start()
+        }
+        val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+        }
+        runCatching { readerThread.join(1000L) }
+        val text = String(buffer.toByteArray(), StandardCharsets.UTF_8)
+        return SubprocessCaptureResult(
+            finished = finished,
+            exitCode = if (finished) proc.exitValue() else -2,
+            output = text
+        )
+    }
+
     fun probeAllQemuBinaries(context: Context): List<QemuBinaryProbeResult> {
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
         val env = NativeProcessEnvironment.buildBaseEnvironment(
@@ -84,17 +142,14 @@ object SystemToolsRunner {
             } else {
                 try {
                     val pb = ProcessBuilder(binFile.absolutePath, "--version")
-                    pb.redirectErrorStream(true)
                     pb.environment().putAll(env)
-                    val proc = pb.start()
-                    val finished = proc.waitFor(4, TimeUnit.SECONDS)
-                    if (!finished) {
-                        proc.destroyForcibly()
+                    val res = runProcessWithConcurrentDrain(pb, timeoutSeconds = 4L)
+                    if (!res.finished) {
                         QemuBinaryProbeResult(binName, true, "Timed out waiting for --version", -2)
                     } else {
-                        val out = proc.inputStream.bufferedReader().readText().trim()
-                        val firstLine = out.lineSequence().firstOrNull { it.isNotBlank() } ?: "Exit ${proc.exitValue()}"
-                        QemuBinaryProbeResult(binName, true, firstLine, proc.exitValue())
+                        val out = res.output.trim()
+                        val firstLine = out.lineSequence().firstOrNull { it.isNotBlank() } ?: "Exit ${res.exitCode}"
+                        QemuBinaryProbeResult(binName, true, firstLine, res.exitCode)
                     }
                 } catch (e: Exception) {
                     QemuBinaryProbeResult(
@@ -121,16 +176,12 @@ object SystemToolsRunner {
         )
         return try {
             val pb = ProcessBuilder(qemuImg.absolutePath, "info", imagePath)
-            pb.redirectErrorStream(true)
             pb.environment().putAll(env)
-            val proc = pb.start()
-            val finished = proc.waitFor(8, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
+            val res = runProcessWithConcurrentDrain(pb, timeoutSeconds = 8L)
+            if (!res.finished) {
                 "qemu-img info timed out after 8s."
             } else {
-                proc.inputStream.bufferedReader().readText().trim()
-                    .ifBlank { "qemu-img exited with code ${proc.exitValue()}" }
+                res.output.trim().ifBlank { "qemu-img exited with code ${res.exitCode}" }
             }
         } catch (e: Exception) {
             "Failed to run qemu-img info: ${e.message ?: e.javaClass.simpleName}"
@@ -183,19 +234,16 @@ object SystemToolsRunner {
 
         return try {
             val pb = ProcessBuilder(cmd)
-            pb.redirectErrorStream(true)
             pb.environment().putAll(env)
             val startNs = System.nanoTime()
-            val proc = pb.start()
-            val finished = proc.waitFor(8, TimeUnit.SECONDS)
+            val res = runProcessWithConcurrentDrain(pb, timeoutSeconds = 8L)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            if (!finished) {
-                proc.destroyForcibly()
+            if (!res.finished) {
                 "${runnerFile.name} timed out after 8000 ms."
             } else {
-                val out = proc.inputStream.bufferedReader().readText().trim().take(2000)
+                val out = res.output.trim().take(2000)
                 buildString {
-                    appendLine("Binary: ${runnerFile.name} (${elapsedMs} ms, exit=${proc.exitValue()})")
+                    appendLine("Binary: ${runnerFile.name} (${elapsedMs} ms, exit=${res.exitCode})")
                     appendLine("Dynarec: BOX64_DYNAREC=1, MMAP32=1, FORWARD=512, CALLRET=1")
                     appendLine("Mesa Cache: ${env["MESA_SHADER_CACHE_DIR"]} (${env["MESA_SHADER_CACHE_MAX_SIZE"]})")
                     if (out.isNotEmpty()) {
@@ -350,17 +398,17 @@ object SystemToolsRunner {
         val driversDir = File(context.filesDir, "drivers")
         val socketDirs = listOf("qmp", "vnc", "virgl", "tpm", "serial").map { File(context.filesDir, it) }
 
-        val safFiles = if (safDir.exists()) safDir.walkTopDown().filter { it.isFile }.toList() else emptyList()
-        val shareFiles = if (shareDir.exists()) shareDir.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }.toList() else emptyList()
+        val (safCount, safBytes) = dirFileCountAndBytes(safDir, skipHidden = false)
+        val (shareCount, shareBytes) = dirFileCountAndBytes(shareDir, skipHidden = true)
         val socketsBytes = socketDirs.sumOf { dirSizeBytes(it) }
         val cacheBytes = dirSizeBytes(context.cacheDir)
 
         return AppStorageBreakdown(
             disksBytes = dirSizeBytes(disksDir),
-            safCacheBytes = safFiles.sumOf { it.length() },
-            safCacheFileCount = safFiles.size,
-            qemuShareBytes = shareFiles.sumOf { it.length() },
-            qemuShareFileCount = shareFiles.size,
+            safCacheBytes = safBytes,
+            safCacheFileCount = safCount,
+            qemuShareBytes = shareBytes,
+            qemuShareFileCount = shareCount,
             assetsBytes = dirSizeBytes(assetsDir),
             tempAudioAndScreenshotsBytes = dirSizeBytes(audioDir) + dirSizeBytes(shotsDir) + dirSizeBytes(recordingsDir),
             snapshotsBytes = dirSizeBytes(nvramDir) + dirSizeBytes(snapshotsDir),
@@ -377,9 +425,9 @@ object SystemToolsRunner {
             File(context.filesDir, "screenshots"),
             File(context.filesDir, "recordings")
         ).forEach { dir ->
-            if (dir.exists()) {
+            if (dir.exists() && !Files.isSymbolicLink(dir.toPath())) {
                 dir.listFiles()?.forEach { f ->
-                    if (f.isFile) {
+                    if (!Files.isSymbolicLink(f.toPath()) && f.isFile) {
                         val sz = f.length()
                         if (f.delete()) {
                             deleted++
@@ -399,22 +447,37 @@ object SystemToolsRunner {
         deleted += tempDel
         freed += tempFreed
 
-        if (context.cacheDir.exists()) {
-            context.cacheDir.walkBottomUp().forEach { f ->
-                if (f != context.cacheDir && f.isFile) {
-                    val sz = f.length()
-                    if (f.delete()) {
-                        deleted++
-                        freed += sz
+        if (context.cacheDir.isDirectory && !Files.isSymbolicLink(context.cacheDir.toPath())) {
+            val cacheRoot = context.cacheDir.toPath().toAbsolutePath().normalize()
+            runCatching {
+                Files.walkFileTree(cacheRoot, object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        return if (dir != cacheRoot && attrs.isSymbolicLink) {
+                            FileVisitResult.SKIP_SUBTREE
+                        } else {
+                            FileVisitResult.CONTINUE
+                        }
                     }
-                }
+
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (attrs.isSymbolicLink) return FileVisitResult.CONTINUE
+                        if (attrs.isRegularFile) {
+                            val sz = attrs.size()
+                            if (runCatching { Files.deleteIfExists(file) }.getOrDefault(false)) {
+                                deleted++
+                                freed += sz
+                            }
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+                })
             }
         }
         listOf("qmp", "vnc", "virgl", "tpm", "serial").forEach { name ->
             val dir = File(context.filesDir, name)
-            if (dir.exists()) {
+            if (dir.exists() && !Files.isSymbolicLink(dir.toPath())) {
                 dir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name.endsWith(".sock", ignoreCase = true)) {
+                    if (!Files.isSymbolicLink(f.toPath()) && f.isFile && f.name.endsWith(".sock", ignoreCase = true)) {
                         val sz = f.length()
                         if (f.delete()) {
                             deleted++
@@ -427,10 +490,35 @@ object SystemToolsRunner {
         return deleted to freed
     }
 
-    private fun dirSizeBytes(dir: File): Long {
-        if (!dir.exists()) return 0L
-        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    private fun dirFileCountAndBytes(dir: File, skipHidden: Boolean): Pair<Int, Long> {
+        if (!dir.exists() || Files.isSymbolicLink(dir.toPath())) return 0 to 0L
+        var count = 0
+        var total = 0L
+        runCatching {
+            val root = dir.toPath().toAbsolutePath().normalize()
+            Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(d: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    return if (d != root && attrs.isSymbolicLink) {
+                        FileVisitResult.SKIP_SUBTREE
+                    } else {
+                        FileVisitResult.CONTINUE
+                    }
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isSymbolicLink || !attrs.isRegularFile) return FileVisitResult.CONTINUE
+                    val name = file.fileName?.toString().orEmpty()
+                    if (skipHidden && name.startsWith(".")) return FileVisitResult.CONTINUE
+                    count++
+                    total += attrs.size()
+                    return FileVisitResult.CONTINUE
+                }
+            })
+        }
+        return count to total
     }
+
+    private fun dirSizeBytes(dir: File): Long = dirFileCountAndBytes(dir, skipHidden = false).second
 
     fun inspectDiskSizesWithQemuImgJson(context: Context, diskPath: String): Qcow2DiskSizes? {
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
@@ -442,13 +530,10 @@ object SystemToolsRunner {
             try {
                 val env = NativeProcessEnvironment.buildBaseEnvironment(nativeDir, context.cacheDir, context.filesDir)
                 val pb = ProcessBuilder(qemuImg.absolutePath, "info", "--output=json", diskPath)
-                pb.redirectErrorStream(true)
                 pb.environment().putAll(env)
-                val proc = pb.start()
-                val finished = proc.waitFor(4, TimeUnit.SECONDS)
-                if (finished && proc.exitValue() == 0) {
-                    val output = proc.inputStream.bufferedReader().readText()
-                    val json = JSONObject(output)
+                val res = runProcessWithConcurrentDrain(pb, timeoutSeconds = 4L)
+                if (res.finished && res.exitCode == 0) {
+                    val json = JSONObject(res.output)
                     val virt = json.optLong("virtual-size", 0L)
                     val actual = json.optLong("actual-size", fileLen)
                     val fmt = json.optString("format", "qcow2")

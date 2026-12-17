@@ -31,10 +31,11 @@ object WindowsUnattendedIsoGenerator {
             .replace(Regex("[<>\"&/\\\\\\[\\]:;|=+*?@,]+"), "")
             .ifBlank { "SnapUser" }
             .take(20)
-        val archToken = if (config.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true)) {
-            "arm64"
-        } else {
-            "amd64"
+        val archLower = config.architecture.trim().lowercase()
+        val archToken = when {
+            archLower == QemuCommandBuilder.ARCH_AARCH64 || archLower == "arm64" -> "arm64"
+            archLower == QemuCommandBuilder.ARCH_I386 || archLower == "x86" || archLower == "i686" -> "x86"
+            else -> "amd64"
         }
 
         val bypassRegistryCmds = mutableListOf<Pair<Int, String>>()
@@ -47,9 +48,12 @@ object WindowsUnattendedIsoGenerator {
             bypassRegistryCmds += (order++ to """reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f""")
         }
         if (config.autoLoadVirtioDrivers) {
-            bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\vioscsi\w11\$archToken\vioscsi.inf drvload %d:\vioscsi\w11\$archToken\vioscsi.inf""")
-            bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\viostor\w11\$archToken\viostor.inf drvload %d:\viostor\w11\$archToken\viostor.inf""")
-            bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\NetKVM\w11\$archToken\netkvm.inf drvload %d:\NetKVM\w11\$archToken\netkvm.inf""")
+            val osDirs = if (archToken == "x86") listOf("w10") else listOf("w11", "w10")
+            for (osDir in osDirs) {
+                bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\vioscsi\$osDir\$archToken\vioscsi.inf drvload %d:\vioscsi\$osDir\$archToken\vioscsi.inf""")
+                bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\viostor\$osDir\$archToken\viostor.inf drvload %d:\viostor\$osDir\$archToken\viostor.inf""")
+                bypassRegistryCmds += (order++ to """for %d in (D E F G) do if exist %d:\NetKVM\$osDir\$archToken\netkvm.inf drvload %d:\NetKVM\$osDir\$archToken\netkvm.inf""")
+            }
         }
 
         val peRunSyncBlock = if (bypassRegistryCmds.isNotEmpty()) {
@@ -80,18 +84,24 @@ object WindowsUnattendedIsoGenerator {
         }
 
         val driverPathsBlock = if (config.autoLoadVirtioDrivers) {
+            val driverPaths = buildList {
+                val osDirs = if (archToken == "x86") listOf("w10") else listOf("w11", "w10")
+                for (osDir in osDirs) {
+                    add("D:\\viostor\\$osDir\\$archToken")
+                    add("E:\\viostor\\$osDir\\$archToken")
+                    add("D:\\vioscsi\\$osDir\\$archToken")
+                    add("D:\\NetKVM\\$osDir\\$archToken")
+                }
+            }
+            val entriesXml = driverPaths.mapIndexed { idx, path ->
+                """                <PathAndCredentials wcm:action="add" wcm:keyValue="${idx + 1}">
+                    <Path>$path</Path>
+                </PathAndCredentials>"""
+            }.joinToString("\n")
             """
         <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="$archToken" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
             <DriverPaths>
-                <PathAndCredentials wcm:action="add" wcm:keyValue="1">
-                    <Path>D:\viostor\w11\$archToken</Path>
-                </PathAndCredentials>
-                <PathAndCredentials wcm:action="add" wcm:keyValue="2">
-                    <Path>E:\viostor\w11\$archToken</Path>
-                </PathAndCredentials>
-                <PathAndCredentials wcm:action="add" wcm:keyValue="3">
-                    <Path>D:\NetKVM\w11\$archToken</Path>
-                </PathAndCredentials>
+$entriesXml
             </DriverPaths>
         </component>"""
         } else {

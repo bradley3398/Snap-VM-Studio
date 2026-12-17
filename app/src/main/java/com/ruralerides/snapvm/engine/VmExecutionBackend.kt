@@ -3,6 +3,9 @@ package com.ruralerides.snapvm.engine
 import android.content.Context
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * Pass 11.4 — Pluggable Execution Backend Interface (`VmExecutionBackend`) for 2027 AVF / KVM readiness.
  *
@@ -36,6 +39,55 @@ data class BackendLaunchDescriptor(
     val notes: String
 )
 
+private data class ActiveBackendSession(
+    val backendId: String,
+    val vmId: Int,
+    @Volatile var paused: Boolean = false,
+    @Volatile var surfaceDescription: String? = null,
+    val snapshots: MutableList<String> = mutableListOf()
+)
+
+private object BackendSessionRegistry {
+    private val sessions = ConcurrentHashMap<Int, ActiveBackendSession>()
+
+    fun registerStart(backendId: String, vmId: Int): Boolean {
+        sessions[vmId] = ActiveBackendSession(backendId = backendId, vmId = vmId)
+        return true
+    }
+
+    fun markPaused(backendId: String, vmId: Int): Boolean {
+        val session = sessions[vmId] ?: return false
+        if (session.backendId != backendId) return false
+        session.paused = true
+        return true
+    }
+
+    fun markStopped(backendId: String, vmId: Int): Boolean {
+        val existing = sessions[vmId] ?: return false
+        if (existing.backendId != backendId) return false
+        return sessions.remove(vmId, existing)
+    }
+
+    fun attachSurface(backendId: String, vmId: Int, surfaceDescription: String): Boolean {
+        if (surfaceDescription.isBlank()) return false
+        val session = sessions[vmId] ?: return false
+        if (session.backendId != backendId) return false
+        session.surfaceDescription = surfaceDescription
+        return true
+    }
+
+    fun recordSnapshot(backendId: String, vmId: Int, tag: String): Boolean {
+        val cleanTag = tag.trim()
+        if (cleanTag.isEmpty()) return false
+        val session = sessions[vmId] ?: return false
+        if (session.backendId != backendId) return false
+        synchronized(session.snapshots) {
+            session.snapshots.add(cleanTag)
+        }
+        return true
+    }
+}
+
 class QemuTcgExecutionBackend : VmExecutionBackend {
     override val backendId: String = "QEMU_MTTCG_UNIVERSAL"
     override val displayName: String = "QEMU Userspace MTTCG (Universal)"
@@ -58,11 +110,18 @@ class QemuTcgExecutionBackend : VmExecutionBackend {
         )
     }
 
-    override fun start(context: Context, vm: VirtualMachineEntity): Boolean = true
-    override fun pause(vmId: Int): Boolean = true
-    override fun stop(vmId: Int): Boolean = true
-    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean = true
-    override fun snapshot(vmId: Int, tag: String): Boolean = true
+    override fun start(context: Context, vm: VirtualMachineEntity): Boolean {
+        val descriptor = buildLaunchDescriptor(context, vm)
+        if (descriptor.commandLine.isEmpty()) return false
+        return BackendSessionRegistry.registerStart(backendId, vm.id)
+    }
+
+    override fun pause(vmId: Int): Boolean = BackendSessionRegistry.markPaused(backendId, vmId)
+    override fun stop(vmId: Int): Boolean = BackendSessionRegistry.markStopped(backendId, vmId)
+    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean =
+        BackendSessionRegistry.attachSurface(backendId, vmId, surfaceDescription)
+    override fun snapshot(vmId: Int, tag: String): Boolean =
+        BackendSessionRegistry.recordSnapshot(backendId, vmId, tag)
 }
 
 class ProtectedMicrodroidEl2Backend : VmExecutionBackend {
@@ -91,11 +150,18 @@ class ProtectedMicrodroidEl2Backend : VmExecutionBackend {
         )
     }
 
-    override fun start(context: Context, vm: VirtualMachineEntity): Boolean = true
-    override fun pause(vmId: Int): Boolean = true
-    override fun stop(vmId: Int): Boolean = true
-    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean = true
-    override fun snapshot(vmId: Int, tag: String): Boolean = true
+    override fun start(context: Context, vm: VirtualMachineEntity): Boolean {
+        val profile = DeviceHardwareProfiler.probeAndCacheProfile(context)
+        if (!isSupportedOnDevice(profile)) return false
+        return BackendSessionRegistry.registerStart(backendId, vm.id)
+    }
+
+    override fun pause(vmId: Int): Boolean = BackendSessionRegistry.markPaused(backendId, vmId)
+    override fun stop(vmId: Int): Boolean = BackendSessionRegistry.markStopped(backendId, vmId)
+    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean =
+        BackendSessionRegistry.attachSurface(backendId, vmId, surfaceDescription)
+    override fun snapshot(vmId: Int, tag: String): Boolean =
+        BackendSessionRegistry.recordSnapshot(backendId, vmId, tag)
 }
 
 class NonProtectedAvfKvmBackend : VmExecutionBackend {
@@ -123,11 +189,21 @@ class NonProtectedAvfKvmBackend : VmExecutionBackend {
         )
     }
 
-    override fun start(context: Context, vm: VirtualMachineEntity): Boolean = true
-    override fun pause(vmId: Int): Boolean = true
-    override fun stop(vmId: Int): Boolean = true
-    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean = true
-    override fun snapshot(vmId: Int, tag: String): Boolean = true
+    override fun start(context: Context, vm: VirtualMachineEntity): Boolean {
+        val kvmDev = File("/dev/kvm")
+        if (!kvmDev.exists() || !kvmDev.canRead() || !kvmDev.canWrite()) {
+            val profile = DeviceHardwareProfiler.probeAndCacheProfile(context)
+            if (!isSupportedOnDevice(profile)) return false
+        }
+        return BackendSessionRegistry.registerStart(backendId, vm.id)
+    }
+
+    override fun pause(vmId: Int): Boolean = BackendSessionRegistry.markPaused(backendId, vmId)
+    override fun stop(vmId: Int): Boolean = BackendSessionRegistry.markStopped(backendId, vmId)
+    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean =
+        BackendSessionRegistry.attachSurface(backendId, vmId, surfaceDescription)
+    override fun snapshot(vmId: Int, tag: String): Boolean =
+        BackendSessionRegistry.recordSnapshot(backendId, vmId, tag)
 }
 
 class NativeBionicWineBackend : VmExecutionBackend {
@@ -186,11 +262,18 @@ class NativeBionicWineBackend : VmExecutionBackend {
         )
     }
 
-    override fun start(context: Context, vm: VirtualMachineEntity): Boolean = true
-    override fun pause(vmId: Int): Boolean = true
-    override fun stop(vmId: Int): Boolean = true
-    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean = true
-    override fun snapshot(vmId: Int, tag: String): Boolean = true
+    override fun start(context: Context, vm: VirtualMachineEntity): Boolean {
+        val descriptor = buildLaunchDescriptor(context, vm)
+        if (descriptor.commandLine.isEmpty()) return false
+        return BackendSessionRegistry.registerStart(backendId, vm.id)
+    }
+
+    override fun pause(vmId: Int): Boolean = BackendSessionRegistry.markPaused(backendId, vmId)
+    override fun stop(vmId: Int): Boolean = BackendSessionRegistry.markStopped(backendId, vmId)
+    override fun attachDisplaySurface(vmId: Int, surfaceDescription: String): Boolean =
+        BackendSessionRegistry.attachSurface(backendId, vmId, surfaceDescription)
+    override fun snapshot(vmId: Int, tag: String): Boolean =
+        BackendSessionRegistry.recordSnapshot(backendId, vmId, tag)
 }
 
 object VmExecutionBackendRouter {

@@ -91,16 +91,17 @@ object WineShortcutStore {
         }.getOrDefault(emptyList())
     }
 
-    fun savePinnedShortcuts(filesDir: File, containerId: Int, pins: List<WineShortcutPin>): Boolean {
-        return runCatching {
-            val file = shortcutsFile(filesDir, containerId)
-            file.parentFile?.mkdirs()
-            val arr = JSONArray()
-            pins.forEach { arr.put(it.toJson()) }
-            file.writeText(arr.toString(2), StandardCharsets.UTF_8)
-            true
-        }.getOrDefault(false)
-    }
+    fun savePinnedShortcuts(filesDir: File, containerId: Int, pins: List<WineShortcutPin>): Boolean =
+        ContainerLockManager.withSyncContainerLock(containerId) {
+            runCatching {
+                val file = shortcutsFile(filesDir, containerId)
+                file.parentFile?.mkdirs()
+                val arr = JSONArray()
+                pins.forEach { arr.put(it.toJson()) }
+                ContainerLockManager.unlinkBeforeWrite(file)
+                ContainerLockManager.atomicWriteText(file, arr.toString(2), StandardCharsets.UTF_8)
+            }.getOrDefault(false)
+        }
 
     fun pinShortcut(filesDir: File, containerId: Int, pin: WineShortcutPin): List<WineShortcutPin> {
         val existing = loadPinnedShortcuts(filesDir, containerId).toMutableList()
@@ -217,7 +218,8 @@ object WineShortcutStore {
                     appendLine("start \"\" \"$escaped\"")
                 }
             }
-            batFile.writeText(batContent, StandardCharsets.UTF_8)
+            ContainerLockManager.unlinkBeforeWrite(batFile)
+            ContainerLockManager.atomicWriteText(batFile, batContent, StandardCharsets.UTF_8)
             batFile
         }.getOrNull()
     }
@@ -559,51 +561,52 @@ object WineRegistryGuard {
         prefixDir: File,
         reason: String,
         onLog: ((String, String) -> Unit)? = null
-    ): File? = runCatching {
-        val sysReg = File(prefixDir, "system.reg")
-        if (!sysReg.isFile ||
-            sysReg.length() <= MIN_HEALTHY_SYSTEM_REG_BYTES ||
-            !WineContainerConfigStore.hasArchWin64Header(sysReg)
-        ) {
-            return@runCatching null
-        }
-        val cleanReason = reason
-            .lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9_-]"), "_")
-            .replace(Regex("_+"), "_")
-            .trim('_')
-            .take(32)
-            .ifBlank { "checkpoint" }
+    ): File? = ContainerLockManager.withSyncPrefixLock(prefixDir) {
+        runCatching {
+            val sysReg = File(prefixDir, "system.reg")
+            if (!sysReg.isFile ||
+                sysReg.length() <= MIN_HEALTHY_SYSTEM_REG_BYTES ||
+                !WineContainerConfigStore.hasArchWin64Header(sysReg)
+            ) {
+                return@runCatching null
+            }
+            val cleanReason = reason
+                .lowercase(Locale.ROOT)
+                .replace(Regex("[^a-z0-9_-]"), "_")
+                .replace(Regex("_+"), "_")
+                .trim('_')
+                .take(32)
+                .ifBlank { "checkpoint" }
 
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val root = backupsRootDir(prefixDir).apply { mkdirs() }
-        var dest = File(root, "reg_${stamp}_$cleanReason")
-        var suffix = 1
-        while (dest.exists()) {
-            dest = File(root, "reg_${stamp}_${suffix++}_$cleanReason")
-        }
-        if (!dest.mkdirs()) return@runCatching null
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+            val root = backupsRootDir(prefixDir).apply { mkdirs() }
+            var dest = File(root, "reg_${stamp}_$cleanReason")
+            var suffix = 1
+            while (dest.exists()) {
+                dest = File(root, "reg_${stamp}_${suffix++}_$cleanReason")
+            }
+            if (!dest.mkdirs()) return@runCatching null
 
-        var copiedAny = false
-        HIVE_FILES.forEach { hiveName ->
-            val src = File(prefixDir, hiveName)
-            if (src.isFile && src.length() > 0L) {
-                runCatching {
-                    src.copyTo(File(dest, hiveName), overwrite = true)
-                    if (hiveName == "system.reg") copiedAny = true
+            var copiedAny = false
+            HIVE_FILES.forEach { hiveName ->
+                val src = File(prefixDir, hiveName)
+                if (src.isFile && src.length() > 0L) {
+                    if (ContainerLockManager.atomicCopy(src, File(dest, hiveName))) {
+                        if (hiveName == "system.reg") copiedAny = true
+                    }
                 }
             }
+            if (!copiedAny || !isHealthyCheckpointDir(dest)) {
+                runCatching { WineContainerConfigStore.deleteDirectorySymlinkSafe(dest) }
+                return@runCatching null
+            }
+            trimOldCheckpoints(prefixDir, MAX_CHECKPOINTS)
+            onLog?.invoke("SYSTEM", "$LOG_PREFIX Saved registry checkpoint ${dest.name}")
+            dest
+        }.getOrElse { err ->
+            onLog?.invoke("SYSTEM", "[WINE-GUARD-WARN] WineRegistryGuard skipped: ${err.message ?: err.javaClass.simpleName}")
+            null
         }
-        if (!copiedAny || !isHealthyCheckpointDir(dest)) {
-            runCatching { dest.deleteRecursively() }
-            return@runCatching null
-        }
-        trimOldCheckpoints(prefixDir, MAX_CHECKPOINTS)
-        onLog?.invoke("SYSTEM", "$LOG_PREFIX Saved registry checkpoint ${dest.name}")
-        dest
-    }.getOrElse { err ->
-        onLog?.invoke("SYSTEM", "[WINE-GUARD-WARN] WineRegistryGuard skipped: ${err.message ?: err.javaClass.simpleName}")
-        null
     }
 
     fun listCheckpoints(
@@ -611,14 +614,21 @@ object WineRegistryGuard {
         onLog: ((String, String) -> Unit)? = null
     ): List<WineRegistryCheckpoint> = runCatching {
         val root = backupsRootDir(prefixDir)
-        if (!root.isDirectory) return@runCatching emptyList()
+        if (!root.isDirectory || Files.isSymbolicLink(root.toPath())) return@runCatching emptyList()
         val displayFmt = SimpleDateFormat("MMM dd, HH:mm:ss", Locale.US)
         root.listFiles()
-            ?.filter { it.isDirectory && it.name.startsWith("reg_") && isHealthyCheckpointDir(it) }
-            ?.sortedByDescending { it.name }
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) && isHealthyCheckpointDir(it) }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             ?.map { dir ->
-                val parts = dir.name.removePrefix("reg_").split('_')
-                val reason = if (parts.size > 3) parts.drop(3).joinToString("_") else dir.name
+                val reason = when {
+                    dir.name.startsWith("reg_") -> {
+                        val parts = dir.name.removePrefix("reg_").split('_')
+                        if (parts.size > 3) parts.drop(3).joinToString("_") else dir.name
+                    }
+                    dir.name.startsWith("ckpt_") -> "auto_checkpoint"
+                    dir.name.startsWith("snap_") -> "redundancy_snapshot"
+                    else -> dir.name
+                }
                 val sysReg = File(dir, "system.reg")
                 val mtime = dir.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
                 WineRegistryCheckpoint(
@@ -640,20 +650,22 @@ object WineRegistryGuard {
         prefixDir: File,
         checkpointDir: File,
         onLog: ((String, String) -> Unit)? = null
-    ): Boolean {
-        return runCatching {
+    ): Boolean = ContainerLockManager.withSyncPrefixLock(prefixDir) {
+        runCatching {
             if (!isHealthyCheckpointDir(checkpointDir)) return@runCatching false
             prefixDir.mkdirs()
             HIVE_FILES.forEach { hiveName ->
                 val src = File(checkpointDir, hiveName)
                 if (src.isFile && src.length() > 0L) {
-                    src.copyTo(File(prefixDir, hiveName), overwrite = true)
+                    val dest = File(prefixDir, hiveName)
+                    ContainerLockManager.unlinkBeforeWrite(dest)
+                    ContainerLockManager.atomicCopy(src, dest)
                 }
             }
             listOf(".update-timestamp", "system.reg.tmp", "user.reg.tmp", "userdef.reg.tmp").forEach { tmp ->
                 runCatching { File(prefixDir, tmp).takeIf { it.isFile }?.delete() }
             }
-            true
+            WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)
         }.getOrElse { err ->
             onLog?.invoke("SYSTEM", "[WINE-GUARD-WARN] WineRegistryGuard skipped: ${err.message ?: err.javaClass.simpleName}")
             false
@@ -684,17 +696,7 @@ object WineRegistryGuard {
     }
 
     private fun trimOldCheckpoints(prefixDir: File, maxToKeep: Int) {
-        val root = backupsRootDir(prefixDir)
-        if (!root.isDirectory) return
-        val dirs = root.listFiles()
-            ?.filter { it.isDirectory && it.name.startsWith("reg_") }
-            ?.sortedBy { it.name }
-            .orEmpty()
-        if (dirs.size > maxToKeep) {
-            dirs.take(dirs.size - maxToKeep).forEach { stale ->
-                runCatching { stale.deleteRecursively() }
-            }
-        }
+        WineEngineFutureGuard.pruneRegBackups(backupsRootDir(prefixDir), maxToKeep)
     }
 }
 

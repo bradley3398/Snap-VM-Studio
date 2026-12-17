@@ -2,6 +2,8 @@ package com.ruralerides.snapvm.engine
 
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.zip.ZipFile
 
 data class CuratedSoftwareItem(
@@ -1043,7 +1045,11 @@ object WineSoftwareHubCatalog {
             var extractedCount = 0
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
-                val outFile = File(targetDir, entry.name)
+                val normalizedName = entry.name.replace('\\', '/').trimStart('/')
+                if (normalizedName.isBlank() || normalizedName.split('/').any { it == ".." } || normalizedName.contains(':')) {
+                    throw SecurityException("Blocked Zip-Slip entry: ${entry.name}")
+                }
+                val outFile = File(targetDir, normalizedName)
                 val canonicalOut = outFile.canonicalPath
                 if (!canonicalOut.startsWith(canonicalRoot) && canonicalOut != targetDir.canonicalPath) {
                     throw SecurityException("Blocked Zip-Slip entry: ${entry.name}")
@@ -1052,6 +1058,7 @@ object WineSoftwareHubCatalog {
                     outFile.mkdirs()
                 } else {
                     outFile.parentFile?.mkdirs()
+                    ContainerLockManager.unlinkBeforeWrite(outFile)
                     zf.getInputStream(entry).use { input ->
                         FileOutputStream(outFile).use { output ->
                             input.copyTo(output)
@@ -1067,6 +1074,7 @@ object WineSoftwareHubCatalog {
 
     /**
      * Silently extracts 64-bit .dll files to drive_c/windows/system32/ and 32-bit .dll files to drive_c/windows/syswow64/.
+     * Inspects actual PE machine headers (`0x8664` vs `0x014C`), blocks ARM64 (`0xAA64`) DLLs, and unlinks Proton symlinks.
      */
     fun extractDllPackToSystem32(
         zipFile: File,
@@ -1081,21 +1089,44 @@ object WineSoftwareHubCatalog {
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
                 if (entry.isDirectory) continue
-                val name = entry.name
-                if (name.endsWith(".dll", ignoreCase = true) || name.endsWith(".so", ignoreCase = true) || name.endsWith(".fon", ignoreCase = true)) {
-                    val fileName = File(name).name
-                    val targetDir = if (name.contains("x86", ignoreCase = true) || name.contains("32", ignoreCase = true) || name.contains("syswow64", ignoreCase = true)) {
-                        syswow64
-                    } else {
-                        system32
-                    }
-                    val outFile = File(targetDir, fileName)
-                    zf.getInputStream(entry).use { input ->
-                        FileOutputStream(outFile).use { output ->
-                            input.copyTo(output)
+                val normalized = entry.name.replace('\\', '/')
+                if (normalized.split('/').any { it == ".." }) continue
+                if (normalized.endsWith(".dll", ignoreCase = true) || normalized.endsWith(".so", ignoreCase = true) || normalized.endsWith(".fon", ignoreCase = true)) {
+                    val fileName = normalized.substringAfterLast('/').trim()
+                    if (fileName.isEmpty() || fileName == "." || fileName == ".." || fileName.contains(':')) continue
+
+                    val tmpFile = File.createTempFile("snapvm_dll_", ".tmp", prefixDir)
+                    try {
+                        zf.getInputStream(entry).use { input ->
+                            FileOutputStream(tmpFile).use { output ->
+                                input.copyTo(output)
+                            }
                         }
+                        val peMachine = if (fileName.endsWith(".dll", ignoreCase = true)) {
+                            WineEngineFutureGuard.inspectPeMachine(tmpFile)
+                        } else {
+                            null
+                        }
+                        if (peMachine == WineEngineFutureGuard.PE_MACHINE_ARM64) {
+                            continue
+                        }
+                        val targetDir = when (peMachine) {
+                            WineEngineFutureGuard.PE_MACHINE_AMD64 -> system32
+                            WineEngineFutureGuard.PE_MACHINE_I386 -> syswow64
+                            else -> if (normalized.contains("x86", ignoreCase = true) || normalized.contains("32", ignoreCase = true) || normalized.contains("syswow64", ignoreCase = true)) {
+                                syswow64
+                            } else {
+                                system32
+                            }
+                        }
+                        val outFile = File(targetDir, fileName)
+                        ContainerLockManager.unlinkBeforeWrite(outFile)
+                        if (ContainerLockManager.atomicCopy(tmpFile, outFile)) {
+                            extractedCount++
+                        }
+                    } finally {
+                        runCatching { tmpFile.delete() }
                     }
-                    extractedCount++
                 }
             }
         }
@@ -1104,38 +1135,75 @@ object WineSoftwareHubCatalog {
 
     /**
      * Writes standard Windows `FontSubstitutes` mappings into `<prefixDir>/system.reg` and
-     * `<prefixDir>/user.reg` so missing Microsoft fonts cleanly fall back to DejaVu/Liberation/Noto.
+     * `<prefixDir>/user.reg` atomically in-section without creating duplicate headers.
      */
-    fun applyCoreFontSubstitutes(prefixDir: File): Boolean {
-        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
-        val sectionHeader = "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontSubstitutes]"
-        val block = buildString {
-            appendLine()
-            appendLine("$sectionHeader 1700000000")
-            appendLine("\"Arial\"=\"Liberation Sans\"")
-            appendLine("\"Calibri\"=\"Carlito\"")
-            appendLine("\"Consolas\"=\"DejaVu Sans Mono\"")
-            appendLine("\"Courier New\"=\"Liberation Mono\"")
-            appendLine("\"MS Shell Dlg\"=\"Tahoma\"")
-            appendLine("\"MS Shell Dlg 2\"=\"Tahoma\"")
-            appendLine("\"Roboto\"=\"DejaVu Sans\"")
-            appendLine("\"Segoe UI\"=\"DejaVu Sans\"")
-            appendLine("\"Tahoma\"=\"DejaVu Sans\"")
-            appendLine("\"Times New Roman\"=\"Liberation Serif\"")
-            appendLine("\"Verdana\"=\"DejaVu Sans\"")
-        }
-        var updated = false
-        listOf(File(prefixDir, "system.reg"), File(prefixDir, "user.reg")).forEach { regFile ->
-            if (!regFile.isFile || regFile.length() == 0L) return@forEach
-            val current = runCatching { regFile.readText() }.getOrDefault("")
-            if (!current.contains("FontSubstitutes", ignoreCase = true) ||
-                !current.contains("\"Segoe UI\"=", ignoreCase = true) ||
-                !current.contains("\"Roboto\"=", ignoreCase = true)
-            ) {
-                runCatching { regFile.appendText(block) }
-                updated = true
+    fun applyCoreFontSubstitutes(prefixDir: File): Boolean =
+        ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return@withSyncPrefixLock false
+            val targetSectionName = "Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontSubstitutes"
+            val entries = listOf(
+                "Arial" to "\"Liberation Sans\"",
+                "Calibri" to "\"Carlito\"",
+                "Consolas" to "\"DejaVu Sans Mono\"",
+                "Courier New" to "\"Liberation Mono\"",
+                "MS Shell Dlg" to "\"Tahoma\"",
+                "MS Shell Dlg 2" to "\"Tahoma\"",
+                "Roboto" to "\"DejaVu Sans\"",
+                "Segoe UI" to "\"DejaVu Sans\"",
+                "Tahoma" to "\"DejaVu Sans\"",
+                "Times New Roman" to "\"Liberation Serif\"",
+                "Verdana" to "\"DejaVu Sans\""
+            )
+            var updated = false
+            listOf(File(prefixDir, "system.reg"), File(prefixDir, "user.reg")).forEach { regFile ->
+                if (!regFile.isFile || regFile.length() == 0L) return@forEach
+                val lines = runCatching { regFile.readLines(StandardCharsets.UTF_8).toMutableList() }
+                    .getOrNull() ?: return@forEach
+                val targetLower = targetSectionName.lowercase(Locale.ROOT)
+                var sectionStart = -1
+                var sectionEnd = lines.size
+                for (i in lines.indices) {
+                    val trimmed = lines[i].trim()
+                    if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                        val headerName = trimmed.substringAfter("[").substringBefore("]").lowercase(Locale.ROOT)
+                        if (sectionStart < 0 && headerName == targetLower) {
+                            sectionStart = i
+                        } else if (sectionStart >= 0) {
+                            sectionEnd = i
+                            break
+                        }
+                    }
+                }
+                var fileChanged = false
+                if (sectionStart < 0) {
+                    lines.add("")
+                    lines.add("[$targetSectionName] ${System.currentTimeMillis() / 1000L}")
+                    entries.forEach { (k, v) -> lines.add("\"$k\"=$v") }
+                    fileChanged = true
+                } else {
+                    for ((k, v) in entries) {
+                        val keyPrefix = "\"$k\"="
+                        val exists = ((sectionStart + 1) until sectionEnd).any { idx ->
+                            lines[idx].trim().startsWith(keyPrefix, ignoreCase = true)
+                        }
+                        if (!exists) {
+                            var insertAt = sectionEnd
+                            while (insertAt > sectionStart + 1 && lines[insertAt - 1].isBlank()) {
+                                insertAt--
+                            }
+                            lines.add(insertAt, "$keyPrefix$v")
+                            sectionEnd++
+                            fileChanged = true
+                        }
+                    }
+                }
+                if (fileChanged) {
+                    ContainerLockManager.unlinkBeforeWrite(regFile)
+                    if (ContainerLockManager.atomicWriteText(regFile, lines.joinToString("\n") + "\n")) {
+                        updated = true
+                    }
+                }
             }
+            updated
         }
-        return updated
-    }
 }

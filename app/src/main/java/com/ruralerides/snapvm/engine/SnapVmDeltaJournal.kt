@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 
 /**
  * Transactional "Time-Travel" Prefix Shield.
@@ -113,8 +114,21 @@ object SnapVmDeltaJournal {
             .orEmpty()
     }
 
+    private fun resolveSafeCheckpointDir(prefixDir: File, checkpointId: String): File? {
+        val clean = checkpointId.trim()
+        if (clean.isEmpty() || clean.contains('/') || clean.contains('\\') || clean.contains("..")) {
+            return null
+        }
+        val journalRoot = File(prefixDir, JOURNAL_DIR_NAME)
+        val cpDir = File(journalRoot, clean)
+        val rootCanon = runCatching { journalRoot.canonicalPath }.getOrNull() ?: return null
+        val cpCanon = runCatching { cpDir.canonicalPath }.getOrNull() ?: return null
+        if (!cpCanon.startsWith(rootCanon + File.separator)) return null
+        return cpDir
+    }
+
     fun computeDiff(prefixDir: File, checkpointId: String): DeltaDiffReport? {
-        val cpDir = File(File(prefixDir, JOURNAL_DIR_NAME), checkpointId)
+        val cpDir = resolveSafeCheckpointDir(prefixDir, checkpointId) ?: return null
         val manifestFile = File(cpDir, "manifest.json")
         if (!manifestFile.isFile) return null
         val before = runCatching {
@@ -150,52 +164,67 @@ object SnapVmDeltaJournal {
         }
     }
 
-    fun rollbackLocked(prefixDir: File, checkpointId: String): RollbackResult {
-        val cpDir = File(File(prefixDir, JOURNAL_DIR_NAME), checkpointId)
-        if (!cpDir.isDirectory) {
-            return RollbackResult(false, emptyList(), 0, "Checkpoint $checkpointId not found.")
-        }
-
-        val diff = computeDiff(prefixDir, checkpointId)
-        var removedCount = 0
-        diff?.addedSystemFiles?.forEach { rel ->
-            val target = File(prefixDir, rel)
-            if (target.isFile && runCatching { target.delete() }.getOrDefault(false)) {
-                removedCount++
+    fun rollbackLocked(prefixDir: File, checkpointId: String): RollbackResult =
+        ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            val cpDir = resolveSafeCheckpointDir(prefixDir, checkpointId)
+            if (cpDir == null || !cpDir.isDirectory) {
+                return@withSyncPrefixLock RollbackResult(false, emptyList(), 0, "Checkpoint $checkpointId not found.")
             }
-        }
 
-        val restored = mutableListOf<String>()
-        HIVE_FILES.forEach { hive ->
-            val backupHive = File(cpDir, hive)
-            if (backupHive.isFile && backupHive.length() > 0L) {
-                if (ContainerLockManager.atomicCopy(backupHive, File(prefixDir, hive))) {
+            val diff = computeDiff(prefixDir, checkpointId)
+            var removedCount = 0
+            val windowsCanon = runCatching { File(prefixDir, "drive_c/windows").canonicalPath }.getOrNull()
+            diff?.addedSystemFiles?.forEach { rel ->
+                val cleanRel = rel.replace('\\', '/')
+                if (cleanRel.split('/').any { it == ".." }) return@forEach
+                val target = File(prefixDir, cleanRel)
+                val targetCanon = runCatching { target.canonicalPath }.getOrNull() ?: return@forEach
+                val withinWindows = windowsCanon != null && targetCanon.startsWith(windowsCanon + File.separator)
+                if (withinWindows && !Files.isSymbolicLink(target.toPath()) && target.isFile &&
+                    runCatching { target.delete() }.getOrDefault(false)
+                ) {
+                    removedCount++
+                }
+            }
+
+            val restored = mutableListOf<String>()
+            val checkpointHasHealthySysReg = WineEngineFutureGuard.hasHealthyWin64SystemReg(cpDir)
+            val prefixHasHealthySysReg = WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)
+            HIVE_FILES.forEach { hive ->
+                val backupHive = File(cpDir, hive)
+                if (!backupHive.isFile || backupHive.length() <= 0L) return@forEach
+                if (hive == "system.reg" && !checkpointHasHealthySysReg && prefixHasHealthySysReg) {
+                    // Never clobber a healthy win64 system.reg with an unhealthy backup hive
+                    return@forEach
+                }
+                val dest = File(prefixDir, hive)
+                ContainerLockManager.unlinkBeforeWrite(dest)
+                if (ContainerLockManager.atomicCopy(backupHive, dest)) {
                     restored += hive
                 }
             }
-        }
 
-        val ok = restored.isNotEmpty() || removedCount > 0
-        return RollbackResult(
-            success = ok,
-            restoredHives = restored,
-            removedAddedFiles = removedCount,
-            message = if (ok) {
-                "Rolled back to $checkpointId (restored ${restored.joinToString()}, removed $removedCount added system files)."
-            } else {
-                "Checkpoint $checkpointId contained no restorable hives or file deltas."
-            }
-        )
-    }
+            val ok = restored.isNotEmpty() || removedCount > 0
+            RollbackResult(
+                success = ok,
+                restoredHives = restored,
+                removedAddedFiles = removedCount,
+                message = if (ok) {
+                    "Rolled back to $checkpointId (restored ${restored.joinToString()}, removed $removedCount added system files)."
+                } else {
+                    "Checkpoint $checkpointId contained no restorable hives or file deltas."
+                }
+            )
+        }
 
     private fun captureSystemFileManifest(prefixDir: File): Map<String, Pair<Long, Long>> {
         val out = linkedMapOf<String, Pair<Long, Long>>()
         val targets = listOf("drive_c/windows/system32", "drive_c/windows/syswow64")
         targets.forEach { relBase ->
             val dir = File(prefixDir, relBase)
-            if (!dir.isDirectory) return@forEach
+            if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) return@forEach
             dir.listFiles()?.forEach { f ->
-                if (f.isFile) {
+                if (!Files.isSymbolicLink(f.toPath()) && f.isFile) {
                     out["$relBase/${f.name}"] = f.length() to f.lastModified()
                 }
             }
@@ -229,11 +258,11 @@ object SnapVmDeltaJournal {
 
     private fun pruneOldCheckpoints(journalRoot: File) {
         val dirs = journalRoot.listFiles()
-            ?.filter { it.isDirectory && File(it, "manifest.json").isFile }
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) && File(it, "manifest.json").isFile }
             ?.sortedByDescending { it.name }
             .orEmpty()
         dirs.drop(MAX_CHECKPOINTS).forEach { stale ->
-            runCatching { stale.deleteRecursively() }
+            runCatching { WineContainerConfigStore.deleteDirectorySymlinkSafe(stale) }
         }
     }
 }

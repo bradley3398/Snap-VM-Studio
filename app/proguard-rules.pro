@@ -3,10 +3,12 @@
 # Preserve source file and line numbers for readable crash diagnostics
 -keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# Keep MainActivity and QemuForegroundService entry points
+# Keep Application, MainActivity, Services, and Widget entry points
+-keep class com.ruralerides.snapvm.SnapVmApplication { *; }
 -keep class com.ruralerides.snapvm.MainActivity { *; }
 -keep class com.ruralerides.snapvm.service.QemuForegroundService { *; }
 -keep class com.ruralerides.snapvm.service.** { *; }
+-keep class com.ruralerides.snapvm.widget.** { *; }
 
 # Keep custom SurfaceView display renderer
 -keep class com.ruralerides.snapvm.ui.components.NativeDisplaySurfaceView { *; }

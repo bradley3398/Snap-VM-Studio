@@ -903,8 +903,19 @@ object WineEngineFutureGuard {
         return versionRegex.find(name)?.groupValues?.getOrNull(1)?.let { "wine-$it" } ?: name
     }
 
-    fun snapshotRegBackup(prefixDir: File): File? {
-        if (!hasHealthyWin64SystemReg(prefixDir)) return null
+    fun pruneRegBackups(backupsRoot: File, maxToKeep: Int = MAX_REG_BACKUPS) {
+        if (!backupsRoot.isDirectory || java.nio.file.Files.isSymbolicLink(backupsRoot.toPath())) return
+        val allDirs = backupsRoot.listFiles()
+            ?.filter { it.isDirectory && !java.nio.file.Files.isSymbolicLink(it.toPath()) && File(it, "system.reg").isFile }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+            .orEmpty()
+        allDirs.drop(maxToKeep.coerceAtLeast(1)).forEach { stale ->
+            runCatching { WineContainerConfigStore.deleteDirectorySymlinkSafe(stale) }
+        }
+    }
+
+    fun snapshotRegBackup(prefixDir: File): File? = ContainerLockManager.withSyncPrefixLock(prefixDir) {
+        if (!hasHealthyWin64SystemReg(prefixDir)) return@withSyncPrefixLock null
         val backupsRoot = File(prefixDir, REG_BACKUPS_DIR_NAME).apply { mkdirs() }
         val stamp = "${System.currentTimeMillis()}_${System.nanoTime() % 100_000L}"
         val destDir = File(backupsRoot, "ckpt_$stamp").apply { mkdirs() }
@@ -912,46 +923,41 @@ object WineEngineFutureGuard {
         listOf("system.reg", "user.reg", "userdef.reg").forEach { hive ->
             val src = File(prefixDir, hive)
             if (src.isFile && src.length() > 0L) {
-                runCatching {
-                    src.copyTo(File(destDir, hive), overwrite = true)
+                if (ContainerLockManager.atomicCopy(src, File(destDir, hive))) {
                     copiedAny = true
                 }
             }
         }
-        if (!copiedAny) {
-            runCatching { destDir.deleteRecursively() }
-            return null
+        if (!copiedAny || !hasHealthyWin64SystemReg(destDir)) {
+            runCatching { WineContainerConfigStore.deleteDirectorySymlinkSafe(destDir) }
+            return@withSyncPrefixLock null
         }
-        // Keep only the 5 newest backups
-        val allDirs = backupsRoot.listFiles()
-            ?.filter { it.isDirectory && File(it, "system.reg").isFile }
-            ?.sortedByDescending { it.name }
-            .orEmpty()
-        allDirs.drop(MAX_REG_BACKUPS).forEach { stale ->
-            runCatching { stale.deleteRecursively() }
-        }
-        return destDir
+        pruneRegBackups(backupsRoot, MAX_REG_BACKUPS)
+        destDir
     }
 
-    fun restoreLatestHealthyRegBackup(prefixDir: File): Boolean {
+    fun restoreLatestHealthyRegBackup(prefixDir: File): Boolean = ContainerLockManager.withSyncPrefixLock(prefixDir) {
         val backupsRoot = File(prefixDir, REG_BACKUPS_DIR_NAME)
-        if (!backupsRoot.isDirectory) return false
+        if (!backupsRoot.isDirectory || java.nio.file.Files.isSymbolicLink(backupsRoot.toPath())) {
+            return@withSyncPrefixLock false
+        }
         val candidates = backupsRoot.listFiles()
-            ?.filter { it.isDirectory && hasHealthyWin64SystemReg(it) }
-            ?.sortedByDescending { it.name }
+            ?.filter { it.isDirectory && !java.nio.file.Files.isSymbolicLink(it.toPath()) && hasHealthyWin64SystemReg(it) }
+            ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
             .orEmpty()
-        val latest = candidates.firstOrNull() ?: return false
+        val latest = candidates.firstOrNull() ?: return@withSyncPrefixLock false
         var restoredSys = false
         listOf("system.reg", "user.reg", "userdef.reg").forEach { hive ->
             val src = File(latest, hive)
             if (src.isFile && src.length() > 0L) {
-                runCatching {
-                    src.copyTo(File(prefixDir, hive), overwrite = true)
+                val dest = File(prefixDir, hive)
+                ContainerLockManager.unlinkBeforeWrite(dest)
+                if (ContainerLockManager.atomicCopy(src, dest)) {
                     if (hive == "system.reg") restoredSys = true
                 }
             }
         }
-        return restoredSys && hasHealthyWin64SystemReg(prefixDir)
+        restoredSys && hasHealthyWin64SystemReg(prefixDir)
     }
 
     fun clearBrokenRegistryHivesOnly(prefixDir: File) {

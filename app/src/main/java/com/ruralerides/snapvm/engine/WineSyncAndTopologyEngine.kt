@@ -50,7 +50,7 @@ object WineSyncAndTopologyEngine {
         procVersionText: String? = null,
         rlimitNoFileOverride: Long? = null
     ): SyncProbeResult {
-        val hasNtsync = ntsyncDeviceFile.exists()
+        val hasNtsync = ntsyncDeviceFile.exists() && ntsyncDeviceFile.canRead() && ntsyncDeviceFile.canWrite()
         val kernelVer = procVersionText ?: readProcVersion()
         val hasFutexWaitv = parseKernelSupportsFutexWaitv(kernelVer)
         val nofile = rlimitNoFileOverride ?: probeRlimitNoFile()
@@ -156,12 +156,21 @@ object WineSyncAndTopologyEngine {
             env["PROTON_NO_NTSYNC"] = "1"
         }
 
+        if (probe.activeMode == ActiveSyncMode.NTSYNC ||
+            probe.activeMode == ActiveSyncMode.FSYNC ||
+            probe.activeMode == ActiveSyncMode.ESYNC
+        ) {
+            env["SNAPVM_KERNEL_SYNC_VERIFIED"] = "1"
+        } else {
+            env.remove("SNAPVM_KERNEL_SYNC_VERIFIED")
+        }
+
         if (enableLargeAddressAware) {
             env["WINE_LARGE_ADDRESS_AWARE"] = "1"
         }
-        if (enableStagingSharedMemory) {
-            env["STAGING_SHARED_MEMORY"] = "1"
-        }
+        // Android / Bionic lacks SysV /dev/shm POSIX shared-memory semantics needed by
+        // STAGING_SHARED_MEMORY=1; always disable it to prevent Wine/Proton IPC crashes.
+        env["STAGING_SHARED_MEMORY"] = "0"
         if (enableStagingWriteCopy) {
             env["STAGING_WRITECOPY"] = "1"
         }

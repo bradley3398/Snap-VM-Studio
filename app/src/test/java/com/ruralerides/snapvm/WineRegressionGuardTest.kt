@@ -2608,7 +2608,7 @@ class WineRegressionGuardTest {
         val rawJson = prefs.getString("wine_perf_config_json", "").orEmpty()
         assertTrue("Expected JSON key box64Log in saved config: $rawJson", rawJson.contains("\"box64Log\":2"))
 
-        val ids = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.CATALOG.map { it.id }
+        val ids = com.ruralerides.snapvm.engine.WineSoftwareHubCatalog.items.map { it.id }
         assertEquals("Catalog IDs must be unique", ids.size, ids.toSet().size)
         assertFalse("Duplicate gpu_caps_viewer entry must be removed", ids.contains("gpu_caps_viewer"))
 

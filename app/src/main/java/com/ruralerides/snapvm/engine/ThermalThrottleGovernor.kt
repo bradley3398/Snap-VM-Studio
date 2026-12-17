@@ -47,7 +47,8 @@ data class ThermalThrottleStatus(
     val activeVmEffectiveVcpus: Int = 0,
     val lastTransitionMs: Long = 0L,
     val batteryLevelPercent: Int = 100,
-    val batteryTriggered: Boolean = false
+    val batteryTriggered: Boolean = false,
+    val isCharging: Boolean = false
 )
 
 /**
@@ -74,7 +75,8 @@ object ThermalThrottleGovernor {
         thresholdC: Float,
         thermalStatusCode: Int,
         hysteresisC: Float = DEFAULT_HYSTERESIS_C,
-        batteryLevelPercent: Int = 100
+        batteryLevelPercent: Int = 100,
+        isCharging: Boolean = false
     ): Boolean {
         if (!enabled) return false
 
@@ -82,7 +84,7 @@ object ThermalThrottleGovernor {
         val hasValidTemp = currentTempC > 0f && currentTempC.isFinite()
         val tempTriggered = hasValidTemp && currentTempC >= clampedThreshold
         val osThermalSevere = thermalStatusCode >= PowerManager.THERMAL_STATUS_SEVERE
-        val lowBatteryTriggered = batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
+        val lowBatteryTriggered = !isCharging && batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
 
         if (tempTriggered || osThermalSevere || lowBatteryTriggered) {
             return true
@@ -96,7 +98,7 @@ object ThermalThrottleGovernor {
         val releaseTempLimit = clampedThreshold - hysteresisC.coerceAtLeast(0.5f)
         val tempCooled = !hasValidTemp || currentTempC <= releaseTempLimit
         val osThermalRecovered = thermalStatusCode < PowerManager.THERMAL_STATUS_SEVERE
-        val batteryRecovered = batteryLevelPercent <= 0 || batteryLevelPercent >= (DEFAULT_LOW_BATTERY_PERCENT + 3)
+        val batteryRecovered = isCharging || batteryLevelPercent <= 0 || batteryLevelPercent >= (DEFAULT_LOW_BATTERY_PERCENT + 3)
         return !(tempCooled && osThermalRecovered && batteryRecovered)
     }
 
@@ -105,11 +107,12 @@ object ThermalThrottleGovernor {
         thresholdC: Float,
         thermalStatusCode: Int,
         thermalStatusLabel: String,
-        batteryLevelPercent: Int = 100
+        batteryLevelPercent: Int = 100,
+        isCharging: Boolean = false
     ): String {
         val tempHit = currentTempC >= thresholdC && currentTempC > 0f
         val osHit = thermalStatusCode >= PowerManager.THERMAL_STATUS_SEVERE
-        val batteryHit = batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
+        val batteryHit = !isCharging && batteryLevelPercent in 1 until DEFAULT_LOW_BATTERY_PERCENT
         return when {
             batteryHit && tempHit -> "Battery ${batteryLevelPercent}% (<15%) & ${String.format(java.util.Locale.US, "%.1f", currentTempC)}°C >= ${thresholdC.toInt()}°C"
             batteryHit -> "Low Battery ${batteryLevelPercent}% (<15%) -> Eco Mode"

@@ -260,6 +260,9 @@ object WineToolsLauncher {
             val existsInSysWow = File(syswow64, exeName).isFile
             val existsInWineLib = wineRoot != null && (
                 File(wineRoot, "lib/wine/x86_64-windows/$exeName").isFile ||
+                File(wineRoot, "lib64/wine/x86_64-windows/$exeName").isFile ||
+                File(wineRoot, "lib/wine/aarch64-windows/$exeName").isFile ||
+                File(wineRoot, "lib64/wine/aarch64-windows/$exeName").isFile ||
                 File(wineRoot, "lib/wine/i386-windows/$exeName").isFile ||
                 File(wineRoot, "bin/$exeName").isFile
             )
@@ -312,6 +315,30 @@ object WineToolsLauncher {
             return "Unknown"
         }
 
+        fun findKeyInSection(sectionKeyword: String, vararg prefixes: String): String {
+            var inSection = false
+            for (line in raw.lineSequence()) {
+                val t = line.trim()
+                if (!inSection) {
+                    if (t.contains(sectionKeyword, ignoreCase = true)) {
+                        inSection = true
+                    }
+                    continue
+                }
+                if (t.startsWith("---") && !t.contains(sectionKeyword, ignoreCase = true)) {
+                    // Wait for the next heading line after a separator bar; skip bare separator lines
+                    continue
+                }
+                for (prefix in prefixes) {
+                    if (t.startsWith(prefix, ignoreCase = true)) {
+                        val afterColon = t.substringAfter(':', "").trim()
+                        if (afterColon.isNotEmpty()) return afterColon
+                    }
+                }
+            }
+            return "Unknown"
+        }
+
         val rendererFromConfig = config?.let {
             val driverLabel = when (it.effectiveGpuDriverSource()) {
                 WineGpuDriverSource.BUNDLED_TURNIP_A8XX,
@@ -339,6 +366,9 @@ object WineToolsLauncher {
         } else {
             rendererFromConfig
         }
+        val soundDevice = findKeyInSection("Sound Devices", "Description", "Sound Device", "Device Name")
+            .takeUnless { it == "Unknown" }
+            ?: findKey("Sound Device", "Description")
 
         return DxDiagStructuredReport(
             reportFile = reportFile,
@@ -351,7 +381,7 @@ object WineToolsLauncher {
             rendererStack = rendererSummary,
             directDrawStatus = findKey("DirectDraw Acceleration", "DDraw Status"),
             direct3DStatus = findKey("Direct3D Acceleration", "D3D Status", "D3D9 Status", "AGP Texture Acceleration"),
-            soundDevice = findKey("Description", "Sound Device", "Device Name"),
+            soundDevice = soundDevice,
             rawText = raw
         )
     }

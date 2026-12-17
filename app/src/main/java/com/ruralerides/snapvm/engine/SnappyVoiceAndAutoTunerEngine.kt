@@ -283,7 +283,7 @@ class SnappyVoiceAndAutoTunerEngine(
                 steps += SnappyAiOrchestrator.PlaybookStep(
                     SnappyAiOrchestrator.SnappyActionId.TUNE_PERFORMANCE_MACRO,
                     "Switch Box64/DXVK macro to High Performance",
-                    mapOf("macro" to "performance")
+                    mapOf("macro" to "BOOST_FPS")
                 )
                 steps += SnappyAiOrchestrator.PlaybookStep(
                     SnappyAiOrchestrator.SnappyActionId.MATCH_OPTIMAL_RESOLUTION_AND_DPI,

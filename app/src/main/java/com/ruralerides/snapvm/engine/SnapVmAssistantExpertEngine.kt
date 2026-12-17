@@ -221,7 +221,12 @@ object SnapVmAssistantExpertEngine {
             var score = 0
             val maxPossible = rule.keywords.sumOf { it.second }.coerceAtLeast(1)
             rule.keywords.forEach { (kw, weight) ->
-                if (norm.contains(kw)) score += weight
+                val matched = if (kw.length <= 3) {
+                    Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(norm)
+                } else {
+                    norm.contains(kw)
+                }
+                if (matched) score += weight
             }
             if (score > bestScore) {
                 bestScore = score

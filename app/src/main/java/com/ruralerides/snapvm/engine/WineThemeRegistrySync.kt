@@ -2,6 +2,8 @@ package com.ruralerides.snapvm.engine
 
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.Locale
 
 /**
  * Syncs interior Win32 theme colors (`HKCU\Control Panel\Colors`), `WindowMetrics`,
@@ -214,8 +216,10 @@ object WineThemeRegistrySync {
             File(parentDir, "bionic_proton_x86_64")
         )
         for (root in runtimeCandidates) {
-            if (root.isDirectory) {
-                val candidate = root.walkTopDown().firstOrNull { it.isFile && it.name.equals("light.msstyles", ignoreCase = true) }
+            if (root.isDirectory && !Files.isSymbolicLink(root.toPath())) {
+                val candidate = root.walkTopDown()
+                    .onEnter { !Files.isSymbolicLink(it.toPath()) }
+                    .firstOrNull { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.name.equals("light.msstyles", ignoreCase = true) }
                 if (candidate != null) {
                     runCatching {
                         ContainerLockManager.unlinkBeforeWrite(msstylesFile)
@@ -258,10 +262,57 @@ object WineThemeRegistrySync {
 
     fun resetToBuiltInModernTheme(prefixDir: File, eraId: String): Boolean {
         val customDir = File(prefixDir, "drive_c/windows/resources/themes/custom")
-        if (customDir.isDirectory) {
-            customDir.deleteRecursively()
+        if (customDir.exists()) {
+            WineContainerConfigStore.deleteDirectorySymlinkSafe(customDir)
         }
         return syncThemeToRegistry(prefixDir, eraId)
+    }
+
+    private fun upsertSectionEntries(
+        lines: MutableList<String>,
+        sectionName: String,
+        entries: List<Pair<String, String>>
+    ) {
+        val targetLower = sectionName.lowercase(Locale.ROOT)
+        var sectionStart = -1
+        var sectionEnd = lines.size
+        for (i in lines.indices) {
+            val trimmed = lines[i].trim()
+            if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                val header = trimmed.substringAfter("[").substringBefore("]")
+                if (sectionStart < 0 && header.lowercase(Locale.ROOT) == targetLower) {
+                    sectionStart = i
+                } else if (sectionStart >= 0) {
+                    sectionEnd = i
+                    break
+                }
+            }
+        }
+        if (sectionStart < 0) {
+            lines.add("")
+            lines.add("[$sectionName] ${System.currentTimeMillis() / 1000L}")
+            entries.forEach { (k, rawVal) -> lines.add("\"$k\"=$rawVal") }
+            return
+        }
+        for ((k, rawVal) in entries) {
+            val formatted = "\"$k\"=$rawVal"
+            var replaced = false
+            for (i in (sectionStart + 1) until sectionEnd) {
+                if (lines[i].trim().startsWith("\"$k\"=", ignoreCase = true)) {
+                    lines[i] = formatted
+                    replaced = true
+                    break
+                }
+            }
+            if (!replaced) {
+                var insertAt = sectionEnd
+                while (insertAt > sectionStart + 1 && lines[insertAt - 1].isBlank()) {
+                    insertAt--
+                }
+                lines.add(insertAt, formatted)
+                sectionEnd++
+            }
+        }
     }
 
     fun syncThemeToRegistry(
@@ -270,9 +321,9 @@ object WineThemeRegistrySync {
         clearTypeEnabled: Boolean = true,
         reparentedManagedFrame: Boolean = true,
         customMsstylesPath: String? = null
-    ): Boolean {
+    ): Boolean = ContainerLockManager.withSyncPrefixLock(prefixDir) {
         // HARD GUARDRAIL: Never touch .reg files before system.reg >= 50 KB #arch=win64
-        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
+        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return@withSyncPrefixLock false
 
         val era = SnapVmWindowDecorator.WindowsEraTheme.fromId(eraId)
         val p = resolveHighContrastPalette(era)
@@ -324,87 +375,110 @@ object WineThemeRegistrySync {
         }
         val preservedWallpaperStyle = extractDesktopKeyValue("WallpaperStyle") ?: "\"2\""
         val preservedTileWallpaper = extractDesktopKeyValue("TileWallpaper") ?: "\"0\""
-        val preservedLogPixels = extractDesktopKeyValue("LogPixels")
 
-        val block = buildString {
-            appendLine()
-            appendLine("[Control Panel\\\\Colors] 1700000000")
-            appendLine("\"ActiveTitle\"=\"${p.activeTitle}\"")
-            appendLine("\"GradientActiveTitle\"=\"${p.gradientActiveTitle}\"")
-            appendLine("\"InactiveTitle\"=\"${p.inactiveTitle}\"")
-            appendLine("\"GradientInactiveTitle\"=\"${p.gradientInactiveTitle}\"")
-            appendLine("\"TitleText\"=\"${p.titleText}\"")
-            appendLine("\"InactiveTitleText\"=\"${p.inactiveTitleText}\"")
-            appendLine("\"ActiveBorder\"=\"${p.activeBorder}\"")
-            appendLine("\"Background\"=\"${p.desktopBackground}\"")
-            appendLine("\"ButtonFace\"=\"${p.buttonFace}\"")
-            appendLine("\"ButtonHilight\"=\"${p.buttonHilight}\"")
-            appendLine("\"ButtonShadow\"=\"${p.buttonShadow}\"")
-            appendLine("\"ButtonText\"=\"${p.buttonText}\"")
-            appendLine("\"Window\"=\"${p.windowBg}\"")
-            appendLine("\"WindowText\"=\"${p.windowText}\"")
-            appendLine("\"Hilight\"=\"${p.hilight}\"")
-            appendLine("\"HilightText\"=\"${p.hilightText}\"")
-            appendLine("\"Menu\"=\"${p.menuBg}\"")
-            appendLine("\"MenuText\"=\"${p.menuText}\"")
-            appendLine()
-            appendLine("[Control Panel\\\\Desktop] 1700000000")
-            appendLine("\"Wallpaper\"=$preservedWallpaper")
-            appendLine("\"WallpaperStyle\"=$preservedWallpaperStyle")
-            appendLine("\"TileWallpaper\"=$preservedTileWallpaper")
-            if (preservedLogPixels != null) {
-                appendLine("\"LogPixels\"=$preservedLogPixels")
-            }
-            appendLine("\"FontSmoothing\"=\"${if (clearTypeEnabled) "2" else "0"}\"")
-            appendLine("\"FontSmoothingType\"=dword:${if (clearTypeEnabled) "00000002" else "00000000"}")
-            appendLine("\"FontSmoothingOrientation\"=dword:00000001")
-            appendLine()
-            appendLine("[Software\\\\Wine\\\\X11 Driver] 1700000000")
-            appendLine("\"Managed\"=\"Y\"")
-            appendLine("\"Decorated\"=\"${if (isModern) "Y" else if (reparentedManagedFrame) "N" else "Y"}\"")
-            appendLine()
-            appendLine("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager] 1700000000")
+        val lines = if (existing.isNotEmpty()) {
+            existing.lines().toMutableList()
+        } else {
+            mutableListOf("WINE REGISTRY Version 2", "#arch=win64", "")
+        }
+
+        // Upsert each section in-place so existing keys in [Software\\Wine\\X11 Driver] and
+        // [Control Panel\\Desktop] (e.g. ScreenDepth, GrabFullscreen, UseTakeFocus, LogPixels) are preserved.
+        upsertSectionEntries(
+            lines,
+            "Control Panel\\\\Colors",
+            listOf(
+                "ActiveTitle" to "\"${p.activeTitle}\"",
+                "GradientActiveTitle" to "\"${p.gradientActiveTitle}\"",
+                "InactiveTitle" to "\"${p.inactiveTitle}\"",
+                "GradientInactiveTitle" to "\"${p.gradientInactiveTitle}\"",
+                "TitleText" to "\"${p.titleText}\"",
+                "InactiveTitleText" to "\"${p.inactiveTitleText}\"",
+                "ActiveBorder" to "\"${p.activeBorder}\"",
+                "Background" to "\"${p.desktopBackground}\"",
+                "ButtonFace" to "\"${p.buttonFace}\"",
+                "ButtonHilight" to "\"${p.buttonHilight}\"",
+                "ButtonShadow" to "\"${p.buttonShadow}\"",
+                "ButtonText" to "\"${p.buttonText}\"",
+                "Window" to "\"${p.windowBg}\"",
+                "WindowText" to "\"${p.windowText}\"",
+                "Hilight" to "\"${p.hilight}\"",
+                "HilightText" to "\"${p.hilightText}\"",
+                "Menu" to "\"${p.menuBg}\"",
+                "MenuText" to "\"${p.menuText}\""
+            )
+        )
+
+        upsertSectionEntries(
+            lines,
+            "Control Panel\\\\Desktop",
+            listOf(
+                "Wallpaper" to preservedWallpaper,
+                "WallpaperStyle" to preservedWallpaperStyle,
+                "TileWallpaper" to preservedTileWallpaper,
+                "FontSmoothing" to "\"${if (clearTypeEnabled) "2" else "0"}\"",
+                "FontSmoothingType" to "dword:${if (clearTypeEnabled) "00000002" else "00000000"}",
+                "FontSmoothingOrientation" to "dword:00000001"
+            )
+        )
+
+        upsertSectionEntries(
+            lines,
+            "Software\\\\Wine\\\\X11 Driver",
+            listOf(
+                "Managed" to "\"Y\"",
+                "Decorated" to "\"${if (isModern) "Y" else if (reparentedManagedFrame) "N" else "Y"}\""
+            )
+        )
+
+        val escapedThemePath = activeThemePath.replace("\\", "\\\\")
+        upsertSectionEntries(
+            lines,
+            "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager",
             if (isWin95) {
-                appendLine("\"ThemeActive\"=\"0\"")
-                appendLine("\"DllName\"=\"\"")
+                listOf(
+                    "ThemeActive" to "\"0\"",
+                    "DllName" to "\"\""
+                )
             } else {
-                appendLine("\"ThemeActive\"=\"1\"")
-                appendLine("\"DllName\"=\"$activeThemePath\"")
-                appendLine("\"ColorName\"=\"NormalColor\"")
-                appendLine("\"SizeName\"=\"NormalSize\"")
+                listOf(
+                    "ThemeActive" to "\"1\"",
+                    "DllName" to "\"$escapedThemePath\"",
+                    "ColorName" to "\"NormalColor\"",
+                    "SizeName" to "\"NormalSize\""
+                )
             }
-        }
+        )
 
-        val cleaned = existing
-            .replace(Regex("""\[Control Panel\\\\Colors\][^\[]*"""), "")
-            .replace(Regex("""\[Control Panel\\\\Desktop\][^\[]*"""), "")
-            .replace(Regex("""\[Software\\\\Wine\\\\X11 Driver\][^\[]*"""), "")
-            .replace(Regex("""\[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\ThemeManager\][^\[]*"""), "")
-            .trimEnd()
-        return ContainerLockManager.atomicWriteText(userReg, "$cleaned\n$block")
+        ContainerLockManager.unlinkBeforeWrite(userReg)
+        ContainerLockManager.atomicWriteText(userReg, lines.joinToString("\n") + "\n")
     }
 
-    fun writeCoreFontSubstitutes(prefixDir: File): Boolean {
-        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
-        val userReg = File(prefixDir, "user.reg")
-        val existing = if (userReg.isFile) {
-            runCatching { userReg.readText(StandardCharsets.UTF_8) }.getOrDefault("")
-        } else ""
-        if (existing.contains("[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontSubstitutes]")) {
-            return true
+    fun writeCoreFontSubstitutes(prefixDir: File): Boolean =
+        ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return@withSyncPrefixLock false
+            val userReg = File(prefixDir, "user.reg")
+            val lines = if (userReg.isFile) {
+                runCatching { userReg.readLines(StandardCharsets.UTF_8).toMutableList() }
+                    .getOrElse { mutableListOf("WINE REGISTRY Version 2", "#arch=win64", "") }
+            } else {
+                mutableListOf("WINE REGISTRY Version 2", "#arch=win64", "")
+            }
+            upsertSectionEntries(
+                lines,
+                "Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\FontSubstitutes",
+                listOf(
+                    "Arial" to "\"Liberation Sans\"",
+                    "Times New Roman" to "\"Liberation Serif\"",
+                    "Courier New" to "\"Liberation Mono\"",
+                    "Calibri" to "\"Carlito\"",
+                    "Cambria" to "\"Caladea\"",
+                    "Segoe UI" to "\"Noto Sans\"",
+                    "Tahoma" to "\"Liberation Sans\"",
+                    "Verdana" to "\"Liberation Sans\""
+                )
+            )
+            ContainerLockManager.unlinkBeforeWrite(userReg)
+            ContainerLockManager.atomicWriteText(userReg, lines.joinToString("\n") + "\n")
         }
-        val block = """
-
-[Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes] 1700000000
-"Arial"="Liberation Sans"
-"Times New Roman"="Liberation Serif"
-"Courier New"="Liberation Mono"
-"Calibri"="Carlito"
-"Cambria"="Caladea"
-"Segoe UI"="Noto Sans"
-"Tahoma"="Liberation Sans"
-"Verdana"="Liberation Sans"
-""".trimStart()
-        return ContainerLockManager.atomicWriteText(userReg, "$existing\n$block")
-    }
 }

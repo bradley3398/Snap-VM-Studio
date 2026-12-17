@@ -26,12 +26,15 @@ object WindowsShortcutPinner {
         guestExePath: String,
         label: String
     ): Intent {
+        val cleanPath = guestExePath.trim()
         return Intent(context, MainActivity::class.java).apply {
             action = ACTION_LAUNCH_WINDOWS_SHORTCUT
             putExtra(EXTRA_CONTAINER_ID, containerId)
-            putExtra(EXTRA_GUEST_EXE_PATH, guestExePath)
+            putExtra(EXTRA_GUEST_EXE_PATH, cleanPath)
             putExtra(EXTRA_SHORTCUT_LABEL, label)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(MainActivity.EXTRA_LAUNCH_VM_ID, containerId)
+            putExtra(MainActivity.EXTRA_LAUNCH_GUEST_CMD, cleanPath)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
     }
 

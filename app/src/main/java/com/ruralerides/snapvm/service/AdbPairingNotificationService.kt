@@ -256,6 +256,24 @@ class AdbPairingNotificationService : Service() {
         runCatching { stopSelf() }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        runCatching { stopMdnsHandle?.invoke() }
+        stopMdnsHandle = null
+        isBusyPairing = false
+        SnapVmAdbBridge.updateLivePairingState {
+            it.copy(isNotificationServiceRunning = false, isExecuting = false)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(false)
+            }
+        }
+        runCatching { stopSelf(startId) }
+    }
+
     override fun onDestroy() {
         runCatching { stopMdnsHandle?.invoke() }
         stopMdnsHandle = null

@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm.engine
 
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
 import java.util.zip.ZipFile
 
@@ -444,11 +445,12 @@ object SnapVmAssistantAdvisor {
             "updater.exe", "pingsender.exe", "minidump-analyzer.exe", "plugin-container.exe"
         )
         roots.forEach { root ->
-            if (!root.isDirectory) return@forEach
+            if (!root.isDirectory || Files.isSymbolicLink(root.toPath())) return@forEach
             root.walkTopDown()
                 .maxDepth(4)
+                .onEnter { !Files.isSymbolicLink(it.toPath()) }
                 .forEach { file ->
-                    if (!file.isFile) return@forEach
+                    if (Files.isSymbolicLink(file.toPath()) || !file.isFile) return@forEach
                     val low = file.name.lowercase(Locale.ROOT)
                     if ((low.endsWith(".exe") || low.endsWith(".msi") || low.endsWith(".zip")) && low !in skipNames) {
                         found += file
@@ -743,8 +745,11 @@ object SnapVmAssistantAdvisor {
             )
         }
 
+        fun hasWord(token: String): Boolean =
+            Regex("\\b${Regex.escape(token)}\\b").containsMatchIn(low)
+
         // Intent 2: Missing DLL / VC++ / Mono scan
-        if (low.contains("dll") || low.contains("vc++") || low.contains("mono") || low.contains(".net") || low.contains("import")) {
+        if (hasWord("dll") || low.contains("vc++") || hasWord("mono") || low.contains(".net") || low.contains("import")) {
             val missingDll = SnapVmLocalDoctor.extractMissingDllFromLogs(logLines)
             val dllLines = logLines.filter { it.contains(".dll", ignoreCase = true) && (it.contains("err:", true) || it.contains("not found", true)) }.takeLast(4)
             return if (missingDll != null) {
@@ -776,7 +781,7 @@ object SnapVmAssistantAdvisor {
         }
 
         // Intent 3: Memory, 39-bit, Firefox, Browser
-        if (low.contains("memory") || low.contains("ram") || low.contains("39-bit") || low.contains("39bit") || low.contains("firefox") || low.contains("browser") || low.contains("mmap")) {
+        if (low.contains("memory") || hasWord("ram") || low.contains("39-bit") || low.contains("39bit") || low.contains("firefox") || low.contains("browser") || low.contains("mmap")) {
             val mmap32On = config?.let { it.box64Mmap32 || it.customEnvVars["BOX64_MMAP32"] == "1" } == true
             val ramInfo = bottleneckReport?.let {
                 "Host RAM is ${it.memoryUsedPercent}% used (${it.hostFreeRamMb} MB free), Guest RSS ${it.guestRssMb} MB."
@@ -798,7 +803,7 @@ object SnapVmAssistantAdvisor {
         }
 
         // Intent 4: GPU, Vulkan, Turnip, DXVK, FPS, Lag, Bottleneck
-        if (low.contains("gpu") || low.contains("vulkan") || low.contains("turnip") || low.contains("dxvk") || low.contains("fps") || low.contains("lag") || low.contains("slow") || low.contains("bottleneck") || low.contains("thermal")) {
+        if (hasWord("gpu") || low.contains("vulkan") || low.contains("turnip") || low.contains("dxvk") || hasWord("fps") || hasWord("lag") || low.contains("slow") || low.contains("bottleneck") || low.contains("thermal")) {
             val b = bottleneckReport
             val gpuLogLines = logLines.filter {
                 val l = it.lowercase(Locale.ROOT)

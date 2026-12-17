@@ -113,15 +113,21 @@ object VmBootWatchdog {
      * - Resets QCOW2 L2 cache to 16 MB (`qcow2L2Cache32Mb = false`, `l2CacheSizeMb = 16`)
      */
     fun buildSafeModeRecoveredVm(vm: VirtualMachineEntity): VirtualMachineEntity {
+        val isArm64 = vm.architecture.equals(QemuCommandBuilder.ARCH_AARCH64, ignoreCase = true)
         val safeVga = if (vm.vgaCard.contains("gl", ignoreCase = true) ||
-            vm.vgaCard.contains("venus", ignoreCase = true)
+            vm.vgaCard.contains("venus", ignoreCase = true) ||
+            vm.vgaCard.contains("rutabaga", ignoreCase = true)
         ) {
-            "virtio-gpu-pci"
+            if (isArm64) "virtio-gpu-pci" else "std"
         } else {
             vm.vgaCard
         }
         return vm.copy(
             vgaCard = safeVga,
+            virglOpenGlEs = false,
+            enable3dAcceleration = false,
+            gpuAccelMode = "VIRTIO_2D",
+            turnipZinkEnabled = false,
             box64DynarecPreset = "SAFE_DEFAULT",
             fexSmcChecksMode = "ENABLED_SAFE",
             adrenoDriverMode = "SYSTEM_ADRENO_830_WRAPPER",
@@ -162,6 +168,10 @@ object VmBootWatchdog {
             put("cpuCores", vm.cpuCores)
             put("ramLimitMb", vm.ramLimitMb)
             put("vgaCard", vm.vgaCard)
+            put("virglOpenGlEs", vm.virglOpenGlEs)
+            put("enable3dAcceleration", vm.enable3dAcceleration)
+            put("gpuAccelMode", vm.gpuAccelMode)
+            put("turnipZinkEnabled", vm.turnipZinkEnabled)
             put("userspaceExecutionMode", vm.userspaceExecutionMode)
             put("box64DynarecPreset", vm.box64DynarecPreset)
             put("fexSmcChecksMode", vm.fexSmcChecksMode)
@@ -182,6 +192,10 @@ object VmBootWatchdog {
             cpuCores = json.optInt("cpuCores", vm.cpuCores),
             ramLimitMb = json.optInt("ramLimitMb", vm.ramLimitMb),
             vgaCard = json.optString("vgaCard", vm.vgaCard),
+            virglOpenGlEs = json.optBoolean("virglOpenGlEs", vm.virglOpenGlEs),
+            enable3dAcceleration = json.optBoolean("enable3dAcceleration", vm.enable3dAcceleration),
+            gpuAccelMode = json.optString("gpuAccelMode", vm.gpuAccelMode),
+            turnipZinkEnabled = json.optBoolean("turnipZinkEnabled", vm.turnipZinkEnabled),
             userspaceExecutionMode = json.optString("userspaceExecutionMode", vm.userspaceExecutionMode),
             box64DynarecPreset = json.optString("box64DynarecPreset", vm.box64DynarecPreset),
             fexSmcChecksMode = json.optString("fexSmcChecksMode", vm.fexSmcChecksMode),

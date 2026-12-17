@@ -9,6 +9,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -325,6 +326,7 @@ object WineProToolsEngine {
                 }
             }
 
+            ContainerLockManager.unlinkBeforeWrite(userReg)
             val written = ContainerLockManager.atomicWriteText(
                 userReg,
                 originalLines.joinToString("\n") + "\n"
@@ -355,13 +357,17 @@ object WineProToolsEngine {
             var count = 0
             val activeLocations = mutableListOf<String>()
             dirs.forEach { dir ->
+                if (isSymlink(dir)) return@forEach
                 var dirBytes = 0L
-                dir.walkTopDown().filter { it.isFile }.forEach { f ->
-                    val len = f.length()
-                    totalBytes += len
-                    dirBytes += len
-                    count++
-                }
+                dir.walkTopDown()
+                    .onEnter { !isSymlink(it) }
+                    .filter { !isSymlink(it) && it.isFile }
+                    .forEach { f ->
+                        val len = f.length()
+                        totalBytes += len
+                        dirBytes += len
+                        count++
+                    }
                 if (dirBytes > 0L) activeLocations += dir.name
             }
             ShaderCacheStats(totalBytes = totalBytes, fileCount = count, locations = activeLocations)
@@ -383,14 +389,17 @@ object WineProToolsEngine {
                 var removedFiles = 0
                 var freedBytes = 0L
                 dirs.forEach { dir ->
-                    if (dir.isDirectory) {
-                        dir.walkTopDown().filter { it.isFile }.forEach { f ->
-                            val len = f.length()
-                            if (f.delete()) {
-                                removedFiles++
-                                freedBytes += len
+                    if (dir.isDirectory && !isSymlink(dir)) {
+                        dir.walkTopDown()
+                            .onEnter { !isSymlink(it) }
+                            .filter { !isSymlink(it) && it.isFile }
+                            .forEach { f ->
+                                val len = f.length()
+                                if (f.delete()) {
+                                    removedFiles++
+                                    freedBytes += len
+                                }
                             }
-                        }
                     }
                 }
                 val mb = String.format(Locale.US, "%.1f", freedBytes / (1024.0 * 1024.0))
@@ -523,10 +532,14 @@ object WineProToolsEngine {
                 ZipInputStream(BufferedInputStream(FileInputStream(backupFile))).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory) {
-                            val target = File(prefixDir, entry.name)
+                        val normalizedName = entry.name.replace('\\', '/').trimStart('/')
+                        val hasTraversal = normalizedName.isBlank() ||
+                            normalizedName.split('/').any { it == ".." } ||
+                            normalizedName.contains(':')
+                        if (!entry.isDirectory && !hasTraversal) {
+                            val target = File(prefixDir, normalizedName)
                             val targetCanonical = target.canonicalPath
-                            if (targetCanonical.startsWith(canonicalRoot + File.separator) || targetCanonical == canonicalRoot) {
+                            if (targetCanonical.startsWith(canonicalRoot + File.separator)) {
                                 target.parentFile?.mkdirs()
                                 ContainerLockManager.unlinkBeforeWrite(target)
                                 FileOutputStream(target).use { fos ->
@@ -568,9 +581,6 @@ object WineProToolsEngine {
         map.entries.joinToString(";") { (k, v) -> "${k.trim().lowercase(Locale.ROOT)}=${v.trim()}" }
 
     private fun isSymlink(file: File): Boolean {
-        return runCatching {
-            val canon = if (file.parent == null) file else File(file.parentFile!!.canonicalFile, file.name)
-            canon.canonicalFile != canon.absoluteFile
-        }.getOrDefault(false)
+        return runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
     }
 }

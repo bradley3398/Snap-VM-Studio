@@ -41,7 +41,10 @@ class WineContainerProcessManager(
     private val safHelper: SafStorageHelper,
     private val scope: CoroutineScope
 ) {
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val timeFormatThreadLocal = ThreadLocal.withInitial {
+        SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
+    private val logUpdateLock = Any()
     private val hostDnsSync = AndroidHostDnsSync(context)
 
     private val _wineLogs = MutableStateFlow<List<ConsoleLogLine>>(emptyList())
@@ -154,11 +157,13 @@ class WineContainerProcessManager(
 
     fun setAudioMuted(muted: Boolean) {
         _wineAudioMuted.value = muted
+        WineAudioBridgeServer.isMuted = muted
     }
 
     fun toggleAudioMute(): Boolean {
         val next = !_wineAudioMuted.value
         _wineAudioMuted.value = next
+        WineAudioBridgeServer.isMuted = next
         return next
     }
 
@@ -240,16 +245,19 @@ class WineContainerProcessManager(
 
     fun appendLog(stream: String, text: String) {
         if (isBox64DynarecNoise(text)) return
+        val timestamp = timeFormatThreadLocal.get()?.format(Date()) ?: "00:00:00.000"
         val entry = ConsoleLogLine(
-            timestamp = timeFormat.format(Date()),
+            timestamp = timestamp,
             stream = stream,
             text = text
         )
-        _wineLogs.value = (_wineLogs.value + entry).takeLast(400)
-        val curId = _activeWineContainerId.value
-        if (curId != null && (stream == "STDERR" || stream == "ERROR") && !isBenignWineDiagnosticLine(text)) {
-            val prev = _wineContainerErrors.value[curId].orEmpty()
-            _wineContainerErrors.value = _wineContainerErrors.value + (curId to (prev + entry).takeLast(150))
+        synchronized(logUpdateLock) {
+            _wineLogs.value = (_wineLogs.value + entry).takeLast(400)
+            val curId = _activeWineContainerId.value
+            if (curId != null && (stream == "STDERR" || stream == "ERROR") && !isBenignWineDiagnosticLine(text)) {
+                val prev = _wineContainerErrors.value[curId].orEmpty()
+                _wineContainerErrors.value = _wineContainerErrors.value + (curId to (prev + entry).takeLast(150))
+            }
         }
     }
 
@@ -1609,7 +1617,12 @@ class WineContainerProcessManager(
     ): Boolean {
         val vm = _lastLaunchedContainer.value ?: return false
         if (_wineRuntimeState.value != QemuProcessState.RUNNING && _wineRuntimeState.value != QemuProcessState.STARTING) return false
-        val prefixDir = EngineModeRouter.winePrefixDir(context.filesDir, vm.id)
+        val sandboxPrefix = SandboxContainerManager.activeSandboxSession.value
+            ?.takeIf { it.sourceContainerId == vm.id && it.sandboxPrefixDir.isDirectory }
+            ?.sandboxPrefixDir
+        val prefixDir = activeWinePrefixDir?.takeIf { it.isDirectory }
+            ?: sandboxPrefix
+            ?: EngineModeRouter.winePrefixDir(context.filesDir, vm.id)
         if (!prefixDir.isDirectory) return false
         val wineCfg = WineContainerConfigStore.loadOrCreate(context, vm)
         val resolvedRuntime = Box64WineRootfsHelper.resolveRuntimeForContainer(context, wineCfg)
@@ -1637,7 +1650,9 @@ class WineContainerProcessManager(
             nativeLibraryDir = nativeLibDir,
             filesDir = context.filesDir,
             preference = effectiveTranslatorPref
-        ) ?: return false
+        )
+        if (resolved == null && !isArm64WineBinary) return false
+        val translatorBinaryForCmd = resolved?.binary ?: wineBin
         WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, nativeLibDir)
 
         val hostTargetFile = WineEngineFutureGuard.resolveGuestPathToHostFile(guestExecutable, prefixDir)
@@ -1746,7 +1761,7 @@ class WineContainerProcessManager(
             enabled = wineCfg.autoBrowserCompatShimsEnabled,
             userProvidedNativeMf = userProvidedNativeMf
         )
-        val cmd = buildArchRoutedWineCommand(resolved.binary, wineBin, execTokens + shimResult.extraArgs)
+        val cmd = buildArchRoutedWineCommand(translatorBinaryForCmd, wineBin, execTokens + shimResult.extraArgs)
         val launchStartMs = System.currentTimeMillis()
 
         return runCatching {
@@ -2007,25 +2022,36 @@ class WineContainerProcessManager(
                 val prefixDir = activeWinePrefixDir
                 val wineRoot = activeWineRootfsDir
                 val translator = activeWineTranslatorPath
-                if (prefixDir != null && wineRoot != null && !translator.isNullOrBlank()) {
+                if (prefixDir != null && wineRoot != null) {
                     appendLog("SYSTEM", "[WINE-SHUTDOWN] Flushing Windows registry cleanly via wineboot -e && wineserver -w...")
                     val wineBin = WineEngineFutureGuard.resolveWineBinary(wineRoot)
                     val serverBin = WineEngineFutureGuard.resolveWineserverBinary(wineRoot)
-                    if (wineBin != null) {
+                    val shutdownEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                        baseEnv = activeWineEnvSnapshot,
+                        filesDir = context.filesDir,
+                        wineRootfs = wineRoot,
+                        nativeLibraryDir = context.applicationInfo.nativeLibraryDir ?: "",
+                        prefixDir = prefixDir,
+                        isWinebootInit = false
+                    )
+                    val translatorFile = translator?.takeIf { it.isNotBlank() }?.let { File(it) } ?: wineBin
+                    if (wineBin != null && translatorFile != null) {
                         runCatching {
-                            val cmd = buildArchRoutedWineCommand(File(translator), wineBin, listOf("wineboot", "-e"))
+                            val cmd = buildArchRoutedWineCommand(translatorFile, wineBin, listOf("wineboot", "-e"))
                             ProcessBuilder(cmd).apply {
                                 directory(prefixDir)
-                                environment().putAll(activeWineEnvSnapshot)
+                                environment().clear()
+                                environment().putAll(shutdownEnv)
                             }.start().waitFor(3L, TimeUnit.SECONDS)
                         }
                     }
-                    if (serverBin != null) {
+                    if (serverBin != null && translatorFile != null) {
                         runCatching {
-                            val cmd = buildArchRoutedWineCommand(File(translator), serverBin, listOf("-w"))
+                            val cmd = buildArchRoutedWineCommand(translatorFile, serverBin, listOf("-w"))
                             ProcessBuilder(cmd).apply {
                                 directory(prefixDir)
-                                environment().putAll(activeWineEnvSnapshot)
+                                environment().clear()
+                                environment().putAll(shutdownEnv)
                             }.start().waitFor(6L, TimeUnit.SECONDS)
                         }
                     }
@@ -2121,6 +2147,7 @@ class WineContainerProcessManager(
     ) {
         var killCmdRan = false
         val translatorFile = translatorPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?: wineRootfs?.let { WineLaunchSpecBuilder.resolveWineserverBinary(it) }
         if (translatorFile != null && wineRootfs != null) {
             val killCmd = WineLaunchSpecBuilder.buildBox64WineserverKillCommand(translatorFile, wineRootfs)
             if (killCmd != null) {
@@ -2134,6 +2161,7 @@ class WineContainerProcessManager(
                         prefixDir = prefixDir,
                         isWinebootInit = false
                     )
+                    killEnv["WINEPREFIX"] = prefixDir.absolutePath
                     val wsKill = ProcessBuilder(killCmd).apply {
                         directory(prefixDir)
                         redirectErrorStream(true)
@@ -2188,7 +2216,12 @@ class WineContainerProcessManager(
                 val e = zf.entries()
                 while (e.hasMoreElements()) {
                     val ze = e.nextElement()
-                    if (!ze.isDirectory) entries.add(ze.name)
+                    val normalized = ze.name.replace('\\', '/')
+                    if (normalized.contains("..") || normalized.startsWith("/")) {
+                        appendLog("STDERR", "[WINE-ZIP] Blocked Zip-Slip path entry: ${ze.name}")
+                        return@runCatching null
+                    }
+                    if (!ze.isDirectory) entries.add(normalized)
                 }
             }
             val exeEntries = entries.filter { it.endsWith(".exe", ignoreCase = true) }
@@ -2197,19 +2230,63 @@ class WineContainerProcessManager(
             if (exeEntries.isEmpty() && dllEntries.isNotEmpty()) {
                 val sys32 = File(driveC, "windows/system32").apply { mkdirs() }
                 val syswow64 = File(driveC, "windows/syswow64").apply { mkdirs() }
-                java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        if (!entry.isDirectory && entry.name.endsWith(".dll", ignoreCase = true)) {
-                            val nameOnly = entry.name.replace('\\', '/').substringAfterLast('/')
-                            val lowPath = entry.name.lowercase()
-                            val destDir = if (lowPath.contains("x86/") || lowPath.contains("x32/") || lowPath.contains("syswow64")) syswow64 else sys32
-                            File(destDir, nameOnly).outputStream().use { out -> zis.copyTo(out) }
+                val sys32Canon = sys32.canonicalPath
+                val syswowCanon = syswow64.canonicalPath
+                val tmpDir = File(context.cacheDir, "wine_zip_dll_${System.nanoTime()}").apply { mkdirs() }
+                var stagedCount = 0
+                try {
+                    java.util.zip.ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            val normalized = entry.name.replace('\\', '/')
+                            if (!entry.isDirectory &&
+                                !normalized.contains("..") &&
+                                !normalized.startsWith("/") &&
+                                normalized.endsWith(".dll", ignoreCase = true)
+                            ) {
+                                val nameOnly = normalized.substringAfterLast('/')
+                                if (nameOnly.isNotBlank() && !nameOnly.contains("..")) {
+                                    val tmpFile = File(tmpDir, nameOnly)
+                                    tmpFile.outputStream().use { out -> zis.copyTo(out) }
+                                    val peMachine = WineEngineFutureGuard.inspectPeMachine(tmpFile)
+                                    val destDir = when (peMachine) {
+                                        WineEngineFutureGuard.PE_MACHINE_ARM64 -> {
+                                            appendLog("STDERR", "[WINE-ZIP] Blocked ARM64 (0xAA64) DLL inside archive: $nameOnly")
+                                            null
+                                        }
+                                        WineEngineFutureGuard.PE_MACHINE_I386 -> syswow64
+                                        WineEngineFutureGuard.PE_MACHINE_AMD64 -> sys32
+                                        else -> {
+                                            val lowPath = normalized.lowercase()
+                                            if (lowPath.contains("x86/") || lowPath.contains("x32/") || lowPath.contains("syswow64")) {
+                                                syswow64
+                                            } else {
+                                                sys32
+                                            }
+                                        }
+                                    }
+                                    if (destDir != null) {
+                                        val destFile = File(destDir, nameOnly)
+                                        val destCanon = destFile.canonicalPath
+                                        val expectedPrefix = if (destDir == syswow64) "$syswowCanon/" else "$sys32Canon/"
+                                        if (destCanon.startsWith(expectedPrefix)) {
+                                            ContainerLockManager.unlinkBeforeWrite(destFile)
+                                            if (ContainerLockManager.atomicCopy(tmpFile, destFile)) {
+                                                stagedCount++
+                                            }
+                                        }
+                                    }
+                                    tmpFile.delete()
+                                }
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
                         }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
                     }
+                } finally {
+                    tmpDir.deleteRecursively()
                 }
+                appendLog("SYSTEM", "[WINE-ZIP] Staged $stagedCount DLL(s) from ${zipFile.name} into system32/syswow64 (no executable to launch)")
                 return@runCatching null
             }
             val appName = zipFile.nameWithoutExtension.ifBlank { "PortableApp" }
@@ -2419,6 +2496,22 @@ class WineContainerProcessManager(
             "libbox64.so"
         )
 
+        private fun containsExactPrefixPath(haystack: String, prefixPath: String): Boolean {
+            if (haystack.isEmpty() || prefixPath.isEmpty()) return false
+            val cleanPrefix = prefixPath.trimEnd('/')
+            var idx = haystack.indexOf(cleanPrefix)
+            while (idx >= 0) {
+                val endIdx = idx + cleanPrefix.length
+                val afterOk = endIdx >= haystack.length ||
+                    haystack[endIdx] in charArrayOf('/', ' ', '\u0000', ':', '"', '\'', '\n', '\r', '\t')
+                val beforeOk = idx == 0 ||
+                    haystack[idx - 1] in charArrayOf('=', ' ', '\u0000', ':', '"', '\'', '\n', '\r', '\t')
+                if (beforeOk && afterOk) return true
+                idx = haystack.indexOf(cleanPrefix, idx + 1)
+            }
+            return false
+        }
+
         internal fun sweepOrphanWinePrefixProcesses(
             prefixDir: File,
             procRoot: File = File("/proc"),
@@ -2440,7 +2533,8 @@ class WineContainerProcessManager(
                     File(pidDir, "environ").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
                 }.getOrNull().orEmpty()
                 if (cmdRaw.isBlank() && envRaw.isBlank()) continue
-                val matchesPrefix = cmdRaw.contains(prefixPath) || envRaw.contains(prefixPath)
+                val matchesPrefix = containsExactPrefixPath(cmdRaw, prefixPath) ||
+                    containsExactPrefixPath(envRaw, prefixPath)
                 if (!matchesPrefix) continue
                 val cmdLow = cmdRaw.lowercase()
                 if (ORPHAN_WINE_PROC_TOKENS.any { cmdLow.contains(it) }) {
@@ -2466,6 +2560,13 @@ class WineContainerProcessManager(
         }
 
         fun extractCrashProbeHeadline(probeLines: List<String>, exitCode: Int): String {
+            if (exitCode == 137) {
+                val memLine = probeLines.takeLast(40).lastOrNull { line ->
+                    val low = line.lowercase()
+                    low.contains("map_fixed_area") || low.contains("try_map_free_area")
+                }
+                if (memLine != null) return memLine
+            }
             return probeLines.takeLast(40).lastOrNull { line ->
                 !isBox64DynarecNoise(line) &&
                     !isNormalBox64WrapInfoLine(line) &&

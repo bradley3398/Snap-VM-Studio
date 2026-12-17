@@ -958,6 +958,12 @@ object SnappyCloudClient {
                 put("era", str(nullable = true))
                 put("note", str(nullable = true))
                 put("resolution", str(nullable = true))
+                put("packages", str(nullable = true))
+                put("fps", str(nullable = true))
+                put("recipe", str(nullable = true))
+                put("includeShaders", str(nullable = true))
+                put("key", str(nullable = true))
+                put("value", str(nullable = true))
             })
 
         val stepItemSchema = JSONObject()

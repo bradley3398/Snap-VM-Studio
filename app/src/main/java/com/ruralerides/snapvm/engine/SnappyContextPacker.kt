@@ -682,16 +682,53 @@ object SnappyContextPacker {
         return prefs.getInt("log_offset_$containerId", 0)
     }
 
-    fun setLastAcknowledgedLogOffset(context: Context?, containerId: Int, offset: Int) {
+    fun setLastAcknowledgedLogOffset(
+        context: Context?,
+        containerId: Int,
+        offset: Int,
+        lastAcknowledgedLine: String? = null
+    ) {
         if (context == null) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putInt("log_offset_$containerId", offset).apply()
+        prefs.edit().apply {
+            putInt("log_offset_$containerId", offset.coerceAtLeast(0))
+            if (lastAcknowledgedLine != null) {
+                putString("log_anchor_$containerId", lastAcknowledgedLine.take(512))
+            } else {
+                remove("log_anchor_$containerId")
+            }
+        }.apply()
     }
 
     fun filterActiveLogLines(context: Context?, containerId: Int, allLines: List<String>): List<String> {
-        val offset = getLastAcknowledgedLogOffset(context, containerId)
-        if (offset <= 0 || allLines.isEmpty()) return allLines
-        if (offset >= allLines.size) return emptyList()
+        if (allLines.isEmpty()) return emptyList()
+        if (context == null) return allLines
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val offset = prefs.getInt("log_offset_$containerId", 0)
+        val anchor = prefs.getString("log_anchor_$containerId", null)
+        if (offset <= 0 && anchor.isNullOrEmpty()) return allLines
+
+        if (!anchor.isNullOrEmpty()) {
+            val anchorIndex = allLines.indexOfLast { it.take(512) == anchor }
+            if (anchorIndex >= 0) {
+                val start = anchorIndex + 1
+                return if (start >= allLines.size) emptyList() else allLines.subList(start, allLines.size)
+            }
+            // Ring buffer wrapped completely past the acknowledged line or log buffer was reset:
+            // clear stale anchor/offset and treat current lines as active.
+            prefs.edit()
+                .putInt("log_offset_$containerId", 0)
+                .remove("log_anchor_$containerId")
+                .apply()
+            return allLines
+        }
+
+        if (offset > allLines.size) {
+            // Log buffer shrunk (container restarted / cleared); reset stale offset.
+            prefs.edit().putInt("log_offset_$containerId", 0).apply()
+            return allLines
+        }
+        if (offset == allLines.size) return emptyList()
         return allLines.subList(offset, allLines.size)
     }
 }

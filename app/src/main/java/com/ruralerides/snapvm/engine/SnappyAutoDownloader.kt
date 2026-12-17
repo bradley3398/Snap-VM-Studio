@@ -453,10 +453,19 @@ object SnappyAutoDownloader {
                 stageDest.parentFile?.mkdirs()
                 ContainerLockManager.unlinkBeforeWrite(stageDest)
                 ContainerLockManager.atomicCopy(payloadFile, stageDest)
+                return PackageInstallResult(
+                    packageId = spec.id,
+                    success = true,
+                    fromCache = fromCache,
+                    installedDllCount = 0,
+                    blockedArm64Count = 0,
+                    message = "Staged installer ${payloadFile.name} to C:\\SnapVM_Runtimes\\ (launch inside container to complete installation; DLL overrides deferred until DLLs are installed).",
+                    cachedFile = payloadFile
+                )
             }
         }
 
-        val overridesToRegister = (installedDllNames + spec.registerNativeBuiltinDlls).distinct()
+        val overridesToRegister = (installedDllNames + if (installedDlls > 0) spec.registerNativeBuiltinDlls else emptyList()).distinct()
         if (overridesToRegister.isNotEmpty() && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             registerNativeBuiltinOverridesInUserReg(prefixDir, overridesToRegister)
         }
@@ -604,23 +613,54 @@ object SnappyAutoDownloader {
     }
 
     fun registerNativeBuiltinOverridesInUserReg(prefixDir: File, dllBaseNames: List<String>): Boolean {
-        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return false
-        val userReg = File(prefixDir, "user.reg")
-        val existing = if (userReg.isFile) userReg.readText(StandardCharsets.UTF_8) else "WINE REGISTRY Version 2\n#arch=win64\n\n"
-        val header = "[Software\\\\Wine\\\\DllOverrides]"
-        val sb = StringBuilder(existing)
-        if (!existing.contains(header)) {
-            sb.appendLine()
-            sb.appendLine(header)
-        }
-        dllBaseNames.forEach { raw ->
-            val key = raw.trim().lowercase(Locale.ROOT).removeSuffix(".dll")
-            val line = "\"$key\"=\"native,builtin\""
-            if (!sb.contains("\"$key\"=")) {
-                sb.appendLine(line)
+        if (dllBaseNames.isEmpty()) return true
+        return ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return@withSyncPrefixLock false
+            val userReg = File(prefixDir, "user.reg")
+            val existing = if (userReg.isFile) userReg.readText(StandardCharsets.UTF_8) else "WINE REGISTRY Version 2\n#arch=win64\n\n"
+            val normalizedKeys = dllBaseNames
+                .map { it.trim().lowercase(Locale.ROOT).removeSuffix(".dll") }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (normalizedKeys.isEmpty()) return@withSyncPrefixLock true
+
+            val sectionRegex = Regex(
+                """(?m)^\[Software\\\\Wine\\\\DllOverrides\][^\n]*\r?\n([\s\S]*?)(?=^\[|\z)"""
+            )
+            val match = sectionRegex.find(existing)
+            val updatedContent = if (match != null) {
+                val sectionHeaderLine = existing.substring(match.range.first, existing.indexOf('\n', match.range.first).let { if (it < 0) existing.length else it })
+                val bodyLines = match.groupValues[1].lines().filter { it.isNotBlank() }.toMutableList()
+                for (key in normalizedKeys) {
+                    val entryLine = "\"$key\"=\"native,builtin\""
+                    val idx = bodyLines.indexOfFirst { it.trim().startsWith("\"$key\"=", ignoreCase = true) }
+                    if (idx >= 0) {
+                        bodyLines[idx] = entryLine
+                    } else {
+                        bodyLines.add(entryLine)
+                    }
+                }
+                val replacementBlock = buildString {
+                    appendLine(sectionHeaderLine)
+                    bodyLines.forEach { appendLine(it) }
+                    appendLine()
+                }
+                existing.replaceRange(match.range, replacementBlock)
+            } else {
+                buildString {
+                    append(existing.trimEnd())
+                    appendLine()
+                    appendLine()
+                    appendLine("[Software\\\\Wine\\\\DllOverrides]")
+                    normalizedKeys.forEach { key ->
+                        appendLine("\"$key\"=\"native,builtin\"")
+                    }
+                    appendLine()
+                }
             }
+            ContainerLockManager.unlinkBeforeWrite(userReg)
+            ContainerLockManager.atomicWriteText(userReg, updatedContent)
         }
-        return ContainerLockManager.atomicWriteText(userReg, sb.toString())
     }
 
     internal fun pickBestGithubReleaseAssetUrl(
@@ -629,6 +669,9 @@ object SnappyAutoDownloader {
     ): String? {
         if (assetsJson == null || assetsJson.length() == 0) return null
         val prefLow = preferredFileName.lowercase(Locale.ROOT)
+        val expectsArm64 = prefLow.contains("arm64") || prefLow.contains("aarch64") ||
+            prefLow.contains("turnip") || prefLow.contains("box64") || prefLow.contains("fex") ||
+            prefLow.endsWith(".wcp")
         var bestUrl: String? = null
         var bestScore = Int.MIN_VALUE
         for (i in 0 until assetsJson.length()) {
@@ -638,7 +681,9 @@ object SnappyAutoDownloader {
             if (name.isBlank() || !url.startsWith("https://")) continue
             val low = name.lowercase(Locale.ROOT)
             if (low.endsWith(".sig") || low.endsWith(".asc") || low.endsWith(".sha256") ||
-                low.contains("symbols") || low.contains("debug-info") || low.contains("-dbg")
+                low.endsWith(".sha256sum") || low.endsWith(".txt") || low.endsWith(".md") ||
+                low.endsWith(".json") || low.contains("symbols") || low.contains("debug-info") ||
+                low.contains("-dbg")
             ) {
                 continue
             }
@@ -647,11 +692,21 @@ object SnappyAutoDownloader {
             if (low == prefLow) score += 100
             if (prefStem.length >= 3 && low.contains(prefStem)) score += 60
             if (low.endsWith(".zip") || low.endsWith(".tar.gz") || low.endsWith(".tar.zst") ||
-                low.endsWith(".tar.xz") || low.endsWith(".dll") || low.endsWith(".exe") || low.endsWith(".msi")
+                low.endsWith(".tar.xz") || low.endsWith(".wcp") || low.endsWith(".wcp.xz") ||
+                low.endsWith(".dll") || low.endsWith(".exe") || low.endsWith(".msi")
             ) score += 40
-            if (low.contains("win64") || low.contains("x64") || low.contains("x86_64") || low.contains("win32")) score += 25
+            if (expectsArm64) {
+                if (low.contains("arm64") || low.contains("aarch64") || low.contains("android") || low.contains("bionic")) {
+                    score += 35
+                }
+                if (low.contains("macos") || low.contains("darwin")) score -= 45
+            } else {
+                if (low.contains("win64") || low.contains("x64") || low.contains("x86_64") || low.contains("win32")) score += 25
+                if (low.contains("linux") || low.contains("macos") || low.contains("darwin") || low.contains("arm64") || low.contains("aarch64")) {
+                    score -= 45
+                }
+            }
             if (low.startsWith("source") || low.contains("-src.") || low.contains("_src.")) score -= 50
-            if (low.contains("linux") || low.contains("macos") || low.contains("darwin") || low.contains("arm64")) score -= 45
             if (score > bestScore) {
                 bestScore = score
                 bestUrl = url
@@ -677,7 +732,7 @@ object SnappyAutoDownloader {
                 val req = Request.Builder()
                     .url(apiUrl)
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "SnapVMStudio/2026 (Android ARM64)")
+                    .header("User-Agent", UpstreamRepoCacheManager.userAgent())
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@runCatching null
@@ -708,24 +763,47 @@ object SnappyAutoDownloader {
         val candidateUrls = spec.allCandidateUrls
         for ((urlIdx, rawCandidateUrl) in candidateUrls.withIndex()) {
             val candidateUrl = resolveDirectBinaryUrlIfGithubReleasePage(rawCandidateUrl, spec.fileName)
+            if (urlIdx > 0 && partFile.exists()) {
+                runCatching { partFile.delete() }
+            }
             for (attempt in 1..3) {
                 val result = runCatching {
                     val existingBytes = if (partFile.isFile) partFile.length() else 0L
                     val reqBuilder = Request.Builder()
                         .url(candidateUrl)
-                        .header("User-Agent", "SnapVMStudio/2026 (Android ARM64)")
+                        .header("User-Agent", UpstreamRepoCacheManager.userAgent())
                     if (existingBytes > 0L && urlIdx == 0) {
                         reqBuilder.header("Range", "bytes=$existingBytes-")
                     }
                     httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.code == 416) {
+                            val cr = resp.header("Content-Range").orEmpty()
+                            val serverTotal = cr.substringAfter('/', "").toLongOrNull()
+                            if (serverTotal != null && serverTotal > 0L && existingBytes == serverTotal && partFile.isFile) {
+                                if (finalFile.exists()) finalFile.delete()
+                                return@runCatching partFile.renameTo(finalFile) ||
+                                    partFile.copyTo(finalFile, overwrite = true).also { partFile.delete() }.exists()
+                            }
+                            runCatching { partFile.delete() }
+                            return@runCatching false
+                        }
                         if (!resp.isSuccessful && resp.code != 206) return@runCatching false
                         val ctype = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
                         if (ctype.contains("text/html")) return@runCatching false
                         val body = resp.body ?: return@runCatching false
                         val appendMode = resp.code == 206 && existingBytes > 0L
-                        val totalBytes = if (appendMode) existingBytes + body.contentLength() else body.contentLength()
+                        if (!appendMode && partFile.exists()) {
+                            partFile.delete()
+                        }
+                        val totalBytes = ResumableHttpDownloader.parseTotalLengthFromResponse(
+                            contentRange = resp.header("Content-Range"),
+                            segmentLength = body.contentLength(),
+                            appendMode = appendMode,
+                            existingBytes = existingBytes
+                        )
                         val startMs = System.currentTimeMillis()
-                        var written = if (appendMode) existingBytes else 0L
+                        val startBytes = if (appendMode) existingBytes else 0L
+                        var written = startBytes
                         FileOutputStream(partFile, appendMode).use { fos ->
                             val buf = ByteArray(64 * 1024)
                             val ins = body.byteStream()
@@ -739,17 +817,20 @@ object SnappyAutoDownloader {
                                 if (now - lastReportMs >= 250L) {
                                     lastReportMs = now
                                     val elapsedSec = ((now - startMs).coerceAtLeast(1L)) / 1000f
-                                    val mbps = ((written - existingBytes) / (1024f * 1024f)) / elapsedSec
+                                    val mbps = ((written - startBytes) / (1024f * 1024f)) / elapsedSec
                                     val pct = if (totalBytes > 0L) ((written * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
                                     val eta = if (totalBytes > written && mbps > 0.01f) {
                                         (((totalBytes - written) / (1024f * 1024f)) / mbps).toInt()
                                     } else 0
                                     onProgress?.invoke(
-                                        DownloadProgress(spec.id, spec.displayName, pct, mbps, eta, "Downloading ${pct}% (${"%.1f".format(mbps)} MB/s)")
+                                        DownloadProgress(spec.id, spec.displayName, pct, mbps, eta, "Downloading ${pct}% (${"%.1f".format(Locale.US, mbps)} MB/s)")
                                     )
                                 }
                             }
                             fos.fd.sync()
+                        }
+                        if (totalBytes > 0L && written != totalBytes) {
+                            return@runCatching false
                         }
                         if (finalFile.exists()) finalFile.delete()
                         partFile.renameTo(finalFile) || partFile.copyTo(finalFile, overwrite = true).also { partFile.delete() }.exists()

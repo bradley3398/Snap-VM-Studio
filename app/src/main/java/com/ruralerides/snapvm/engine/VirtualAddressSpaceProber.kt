@@ -81,12 +81,34 @@ object VirtualAddressSpaceProber {
     fun is39BitKernel(): Boolean = probe().is39BitKernel
 
     fun applyWine39BitEnvironment(env: MutableMap<String, String>, runtimeDir: File? = null) {
+        val isX86_64Runtime = if (runtimeDir != null) {
+            val wineBin = WineEngineFutureGuard.resolveWineBinary(runtimeDir)
+            val wineMachine = wineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
+            wineMachine == WineEngineFutureGuard.ELF_MACHINE_X86_64 ||
+                (wineMachine == 0 && (
+                    (runtimeDir.name.contains("x86_64", ignoreCase = true) ||
+                        File(runtimeDir, "lib/wine/x86_64-windows").isDirectory ||
+                        File(runtimeDir, "lib64/wine/x86_64-windows").isDirectory) &&
+                        !runtimeDir.name.contains("arm64ec", ignoreCase = true) &&
+                        !File(runtimeDir, "lib/wine/aarch64-windows").isDirectory &&
+                        !File(runtimeDir, "lib64/wine/aarch64-windows").isDirectory
+                    ))
+        } else {
+            false
+        }
+        if (isX86_64Runtime) {
+            env.remove("HODLL")
+        }
+
         if (!is39BitKernel()) return
         env["BOX64_MMAP32"] = "1"
         env["BOX64_RESERVE_HIGH"] = "0"
         env["WINE_LARGE_ADDRESS_AWARE"] = "1"
 
         if (runtimeDir != null) {
+            if (isX86_64Runtime) {
+                return
+            }
             val arm64EcCandidates = listOf(
                 File(runtimeDir, "libarm64ecfex.dll"),
                 File(runtimeDir, "aarch64-windows/libarm64ecfex.dll"),

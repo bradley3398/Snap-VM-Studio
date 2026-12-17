@@ -361,7 +361,9 @@ class WinlatorXServer(
     fun addFrameListener(listener: FrameListener) {
         frameListeners.addIfAbsent(listener)
         synchronized(fbLock) {
-            listener.onFrameUpdated(framebuffer, framebuffer.width, framebuffer.height)
+            if (!framebuffer.isRecycled) {
+                listener.onFrameUpdated(framebuffer, framebuffer.width, framebuffer.height)
+            }
         }
     }
 
@@ -370,7 +372,11 @@ class WinlatorXServer(
     }
 
     fun copyCurrentFramebuffer(): Bitmap = synchronized(fbLock) {
-        framebuffer.copy(Bitmap.Config.ARGB_8888, false)
+        if (framebuffer.isRecycled) {
+            Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        } else {
+            framebuffer.copy(Bitmap.Config.ARGB_8888, false)
+        }
     }
 
     fun start(): Boolean = synchronized(socketLifecycleLock) {
@@ -541,11 +547,27 @@ class WinlatorXServer(
 
                 serverScope?.cancel()
                 serverScope = null
+                frameListeners.clear()
                 synchronized(fbLock) {
+                    windows.values.forEach { win ->
+                        win.backingBitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                        win.backingBitmap = null
+                    }
+                    windows.clear()
+                    pixmaps.values.forEach { pix ->
+                        if (!pix.bitmap.isRecycled) pix.bitmap.recycle()
+                    }
+                    pixmaps.clear()
+                    gcs.clear()
                     cachedWallpaperBitmap?.let { bmp ->
                         if (!bmp.isRecycled) bmp.recycle()
                     }
                     cachedWallpaperBitmap = null
+                    if (!framebuffer.isRecycled) {
+                        framebuffer.recycle()
+                    }
                 }
             }
             onLog("SYSTEM", "[SNAPVM-X11] Embedded X11 Display Server stopped (TCP port $tcpPort & abstract Unix socket released).")
@@ -619,14 +641,15 @@ class WinlatorXServer(
                 if (leftIsDown) {
                     val dragged = windows[activeDragId]
                     if (dragged != null && dragged.mapped && !dragged.minimized) {
+                        val tbH = getTitlebarHeight()
                         val maxX = (framebuffer.width - 48).coerceAtLeast(0)
-                        val maxY = (framebuffer.height - 32).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT)
+                        val maxY = (framebuffer.height - 32).coerceAtLeast(tbH)
                         dragged.x = (clampedX - dragOffsetX).coerceIn(-dragged.width / 2, maxX)
-                        dragged.y = (clampedY - dragOffsetY).coerceIn(SNAPVM_TITLEBAR_HEIGHT, maxY)
+                        dragged.y = (clampedY - dragOffsetY).coerceIn(tbH, maxY)
                         dragged.isMaximized = false
                         activeSnapPreviewZone = if (!dragged.isDialogWindow) {
                             when {
-                                clampedY <= SNAPVM_TITLEBAR_HEIGHT + 8 -> SnapZone.MAXIMIZE
+                                clampedY <= tbH + 8 -> SnapZone.MAXIMIZE
                                 clampedX <= 24 -> SnapZone.LEFT
                                 clampedX >= framebuffer.width - 24 -> SnapZone.RIGHT
                                 else -> SnapZone.NONE
@@ -1062,11 +1085,12 @@ class WinlatorXServer(
     private fun snapWindowLeftInternal(windowId: Int) {
         val win = windows[windowId] ?: return
         if (win.isDialogWindow || win.overrideRedirect) return
+        val tbH = getTitlebarHeight()
         savePreSnapBoundsIfNeeded(win)
         win.x = 0
-        win.y = SNAPVM_TITLEBAR_HEIGHT
+        win.y = tbH
         win.width = (framebuffer.width / 2).coerceAtLeast(220)
-        win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+        win.height = (framebuffer.height - tbH).coerceAtLeast(120)
         win.isMaximized = false
         applyFocusAndRaise(windowId)
     }
@@ -1074,18 +1098,20 @@ class WinlatorXServer(
     private fun snapWindowRightInternal(windowId: Int) {
         val win = windows[windowId] ?: return
         if (win.isDialogWindow || win.overrideRedirect) return
+        val tbH = getTitlebarHeight()
         savePreSnapBoundsIfNeeded(win)
         val halfW = framebuffer.width / 2
         win.x = halfW
-        win.y = SNAPVM_TITLEBAR_HEIGHT
+        win.y = tbH
         win.width = (framebuffer.width - halfW).coerceAtLeast(220)
-        win.height = (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT).coerceAtLeast(120)
+        win.height = (framebuffer.height - tbH).coerceAtLeast(120)
         win.isMaximized = false
         applyFocusAndRaise(windowId)
     }
 
     private fun cycleSnapWindowInternal(windowId: Int) {
         val win = windows[windowId] ?: return
+        val tbH = getTitlebarHeight()
         val halfW = framebuffer.width / 2
         val isLeftSnapped = win.x <= 4 && kotlin.math.abs(win.width - halfW) <= 16
         val isRightSnapped = kotlin.math.abs(win.x - halfW) <= 16 && kotlin.math.abs(win.width - (framebuffer.width - halfW)) <= 16
@@ -1095,9 +1121,9 @@ class WinlatorXServer(
             else -> {
                 if (win.savedWidth >= 220 && win.savedHeight >= 120) {
                     win.x = win.savedX.coerceIn(8, (framebuffer.width - 120).coerceAtLeast(8))
-                    win.y = win.savedY.coerceIn(SNAPVM_TITLEBAR_HEIGHT + 4, (framebuffer.height - 80).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4))
+                    win.y = win.savedY.coerceIn(tbH + 4, (framebuffer.height - 80).coerceAtLeast(tbH + 4))
                     win.width = win.savedWidth.coerceIn(220, framebuffer.width)
-                    win.height = win.savedHeight.coerceIn(120, framebuffer.height - SNAPVM_TITLEBAR_HEIGHT)
+                    win.height = win.savedHeight.coerceIn(120, (framebuffer.height - tbH).coerceAtLeast(120))
                     win.isMaximized = false
                     applyFocusAndRaise(windowId)
                 } else {
@@ -1121,6 +1147,7 @@ class WinlatorXServer(
             }
         }
         if (visibleWins.isEmpty()) return
+        val tbH = getTitlebarHeight()
         val cols = when {
             visibleWins.size == 1 -> 1
             visibleWins.size <= 4 -> 2
@@ -1128,15 +1155,15 @@ class WinlatorXServer(
         }
         val rows = ((visibleWins.size + cols - 1) / cols).coerceAtLeast(1)
         val cellW = (framebuffer.width / cols).coerceAtLeast(220)
-        val cellH = ((framebuffer.height - SNAPVM_TITLEBAR_HEIGHT) / rows).coerceAtLeast(140)
+        val cellH = ((framebuffer.height - tbH) / rows).coerceAtLeast(140)
         visibleWins.forEachIndexed { idx, win ->
             val col = idx % cols
             val row = idx / cols
             win.isMaximized = false
             win.x = col * cellW
-            win.y = SNAPVM_TITLEBAR_HEIGHT + (row * (cellH))
+            win.y = tbH + (row * cellH)
             win.width = (cellW - 4).coerceAtLeast(200)
-            win.height = (cellH - SNAPVM_TITLEBAR_HEIGHT - 2).coerceAtLeast(100)
+            win.height = (cellH - tbH - 2).coerceAtLeast(100)
             sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
             sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
         }
@@ -1150,15 +1177,16 @@ class WinlatorXServer(
             windows[cid]?.takeIf { shouldDrawSnapVmTitlebar(it) }
         }
         if (visibleWins.isEmpty()) return
+        val tbH = getTitlebarHeight()
         visibleWins.forEachIndexed { idx, win ->
             val step = 32 * (idx % 7)
             val targetW = win.width.coerceIn(280, (framebuffer.width - 96).coerceAtLeast(320))
-            val targetH = win.height.coerceIn(180, (framebuffer.height - SNAPVM_TITLEBAR_HEIGHT - 80).coerceAtLeast(220))
+            val targetH = win.height.coerceIn(180, (framebuffer.height - tbH - 80).coerceAtLeast(220))
             win.isMaximized = false
             win.x = (28 + step).coerceIn(8, (framebuffer.width - targetW - 8).coerceAtLeast(8))
-            win.y = (SNAPVM_TITLEBAR_HEIGHT + 16 + step).coerceIn(
-                SNAPVM_TITLEBAR_HEIGHT + 4,
-                (framebuffer.height - targetH - 8).coerceAtLeast(SNAPVM_TITLEBAR_HEIGHT + 4)
+            win.y = (tbH + 16 + step).coerceIn(
+                tbH + 4,
+                (framebuffer.height - targetH - 8).coerceAtLeast(tbH + 4)
             )
             win.width = targetW
             win.height = targetH
@@ -1380,6 +1408,7 @@ class WinlatorXServer(
 
     private fun renderInitialDesktopWallpaper() {
         synchronized(fbLock) {
+            if (framebuffer.isRecycled) return
             val existingCache = cachedWallpaperBitmap
             if (existingCache != null && !existingCache.isRecycled) {
                 fbCanvas.drawBitmap(existingCache, 0f, 0f, null)
@@ -1622,6 +1651,7 @@ class WinlatorXServer(
 
     private fun recompositeVisibleWindows() {
         synchronized(fbLock) {
+            if (framebuffer.isRecycled) return
             renderInitialDesktopWallpaper()
             compositeWindowTree(ROOT_WINDOW_ID, 0, 0)
             drawAeroSnapPreviewOverlay()

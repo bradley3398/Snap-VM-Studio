@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -167,55 +168,75 @@ object WineProtonCatalogAndGuidedSetup {
      * JSON catalogs on [Dispatchers.IO]. Zero mock or placeholder entries are fabricated.
      */
     suspend fun fetchLiveRuntimeVersions(
-        client: OkHttpClient = httpClient
+        client: OkHttpClient = httpClient,
+        cacheDir: File? = null
     ): LiveCatalogResult = withContext(Dispatchers.IO) {
         val collected = LinkedHashMap<String, WineProtonReleaseOption>()
         val sources = mutableListOf<String>()
         var lastError: String? = null
 
+        fun fetchBody(url: String, acceptHeader: String?): String? {
+            if (cacheDir != null) {
+                val res = UpstreamRepoCacheManager.fetchText(
+                    cacheDir = cacheDir,
+                    url = url,
+                    acceptHeader = acceptHeader,
+                    client = client
+                )
+                val cached = res.getOrNull()
+                if (cached != null && cached.bodyText.isNotBlank()) {
+                    return cached.bodyText.trim()
+                }
+                val err = res.exceptionOrNull()?.message
+                if (!err.isNullOrBlank()) {
+                    lastError = err
+                }
+                return null
+            }
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", "SnapVM-Studio/1.0")
+            if (!acceptHeader.isNullOrBlank()) {
+                reqBuilder.header("Accept", acceptHeader)
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    return resp.body?.string()?.trim().orEmpty()
+                }
+                lastError = "HTTP ${resp.code}"
+                return null
+            }
+        }
+
         // 1. GameNative/proton-wine live GitHub releases (Proton 11 / 10 x86_64 & ARM64EC)
         runCatching {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/GameNative/proton-wine/releases?per_page=15")
-                .header("User-Agent", "SnapVM-Studio/1.0")
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    sources.add("GameNative/proton-wine")
-                    val text = resp.body?.string()?.trim().orEmpty()
-                    if (text.startsWith("[")) {
-                        parseGitHubReleasesJson(
-                            jsonArray = JSONArray(text),
-                            repoName = "GameNative/proton-wine",
-                            out = collected
-                        )
-                    }
-                } else {
-                    lastError = "GitHub GameNative/proton-wine HTTP ${resp.code}"
-                }
+            val text = fetchBody(
+                url = "https://api.github.com/repos/GameNative/proton-wine/releases?per_page=15",
+                acceptHeader = "application/vnd.github+json"
+            ).orEmpty()
+            if (text.startsWith("[")) {
+                sources.add("GameNative/proton-wine")
+                parseGitHubReleasesJson(
+                    jsonArray = JSONArray(text),
+                    repoName = "GameNative/proton-wine",
+                    out = collected
+                )
             }
         }.onFailure { lastError = it.message }
 
         // 2. StevenMXZ/Winlator-Contents live GitHub releases (Proton 9/10 & Vanilla Wine Bionic)
         runCatching {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/StevenMXZ/Winlator-Contents/releases?per_page=10")
-                .header("User-Agent", "SnapVM-Studio/1.0")
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    sources.add("StevenMXZ/Winlator-Contents")
-                    val text = resp.body?.string()?.trim().orEmpty()
-                    if (text.startsWith("[")) {
-                        parseGitHubReleasesJson(
-                            jsonArray = JSONArray(text),
-                            repoName = "StevenMXZ/Winlator-Contents",
-                            out = collected
-                        )
-                    }
-                }
+            val text = fetchBody(
+                url = "https://api.github.com/repos/StevenMXZ/Winlator-Contents/releases?per_page=10",
+                acceptHeader = "application/vnd.github+json"
+            ).orEmpty()
+            if (text.startsWith("[")) {
+                sources.add("StevenMXZ/Winlator-Contents")
+                parseGitHubReleasesJson(
+                    jsonArray = JSONArray(text),
+                    repoName = "StevenMXZ/Winlator-Contents",
+                    out = collected
+                )
             }
         }.onFailure { if (lastError == null) lastError = it.message }
 
@@ -227,23 +248,17 @@ object WineProtonCatalogAndGuidedSetup {
         )
         for (repo in extraReleaseRepos) {
             runCatching {
-                val req = Request.Builder()
-                    .url("https://api.github.com/repos/$repo/releases?per_page=10")
-                    .header("User-Agent", "SnapVM-Studio/1.0")
-                    .header("Accept", "application/vnd.github+json")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        sources.add(repo)
-                        val text = resp.body?.string()?.trim().orEmpty()
-                        if (text.startsWith("[")) {
-                            parseGitHubReleasesJson(
-                                jsonArray = JSONArray(text),
-                                repoName = repo,
-                                out = collected
-                            )
-                        }
-                    }
+                val text = fetchBody(
+                    url = "https://api.github.com/repos/$repo/releases?per_page=10",
+                    acceptHeader = "application/vnd.github+json"
+                ).orEmpty()
+                if (text.startsWith("[")) {
+                    sources.add(repo)
+                    parseGitHubReleasesJson(
+                        jsonArray = JSONArray(text),
+                        repoName = repo,
+                        out = collected
+                    )
                 }
             }.onFailure { if (lastError == null) lastError = it.message }
         }
@@ -257,22 +272,14 @@ object WineProtonCatalogAndGuidedSetup {
         )
         for ((repoLabel, catalogUrl) in catalogEndpoints) {
             runCatching {
-                val req = Request.Builder()
-                    .url(catalogUrl)
-                    .header("User-Agent", "SnapVM-Studio/1.0")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        sources.add(repoLabel)
-                        val body = resp.body?.string()?.trim().orEmpty()
-                        if (body.startsWith("[")) {
-                            parseWinlatorContentsJson(
-                                jsonArray = JSONArray(body),
-                                repoName = repoLabel,
-                                out = collected
-                            )
-                        }
-                    }
+                val body = fetchBody(url = catalogUrl, acceptHeader = null).orEmpty()
+                if (body.startsWith("[")) {
+                    sources.add(repoLabel)
+                    parseWinlatorContentsJson(
+                        jsonArray = JSONArray(body),
+                        repoName = repoLabel,
+                        out = collected
+                    )
                 }
             }.onFailure { if (lastError == null) lastError = it.message }
         }

@@ -255,16 +255,17 @@ class VncClient(private val scope: CoroutineScope) {
         readerJob = scope.launch(Dispatchers.IO) {
             val inflater = Inflater()
             var sessionWriterJob: Job? = null
+            var tcpSock: Socket? = null
+            var localSock: LocalSocket? = null
             try {
                 val startTimeMs = System.currentTimeMillis()
-                var tcpSock: Socket? = null
-                var localSock: LocalSocket? = null
                 var lastConnectError: Exception? = null
 
                 while (isActive && tcpSock == null && localSock == null) {
                     if (!unixSocketPath.isNullOrBlank()) {
+                        var candidate: LocalSocket? = null
                         try {
-                            val candidate = LocalSocket(LocalSocket.SOCKET_STREAM)
+                            candidate = LocalSocket(LocalSocket.SOCKET_STREAM)
                             candidate.connect(
                                 LocalSocketAddress(unixSocketPath, LocalSocketAddress.Namespace.FILESYSTEM)
                             )
@@ -274,11 +275,13 @@ class VncClient(private val scope: CoroutineScope) {
                             localSock = candidate
                             break
                         } catch (e: Exception) {
+                            runCatching { candidate?.close() }
                             lastConnectError = e
                         }
                     } else {
+                        var candidate: Socket? = null
                         try {
-                            val candidate = Socket()
+                            candidate = Socket()
                             candidate.tcpNoDelay = true
                             candidate.receiveBufferSize = 1024 * 1024
                             candidate.sendBufferSize = 64 * 1024
@@ -287,6 +290,7 @@ class VncClient(private val scope: CoroutineScope) {
                             tcpSock = candidate
                             break
                         } catch (e: Exception) {
+                            runCatching { candidate?.close() }
                             lastConnectError = e
                         }
                     }
@@ -342,9 +346,14 @@ class VncClient(private val scope: CoroutineScope) {
                 if (is38) {
                     val numSecTypes = input.readUnsignedByte()
                     if (numSecTypes == 0) {
-                        val reasonLen = input.readInt().coerceIn(0, 1024)
-                        val reasonBytes = ByteArray(reasonLen)
-                        input.readFully(reasonBytes)
+                        val rawReasonLen = input.readInt().toLong() and 0xFFFFFFFFL
+                        if (rawReasonLen > 16L * 1024L * 1024L) {
+                            throw IOException("RFB security failure reason length out of bounds: $rawReasonLen")
+                        }
+                        val keepLen = rawReasonLen.coerceAtMost(1024L).toInt()
+                        val reasonBytes = ByteArray(keepLen)
+                        if (keepLen > 0) input.readFully(reasonBytes)
+                        if (rawReasonLen > keepLen) skipFully(input, rawReasonLen - keepLen)
                         throw IllegalStateException(String(reasonBytes, StandardCharsets.UTF_8))
                     }
                     val types = ByteArray(numSecTypes)
@@ -414,9 +423,14 @@ class VncClient(private val scope: CoroutineScope) {
                 val serverPixelFmt = ByteArray(16)
                 input.readFully(serverPixelFmt)
 
-                val nameLen = input.readInt().coerceIn(0, 512)
-                val nameBytes = ByteArray(nameLen)
-                input.readFully(nameBytes)
+                val rawNameLen = input.readInt().toLong() and 0xFFFFFFFFL
+                if (rawNameLen > 16L * 1024L * 1024L) {
+                    throw IOException("RFB ServerInit desktop name length out of bounds: $rawNameLen")
+                }
+                val nameKeepLen = rawNameLen.coerceAtMost(512L).toInt()
+                val nameBytes = ByteArray(nameKeepLen)
+                if (nameKeepLen > 0) input.readFully(nameBytes)
+                if (rawNameLen > nameKeepLen) skipFully(input, rawNameLen - nameKeepLen)
                 val desktopName = String(nameBytes, StandardCharsets.UTF_8).ifBlank { "QEMU VNC" }
 
                 // 5. SetPixelFormat:
@@ -881,19 +895,30 @@ class VncClient(private val scope: CoroutineScope) {
                             input.readUnsignedByte()
                             input.readUnsignedShort()
                             val nColors = input.readUnsignedShort()
-                            input.skipBytes(nColors * 6)
+                            skipFully(input, nColors.toLong() * 6L)
                         }
 
                         2 -> { /* Bell */ }
 
                         3 -> { // ServerCutText (Guest -> Android Clipboard sync!)
                             input.readFully(ByteArray(3))
-                            val len = input.readInt().coerceIn(0, 65536)
-                            if (len > 0) {
-                                val clipBytes = ByteArray(len)
+                            val rawLen = input.readInt().toLong() and 0xFFFFFFFFL
+                            if (rawLen > 32L * 1024L * 1024L) {
+                                throw IOException("RFB ServerCutText length out of bounds: $rawLen")
+                            }
+                            val keepLen = rawLen.coerceAtMost(65536L).toInt()
+                            if (keepLen > 0) {
+                                val clipBytes = ByteArray(keepLen)
                                 input.readFully(clipBytes)
                                 _guestClipboardText.value = String(clipBytes, StandardCharsets.ISO_8859_1)
                             }
+                            if (rawLen > keepLen) {
+                                skipFully(input, rawLen - keepLen)
+                            }
+                        }
+
+                        else -> {
+                            throw IOException("Unsupported RFB server message type: $msgType")
                         }
                     }
                 }
@@ -907,10 +932,15 @@ class VncClient(private val scope: CoroutineScope) {
             } finally {
                 sessionWriteChannel.close()
                 sessionWriterJob?.cancel()
-                inflater.end()
+                runCatching { tcpSock?.close() }
+                runCatching { localSock?.close() }
                 if (sessionGeneration.get() == myGeneration) {
+                    if (socket === tcpSock) socket = null
+                    if (unixSocket === localSock) unixSocket = null
+                    outStream = null
                     _currentFps.value = 0
                 }
+                inflater.end()
             }
         }
     }
@@ -1093,23 +1123,33 @@ class VncClient(private val scope: CoroutineScope) {
         writerJob = null
         readerJob?.cancel()
         readerJob = null
-        try {
-            socket?.close()
-        } catch (_: Exception) {
-        }
-        try {
-            unixSocket?.close()
-        } catch (_: Exception) {
-        }
+        val oldTcp = socket
+        val oldUnix = unixSocket
         socket = null
         unixSocket = null
         outStream = null
+        if (oldTcp != null || oldUnix != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { oldTcp?.close() }
+                runCatching { oldUnix?.close() }
+            }
+        }
         if (clearFramebuffer) {
             latestNativeBitmapRef.set(null)
             _framebuffer.value = null
         }
         _currentFps.value = 0
         _connectionState.value = VncConnectionState.Disconnected
+    }
+
+    private fun skipFully(input: DataInputStream, bytesToSkip: Long) {
+        var remaining = bytesToSkip
+        val discard = ByteArray(4096)
+        while (remaining > 0L) {
+            val chunk = remaining.coerceAtMost(discard.size.toLong()).toInt()
+            input.readFully(discard, 0, chunk)
+            remaining -= chunk
+        }
     }
 
     private fun writeKeyPacket(out: DataOutputStream, keysym: Int, down: Boolean) {

@@ -38,7 +38,7 @@ data class SnapCoreVmProfile(
                 description = map["description"] ?: "",
                 createdAtMs = map["createdAtMs"]?.toLongOrNull() ?: System.currentTimeMillis(),
                 defaultPreset = SnapUefiBootDeviceId.fromId(map["defaultPreset"]) ?: SnapUefiBootDeviceId.BUILTIN_BIOS_SHELL,
-                ramMb = map["ramMb"]?.toIntOrNull()?.coerceIn(1, 512) ?: 64
+                ramMb = map["ramMb"]?.toIntOrNull()?.coerceIn(1, 16384) ?: 64
             )
         }
     }
@@ -165,7 +165,7 @@ class SnapCoreProfileLibrary(private val rootDir: File) {
             name = cleanName,
             description = description.trim(),
             defaultPreset = defaultPreset,
-            ramMb = ramMb.coerceIn(1, 512)
+            ramMb = ramMb.coerceIn(1, 16384)
         )
         val bootOrder = listOf(defaultPreset) + SnapUefiBootDeviceId.DEFAULT_ORDER.filterNot { it == defaultPreset }
         nvramStoreFor(id).save(SnapUefiNvramConfig(ramMb = profile.ramMb, bootOrder = bootOrder))

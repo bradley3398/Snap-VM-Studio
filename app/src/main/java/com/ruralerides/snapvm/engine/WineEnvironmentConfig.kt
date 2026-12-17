@@ -1463,9 +1463,19 @@ data class WineContainerConfig(
         baseEnv: Map<String, String>,
         cacheDir: File,
         nativeLibraryDir: String,
-        prefixDir: File = File(baseEnv["WINEPREFIX"] ?: "")
+        prefixDir: File = File(baseEnv["WINEPREFIX"] ?: ""),
+        filesDir: File? = null
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
+        val resolvedFilesDir = filesDir ?: run {
+            val parent = cacheDir.parentFile
+            if (parent != null && cacheDir.name.equals("cache", ignoreCase = true)) {
+                val siblingFiles = File(parent, "files")
+                if (siblingFiles.isDirectory) siblingFiles else parent
+            } else {
+                parent ?: cacheDir
+            }
+        }
 
         // 1. Box64 Dynarec Preset (Android Bionic safe — avoid BOX64_DYNACACHE=1 & global MMAP32 hangs)
         env.putAll(box64Preset.envVars)
@@ -1567,7 +1577,7 @@ data class WineContainerConfig(
             WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN
         )
         val resolvedGpuSpec = TurnipDriverManager.resolveVulkanIcdAndLdPaths(
-            filesDir = cacheDir.parentFile ?: cacheDir,
+            filesDir = resolvedFilesDir,
             nativeLibraryDir = nativeLibraryDir,
             config = this
         )
@@ -1780,7 +1790,6 @@ data class WineContainerConfig(
 
         // 9. Single Source of Truth Android Bionic invariants (DISPLAY=127.0.0.1:0, SERVER sync,
         //    winegstreamer=d when libGL.so.1 absent, strip XAUTHORITY/WAYLAND_DISPLAY/glibc paths)
-        val resolvedFilesDir = cacheDir.parentFile ?: cacheDir
         WineLaunchSpecBuilder.applySharedWineBionicEnv(
             env = env,
             filesDir = resolvedFilesDir,
@@ -1891,6 +1900,20 @@ data class WineContainerConfig(
         customEnvVars.forEach { (k, v) -> envObj.put(k, v) }
         put("customEnvVars", envObj)
 
+        put("gpuDriverSource", gpuDriverSource.name)
+        if (!customTurnipDriverId.isNullOrBlank()) {
+            put("customTurnipDriverId", customTurnipDriverId)
+        }
+        put("dxvkAsyncEnabled", dxvkAsyncEnabled)
+        put("dxvkStateCacheEnabled", dxvkStateCacheEnabled)
+        put("dxvkHudPreset", dxvkHudPreset)
+        put("tuDebugFlags", tuDebugFlags)
+        put("mesaVkWsiPresentMode", mesaVkWsiPresentMode)
+        put("vkd3dConfigMode", vkd3dConfigMode)
+        put("showGpuTempAndLoadInHud", showGpuTempAndLoadInHud)
+        put("gamingModeEnabled", gamingModeEnabled)
+        put("steamVguiLowOverhead", steamVguiLowOverhead)
+        put("includeLegacyVcppPack", includeLegacyVcppPack)
         put("chromium39BitSafeMode", chromium39BitSafeMode)
         put("suppressCrashDialog", suppressCrashDialog)
         put("bypassAllShims", bypassAllShims)
@@ -1979,7 +2002,7 @@ object WineContainerConfigStore {
         File(containerDir(filesDir, containerId), "container.json")
 
     fun resolvePrefixDir(filesDir: File, containerId: Int, config: WineContainerConfig? = null): File =
-        File(filesDir, "wine_prefix_vm_$containerId").apply { mkdirs() }
+        EngineModeRouter.winePrefixDir(filesDir, containerId).apply { mkdirs() }
 
     fun loadConfig(filesDir: File, containerId: Int): WineContainerConfig {
         val file = configFile(filesDir, containerId)
@@ -2026,12 +2049,13 @@ object WineContainerConfigStore {
         return preset
     }
 
-    fun save(filesDir: File, config: WineContainerConfig): File {
-        val file = configFile(filesDir, config.containerId)
-        file.parentFile?.mkdirs()
-        file.writeText(config.toJson().toString(2))
-        return file
-    }
+    fun save(filesDir: File, config: WineContainerConfig): File =
+        ContainerLockManager.withSyncContainerLock(config.containerId) {
+            val file = configFile(filesDir, config.containerId)
+            file.parentFile?.mkdirs()
+            ContainerLockManager.atomicWriteText(file, config.toJson().toString(2), Charsets.UTF_8)
+            file
+        }
 
     const val MIN_HEALTHY_SYSTEM_REG_BYTES: Long = 100_000L
 
@@ -2517,6 +2541,26 @@ object WineContainerConfigStore {
         virtualDesktopEnabled: Boolean = true,
         writeUserReg: Boolean = true
     ) {
+        ContainerLockManager.withSyncContainerLock(config.containerId) {
+            applyConfigToPrefixLocked(
+                filesDir = filesDir,
+                prefixDir = prefixDir,
+                config = config,
+                context = context,
+                virtualDesktopEnabled = virtualDesktopEnabled,
+                writeUserReg = writeUserReg
+            )
+        }
+    }
+
+    private fun applyConfigToPrefixLocked(
+        filesDir: File,
+        prefixDir: File,
+        config: WineContainerConfig,
+        context: Context? = null,
+        virtualDesktopEnabled: Boolean = true,
+        writeUserReg: Boolean = true
+    ) {
         prefixDir.mkdirs()
         val driveCDir = File(prefixDir, "drive_c").apply { mkdirs() }
         File(driveCDir, "windows/system32").mkdirs()
@@ -2576,7 +2620,7 @@ object WineContainerConfigStore {
                 appendLine("d3d9.maxFrameRate = $effectiveFrameRate")
             }
         }
-        File(prefixDir, "dxvk.conf").writeText(dxvkConf)
+        ContainerLockManager.atomicWriteText(File(prefixDir, "dxvk.conf"), dxvkConf, Charsets.UTF_8)
 
         // 2b. Stage installed DirectX wrapper DLLs into prefix matching config.dxWrapper
         if (config.dxWrapper != WineDxWrapperOption.WINED3D_OPENGL && config.dxWrapper != WineDxWrapperOption.WINED3D_VULKAN) {
@@ -2779,13 +2823,15 @@ object WineContainerConfigStore {
                 appendLine("\"NetworkThrottlingIndex\"=dword:ffffffff")
             }
         }
-        File(prefixDir, "snapvm_wine_env.reg").writeText(regContent)
+        ContainerLockManager.atomicWriteText(File(prefixDir, "snapvm_wine_env.reg"), regContent, Charsets.UTF_8)
 
         // 3b. Automatically write/merge Branded Wallpaper, Theme, Dark Mode, Controller & Workstation keys
         //     directly into Wine's live native `user.reg` when allowed (skipped prior to first-boot wineboot --init).
         if (writeUserReg && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
             upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled, context = context)
             WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
+            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
+            WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
             WineAudioBridgeServer.syncWineAudioDriverRegistry(prefixDir, config)
         }
 
@@ -2918,7 +2964,7 @@ object WineContainerConfigStore {
                     when (config.audioDriver) {
                         WineAudioDriverOption.ALSA -> "alsa"
                         WineAudioDriverOption.PULSE_AAUDIO -> "pulse"
-                        WineAudioDriverOption.DISABLED -> if (WineAudioBridgeServer.isRunning()) "pulse" else ""
+                        WineAudioDriverOption.DISABLED -> ""
                     }
                 }\""
             ),
@@ -2985,6 +3031,33 @@ object WineContainerConfigStore {
             sections["Software\\\\Wine\\\\Explorer\\\\Desktops"] = linkedMapOf(
                 "SnapVM" to "\"$desktopRes\""
             )
+        }
+
+        // Preserve unrelated existing DllOverrides entries while merging container overrides cleanly
+        val mergedDllOverrides = linkedMapOf<String, String>()
+        if (userRegFile.exists() && userRegFile.length() > 0L) {
+            val existingLines = runCatching { userRegFile.readLines() }.getOrDefault(emptyList())
+            var inExistingDllOverrides = false
+            for (line in existingLines) {
+                val t = line.trim()
+                if (t.startsWith("[") && t.contains("]")) {
+                    val secName = t.substringAfter("[").substringBefore("]").trim().lowercase()
+                    inExistingDllOverrides = secName == "software\\\\wine\\\\dlloverrides" ||
+                        secName == "software\\wine\\dlloverrides"
+                    continue
+                }
+                if (inExistingDllOverrides && t.startsWith("\"") && t.contains("=")) {
+                    val k = t.substringAfter("\"").substringBefore("\"")
+                    val v = t.substringAfter("=")
+                    if (k.isNotBlank()) mergedDllOverrides[k] = v
+                }
+            }
+        }
+        sections["Software\\\\Wine\\\\DllOverrides"]?.let { customMap ->
+            mergedDllOverrides.putAll(customMap)
+        }
+        if (mergedDllOverrides.isNotEmpty()) {
+            sections["Software\\\\Wine\\\\DllOverrides"] = mergedDllOverrides
         }
 
         // Preserve any unrelated existing sections in user.reg while replacing our managed sections cleanly
@@ -3350,6 +3423,20 @@ object WineContainerConfigStore {
             box64MaxCpuCores = obj.optInt("box64MaxCpuCores", 0).coerceIn(0, 16),
             customDllOverrides = customDlls,
             customEnvVars = customEnv,
+            gpuDriverSource = runCatching {
+                WineGpuDriverSource.valueOf(obj.optString("gpuDriverSource", WineGpuDriverSource.BUNDLED_TURNIP_A8XX.name))
+            }.getOrDefault(WineGpuDriverSource.BUNDLED_TURNIP_A8XX),
+            customTurnipDriverId = obj.optString("customTurnipDriverId", "").takeIf { it.isNotBlank() },
+            dxvkAsyncEnabled = obj.optBoolean("dxvkAsyncEnabled", true),
+            dxvkStateCacheEnabled = obj.optBoolean("dxvkStateCacheEnabled", true),
+            dxvkHudPreset = obj.optString("dxvkHudPreset", "OFF"),
+            tuDebugFlags = obj.optString("tuDebugFlags", "noconform"),
+            mesaVkWsiPresentMode = obj.optString("mesaVkWsiPresentMode", "auto"),
+            vkd3dConfigMode = obj.optString("vkd3dConfigMode", "default"),
+            showGpuTempAndLoadInHud = obj.optBoolean("showGpuTempAndLoadInHud", true),
+            gamingModeEnabled = obj.optBoolean("gamingModeEnabled", false),
+            steamVguiLowOverhead = obj.optBoolean("steamVguiLowOverhead", true),
+            includeLegacyVcppPack = obj.optBoolean("includeLegacyVcppPack", false),
             chromium39BitSafeMode = obj.optBoolean("chromium39BitSafeMode", true),
             suppressCrashDialog = obj.optBoolean("suppressCrashDialog", true),
             bypassAllShims = obj.optBoolean("bypassAllShims", false),
@@ -3373,6 +3460,10 @@ object WineContainerConfigStore {
             gpuAccelMode = when (config.graphicsDriver) {
                 WineGraphicsDriverOption.LLVMPIPE_CPU -> "WINE_LLVMPIPE_CPU"
                 WineGraphicsDriverOption.VIRGL_OPENGL -> "WINE_VIRGL_GL"
+                WineGraphicsDriverOption.MALI_PANVK_ZINK -> "MALI_ZINK_DXVK"
+                WineGraphicsDriverOption.VORTEK_UNIVERSAL -> "VORTEK_VULKAN"
+                WineGraphicsDriverOption.ADRENO_PROPRIETARY_VK -> "ADRENO_SYSTEM_VK"
+                WineGraphicsDriverOption.XCLIPSE_RDNA_VULKAN -> "XCLIPSE_RDNA_VK"
                 else -> "TURNIP_ZINK_DXVK"
             },
             wineEnvironmentType = config.environmentType.id,

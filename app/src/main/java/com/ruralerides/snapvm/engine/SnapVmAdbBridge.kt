@@ -38,8 +38,8 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.BlockingQueue
 import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -304,9 +304,20 @@ object SnapVmAdbBridge {
         }.getOrDefault(false)
     }
 
-    private val sharedNsdExecutor = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, "SnapVM-NSD-Callback").apply { isDaemon = true }
+    private val sharedNsdExecutor = ThreadPoolExecutor(
+        2,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue<Runnable>(64),
+        { runnable -> Thread(runnable, "SnapVM-NSD-Callback").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    ).apply {
+        allowCoreThreadTimeOut(true)
     }
+
+    private fun shellSingleQuote(value: String): String =
+        "'" + value.replace("'", "'\\''") + "'"
 
     /**
      * Returns an [Executor] safe to pass to Android system Binder/NsdManager callbacks.
@@ -1494,16 +1505,18 @@ object SnapVmAdbBridge {
         }
 
         val remoteDir = remotePath.substringBeforeLast('/', "")
+        val quotedRemoteDir = shellSingleQuote(remoteDir)
+        val quotedRemotePath = shellSingleQuote(remotePath)
         if (remoteDir.isNotEmpty()) {
             val checkRes = executeShellCommand(
                 context,
-                "mkdir -p '$remoteDir' && chmod 755 '$remoteDir' && if [ -f '$remotePath' ]; then stat -c %s '$remotePath' 2>/dev/null || wc -c < '$remotePath'; fi",
+                "mkdir -p $quotedRemoteDir && chmod 755 $quotedRemoteDir && if [ -f $quotedRemotePath ]; then stat -c %s $quotedRemotePath 2>/dev/null || wc -c < $quotedRemotePath; fi",
                 timeoutMs = 6000
             )
             if (checkRes.success) {
                 val remoteSize = checkRes.output.trim().lines().lastOrNull()?.trim()?.toLongOrNull()
                 if (remoteSize != null && remoteSize == localSize && localSize > 0L) {
-                    executeShellCommand(context, "chmod 644 '$remotePath' 2>/dev/null", timeoutMs = 3000)
+                    executeShellCommand(context, "chmod 644 $quotedRemotePath 2>/dev/null", timeoutMs = 3000)
                     return@withContext AdbFilePushResult(
                         success = true,
                         remotePath = remotePath,
@@ -1615,7 +1628,7 @@ object SnapVmAdbBridge {
                     writeAdbMessage(channel.output, A_WRTE, localStreamId, remoteStreamId, quitHdr.array())
                     writeAdbMessage(channel.output, A_CLSE, localStreamId, remoteStreamId, ByteArray(0))
                 }
-                executeShellCommand(context, "chmod 644 '$remotePath' 2>/dev/null", timeoutMs = 3000)
+                executeShellCommand(context, "chmod 644 $quotedRemotePath 2>/dev/null", timeoutMs = 3000)
                 return@withContext AdbFilePushResult(
                     success = true,
                     remotePath = remotePath,
@@ -1849,10 +1862,14 @@ object SnapVmAdbBridge {
                                 A_WRTE -> {
                                     if (msg.arg0 != 0) remoteStreamId.set(msg.arg0)
                                     if (msg.data.isNotEmpty()) {
-                                        if (incomingQueue.remainingCapacity() <= 5) {
-                                            incomingQueue.poll()
+                                        // Apply lossless backpressure: wait until consumer drains queue
+                                        // before acknowledging A_OKAY to adbd (never silently drop bytes).
+                                        while (!closedFlag.get()) {
+                                            if (incomingQueue.offer(msg.data, 200, TimeUnit.MILLISECONDS)) {
+                                                break
+                                            }
                                         }
-                                        incomingQueue.offer(msg.data)
+                                        if (closedFlag.get()) break
                                     }
                                     synchronized(writeLock) {
                                         writeAdbMessage(capturedChannel.output, A_OKAY, localStreamId, remoteStreamId.get(), ByteArray(0))
@@ -2121,6 +2138,8 @@ object SnapVmAdbBridge {
         out.flush()
     }
 
+    private const val MAX_ADB_MESSAGE_BYTES = 16 * 1024 * 1024
+
     private fun readAdbMessage(input: InputStream): AdbMessage {
         val headerBytes = readFully(input, 24)
         val buf = ByteBuffer.wrap(headerBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -2134,8 +2153,11 @@ object SnapVmAdbBridge {
         if ((command xor -1) != magic) {
             throw IllegalStateException("Invalid ADB magic: command=0x${Integer.toHexString(command)}, magic=0x${Integer.toHexString(magic)}")
         }
+        if (dataLen < 0 || dataLen > MAX_ADB_MESSAGE_BYTES) {
+            throw IllegalStateException("Invalid ADB message length: $dataLen (max=$MAX_ADB_MESSAGE_BYTES)")
+        }
 
-        val data = readFully(input, dataLen)
+        val data = if (dataLen == 0) ByteArray(0) else readFully(input, dataLen)
         return AdbMessage(command, arg0, arg1, data)
     }
 
@@ -2169,8 +2191,19 @@ object SnapVmAdbBridge {
         val kp = kpg.generateKeyPair()
 
         runCatching {
-            privFile.writeText(Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP))
-            pubFile.writeText(Base64.encodeToString(kp.public.encoded, Base64.NO_WRAP))
+            val privEncoded = Base64.encodeToString(kp.private.encoded, Base64.NO_WRAP)
+            val pubEncoded = Base64.encodeToString(kp.public.encoded, Base64.NO_WRAP)
+            ContainerLockManager.unlinkBeforeWrite(privFile)
+            ContainerLockManager.atomicWriteText(privFile, privEncoded)
+            runCatching { android.system.Os.chmod(privFile.absolutePath, 0x180) }.onFailure {
+                privFile.setReadable(false, false)
+                privFile.setReadable(true, true)
+                privFile.setWritable(false, false)
+                privFile.setWritable(true, true)
+            }
+            ContainerLockManager.unlinkBeforeWrite(pubFile)
+            ContainerLockManager.atomicWriteText(pubFile, pubEncoded)
+            runCatching { android.system.Os.chmod(pubFile.absolutePath, 0x1A4) }
         }
 
         return kp

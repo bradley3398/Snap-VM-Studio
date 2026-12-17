@@ -1,6 +1,7 @@
 package com.ruralerides.snapvm.engine
 
 import java.io.File
+import java.nio.file.Files
 
 data class InstalledWineApp(
     val id: String,
@@ -212,14 +213,16 @@ object WineInstalledAppsScanner {
             File(prefixDir, "drive_c/users/Public/Desktop"),
             File(prefixDir, "drive_c/users/Public/Start Menu/Programs")
         )
-        File(prefixDir, "drive_c/users").listFiles()?.filter { it.isDirectory }?.forEach { userDir ->
-            searchDirs.add(File(userDir, "AppData/Roaming/Microsoft/Windows/Start Menu/Programs"))
-            searchDirs.add(File(userDir, "Start Menu/Programs"))
-            searchDirs.add(File(userDir, "Desktop"))
-        }
+        File(prefixDir, "drive_c/users").listFiles()
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            ?.forEach { userDir ->
+                searchDirs.add(File(userDir, "AppData/Roaming/Microsoft/Windows/Start Menu/Programs"))
+                searchDirs.add(File(userDir, "Start Menu/Programs"))
+                searchDirs.add(File(userDir, "Desktop"))
+            }
 
         searchDirs.forEach { dir ->
-            if (dir.isDirectory) {
+            if (dir.isDirectory && !Files.isSymbolicLink(dir.toPath())) {
                 walkLnkFiles(dir, depth = 0) { lnkFile ->
                     val target = WineShortcutStore.parseWindowsLnkTarget(lnkFile) ?: return@walkLnkFiles
                     if (!target.lowercase().endsWith(".exe")) return@walkLnkFiles
@@ -245,11 +248,12 @@ object WineInstalledAppsScanner {
     }
 
     private fun walkLnkFiles(dir: File, depth: Int, onLnk: (File) -> Unit) {
-        if (depth > 5) return
+        if (depth > 5 || Files.isSymbolicLink(dir.toPath())) return
         dir.listFiles()?.forEach { file ->
+            if (Files.isSymbolicLink(file.toPath())) return@forEach
             if (file.isDirectory) {
                 walkLnkFiles(file, depth + 1, onLnk)
-            } else if (file.name.lowercase().endsWith(".lnk")) {
+            } else if (file.isFile && file.name.lowercase().endsWith(".lnk")) {
                 onLnk(file)
             }
         }
@@ -272,39 +276,45 @@ object WineInstalledAppsScanner {
                 }
             }
         }
-        File(prefixDir, "drive_c/users").listFiles()?.filter { it.isDirectory }?.forEach { userDir ->
-            val userChrome = File(userDir, "AppData/Local/Google/Chrome/Application/chrome.exe")
-            if (userChrome.isFile) {
-                val winPath = windowsPathFromUnix(prefixDir, userChrome)
-                val normKey = normalizeWinPathKey(winPath)
-                if (!outMap.containsKey(normKey)) {
-                    outMap[normKey] = InstalledWineApp(
-                        id = "known_${normKey.hashCode().toUInt().toString(16)}",
-                        title = "Google Chrome",
-                        guestCommand = winPath,
-                        sourceLabel = "Installed Apps"
-                    )
+        File(prefixDir, "drive_c/users").listFiles()
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            ?.forEach { userDir ->
+                val userChrome = File(userDir, "AppData/Local/Google/Chrome/Application/chrome.exe")
+                if (userChrome.isFile && !Files.isSymbolicLink(userChrome.toPath())) {
+                    val winPath = windowsPathFromUnix(prefixDir, userChrome)
+                    val normKey = normalizeWinPathKey(winPath)
+                    if (!outMap.containsKey(normKey)) {
+                        outMap[normKey] = InstalledWineApp(
+                            id = "known_${normKey.hashCode().toUInt().toString(16)}",
+                            title = "Google Chrome",
+                            guestCommand = winPath,
+                            sourceLabel = "Installed Apps"
+                        )
+                    }
                 }
             }
-        }
 
         val rootDirs = mutableListOf(
             File(prefixDir, "drive_c/Program Files"),
             File(prefixDir, "drive_c/Program Files (x86)")
         )
-        File(prefixDir, "drive_c/users").listFiles()?.filter { it.isDirectory }?.forEach { userDir ->
-            rootDirs.add(File(userDir, "AppData/Local/Programs"))
-        }
+        File(prefixDir, "drive_c/users").listFiles()
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            ?.forEach { userDir ->
+                rootDirs.add(File(userDir, "AppData/Local/Programs"))
+            }
 
         val skippedSystemFolders = setOf(
             "common files", "internet explorer", "windows media player", "windows nt", "wine", "microsoft"
         )
         rootDirs.forEach { root ->
-            if (!root.isDirectory) return@forEach
-            root.listFiles()?.filter { it.isDirectory }?.forEach { appFolder ->
-                if (skippedSystemFolders.contains(appFolder.name.lowercase())) return@forEach
-                scanAppFolderForPrimaryExe(prefixDir, appFolder, depth = 0, outMap = outMap)
-            }
+            if (!root.isDirectory || Files.isSymbolicLink(root.toPath())) return@forEach
+            root.listFiles()
+                ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+                ?.forEach { appFolder ->
+                    if (skippedSystemFolders.contains(appFolder.name.lowercase())) return@forEach
+                    scanAppFolderForPrimaryExe(prefixDir, appFolder, depth = 0, outMap = outMap)
+                }
         }
     }
 
@@ -314,10 +324,13 @@ object WineInstalledAppsScanner {
         depth: Int,
         outMap: MutableMap<String, InstalledWineApp>
     ) {
-        if (depth > 2) return
+        if (depth > 2 || Files.isSymbolicLink(folder.toPath())) return
         val files = folder.listFiles() ?: return
         val exes = files.filter {
-            it.isFile && it.name.lowercase().endsWith(".exe") && !isExcludedTitleOrFile(it.name)
+            !Files.isSymbolicLink(it.toPath()) &&
+                it.isFile &&
+                it.name.lowercase().endsWith(".exe") &&
+                !isExcludedTitleOrFile(it.name)
         }
         exes.forEach { exe ->
             val winPath = windowsPathFromUnix(prefixDir, exe)
@@ -338,7 +351,7 @@ object WineInstalledAppsScanner {
             }
         }
         if (depth < 2) {
-            files.filter { it.isDirectory }.forEach { sub ->
+            files.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }.forEach { sub ->
                 scanAppFolderForPrimaryExe(prefixDir, sub, depth + 1, outMap)
             }
         }

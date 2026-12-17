@@ -453,7 +453,8 @@ object VulkanCapabilityProber {
         File(prefixDir, ".shader_cache").apply { mkdirs() }
 
     private fun detectHostGpuString(): String {
-        val props = listOf(Build.HARDWARE, Build.SOC_MODEL, Build.BOARD, Build.MODEL)
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
+        val props = listOf(Build.HARDWARE, socModel, Build.BOARD, Build.MODEL)
             .filter { !it.isNullOrBlank() && !it.equals("unknown", ignoreCase = true) }
         return props.joinToString(" ").ifBlank { "Generic Mobile GPU" }
     }

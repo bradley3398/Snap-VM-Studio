@@ -1,6 +1,8 @@
 package com.ruralerides.snapvm.engine
 
 import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -395,8 +397,11 @@ object WineFixesAndDxToolkit {
         val availablePackDlls = mutableMapOf<String, String>()
         NATIVE_PACK_DIRS.forEach { (dirName, label) ->
             val dir = File(filesDir, dirName)
-            if (dir.isDirectory) {
-                val files = dir.walkTopDown().filter { it.isFile && it.length() > 1024L }.toList()
+            if (dir.isDirectory && !Files.isSymbolicLink(dir.toPath())) {
+                val files = dir.walkTopDown()
+                    .onEnter { !Files.isSymbolicLink(it.toPath()) }
+                    .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.length() > 1024L }
+                    .toList()
                 if (files.isNotEmpty()) {
                     installedPackNames.add(label)
                     files.filter { it.name.endsWith(".dll", ignoreCase = true) }.forEach { dll ->
@@ -803,14 +808,16 @@ object WineFixesAndDxToolkit {
             WineQuickFixId.FIX_DOTNET_COM_INSTALLERS -> {
                 var cleanedTempFiles = 0
                 val tempDirs = mutableListOf(File(prefixDir, "drive_c/windows/temp"))
-                File(prefixDir, "drive_c/users").listFiles()?.filter { it.isDirectory }?.forEach { userDir ->
-                    tempDirs.add(File(userDir, "Temp"))
-                    tempDirs.add(File(userDir, "AppData/Local/Temp"))
-                }
-                tempDirs.filter { it.isDirectory }.forEach { tDir ->
+                File(prefixDir, "drive_c/users").listFiles()
+                    ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+                    ?.forEach { userDir ->
+                        tempDirs.add(File(userDir, "Temp"))
+                        tempDirs.add(File(userDir, "AppData/Local/Temp"))
+                    }
+                tempDirs.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }.forEach { tDir ->
                     tDir.listFiles()?.forEach { f ->
                         if (f.name.endsWith(".lock", ignoreCase = true) || f.name.endsWith(".tmp", ignoreCase = true)) {
-                            if (runCatching { f.deleteRecursively() }.getOrDefault(false)) {
+                            if (runCatching { WineContainerConfigStore.deleteDirectorySymlinkSafe(f); !f.exists() }.getOrDefault(false)) {
                                 cleanedTempFiles++
                             }
                         }
@@ -852,16 +859,17 @@ object WineFixesAndDxToolkit {
                     File(filesDir, "mesa_shader_cache")
                 )
                 cacheCandidates.forEach { dir ->
-                    if (dir.isDirectory) {
+                    if (dir.isDirectory && !Files.isSymbolicLink(dir.toPath())) {
                         dir.listFiles()?.forEach { child ->
-                            if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                            if (runCatching { WineContainerConfigStore.deleteDirectorySymlinkSafe(child); !child.exists() }.getOrDefault(false)) {
                                 removedCaches++
                             }
                         }
                     }
                 }
                 prefixDir.listFiles()?.filter {
-                    it.isFile && (it.name.endsWith(".dxvk-cache", ignoreCase = true) || it.name.endsWith(".foz", ignoreCase = true))
+                    !Files.isSymbolicLink(it.toPath()) && it.isFile &&
+                        (it.name.endsWith(".dxvk-cache", ignoreCase = true) || it.name.endsWith(".foz", ignoreCase = true))
                 }?.forEach { f ->
                     if (runCatching { f.delete() }.getOrDefault(false)) {
                         removedCaches++
@@ -879,61 +887,76 @@ object WineFixesAndDxToolkit {
             }
 
             WineQuickFixId.BACKUP_REGISTRY_HIVES -> {
-                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                val backupDir = File(prefixDir, "snapvm_reg_backups/$stamp").apply { mkdirs() }
-                var copied = 0
-                listOf("system.reg", "user.reg", "userdef.reg", "dxvk.conf").forEach { name ->
-                    val src = File(prefixDir, name)
-                    if (src.isFile && src.length() > 0L) {
-                        src.copyTo(File(backupDir, name), overwrite = true)
-                        copied++
+                ContainerLockManager.withSyncPrefixLock(prefixDir) {
+                    if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+                        return@withSyncPrefixLock WineFixResult(
+                            success = false,
+                            title = fixId.title,
+                            summary = "No healthy Win64 system.reg (>= 50 KB #arch=win64) found yet. Launch the container once first."
+                        )
                     }
-                }
-                if (copied == 0) {
-                    backupDir.deleteRecursively()
-                    WineFixResult(
-                        success = false,
-                        title = fixId.title,
-                        summary = "No registry hives found in prefix yet. Launch the container once first."
-                    )
-                } else {
-                    WineFixResult(
-                        success = true,
-                        title = fixId.title,
-                        summary = "Saved $copied registry/config file(s) to snapvm_reg_backups/$stamp."
-                    )
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+                    val backupsRoot = File(prefixDir, WineEngineFutureGuard.REG_BACKUPS_DIR_NAME).apply { mkdirs() }
+                    val backupDir = File(backupsRoot, "reg_${stamp}_manual").apply { mkdirs() }
+                    var copied = 0
+                    listOf("system.reg", "user.reg", "userdef.reg", "dxvk.conf").forEach { name ->
+                        val src = File(prefixDir, name)
+                        if (src.isFile && src.length() > 0L && ContainerLockManager.atomicCopy(src, File(backupDir, name))) {
+                            copied++
+                        }
+                    }
+                    if (copied == 0 || !WineEngineFutureGuard.hasHealthyWin64SystemReg(backupDir)) {
+                        WineContainerConfigStore.deleteDirectorySymlinkSafe(backupDir)
+                        WineFixResult(
+                            success = false,
+                            title = fixId.title,
+                            summary = "Failed to capture a verified Win64 registry snapshot."
+                        )
+                    } else {
+                        WineEngineFutureGuard.pruneRegBackups(backupsRoot)
+                        WineFixResult(
+                            success = true,
+                            title = fixId.title,
+                            summary = "Saved $copied registry/config file(s) to .reg_backups/${backupDir.name}."
+                        )
+                    }
                 }
             }
 
             WineQuickFixId.RESTORE_LATEST_REGISTRY_BACKUP -> {
-                val latest = listOf(
-                    File(prefixDir, "snapvm_reg_backups"),
-                    File(prefixDir, WineEngineFutureGuard.REG_BACKUPS_DIR_NAME)
-                ).flatMap { root ->
-                    root.listFiles()
-                        ?.filter { it.isDirectory && (File(it, "user.reg").isFile || File(it, "system.reg").isFile) }
-                        .orEmpty()
-                }.maxByOrNull { it.lastModified() }
-                if (latest == null) {
-                    WineFixResult(
-                        success = false,
-                        title = fixId.title,
-                        summary = "No registry backup found for this container yet. Create a backup first."
-                    )
-                } else {
-                    var restored = 0
-                    listOf("system.reg", "user.reg", "userdef.reg", "dxvk.conf").forEach { name ->
-                        val src = File(latest, name)
-                        if (src.isFile) {
-                            src.copyTo(File(prefixDir, name), overwrite = true)
-                            restored++
+                ContainerLockManager.withSyncPrefixLock(prefixDir) {
+                    val latest = listOf(
+                        File(prefixDir, WineEngineFutureGuard.REG_BACKUPS_DIR_NAME),
+                        File(prefixDir, "snapvm_reg_backups")
+                    ).flatMap { root ->
+                        root.listFiles()
+                            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) && WineEngineFutureGuard.hasHealthyWin64SystemReg(it) }
+                            .orEmpty()
+                    }.maxByOrNull { it.lastModified() }
+                    if (latest == null) {
+                        WineFixResult(
+                            success = false,
+                            title = fixId.title,
+                            summary = "No healthy Win64 registry backup found for this container yet. Create a backup first."
+                        )
+                    } else {
+                        var restored = 0
+                        listOf("system.reg", "user.reg", "userdef.reg", "dxvk.conf").forEach { name ->
+                            val src = File(latest, name)
+                            if (src.isFile && src.length() > 0L) {
+                                val dest = File(prefixDir, name)
+                                ContainerLockManager.unlinkBeforeWrite(dest)
+                                if (ContainerLockManager.atomicCopy(src, dest)) {
+                                    restored++
+                                }
+                            }
                         }
+                        WineFixResult(
+                            success = restored > 0 && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir),
+                            title = fixId.title,
+                            summary = "Restored $restored verified file(s) from backup ${latest.name}."
+                        )
                     }
-                    WineFixResult(
-                        success = true,
-                        title = fixId.title,
-                        summary = "Restored $restored file(s) from backup ${latest.name}."
-                    )
                 }
             }
         }
@@ -943,13 +966,14 @@ object WineFixesAndDxToolkit {
         deployPackDllsIntoPrefixCollectNames(packDir, prefixDir).size
 
     private fun deployPackDllsIntoPrefixCollectNames(packDir: File, prefixDir: File): List<String> {
-        if (!packDir.isDirectory) return emptyList()
+        if (!packDir.isDirectory || Files.isSymbolicLink(packDir.toPath())) return emptyList()
         val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
         val syswow64 = File(prefixDir, "drive_c/windows/syswow64").apply { mkdirs() }
         val deployed = mutableListOf<String>()
 
         packDir.walkTopDown()
-            .filter { it.isFile && it.name.endsWith(".dll", ignoreCase = true) && it.length() > 1024L }
+            .onEnter { !Files.isSymbolicLink(it.toPath()) }
+            .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.name.endsWith(".dll", ignoreCase = true) && it.length() > 1024L }
             .forEach { dll ->
                 val peMachine = WineEngineFutureGuard.inspectPeMachine(dll)
                 if (peMachine == WineEngineFutureGuard.PE_MACHINE_ARM64) {
@@ -1014,19 +1038,59 @@ object WineFixesAndDxToolkit {
         entries: List<String>
     ) {
         val prefixDir = regFile.parentFile ?: return
-        if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return
-        if (!regFile.isFile || regFile.length() == 0L) return
-        val current = runCatching { regFile.readText() }.getOrDefault("")
-        val missing = entries.filter { entry ->
-            val keyPart = entry.substringBefore('=')
-            !current.contains(entry, ignoreCase = true) && !current.contains("$keyPart=", ignoreCase = true)
+        ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return@withSyncPrefixLock
+            if (!regFile.isFile || regFile.length() == 0L) return@withSyncPrefixLock
+            val lines = runCatching { regFile.readLines(StandardCharsets.UTF_8).toMutableList() }
+                .getOrNull() ?: return@withSyncPrefixLock
+
+            val targetSectionName = sectionHeader.trim().removePrefix("[").removeSuffix("]").lowercase(Locale.ROOT)
+            var sectionStart = -1
+            var sectionEnd = lines.size
+            for (i in lines.indices) {
+                val trimmed = lines[i].trim()
+                if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                    val headerName = trimmed.substringAfter("[").substringBefore("]").lowercase(Locale.ROOT)
+                    if (sectionStart < 0 && headerName == targetSectionName) {
+                        sectionStart = i
+                    } else if (sectionStart >= 0) {
+                        sectionEnd = i
+                        break
+                    }
+                }
+            }
+
+            var changed = false
+            if (sectionStart < 0) {
+                lines.add("")
+                lines.add("$sectionHeader ${System.currentTimeMillis() / 1000L}")
+                entries.forEach { lines.add(it) }
+                changed = entries.isNotEmpty()
+            } else {
+                for (entry in entries) {
+                    val keyPrefix = entry.substringBefore('=') + "="
+                    var existingIdx = -1
+                    for (i in (sectionStart + 1) until sectionEnd) {
+                        if (lines[i].trim().startsWith(keyPrefix, ignoreCase = true)) {
+                            existingIdx = i
+                            break
+                        }
+                    }
+                    if (existingIdx < 0) {
+                        var insertAt = sectionEnd
+                        while (insertAt > sectionStart + 1 && lines[insertAt - 1].isBlank()) {
+                            insertAt--
+                        }
+                        lines.add(insertAt, entry)
+                        sectionEnd++
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                ContainerLockManager.unlinkBeforeWrite(regFile)
+                ContainerLockManager.atomicWriteText(regFile, lines.joinToString("\n") + "\n")
+            }
         }
-        if (missing.isEmpty()) return
-        val block = buildString {
-            appendLine()
-            appendLine("$sectionHeader ${System.currentTimeMillis() / 1000L}")
-            missing.forEach { appendLine(it) }
-        }
-        runCatching { regFile.appendText(block) }
     }
 }

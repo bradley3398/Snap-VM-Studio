@@ -98,7 +98,8 @@ object VmBootHealthAdvisor {
 
             if (isPreVistaWindows && isX86) {
                 val badStorage = vm.storageController !in setOf("ide", "lsi-scsi", "am53c974")
-                val badBios = !vm.bootloaderMode.startsWith("SEABIOS_")
+                val badBios = !vm.bootloaderMode.startsWith("SEABIOS_") &&
+                    vm.bootloaderMode != SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL
                 val badUsb = vm.usbController !in setOf("piix3-usb-uhci", "vt82c686b-usb-uhci", "none")
                 if (badStorage || badBios || badUsb || vm.hyperVEnlightenments) {
                     optimizable = true
@@ -204,9 +205,16 @@ object VmBootHealthAdvisor {
             "armpx", "crmpx", "win2000", "win 2000", "windows 2000", "win98", "win 98", "windows 98"
         ).any { hintLower.contains(it) }
 
+        val isArm64 = tuned.architecture == QemuCommandBuilder.ARCH_AARCH64
         tuned = if (isPreVistaWindows) {
             tuned.copy(
-                bootloaderMode = "SEABIOS_LEGACY",
+                bootloaderMode = if (tuned.bootloaderMode.startsWith("SEABIOS_") ||
+                    tuned.bootloaderMode == SnapRealFirmwareEngine.BOOTLOADER_SNAPBIOS_LEGACY_REAL
+                ) {
+                    tuned.bootloaderMode
+                } else {
+                    "SEABIOS_LEGACY"
+                },
                 storageController = if (tuned.storageController in setOf("ide", "lsi-scsi", "am53c974")) tuned.storageController else "ide",
                 usbController = "piix3-usb-uhci",
                 cpuModel = if (tuned.cpuModel == "AUTO_FAST" || tuned.cpuModel == "max" || tuned.cpuModel.isBlank()) "core2duo" else tuned.cpuModel,
@@ -224,7 +232,7 @@ object VmBootHealthAdvisor {
             tuned.copy(
                 ioThreadEnabled = true,
                 virtioRngEnabled = true,
-                virtioBalloonEnabled = true,
+                virtioBalloonEnabled = if (isArm64 && isWindows) tuned.virtioBalloonEnabled else true,
                 diskCacheMode = if (tuned.diskCacheMode == "writethrough") "writeback" else tuned.diskCacheMode,
                 hyperVEnlightenments = if (isX86 && isWindows) true else tuned.hyperVEnlightenments,
                 noHpetOnX86 = if (isX86 && isWindows) true else tuned.noHpetOnX86
