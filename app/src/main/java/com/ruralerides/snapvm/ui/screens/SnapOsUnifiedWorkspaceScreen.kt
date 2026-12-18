@@ -233,6 +233,38 @@ fun SnapOsUnifiedWorkspaceScreen(
         }
     }
 
+    // Zero-permission Android SAF picker for importing a local ARM64 proot binary or .zip fallback
+    val localProotPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val fileName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "proot"
+
+            scope.launch {
+                isProvisioning = true
+                provisionLogs.clear()
+                provisionProgress = 0.25f
+                val res = SnapLinuxContainerEngine.importLocalProotUri(
+                    context = context,
+                    uri = uri,
+                    displayName = fileName
+                ) { logLine ->
+                    provisionLogs.add(logLine)
+                }
+                provisionProgress = if (res.isSuccess) 1.0f else 0f
+                isProvisioning = false
+                statusNotice = res.fold(
+                    onSuccess = { "Imported ARM64 PRoot: ${it.name} (${it.length() / 1024} KB)" },
+                    onFailure = { "Local PRoot import failed: ${it.message}" }
+                )
+            }
+        }
+    }
+
     // Full-screen Live SNAPVM-X11 Linux Desktop Viewer takes precedence when open
     if (desktopSession.isViewerOpen) {
         SnapLinuxX11DesktopViewer(
@@ -592,7 +624,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     enabled = !isProvisioning,
                                     onClick = {
@@ -604,6 +636,18 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     Icon(Icons.Default.FileOpen, contentDescription = "Import Local Rootfs", modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Import Local Rootfs (.tar.xz / .tar.gz)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    enabled = !isProvisioning,
+                                    onClick = {
+                                        localProotPicker.launch(arrayOf("*/*"))
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("import_local_proot_btn"),
+                                    border = BorderStroke(1.dp, secondary.copy(alpha = 0.65f))
+                                ) {
+                                    Icon(Icons.Default.FileOpen, contentDescription = "Import Local PRoot Binary", modifier = Modifier.size(16.dp), tint = secondary)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Import Local PRoot", color = secondary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                             }
                             if (localRootfsArchives.isNotEmpty()) {

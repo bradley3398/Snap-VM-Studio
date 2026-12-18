@@ -29,6 +29,7 @@ import com.ruralerides.snapvm.engine.QemuCrashAnalyzer
 import com.ruralerides.snapvm.engine.QemuDiskCreator
 import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.QmpClient
+import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapVmArchiveManager
 import com.ruralerides.snapvm.engine.SnapVmCrashShield
 import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner
@@ -2874,6 +2875,130 @@ class SnapVmProductionAuditTest {
 
         assertEquals(errorMsg, releaseErrors[releaseId])
         assertTrue("Inline error must be present for release card", releaseErrors.containsKey(releaseId))
+    }
+
+    @Test
+    fun `SnapLinux ARM64 proot resolver removes dead AnLinux URL and enforces ELF64 EM_AARCH64 validation`() {
+        // 1. Verify dead EXALAB/AnLinux-Resources proot URL is completely removed from source
+        val engineSrc = listOf(
+            File("app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt"),
+            File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt")
+        ).firstOrNull { it.isFile }
+        assertNotNull("SnapLinuxContainerEngine.kt source must be locatable", engineSrc)
+        val srcText = engineSrc!!.readText()
+        assertFalse("Dead EXALAB/AnLinux-Resources URL must be removed", srcText.contains("EXALAB/AnLinux-Resources", ignoreCase = true))
+        assertFalse("Dead AnLinux-Resources host must be removed", srcText.contains("AnLinux-Resources", ignoreCase = true))
+        assertEquals(
+            "https://api.github.com/repos/ahmed-alnassif/proot/releases/latest",
+            SnapLinuxContainerEngine.PRIMARY_PROOT_RELEASE_API
+        )
+        assertEquals(
+            "https://api.github.com/repos/proot-me/proot/releases/latest",
+            SnapLinuxContainerEngine.FALLBACK_PROOT_RELEASE_API
+        )
+
+        val tempDir = Files.createTempDirectory("snapvm_proot_elf_audit").toFile()
+        try {
+            // 2. Verify ELF validation rejects 0-byte files, HTML 404 pages, and non-AArch64 ELF binaries
+            val emptyFile = File(tempDir, "empty_proot").apply { writeBytes(ByteArray(0)) }
+            val html404 = File(tempDir, "html_404_proot").apply {
+                writeText("<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>")
+            }
+            val x86Elf = File(tempDir, "x86_64_proot").apply {
+                writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_X86_64))
+            }
+            val arm64Elf = File(tempDir, "arm64_proot").apply {
+                writeBytes(buildMinimalElfHeader(SnapLinuxContainerEngine.ELF_MACHINE_AARCH64))
+            }
+
+            assertFalse("0-byte file must fail ELF64 AArch64 check", SnapLinuxContainerEngine.isValidArm64ElfBinary(emptyFile))
+            assertFalse("HTML 404 error page must fail ELF64 AArch64 check", SnapLinuxContainerEngine.isValidArm64ElfBinary(html404))
+            assertFalse("x86_64 ELF binary must fail EM_AARCH64 check", SnapLinuxContainerEngine.isValidArm64ElfBinary(x86Elf))
+            assertTrue("Valid ELF64 EM_AARCH64 binary must pass validation", SnapLinuxContainerEngine.isValidArm64ElfBinary(arm64Elf))
+
+            // 3. Verify local bundled priority check (nativeLibraryDir/libproot.so wins without download)
+            val filesDir = File(tempDir, "files").apply { mkdirs() }
+            val nativeLibDir = File(tempDir, "native_lib").apply { mkdirs() }
+            val bundledLibProot = File(nativeLibDir, "libproot.so").apply {
+                writeBytes(buildMinimalElfHeader(SnapLinuxContainerEngine.ELF_MACHINE_AARCH64))
+            }
+            val resolvedBundled = SnapLinuxContainerEngine.findProotBinary(filesDir, nativeLibDir.absolutePath)
+            assertEquals("Bundled nativeLibraryDir/libproot.so must be preferred immediately", bundledLibProot.absolutePath, resolvedBundled?.absolutePath)
+
+            // 4. Verify GitHub Releases JSON asset selector picks aarch64/arm64 zip over x86_64 & checksums
+            val sampleReleaseJson = """
+                {
+                  "tag_name": "v5.4.0-android",
+                  "assets": [
+                    {
+                      "name": "proot-x86_64-android.zip",
+                      "uploader": { "name": "proot-aarch64-fake" },
+                      "browser_download_url": "https://github.com/ahmed-alnassif/proot/releases/download/v5.4.0/proot-x86_64-android.zip"
+                    },
+                    {
+                      "name": "proot-aarch64-android.zip.sha256",
+                      "browser_download_url": "https://github.com/ahmed-alnassif/proot/releases/download/v5.4.0/proot-aarch64-android.zip.sha256"
+                    },
+                    {
+                      "name": "proot-aarch64-android.zip",
+                      "uploader": { "name": "ci-bot" },
+                      "browser_download_url": "https://github.com/ahmed-alnassif/proot/releases/download/v5.4.0/proot-aarch64-android.zip"
+                    }
+                  ]
+                }
+            """.trimIndent()
+            val selected = SnapLinuxContainerEngine.selectArm64ProotAssetFromReleaseJson(sampleReleaseJson)
+            assertNotNull("Must select ARM64 zip asset from GitHub Release JSON", selected)
+            assertEquals("proot-aarch64-android.zip", selected!!.first)
+            assertEquals(
+                "https://github.com/ahmed-alnassif/proot/releases/download/v5.4.0/proot-aarch64-android.zip",
+                selected.second
+            )
+
+            // 5. Verify ZIP extraction installs proot + loader + libtalloc atomically and rejects HTML without leaving artifacts
+            val binDir = File(filesDir, SnapLinuxContainerEngine.BIN_DIR_NAME)
+            val badInstall = runCatching {
+                SnapLinuxContainerEngine.extractAndInstallProotFromArchiveOrBinary(html404, "proot-arm64", binDir)
+            }
+            assertTrue("HTML 404 staged file must fail installation", badInstall.isFailure)
+            assertFalse("Failed install must NEVER leave a corrupt proot file behind", File(binDir, "proot").exists())
+
+            val zipPart = File(tempDir, "proot-aarch64-android.zip.part")
+            ZipOutputStream(zipPart.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("arm64-v8a/proot"))
+                zos.write(buildMinimalElfHeader(SnapLinuxContainerEngine.ELF_MACHINE_AARCH64))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("arm64-v8a/loader"))
+                zos.write(buildMinimalElfHeader(SnapLinuxContainerEngine.ELF_MACHINE_AARCH64))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("arm64-v8a/libtalloc.so.2"))
+                zos.write(buildMinimalElfHeader(SnapLinuxContainerEngine.ELF_MACHINE_AARCH64))
+                zos.closeEntry()
+            }
+            val installed = SnapLinuxContainerEngine.extractAndInstallProotFromArchiveOrBinary(
+                stagedPartFile = zipPart,
+                assetName = "proot-aarch64-android.zip",
+                binDir = binDir
+            )
+            assertTrue("Installed proot must exist and pass EM_AARCH64 check", SnapLinuxContainerEngine.isValidArm64ElfBinary(installed))
+            assertTrue("Installed proot must be executable", installed.canExecute())
+            assertTrue("Companion loader must be extracted", File(binDir, "loader").isFile)
+            assertTrue("Companion libtalloc.so.2 must be extracted", File(binDir, "libtalloc.so.2").isFile)
+            assertFalse("No .part staging file may remain", File(binDir, "proot.staging.part").exists())
+
+            // Verify buildProotCommand wires PROOT_LOADER and LD_LIBRARY_PATH when companions exist
+            val (_, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = installed,
+                filesDir = filesDir,
+                cacheDir = File(tempDir, "cache"),
+                distroRoot = File(tempDir, "distro").apply { mkdirs() },
+                guestCommand = listOf("/bin/sh", "-c", "id")
+            )
+            assertEquals(File(binDir, "loader").absolutePath, hostEnv["PROOT_LOADER"])
+            assertEquals(binDir.absolutePath, hostEnv["LD_LIBRARY_PATH"])
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {

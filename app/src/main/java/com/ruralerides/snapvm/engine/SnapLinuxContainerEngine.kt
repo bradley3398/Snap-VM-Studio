@@ -21,18 +21,20 @@ import java.nio.file.Paths
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipInputStream
 
 /**
  * Section 5: Real SnapLinux Multi-Distro ARM64 PRoot Container Engine & XoDos-style Local Importer.
  *
  * - Auto-provisions a real ARM64 `proot` binary into `filesDir/snaplinux_bin/proot` (or reuses
- *   bundled `libproot.so` if present in `nativeLibraryDir`).
+ *   bundled `libproot.so` / `proot` in `nativeLibraryDir`) via GitHub Releases API with strict
+ *   ELF64 `EM_AARCH64` validation and atomic `.part` staging.
  * - Downloads real ARM64 Linux rootfs tarballs over HTTPS (Alpine 3.21.3 default, Debian 13 Trixie,
  *   Ubuntu LTS, Arch Linux ARM, Fedora, Kali) and extracts them with Apache Commons Compress
  *   `TarArchiveInputStream` + `XZCompressorInputStream` / `GZIPInputStream` into
  *   `filesDir/snaplinux_rootfs/<distro_id>/`, preserving symlinks, hardlinks, and executable bits.
- * - Supports XoDos-style offline `.tar.xz` / `.tar.gz` / `.tgz` / `.tar` import via Android SAF
- *   (`ActivityResultContracts.OpenDocument`) and auto-scan of `Downloads/SnapVM_Rootfs/`.
+ * - Supports XoDos-style offline `.tar.xz` / `.tar.gz` / `.tgz` / `.tar` rootfs import and local
+ *   `proot` binary import via Android SAF (`ActivityResultContracts.OpenDocument`).
  * - Executes real PRoot commands with `DISPLAY=127.0.0.1:0` (SNAPVM-X11) and
  *   `PULSE_SERVER=tcp:127.0.0.1:4713` (PulseAudio), strictly on `Dispatchers.IO`.
  */
@@ -43,11 +45,9 @@ object SnapLinuxContainerEngine {
     const val DOWNLOADS_SUBDIR = "snaplinux_downloads"
     const val PROOT_TMP_SUBDIR = "proot_tmp"
 
-    private val PROOT_ARM64_MIRRORS: List<String> = listOf(
-        "https://github.com/proot-me/proot-static-build/releases/latest/download/proot-arm64",
-        "https://raw.githubusercontent.com/EXALAB/AnLinux-Resources/master/Rootfs/proot/arm64/proot",
-        "https://github.com/EXALAB/AnLinux-Resources/raw/master/Rootfs/proot/arm64/proot"
-    )
+    const val PRIMARY_PROOT_RELEASE_API = "https://api.github.com/repos/ahmed-alnassif/proot/releases/latest"
+    const val FALLBACK_PROOT_RELEASE_API = "https://api.github.com/repos/proot-me/proot/releases/latest"
+    const val ELF_MACHINE_AARCH64 = 183 // 0x00B7 (EM_AARCH64)
 
     enum class PackageManagerKind(
         val binary: String,
@@ -294,26 +294,33 @@ object SnapLinuxContainerEngine {
         File(snapLinuxRoot(filesDir), distroId)
 
     /**
-     * Locates an executable ARM64 `proot` binary in priority order:
-     * 1. `filesDir/snaplinux_bin/proot`
-     * 2. `nativeLibraryDir/libproot.so` (if bundled in JNI libs)
+     * Locates a verified ARM64 (`EM_AARCH64`) `proot` binary in priority order (zero download):
+     * 1. Bundled `nativeLibraryDir/libproot.so` or `nativeLibraryDir/proot`
+     * 2. Local installed `filesDir/snaplinux_bin/proot`
      */
     fun findProotBinary(filesDir: File, nativeLibraryDir: String? = null): File? {
-        val localBin = File(snapLinuxBinDir(filesDir), "proot")
-        if (localBin.isFile && localBin.length() > 16_384L && hasElfMagic(localBin)) {
-            localBin.setExecutable(true, false)
-            return localBin
-        }
         if (!nativeLibraryDir.isNullOrBlank()) {
-            val jniProot = File(nativeLibraryDir, "libproot.so")
-            if (jniProot.isFile && jniProot.length() > 16_384L) {
-                return jniProot
+            val bundledCandidates = listOf(
+                File(nativeLibraryDir, "libproot.so"),
+                File(nativeLibraryDir, "proot")
+            )
+            for (candidate in bundledCandidates) {
+                if (isValidArm64ElfBinary(candidate)) {
+                    return candidate
+                }
             }
+        }
+        val localBin = File(snapLinuxBinDir(filesDir), "proot")
+        if (isValidArm64ElfBinary(localBin)) {
+            localBin.setExecutable(true, false)
+            runCatching { Os.chmod(localBin.absolutePath, 0x1ED /* 0755 */) }
+            return localBin
         }
         return null
     }
 
     fun hasElfMagic(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 4L) return@runCatching false
         FileInputStream(file).use { fis ->
             val hdr = ByteArray(4)
             val n = fis.read(hdr)
@@ -323,53 +330,546 @@ object SnapLinuxContainerEngine {
     }.getOrDefault(false)
 
     /**
-     * Auto-downloads a real ARM64 `proot` ELF binary into `filesDir/snaplinux_bin/proot` with `chmod 755`
-     * if not already present. Runs strictly on `Dispatchers.IO`.
+     * Validates that [file] is a real 64-bit little-endian ARM64 ELF binary:
+     * - Regular file with at least 64 bytes (minimum ELF64 header)
+     * - ELF magic `0x7F 'E' 'L' 'F'`
+     * - `EI_CLASS == 2` (`ELFCLASS64`)
+     * - `EI_DATA == 1` (`ELFDATA2LSB`)
+     * - `e_machine == 183` (`0x00B7`, `EM_AARCH64`)
+     */
+    fun isValidArm64ElfBinary(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 64L) return@runCatching false
+        FileInputStream(file).use { fis ->
+            val hdr = ByteArray(20)
+            var totalRead = 0
+            while (totalRead < hdr.size) {
+                val n = fis.read(hdr, totalRead, hdr.size - totalRead)
+                if (n <= 0) break
+                totalRead += n
+            }
+            if (totalRead < 20) return@runCatching false
+            val magicOk = hdr[0] == 0x7F.toByte() &&
+                hdr[1] == 'E'.code.toByte() &&
+                hdr[2] == 'L'.code.toByte() &&
+                hdr[3] == 'F'.code.toByte()
+            val class64 = hdr[4] == 2.toByte()
+            val littleEndian = hdr[5] == 1.toByte()
+            val eMachine = (hdr[18].toInt() and 0xFF) or ((hdr[19].toInt() and 0xFF) shl 8)
+            magicOk && class64 && littleEndian && eMachine == ELF_MACHINE_AARCH64
+        }
+    }.getOrDefault(false)
+
+    /**
+     * Pure-Kotlin parser for GitHub Releases API JSON (`assets` array) that selects the best
+     * ARM64 (`aarch64` / `arm64`) `.zip`, `.tar.*`, or raw binary asset `(name to browser_download_url)`.
+     * Ignores nested object fields (such as `uploader.name`), checksums, signatures, and non-ARM64 arches.
+     */
+    fun selectArm64ProotAssetFromReleaseJson(releaseJson: String): Pair<String, String>? {
+        val assets = parseGitHubReleaseAssets(releaseJson)
+        if (assets.isEmpty()) return null
+
+        val disallowedSuffixes = listOf(
+            ".sha256", ".sha512", ".md5", ".sig", ".asc", ".txt", ".json", ".deb", ".rpm", ".apk", ".sum"
+        )
+        val disallowedArchTokens = listOf(
+            "x86_64", "amd64", "i686", "i386", "win32", "win64", "armv7", "armhf",
+            "armeabi", "arm32", "mips", "riscv", "ppc64", "s390", "darwin", "macos"
+        )
+
+        val candidates = assets.mapNotNull { (name, url) ->
+            val lowName = name.lowercase(Locale.ROOT)
+            val lowUrl = url.lowercase(Locale.ROOT)
+            if (!lowUrl.startsWith("https://") && !lowUrl.startsWith("http://")) return@mapNotNull null
+            if (disallowedSuffixes.any { lowName.endsWith(it) }) return@mapNotNull null
+            if (disallowedArchTokens.any { lowName.contains(it) }) return@mapNotNull null
+            val hasArm64 = lowName.contains("aarch64") || lowName.contains("arm64") ||
+                lowUrl.contains("aarch64") || lowUrl.contains("arm64")
+            if (!hasArm64) return@mapNotNull null
+
+            var score = 0
+            if (lowName.contains("android") || lowName.contains("ndk") || lowName.contains("bionic")) score += 40
+            if (lowName.contains("proot")) score += 30
+            if (lowName.endsWith(".zip")) score += 25
+            else if (!lowName.contains('.')) score += 22
+            else if (lowName.endsWith(".tar.gz") || lowName.endsWith(".tgz") || lowName.endsWith(".tar.xz") || lowName.endsWith(".txz")) score += 15
+            if (lowName.contains("static")) score += 10
+            if (lowName.contains("aarch64") || lowName.contains("arm64")) score += 10
+            Triple(name, url, score)
+        }
+        val best = candidates.maxByOrNull { it.third } ?: return null
+        return best.first to best.second
+    }
+
+    private fun parseGitHubReleaseAssets(json: String): List<Pair<String, String>> {
+        val assetsKeyIdx = json.indexOf("\"assets\"")
+        if (assetsKeyIdx < 0) return emptyList()
+        val arrayStart = json.indexOf('[', assetsKeyIdx + 8)
+        if (arrayStart < 0) return emptyList()
+
+        val result = mutableListOf<Pair<String, String>>()
+        var i = arrayStart + 1
+        val len = json.length
+        var inString = false
+        var escape = false
+        var arrayDepth = 1
+        var objDepth = 0
+        var currentObjStart = -1
+
+        while (i < len && arrayDepth > 0) {
+            val c = json[i]
+            if (inString) {
+                if (escape) {
+                    escape = false
+                } else if (c == '\\') {
+                    escape = true
+                } else if (c == '"') {
+                    inString = false
+                }
+            } else {
+                when (c) {
+                    '"' -> inString = true
+                    '[' -> if (objDepth == 0) arrayDepth++
+                    ']' -> if (objDepth == 0) arrayDepth--
+                    '{' -> {
+                        if (objDepth == 0) currentObjStart = i
+                        objDepth++
+                    }
+                    '}' -> {
+                        objDepth--
+                        if (objDepth == 0 && currentObjStart >= 0) {
+                            val objSlice = json.substring(currentObjStart, i + 1)
+                            val name = extractTopLevelJsonStringField(objSlice, "name")
+                            val url = extractTopLevelJsonStringField(objSlice, "browser_download_url")
+                            if (!name.isNullOrBlank() && !url.isNullOrBlank()) {
+                                result += (name to url)
+                            }
+                            currentObjStart = -1
+                        }
+                    }
+                }
+            }
+            i++
+        }
+        return result
+    }
+
+    private fun extractTopLevelJsonStringField(objJson: String, fieldName: String): String? {
+        var i = 0
+        val len = objJson.length
+        var depth = 0
+        while (i < len) {
+            val c = objJson[i]
+            when (c) {
+                '{' -> {
+                    depth++
+                    i++
+                }
+                '}' -> {
+                    depth--
+                    i++
+                }
+                '"' -> {
+                    val (str, nextIdx) = readJsonString(objJson, i)
+                    i = nextIdx
+                    if (depth == 1) {
+                        var j = i
+                        while (j < len && objJson[j].isWhitespace()) j++
+                        if (j < len && objJson[j] == ':') {
+                            j++
+                            while (j < len && objJson[j].isWhitespace()) j++
+                            if (str == fieldName && j < len && objJson[j] == '"') {
+                                val (value, _) = readJsonString(objJson, j)
+                                return value
+                            }
+                        }
+                    }
+                }
+                else -> i++
+            }
+        }
+        return null
+    }
+
+    private fun readJsonString(json: String, startQuoteIdx: Int): Pair<String, Int> {
+        val sb = StringBuilder()
+        var i = startQuoteIdx + 1
+        val len = json.length
+        while (i < len) {
+            val c = json[i]
+            if (c == '\\' && i + 1 < len) {
+                val next = json[i + 1]
+                when (next) {
+                    '"' -> sb.append('"')
+                    '\\' -> sb.append('\\')
+                    '/' -> sb.append('/')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else if (c == '"') {
+                return sb.toString() to (i + 1)
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString() to len
+    }
+
+    private fun atomicMoveFile(srcPart: File, dest: File) {
+        dest.parentFile?.mkdirs()
+        val moved = runCatching {
+            Files.move(
+                srcPart.toPath(),
+                dest.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE
+            )
+            true
+        }.getOrDefault(false)
+        if (!moved) {
+            val renamed = srcPart.renameTo(dest)
+            if (!renamed) {
+                srcPart.copyTo(dest, overwrite = true)
+                srcPart.delete()
+            }
+        }
+    }
+
+    private fun chmodExecutable755(file: File) {
+        file.setExecutable(true, false)
+        runCatching { Os.chmod(file.absolutePath, 0x1ED /* 0755 */) }
+    }
+
+    private fun classifyProotArchiveEntry(entryPath: String): String? {
+        val base = entryPath.trimEnd('/').substringAfterLast('/')
+        if (base.isEmpty() || base.contains("..")) return null
+        val low = base.lowercase(Locale.ROOT)
+        return when {
+            low == "proot" || low == "libproot.so" ||
+                (low.startsWith("proot") && !low.endsWith(".so") && !low.contains("loader") && !low.endsWith(".txt") && !low.endsWith(".md")) ->
+                "proot"
+            low == "loader" || low == "loader32" || low == "libproot-loader.so" || low == "libproot-loader32.so" ->
+                base
+            low.startsWith("libtalloc") || low.endsWith(".so") || low.contains(".so.") ->
+                base
+            else -> null
+        }
+    }
+
+    /**
+     * Installs ARM64 `proot` (plus optional `loader` / `libtalloc*` companion files) from a staged
+     * `.part` file (`.zip`, `.tar.*`, or raw ELF64 binary) into [binDir] using atomic `.part` -> rename.
+     * Rejects non-ELF and non-`EM_AARCH64` binaries without leaving 0-byte or HTML files behind.
+     */
+    fun extractAndInstallProotFromArchiveOrBinary(
+        stagedPartFile: File,
+        assetName: String,
+        binDir: File,
+        onLog: (String) -> Unit = {}
+    ): File {
+        if (!stagedPartFile.isFile || stagedPartFile.length() == 0L) {
+            throw IllegalStateException("Staged proot download is empty (0 bytes)")
+        }
+        binDir.mkdirs()
+        val magic = ByteArray(6)
+        val readMagic = FileInputStream(stagedPartFile).use { it.read(magic) }
+        val isZip = readMagic >= 4 &&
+            magic[0] == 'P'.code.toByte() && magic[1] == 'K'.code.toByte() &&
+            magic[2] == 0x03.toByte() && magic[3] == 0x04.toByte()
+        val isGzip = readMagic >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()
+        val isXz = readMagic >= 6 &&
+            magic[0] == 0xFD.toByte() && magic[1] == '7'.code.toByte() &&
+            magic[2] == 'z'.code.toByte() && magic[3] == 'X'.code.toByte() &&
+            magic[4] == 'Z'.code.toByte() && magic[5] == 0x00.toByte()
+        val lowAsset = assetName.lowercase(Locale.ROOT)
+        val isTar = isGzip || isXz || lowAsset.endsWith(".tar") || lowAsset.endsWith(".tar.gz") ||
+            lowAsset.endsWith(".tgz") || lowAsset.endsWith(".tar.xz") || lowAsset.endsWith(".txz")
+
+        val prootTarget = File(binDir, "proot")
+        val prootStaging = File(binDir, "proot.staging.part")
+        val companionParts = mutableListOf<Pair<File, File>>()
+        val copyBuf = ByteArray(32 * 1024)
+
+        try {
+            when {
+                isZip -> {
+                    var foundProot = false
+                    ZipInputStream(BufferedInputStream(FileInputStream(stagedPartFile))).use { zis ->
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            if (!entry.isDirectory) {
+                                val classified = classifyProotArchiveEntry(entry.name)
+                                if (classified == "proot") {
+                                    FileOutputStream(prootStaging).use { fos ->
+                                        var n = zis.read(copyBuf)
+                                        while (n > 0) {
+                                            fos.write(copyBuf, 0, n)
+                                            n = zis.read(copyBuf)
+                                        }
+                                    }
+                                    if (isValidArm64ElfBinary(prootStaging)) {
+                                        foundProot = true
+                                    } else {
+                                        prootStaging.delete()
+                                    }
+                                } else if (classified != null) {
+                                    val cPart = File(binDir, "$classified.staging.part")
+                                    FileOutputStream(cPart).use { fos ->
+                                        var n = zis.read(copyBuf)
+                                        while (n > 0) {
+                                            fos.write(copyBuf, 0, n)
+                                            n = zis.read(copyBuf)
+                                        }
+                                    }
+                                    if (hasElfMagic(cPart)) {
+                                        companionParts += (cPart to File(binDir, classified))
+                                    } else {
+                                        cPart.delete()
+                                    }
+                                }
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
+                        }
+                    }
+                    if (!foundProot || !isValidArm64ElfBinary(prootStaging)) {
+                        throw IllegalStateException("ZIP archive '$assetName' did not contain a valid ARM64 ELF64 proot binary")
+                    }
+                }
+                isTar -> {
+                    var foundProot = false
+                    val rawIn = BufferedInputStream(FileInputStream(stagedPartFile), 64 * 1024)
+                    val decomp: InputStream = when {
+                        isGzip -> GZIPInputStream(rawIn, 64 * 1024)
+                        isXz -> XZCompressorInputStream(rawIn)
+                        else -> rawIn
+                    }
+                    TarArchiveInputStream(decomp).use { tar ->
+                        var entry = tar.nextEntry
+                        while (entry != null) {
+                            if (entry.isFile) {
+                                val classified = classifyProotArchiveEntry(entry.name)
+                                if (classified == "proot") {
+                                    FileOutputStream(prootStaging).use { fos ->
+                                        var n = tar.read(copyBuf)
+                                        while (n > 0) {
+                                            fos.write(copyBuf, 0, n)
+                                            n = tar.read(copyBuf)
+                                        }
+                                    }
+                                    if (isValidArm64ElfBinary(prootStaging)) {
+                                        foundProot = true
+                                    } else {
+                                        prootStaging.delete()
+                                    }
+                                } else if (classified != null) {
+                                    val cPart = File(binDir, "$classified.staging.part")
+                                    FileOutputStream(cPart).use { fos ->
+                                        var n = tar.read(copyBuf)
+                                        while (n > 0) {
+                                            fos.write(copyBuf, 0, n)
+                                            n = tar.read(copyBuf)
+                                        }
+                                    }
+                                    if (hasElfMagic(cPart)) {
+                                        companionParts += (cPart to File(binDir, classified))
+                                    } else {
+                                        cPart.delete()
+                                    }
+                                }
+                            }
+                            entry = tar.nextEntry
+                        }
+                    }
+                    if (!foundProot || !isValidArm64ElfBinary(prootStaging)) {
+                        throw IllegalStateException("Tar archive '$assetName' did not contain a valid ARM64 ELF64 proot binary")
+                    }
+                }
+                else -> {
+                    if (!isValidArm64ElfBinary(stagedPartFile)) {
+                        throw IllegalStateException(
+                            "Downloaded proot '$assetName' failed ARM64 ELF64 (EM_AARCH64) validation (${stagedPartFile.length()} bytes)"
+                        )
+                    }
+                    stagedPartFile.copyTo(prootStaging, overwrite = true)
+                }
+            }
+
+            for ((cPart, cDest) in companionParts) {
+                chmodExecutable755(cPart)
+                atomicMoveFile(cPart, cDest)
+                chmodExecutable755(cDest)
+                onLog("[PROOT] Installed companion binary/lib: ${cDest.name} (${cDest.length() / 1024} KB)")
+            }
+
+            chmodExecutable755(prootStaging)
+            atomicMoveFile(prootStaging, prootTarget)
+            chmodExecutable755(prootTarget)
+            if (!isValidArm64ElfBinary(prootTarget)) {
+                runCatching { prootTarget.delete() }
+                throw IllegalStateException("Final proot binary failed post-install ARM64 ELF64 check")
+            }
+            return prootTarget
+        } catch (t: Throwable) {
+            runCatching { prootStaging.delete() }
+            companionParts.forEach { (cPart, _) -> runCatching { cPart.delete() } }
+            throw t
+        }
+    }
+
+    /**
+     * Multi-source ARM64 PRoot resolver running strictly on `Dispatchers.IO`:
+     * 1. Local bundled check (`nativeLibraryDir/libproot.so`, `nativeLibraryDir/proot`, or `filesDir/snaplinux_bin/proot`)
+     *    passing ELF magic + `EM_AARCH64` check (zero download).
+     * 2. Primary GitHub Releases API (`ahmed-alnassif/proot` Android NDK static ARM64 build).
+     * 3. Fallback GitHub Releases API (`proot-me/proot`) or local user import via [importLocalProotUri].
+     */
+    suspend fun ensureArm64ProotBinary(
+        context: Context,
+        onLog: (String) -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        // Priority 1: Local bundled or already-installed verified ARM64 ELF64 proot
+        val existing = findProotBinary(context.filesDir, context.applicationInfo?.nativeLibraryDir)
+        if (existing != null) {
+            onLog("[PROOT] Using verified local ARM64 PRoot binary: ${existing.absolutePath} (${existing.length() / 1024} KB)")
+            return@withContext Result.success(existing)
+        }
+
+        // Remove any corrupt/0-byte/HTML leftover from earlier failed downloads
+        val binDir = snapLinuxBinDir(context.filesDir)
+        val staleTarget = File(binDir, "proot")
+        if (staleTarget.exists() && !isValidArm64ElfBinary(staleTarget)) {
+            runCatching { staleTarget.delete() }
+        }
+
+        val releaseSources = listOf(
+            "Primary Android NDK GitHub Releases (ahmed-alnassif/proot)" to PRIMARY_PROOT_RELEASE_API,
+            "Fallback GitHub Releases (proot-me/proot)" to FALLBACK_PROOT_RELEASE_API
+        )
+
+        var lastErr: Throwable? = null
+        for ((label, apiUrl) in releaseSources) {
+            val partFile = File(context.cacheDir, "proot_arm64_${System.nanoTime()}.part")
+            val attempt = runCatching {
+                onLog("[PROOT] Querying $label: $apiUrl ...")
+                val releaseJson = fetchGitHubReleaseJson(apiUrl)
+                val (assetName, downloadUrl) = selectArm64ProotAssetFromReleaseJson(releaseJson)
+                    ?: throw IllegalStateException("No ARM64/aarch64 asset found in $apiUrl release metadata")
+                onLog("[PROOT] Resolved ARM64 asset '$assetName' -> $downloadUrl")
+                downloadUrlToFile(downloadUrl, partFile) { bytes, total ->
+                    if (total > 0L && bytes == total) {
+                        onLog("[PROOT] Downloaded $assetName (${bytes / 1024} KB)")
+                    }
+                }
+                val installed = extractAndInstallProotFromArchiveOrBinary(
+                    stagedPartFile = partFile,
+                    assetName = assetName,
+                    binDir = binDir,
+                    onLog = onLog
+                )
+                installed
+            }
+            runCatching { partFile.delete() }
+            if (attempt.isSuccess) {
+                val bin = attempt.getOrThrow()
+                onLog("[PROOT] Installed verified ARM64 proot (${bin.length() / 1024} KB, EM_AARCH64, chmod 755)")
+                return@withContext Result.success(bin)
+            } else {
+                lastErr = attempt.exceptionOrNull()
+                onLog("[PROOT] $label failed: ${lastErr?.message}")
+            }
+        }
+
+        Result.failure(
+            IllegalStateException(
+                "Unable to provision ARM64 proot binary (${lastErr?.message ?: "all release sources failed"}). " +
+                    "You can import a local ARM64 proot binary or .zip using 'Import Local PRoot'."
+            )
+        )
+    }
+
+    /**
+     * Compatibility entry point delegating directly to [ensureArm64ProotBinary].
      */
     suspend fun ensureProotBinary(
         context: Context,
         onLog: (String) -> Unit = {}
-    ): Result<File> = withContext(Dispatchers.IO) {
-        val existing = findProotBinary(context.filesDir, context.applicationInfo?.nativeLibraryDir)
-        if (existing != null) {
-            onLog("[PROOT] Using verified PRoot binary: ${existing.absolutePath} (${existing.length() / 1024} KB)")
-            return@withContext Result.success(existing)
-        }
+    ): Result<File> = ensureArm64ProotBinary(context, onLog)
 
-        val target = File(snapLinuxBinDir(context.filesDir), "proot")
-        val tmp = File(context.cacheDir, "proot_arm64.part")
-        var lastErr: Throwable? = null
-        for (mirrorUrl in PROOT_ARM64_MIRRORS) {
-            onLog("[PROOT] Downloading ARM64 proot binary from $mirrorUrl ...")
-            val dl = runCatching {
-                downloadUrlToFile(mirrorUrl, tmp) { bytes, total ->
-                    if (total > 0L && bytes == total) {
-                        onLog("[PROOT] Downloaded ${bytes / 1024} KB")
+    /**
+     * Imports a user-selected local ARM64 `proot` binary or `.zip`/`.tar.*` archive via Android SAF
+     * strictly on `Dispatchers.IO`, verifying ELF64 `EM_AARCH64` and installing atomically.
+     */
+    suspend fun importLocalProotUri(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        onLog: (String) -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val partFile = File(context.cacheDir, "proot_import_${System.nanoTime()}.part")
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: return@withContext Result.failure(IllegalStateException("Cannot open selected PRoot file URI"))
+            input.use { src ->
+                FileOutputStream(partFile).use { dst ->
+                    src.copyTo(dst, bufferSize = 32 * 1024)
+                }
+            }
+            val installed = extractAndInstallProotFromArchiveOrBinary(
+                stagedPartFile = partFile,
+                assetName = displayName,
+                binDir = snapLinuxBinDir(context.filesDir),
+                onLog = onLog
+            )
+            onLog("[PROOT] Imported verified local ARM64 proot (${installed.length() / 1024} KB, chmod 755)")
+            Result.success(installed)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            runCatching { partFile.delete() }
+        }
+    }
+
+    private fun fetchGitHubReleaseJson(apiUrl: String): String {
+        var currentUrl = apiUrl
+        var redirects = 0
+        var conn: HttpURLConnection? = null
+        try {
+            while (redirects < 5) {
+                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "SnapVM-Studio/2.0 (Android; aarch64)")
+                }
+                val code = conn.responseCode
+                when {
+                    code in 300..399 -> {
+                        val loc = conn.getHeaderField("Location")
+                            ?: throw IllegalStateException("HTTP $code redirect without Location from $currentUrl")
+                        currentUrl = URL(URL(currentUrl), loc).toString()
+                        conn.disconnect()
+                        redirects++
+                    }
+                    code == HttpURLConnection.HTTP_OK -> {
+                        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }
+                    code == 403 || code == 429 -> {
+                        throw IllegalStateException("HTTP $code (GitHub API rate limit or forbidden) from $currentUrl")
+                    }
+                    else -> {
+                        throw IllegalStateException("HTTP $code from $currentUrl")
                     }
                 }
-                if (!hasElfMagic(tmp) || tmp.length() < 16_384L) {
-                    throw IllegalStateException("Downloaded proot failed ELF magic validation (${tmp.length()} bytes)")
-                }
-                target.parentFile?.mkdirs()
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-                target.setExecutable(true, false)
-                runCatching { Os.chmod(target.absolutePath, 0x1ED /* 0755 */) }
-                target
             }
-            if (dl.isSuccess) {
-                val bin = dl.getOrThrow()
-                onLog("[PROOT] Installed ARM64 proot (${bin.length() / 1024} KB, chmod 755)")
-                return@withContext Result.success(bin)
-            } else {
-                lastErr = dl.exceptionOrNull()
-                runCatching { tmp.delete() }
-                onLog("[PROOT] Mirror failed: ${lastErr?.message}")
-            }
+            throw IllegalStateException("Too many redirects querying $apiUrl")
+        } finally {
+            conn?.disconnect()
         }
-        Result.failure(
-            IllegalStateException("Unable to provision ARM64 proot binary: ${lastErr?.message ?: "all mirrors failed"}")
-        )
     }
 
     /**
@@ -585,11 +1085,28 @@ object SnapLinuxContainerEngine {
             addAll(guestCommand)
         }
 
-        val hostEnv = mapOf(
+        val hostEnv = linkedMapOf(
             "PROOT_TMP_DIR" to prootTmp.absolutePath,
             "PROOT_NO_SECCOMP" to "1",
             "TMPDIR" to prootTmp.absolutePath
         )
+        val binDir = prootBinary.parentFile
+        if (binDir != null && binDir.isDirectory) {
+            val loader64 = listOf(File(binDir, "loader"), File(binDir, "libproot-loader.so")).firstOrNull { it.isFile }
+            if (loader64 != null) {
+                hostEnv["PROOT_LOADER"] = loader64.absolutePath
+            }
+            val loader32 = listOf(File(binDir, "loader32"), File(binDir, "libproot-loader32.so")).firstOrNull { it.isFile }
+            if (loader32 != null) {
+                hostEnv["PROOT_LOADER_32"] = loader32.absolutePath
+            }
+            val hasSharedLibs = binDir.listFiles()?.any { f ->
+                f.isFile && (f.name.endsWith(".so") || f.name.contains(".so."))
+            } == true
+            if (hasSharedLibs) {
+                hostEnv["LD_LIBRARY_PATH"] = binDir.absolutePath
+            }
+        }
         return cmd to hostEnv
     }
 
@@ -815,31 +1332,43 @@ object SnapLinuxContainerEngine {
                     currentUrl = URL(URL(currentUrl), loc).toString()
                     conn.disconnect()
                     redirects++
-                } else if (code in 200..299) {
+                } else if (code == HttpURLConnection.HTTP_OK) {
                     break
                 } else {
                     throw IllegalStateException("HTTP $code from $currentUrl")
                 }
             }
             val activeConn = conn ?: throw IllegalStateException("Failed to open HTTP connection")
+            if (activeConn.responseCode != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException("HTTP ${activeConn.responseCode} from $currentUrl")
+            }
             val total = activeConn.contentLengthLong
             var downloaded = 0L
             var lastEmit = 0L
             val buf = ByteArray(64 * 1024)
-            BufferedInputStream(activeConn.inputStream, 64 * 1024).use { input ->
-                FileOutputStream(destFile).use { fos ->
-                    var n = input.read(buf)
-                    while (n > 0) {
-                        fos.write(buf, 0, n)
-                        downloaded += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 200L) {
-                            lastEmit = now
-                            onProgress(downloaded, total)
+            try {
+                BufferedInputStream(activeConn.inputStream, 64 * 1024).use { input ->
+                    FileOutputStream(destFile).use { fos ->
+                        var n = input.read(buf)
+                        while (n > 0) {
+                            fos.write(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 200L) {
+                                lastEmit = now
+                                onProgress(downloaded, total)
+                            }
+                            n = input.read(buf)
                         }
-                        n = input.read(buf)
                     }
                 }
+            } catch (t: Throwable) {
+                runCatching { destFile.delete() }
+                throw t
+            }
+            if (downloaded == 0L) {
+                runCatching { destFile.delete() }
+                throw IllegalStateException("HTTP 200 returned empty 0-byte body from $currentUrl")
             }
             onProgress(downloaded, total.takeIf { it > 0L } ?: downloaded)
         } finally {
