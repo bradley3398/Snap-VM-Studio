@@ -1862,19 +1862,28 @@ object BionicSoRepositoryManager {
     }.getOrDefault(false)
 
     private fun unzipToDirectory(zipFile: File, destDir: File) {
-        val canonicalDest = destDir.canonicalPath
+        destDir.mkdirs()
+        var entryCount = 0
         FileInputStream(zipFile).use { fis ->
             ZipInputStream(fis).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
+                    entryCount++
+                    if (entryCount > 4096) {
+                        throw SecurityException("Archive exceeded maximum entry limit.")
+                    }
                     if (!entry.isDirectory) {
                         val rel = entry.name.replace('\\', '/').trimStart('/')
-                        if (rel.isNotBlank() && !rel.contains("..")) {
+                        if (RootfsSafeIo.isArchiveEntryPathSafe(rel)) {
                             val out = File(destDir, rel)
-                            if (out.canonicalPath.startsWith(canonicalDest)) {
+                            if (RootfsSafeIo.isPathWithinRoot(destDir, out)) {
                                 out.parentFile?.mkdirs()
                                 FileOutputStream(out).use { fos -> zis.copyTo(fos, 32768) }
+                            } else {
+                                throw SecurityException("Archive entry escaped destination dir: ${entry.name}")
                             }
+                        } else {
+                            throw SecurityException("Rejected unsafe archive entry path: ${entry.name}")
                         }
                     }
                     zis.closeEntry()

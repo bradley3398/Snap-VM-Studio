@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,7 +91,15 @@ fun VmFloatingErrorWindow(
 
     LaunchedEffect(errors.size) {
         if (errors.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(errors.lastIndex) }
+            val last = errors.lastIndex
+            val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            runCatching {
+                if (last - lastVis > 10) {
+                    listState.scrollToItem(last)
+                } else {
+                    listState.animateScrollToItem(last)
+                }
+            }
         }
     }
 
@@ -296,7 +304,7 @@ fun VmFloatingErrorWindow(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    items(errors) { err ->
+                    itemsIndexed(errors, key = { index, err -> "${index}_${err.timestamp}_${err.stream}" }) { _, err ->
                         val tagColor = when (err.stream) {
                             "EGL_ERR", "VNC_ERR" -> Color(0xFFFF5252)
                             "STDERR" -> Color(0xFFFF8A80)
@@ -473,7 +481,7 @@ fun VmErrorsModalDialog(
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(errors) { err ->
+                            itemsIndexed(errors, key = { index, err -> "${index}_${err.timestamp}_${err.stream}" }) { _, err ->
                                 val color = when (err.stream) {
                                     "EGL_ERR", "VNC_ERR", "STDERR" -> Color(0xFFFF6B6B)
                                     "VIRGL" -> Color(0xFF00E5FF)

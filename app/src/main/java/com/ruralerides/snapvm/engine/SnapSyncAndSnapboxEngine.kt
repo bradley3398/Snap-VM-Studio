@@ -20,6 +20,8 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -34,6 +36,9 @@ import java.util.zip.ZipOutputStream
 object SnapSyncAndSnapboxEngine {
 
     const val SNAPBOX_SCHEMA_VERSION = 2
+    private const val MAX_SNAPBOX_MANIFEST_BYTES = 512 * 1024
+    private const val MAX_SNAPBOX_TOTAL_BYTES = 128L * 1024L * 1024L
+    private const val MAX_SNAPBOX_ENTRIES = 2048
 
     data class SnapDropServerInfo(
         val isRunning: Boolean,
@@ -133,12 +138,14 @@ object SnapSyncAndSnapboxEngine {
         )
     }
 
+    @Synchronized
     fun startSnapDropServer(filesDir: File, preferredPort: Int = 8787): SnapDropServerInfo {
         if (dropSocket?.let { !it.isClosed } == true) {
             return currentSnapDropInfo(filesDir)
         }
         val sharedDir = SnapShellEngine.sharedDir(filesDir)
-        activePin = (100000 + SecureRandom().nextInt(900000)).toString()
+        val sessionPin = (100000 + SecureRandom().nextInt(900000)).toString()
+        activePin = sessionPin
         dropJob = scope.launch {
             val sock = runCatching { ServerSocket(preferredPort) }
                 .getOrElse { runCatching { ServerSocket(0) }.getOrNull() }
@@ -147,12 +154,13 @@ object SnapSyncAndSnapboxEngine {
             activePort = sock.localPort
             while (isActive && !sock.isClosed) {
                 val client = runCatching { sock.accept() }.getOrNull() ?: break
-                launch { serveSnapDropClient(client, sharedDir, activePin) }
+                launch { serveSnapDropClient(client, sharedDir, sessionPin) }
             }
         }
         return currentSnapDropInfo(filesDir)
     }
 
+    @Synchronized
     fun stopSnapDropServer() {
         runCatching { dropSocket?.close() }
         dropSocket = null
@@ -161,42 +169,69 @@ object SnapSyncAndSnapboxEngine {
         activePin = ""
     }
 
+    internal fun isSafeSnapDropTarget(sharedDir: File, rawRequestPath: String): File? {
+        val decoded = runCatching { URLDecoder.decode(rawRequestPath, "UTF-8") }.getOrDefault(rawRequestPath)
+        val cleanPath = decoded.trimStart('/')
+        if (cleanPath.isEmpty() || !RootfsSafeIo.isArchiveEntryPathSafe(cleanPath)) return null
+        val target = File(sharedDir, cleanPath).canonicalFile
+        return if (RootfsSafeIo.isPathWithinRoot(sharedDir, target)) target else null
+    }
+
     private fun serveSnapDropClient(socket: Socket, sharedDir: File, pin: String) {
         socket.use { s ->
             s.soTimeout = 5_000
             val reader = BufferedReader(InputStreamReader(s.getInputStream()))
             val reqLine = reader.readLine() ?: return
             val rawPath = reqLine.split(' ').getOrNull(1) ?: "/"
-            val suppliedPin = rawPath.substringAfter("pin=", "").substringBefore('&')
-            if (suppliedPin != pin) {
+            val rawTarget = rawPath.substringBefore('?')
+            val rawQuery = rawPath.substringAfter('?', "")
+            val suppliedPin = rawQuery.split('&')
+                .firstOrNull { it.startsWith("pin=") }
+                ?.substringAfter("pin=")
+                ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                ?.trim()
+            if (!RootfsSafeIo.constantTimeEquals(pin, suppliedPin)) {
                 val html = "<html><body style='background:#0B0F14;color:#E2E8F0;font-family:sans-serif;padding:24px'>" +
                     "<h2>SnapDrop PIN Required</h2><p>Append <code>?pin=YOUR_6_DIGIT_PIN</code> or scan the QR code in SnapVM Studio.</p></body></html>"
                 writeHttpResponse(s, 401, "text/html; charset=utf-8", html.toByteArray())
                 return
             }
 
-            val cleanPath = rawPath.substringBefore('?').trimStart('/')
-            if (cleanPath.isEmpty()) {
+            val decodedTarget = runCatching { URLDecoder.decode(rawTarget, "UTF-8") }
+                .getOrDefault(rawTarget)
+                .trimStart('/')
+            if (decodedTarget.isEmpty()) {
                 val files = sharedDir.listFiles()?.sortedBy { it.name }.orEmpty()
                 val rows = files.joinToString("") { f ->
-                    val safeName = f.name.replace("<", "").replace(">", "")
+                    val safeLabel = RootfsSafeIo.escapeHtmlStrict(f.name)
+                    val encodedHref = URLEncoder.encode(f.name, "UTF-8").replace("+", "%20")
+                    val safePin = RootfsSafeIo.escapeHtmlStrict(pin)
                     if (f.isFile) {
-                        "<li><a style='color:#38BDF8' href='/$safeName?pin=$pin'>$safeName</a> (${f.length() / 1024} KB)</li>"
+                        "<li><a style='color:#38BDF8' href='/$encodedHref?pin=$safePin'>$safeLabel</a> (${f.length() / 1024} KB)</li>"
                     } else {
-                        "<li><b>[DIR]</b> $safeName</li>"
+                        "<li><b>[DIR]</b> $safeLabel</li>"
                     }
                 }
                 val html = "<html><body style='background:#0B0F14;color:#E2E8F0;font-family:sans-serif;padding:24px'>" +
                     "<h2>SnapDrop LAN — ~/SnapShared</h2><ul>$rows</ul></body></html>"
                 writeHttpResponse(s, 200, "text/html; charset=utf-8", html.toByteArray())
             } else {
-                val target = File(sharedDir, cleanPath).canonicalFile
-                if (!target.path.startsWith(sharedDir.canonicalPath) || !target.isFile) {
+                val target = isSafeSnapDropTarget(sharedDir, rawTarget)
+                if (target == null || !target.isFile) {
                     writeHttpResponse(s, 404, "text/plain", "Not found".toByteArray())
                     return
                 }
-                val bytes = runCatching { target.readBytes() }.getOrElse { ByteArray(0) }
-                writeHttpResponse(s, 200, "application/octet-stream", bytes)
+                val len = target.length().coerceAtLeast(0L)
+                val hdr = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: $len\r\n" +
+                    "Cache-Control: no-store\r\n" +
+                    "X-Content-Type-Options: nosniff\r\n" +
+                    "Connection: close\r\n\r\n"
+                val out = s.getOutputStream()
+                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                FileInputStream(target).use { it.copyTo(out, 65536) }
+                out.flush()
             }
         }
     }
@@ -210,6 +245,8 @@ object SnapSyncAndSnapboxEngine {
         val hdr = "HTTP/1.1 $code $status\r\n" +
             "Content-Type: $contentType\r\n" +
             "Content-Length: ${body.size}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
             "Connection: close\r\n\r\n"
         val out = socket.getOutputStream()
         out.write(hdr.toByteArray(Charsets.US_ASCII))
@@ -284,21 +321,54 @@ object SnapSyncAndSnapboxEngine {
             val canonicalTarget = targetDir.canonicalFile
             var manifest: SnapboxManifestV2? = null
             var extracted = 0
+            var entryCount = 0
+            var totalBytes = 0L
 
             ZipInputStream(FileInputStream(snapboxFile)).use { zis ->
+                val buf = ByteArray(16384)
                 while (true) {
                     val entry = zis.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > MAX_SNAPBOX_ENTRIES) {
+                        throw SecurityException("Archive exceeds maximum entry limit ($MAX_SNAPBOX_ENTRIES)")
+                    }
+                    if (!RootfsSafeIo.isArchiveEntryPathSafe(entry.name)) {
+                        throw SecurityException("Unsafe archive entry path: ${entry.name}")
+                    }
                     if (entry.name == "manifest.json") {
-                        val txt = zis.bufferedReader(Charsets.UTF_8).readText()
+                        val manifestBuf = java.io.ByteArrayOutputStream()
+                        while (true) {
+                            val read = zis.read(buf)
+                            if (read <= 0) break
+                            if (manifestBuf.size() + read > MAX_SNAPBOX_MANIFEST_BYTES) {
+                                throw SecurityException("manifest.json exceeds size limit")
+                            }
+                            manifestBuf.write(buf, 0, read)
+                        }
+                        val txt = manifestBuf.toString(Charsets.UTF_8.name())
                         manifest = SnapboxManifestV2.fromJson(JSONObject(txt))
                     } else if (!entry.isDirectory && entry.name.startsWith("payload/")) {
-                        val safeRel = entry.name.removePrefix("payload/").replace("..", "_")
-                        val out = File(canonicalTarget, safeRel).canonicalFile
-                        if (out.path.startsWith(canonicalTarget.path)) {
-                            out.parentFile?.mkdirs()
-                            FileOutputStream(out).use { zis.copyTo(it) }
-                            extracted++
+                        val safeRel = entry.name.removePrefix("payload/")
+                        if (!RootfsSafeIo.isArchiveEntryPathSafe(safeRel)) {
+                            throw SecurityException("Unsafe payload path: ${entry.name}")
                         }
+                        val out = File(canonicalTarget, safeRel).canonicalFile
+                        if (!RootfsSafeIo.isPathWithinRoot(canonicalTarget, out)) {
+                            throw SecurityException("Archive entry escapes target root: ${entry.name}")
+                        }
+                        out.parentFile?.mkdirs()
+                        FileOutputStream(out).use { fos ->
+                            while (true) {
+                                val read = zis.read(buf)
+                                if (read <= 0) break
+                                totalBytes += read
+                                if (totalBytes > MAX_SNAPBOX_TOTAL_BYTES) {
+                                    throw SecurityException("Archive exceeds decompressed size limit")
+                                }
+                                fos.write(buf, 0, read)
+                            }
+                        }
+                        extracted++
                     }
                     zis.closeEntry()
                 }

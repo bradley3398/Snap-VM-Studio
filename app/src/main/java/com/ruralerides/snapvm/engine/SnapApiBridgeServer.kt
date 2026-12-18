@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.engine
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ClipData
@@ -7,11 +8,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,6 +77,7 @@ object SnapApiBridgeServer {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    @Synchronized
     fun start(context: Context, preferredPort: Int = DEFAULT_PORT): Int {
         if (isRunning()) return activePort
         val appCtx = context.applicationContext
@@ -96,6 +100,7 @@ object SnapApiBridgeServer {
         return activePort
     }
 
+    @Synchronized
     fun stop() {
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -114,9 +119,11 @@ object SnapApiBridgeServer {
             val path = parts[1].substringBefore('?')
 
             val headers = linkedMapOf<String, String>()
-            while (true) {
+            var headerLines = 0
+            while (headerLines < 64) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
+                headerLines++
                 val colon = line.indexOf(':')
                 if (colon > 0) {
                     headers[line.substring(0, colon).trim().lowercase(Locale.ROOT)] =
@@ -138,7 +145,7 @@ object SnapApiBridgeServer {
             // Health endpoint is public on loopback; all other endpoints require bearer token
             if (path != "/v1/health") {
                 val auth = headers["authorization"].orEmpty()
-                if (auth != "Bearer $sessionToken") {
+                if (!RootfsSafeIo.constantTimeEquals("Bearer $sessionToken", auth)) {
                     writeJsonResponse(s, 401, JSONObject().put("error", "unauthorized"))
                     return
                 }
@@ -205,6 +212,8 @@ object SnapApiBridgeServer {
         val header = "HTTP/1.1 $code $statusText\r\n" +
             "Content-Type: application/json\r\n" +
             "Content-Length: ${bytes.size}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
             "Connection: close\r\n\r\n"
         val out = socket.getOutputStream()
         out.write(header.toByteArray(Charsets.US_ASCII))
@@ -248,6 +257,11 @@ object SnapApiBridgeServer {
 
     fun postLocalNotification(context: Context, title: String, message: String) {
         runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val ch = NotificationChannel(
@@ -283,8 +297,10 @@ object SnapApiBridgeServer {
 
     fun isSafeExternalUrl(url: String): Boolean {
         val trimmed = url.trim()
-        return trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("http://", ignoreCase = true)
+        if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) return false
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        return (scheme == "https" || scheme == "http") && !uri.host.isNullOrBlank()
     }
 
     fun openSafeExternalUrl(context: Context, url: String): Boolean {

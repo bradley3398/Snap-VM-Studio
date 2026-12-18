@@ -305,8 +305,11 @@ object SnapDeckAndSiliconEngine {
         }
 
         private fun buildBridgeHtmlPage(desc: PcBridgeSessionDescriptor): String {
-            val safeVnc = desc.vncUri.replace("<", "").replace(">", "")
-            val safeIp = desc.lanIp.replace("<", "").replace(">", "")
+            val safeVnc = RootfsSafeIo.escapeHtmlStrict(
+                desc.vncUri.takeIf { it.startsWith("vnc://", ignoreCase = true) } ?: "vnc://127.0.0.1:${desc.vncPort}"
+            )
+            val safeIp = RootfsSafeIo.escapeHtmlStrict(desc.lanIp)
+            val safePort = desc.vncPort.coerceIn(1, 65535)
             return """
                 <!doctype html><html lang="en"><head><meta charset="utf-8">
                 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -318,7 +321,7 @@ object SnapDeckAndSiliconEngine {
                 a.btn{display:inline-block;margin-top:12px;background:#38BDF8;color:#04121C;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:700}
                 </style></head><body>
                 <div class="card"><h2>SnapDeX Local Bridge Active</h2>
-                <p>Host: <code>$safeIp</code> • VNC Port: <code>${desc.vncPort}</code></p>
+                <p>Host: <code>$safeIp</code> • VNC Port: <code>$safePort</code></p>
                 <p>Open in any VNC client (TigerVNC, RealVNC, Remmina, Screen Sharing):</p>
                 <p><code>$safeVnc</code></p>
                 <a class="btn" href="$safeVnc">Launch VNC Client</a>

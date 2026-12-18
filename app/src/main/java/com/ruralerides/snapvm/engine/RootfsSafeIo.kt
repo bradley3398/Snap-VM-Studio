@@ -649,4 +649,52 @@ object RootfsSafeIo {
         val norm = cur.normalize()
         return if (norm.startsWith(root)) norm else root
     }
+
+    /**
+     * Strict canonical path-confinement check using `Path.startsWith`, preventing sibling-prefix
+     * directory traversal (`../root_other/file` falsely matching `root`).
+     */
+    fun isPathWithinRoot(root: File, candidate: File): Boolean = runCatching {
+        val rootPath = root.canonicalFile.toPath()
+        val candidatePath = candidate.canonicalFile.toPath()
+        candidatePath.startsWith(rootPath)
+    }.getOrDefault(false)
+
+    /**
+     * Rejects empty, null-byte, drive-colon, absolute, or `..` traversal archive entry paths.
+     */
+    fun isArchiveEntryPathSafe(entryName: String): Boolean {
+        if (entryName.isBlank() || entryName.contains('\u0000') || entryName.contains(':')) return false
+        val normalized = entryName.replace('\\', '/')
+        if (normalized.startsWith("/")) return false
+        val segments = normalized.split('/')
+        return segments.none { it == ".." }
+    }
+
+    /**
+     * Constant-time UTF-8 comparison using `MessageDigest.isEqual` to protect PIN/token verification.
+     */
+    fun constantTimeEquals(expected: String, candidate: String?): Boolean {
+        if (expected.isEmpty() || candidate == null) return false
+        return java.security.MessageDigest.isEqual(
+            expected.toByteArray(StandardCharsets.UTF_8),
+            candidate.toByteArray(StandardCharsets.UTF_8)
+        )
+    }
+
+    /**
+     * Strict HTML & attribute escaping (`&`, `<`, `>`, `"`, `'`) to block markup/JS attribute injection.
+     */
+    fun escapeHtmlStrict(raw: String): String = buildString(raw.length + 8) {
+        for (ch in raw) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
+    }
 }

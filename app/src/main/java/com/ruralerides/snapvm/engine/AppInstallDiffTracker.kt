@@ -158,7 +158,7 @@ object AppInstallDiffTracker {
         var deletedFiles = 0
         manifest.ownedFiles.forEach { rel ->
             val target = File(prefixDir, rel)
-            if (target.isFile && target.canonicalPath.startsWith(prefixDir.canonicalPath)) {
+            if (target.isFile && RootfsSafeIo.isPathWithinRoot(prefixDir, target)) {
                 target.parentFile?.let { candidateDirs += it }
                 if (runCatching { target.delete() }.getOrDefault(false)) {
                     deletedFiles++
@@ -172,7 +172,7 @@ object AppInstallDiffTracker {
         candidateDirs.sortedByDescending { it.path.length }.forEach { dir ->
             var cursor: File? = dir
             while (cursor != null && cursor.isDirectory && cursor.canonicalPath !in protectedCanonical &&
-                cursor.canonicalPath.startsWith(prefixDir.canonicalPath)
+                RootfsSafeIo.isPathWithinRoot(prefixDir, cursor)
             ) {
                 if (cursor.listFiles().isNullOrEmpty()) {
                     if (runCatching { cursor.delete() }.getOrDefault(false)) {

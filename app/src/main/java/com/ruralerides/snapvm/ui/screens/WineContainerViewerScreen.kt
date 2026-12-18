@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -3136,7 +3137,7 @@ private fun WineLogsPanel(
                     )
                 }
             } else {
-                items(filteredLogs) { entry ->
+                itemsIndexed(filteredLogs, key = { index, entry -> "${index}_${entry.timestamp}_${entry.stream}" }) { _, entry ->
                     Text(
                         text = "[${entry.stream}] ${entry.text}",
                         style = MaterialTheme.typography.bodySmall.copy(

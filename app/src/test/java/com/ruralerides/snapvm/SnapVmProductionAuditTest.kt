@@ -42,6 +42,7 @@ import com.ruralerides.snapvm.engine.SnapLinuxProcessAndSecurityEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
 import com.ruralerides.snapvm.engine.SnapCheckpoint2ExtrasEngine
+import com.ruralerides.snapvm.engine.SnapApiBridgeServer
 import com.ruralerides.snapvm.engine.SnapDeckAndSiliconEngine
 import com.ruralerides.snapvm.engine.SnapGpuDriverManager
 import com.ruralerides.snapvm.engine.SnapInputAndDisplayShaderEngine
@@ -51,10 +52,12 @@ import com.ruralerides.snapvm.engine.SnapPlayLibraryEngine
 import com.ruralerides.snapvm.engine.SnapPowerAndStorageSuiteEngine
 import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
+import com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine
 import com.ruralerides.snapvm.engine.SnapViewerNavigationRouter
 import com.ruralerides.snapvm.engine.SnapVmAdaptiveGovernor
 import com.ruralerides.snapvm.engine.SnapVmFramePacer
 import com.ruralerides.snapvm.engine.SnapWorkstationEcosystemEngine
+import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
 import com.ruralerides.snapvm.engine.WinePerformanceManager
 import com.ruralerides.snapvm.viewmodel.AppTab
 import com.ruralerides.snapvm.viewmodel.SnapVmWorkspaceMode
@@ -5943,6 +5946,103 @@ class SnapVmProductionAuditTest {
         assertEquals("none", env["VKD3D_DEBUG"])
         assertEquals("false", env["MESA_SHADER_CACHE_DISABLE"])
         assertEquals("60", env["DXVK_FRAME_RATE"])
+    }
+
+    @Test
+    fun `RootfsSafeIo path confinement, archive entry safety, constant-time compare, and HTML strict escaping reject bypasses`() {
+        val tempRoot = Files.createTempDirectory("snapvm_safeio_confinement").toFile()
+        try {
+            val root = File(tempRoot, "rootfs").apply { mkdirs() }
+            val siblingDir = File(tempRoot, "rootfs_other").apply { mkdirs() }
+            val insideFile = File(root, "etc/hostname")
+            val siblingFile = File(siblingDir, "secret.txt")
+            val parentEscape = File(root, "../rootfs_other/secret.txt")
+
+            assertTrue("Canonical path inside root must pass", RootfsSafeIo.isPathWithinRoot(root, insideFile))
+            assertFalse("Sibling prefix escape must fail", RootfsSafeIo.isPathWithinRoot(root, siblingFile))
+            assertFalse("Parent traversal escape must fail", RootfsSafeIo.isPathWithinRoot(root, parentEscape))
+
+            assertTrue(RootfsSafeIo.isArchiveEntryPathSafe("lib/libvulkan.so"))
+            assertFalse(RootfsSafeIo.isArchiveEntryPathSafe(""))
+            assertFalse(RootfsSafeIo.isArchiveEntryPathSafe("../evil"))
+            assertFalse(RootfsSafeIo.isArchiveEntryPathSafe("foo/../../evil"))
+            assertFalse(RootfsSafeIo.isArchiveEntryPathSafe("/etc/passwd"))
+            assertFalse(RootfsSafeIo.isArchiveEntryPathSafe("C:\\Windows\\system32\\cmd.exe"))
+            assertFalse(RootfsSafeIo.isArchiveEntryPathSafe("name\u0000.txt"))
+
+            assertTrue(RootfsSafeIo.constantTimeEquals("Bearer secret123", "Bearer secret123"))
+            assertFalse(RootfsSafeIo.constantTimeEquals("Bearer secret123", "Bearer secret124"))
+            assertFalse(RootfsSafeIo.constantTimeEquals("", ""))
+            assertFalse(RootfsSafeIo.constantTimeEquals("Bearer secret123", null))
+
+            val escaped = RootfsSafeIo.escapeHtmlStrict("""<img src="x" onerror='alert(1)'>&""")
+            assertFalse(escaped.contains("<"))
+            assertFalse(escaped.contains(">"))
+            assertFalse(escaped.contains("'"))
+            assertFalse(escaped.contains("\""))
+            assertTrue(escaped.contains("&#39;"))
+            assertTrue(escaped.contains("&quot;"))
+            assertTrue(escaped.contains("&amp;"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `SnapDrop and snapbox v2 reject directory traversal and escape targets`() = runBlocking {
+        val tempRoot = Files.createTempDirectory("snapvm_snapbox_security").toFile()
+        try {
+            val sharedDir = File(tempRoot, "SnapShared").apply { mkdirs() }
+            val siblingFile = File(tempRoot, "SnapShared_secret.txt").apply { writeText("secret") }
+            val okFile = File(sharedDir, "readme.txt").apply { writeText("ok") }
+
+            assertNull(SnapSyncAndSnapboxEngine.isSafeSnapDropTarget(sharedDir, "../SnapShared_secret.txt"))
+            assertNull(SnapSyncAndSnapboxEngine.isSafeSnapDropTarget(sharedDir, "/%2e%2e/SnapShared_secret.txt"))
+            assertEquals(okFile.canonicalPath, SnapSyncAndSnapboxEngine.isSafeSnapDropTarget(sharedDir, "/readme.txt")?.canonicalPath)
+
+            val badArchive = File(tempRoot, "traversal.snapbox")
+            ZipOutputStream(FileOutputStream(badArchive)).use { zos ->
+                zos.putNextEntry(ZipEntry("manifest.json"))
+                zos.write("""{"schemaVersion":2,"containerName":"Evil"}""".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("payload/../../outside.txt"))
+                zos.write("pwn".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+
+            val profile = UniversalDeviceProfiler.probeDevice(ApplicationProvider.getApplicationContext())
+            val importTarget = File(tempRoot, "imported_container")
+            val result = SnapSyncAndSnapboxEngine.importSnapboxV2(badArchive, importTarget, profile)
+            assertTrue("Snapbox import must fail on traversal archive entry", result.isFailure)
+            assertFalse("Outside file must never be created", File(tempRoot, "outside.txt").exists())
+            assertTrue("Sibling secret file untouched", siblingFile.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `snap-svc binds local-http and code-server strictly to loopback 127_0_0_1`() {
+        val tempRoot = Files.createTempDirectory("snapvm_snapsvc_bind").toFile()
+        try {
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(tempRoot)
+            val snapSvc = File(tempRoot, "usr/local/bin/snap-svc").readText()
+            assertTrue("http.server must bind to 127.0.0.1", snapSvc.contains("http.server 8080 --bind 127.0.0.1"))
+            assertTrue("code-server must bind to 127.0.0.1:8443", snapSvc.contains("--bind-addr 127.0.0.1:8443"))
+            assertFalse("snap-svc must not bind services to 0.0.0.0", snapSvc.contains("0.0.0.0"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `SnapApiBridgeServer external URL validator restricts scheme and host safely`() {
+        assertTrue(SnapApiBridgeServer.isSafeExternalUrl("https://github.com/ruralerides/snapvm"))
+        assertTrue(SnapApiBridgeServer.isSafeExternalUrl("http://127.0.0.1:8080/status"))
+        assertFalse(SnapApiBridgeServer.isSafeExternalUrl("javascript:alert(1)"))
+        assertFalse(SnapApiBridgeServer.isSafeExternalUrl("file:///etc/passwd"))
+        assertFalse(SnapApiBridgeServer.isSafeExternalUrl("https:///missing-host"))
+        assertFalse(SnapApiBridgeServer.isSafeExternalUrl("https://example.com/\nX-Header: bad"))
     }
 }
 

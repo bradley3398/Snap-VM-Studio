@@ -274,9 +274,11 @@ class HostGuestShareServer(
             val queryParams = parseQueryParams(rawQuery)
 
             val headers = LinkedHashMap<String, String>()
-            while (true) {
+            var headerLines = 0
+            while (headerLines < 64) {
                 val line = readLineCrLf(input) ?: break
                 if (line.isEmpty()) break
+                headerLines++
                 val colon = line.indexOf(':')
                 if (colon > 0) {
                     headers[line.substring(0, colon).trim().lowercase(Locale.US)] =
@@ -385,7 +387,7 @@ class HostGuestShareServer(
                     )
                 }
                 "LOCK" -> {
-                    val href = buildHref(segments, isDir = false)
+                    val href = escapeXml(buildHref(segments, isDir = false))
                     val token = "opaquelocktoken:${System.currentTimeMillis()}"
                     val xml = """<?xml version="1.0" encoding="utf-8" ?>
 <D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>
@@ -733,7 +735,7 @@ class HostGuestShareServer(
     private fun writeFileAtomically(target: File, bytes: ByteArray) {
         val parent = target.parentFile ?: File(".")
         parent.mkdirs()
-        val tmp = File(parent, "${target.name}.tmp")
+        val tmp = File(parent, ".${target.name}.${System.nanoTime()}.tmp")
         if (tmp.exists()) tmp.delete()
         try {
             tmp.writeBytes(bytes)
@@ -864,18 +866,8 @@ class HostGuestShareServer(
         return remoteAddr != null && remoteAddr.isLoopbackAddress
     }
 
-    private fun constantTimeEquals(a: String, b: String): Boolean {
-        val ab = a.toByteArray(StandardCharsets.UTF_8)
-        val bb = b.toByteArray(StandardCharsets.UTF_8)
-        var diff = ab.size xor bb.size
-        val max = maxOf(ab.size, bb.size)
-        for (i in 0 until max) {
-            val x = if (i < ab.size) ab[i].toInt() else 0
-            val y = if (i < bb.size) bb[i].toInt() else 0
-            diff = diff or (x xor y)
-        }
-        return diff == 0
-    }
+    private fun constantTimeEquals(a: String, b: String): Boolean =
+        RootfsSafeIo.constantTimeEquals(a, b)
 
     private fun parseQueryParams(rawQuery: String): Map<String, String> {
         if (rawQuery.isBlank()) return emptyMap()
@@ -977,7 +969,7 @@ class HostGuestShareServer(
             append("dz.ondragover=e=>{e.preventDefault();dz.style.borderColor='#a5f3fc';};")
             append("dz.ondragleave=()=>{dz.style.borderColor='#38bdf8';};")
             append("dz.ondrop=async e=>{e.preventDefault();dz.style.borderColor='#38bdf8';for(const f of e.dataTransfer.files){st.textContent='Uploading '+f.name+'...';const fd=new FormData();fd.append('file',f);await fetch('")
-                .append(postAction)
+                .append(escapeJson(currentRel + tokenSuffix))
                 .append("',{method:'POST',body:fd});}location.reload();};</script>")
             append("</body></html>")
         }
@@ -985,7 +977,7 @@ class HostGuestShareServer(
 
     private fun writeSimpleResponse(output: OutputStream, status: String, contentType: String, body: String) {
         val bytes = body.toByteArray(StandardCharsets.UTF_8)
-        val hdr = "HTTP/1.1 $status\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        val hdr = "HTTP/1.1 $status\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
         output.write(hdr.toByteArray(StandardCharsets.UTF_8))
         if (bytes.isNotEmpty()) output.write(bytes)
     }
@@ -1062,7 +1054,8 @@ class HostGuestShareServer(
     }
 
     private fun escapeXml(s: String): String =
-        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        RootfsSafeIo.escapeHtmlStrict(s)
 
-    private fun escapeHtml(s: String): String = escapeXml(s)
+    private fun escapeHtml(s: String): String =
+        RootfsSafeIo.escapeHtmlStrict(s)
 }

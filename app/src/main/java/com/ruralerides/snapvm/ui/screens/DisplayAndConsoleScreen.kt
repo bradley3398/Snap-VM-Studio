@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -3874,7 +3875,7 @@ private fun DisplayConsoleProKeyboardToolbar(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items((1..12).toList()) { fn ->
+                items((1..12).toList(), key = { it }) { fn ->
                     val keysym = 0xFFBE + (fn - 1)
                     ProKeyButton("F$fn") {
                         onSendVncKeyWithModifiers(keysym, stickyCtrl, stickyAlt, stickyShift, stickySuper)
@@ -3976,7 +3977,14 @@ private fun DisplayConsoleSerialAndLogPane(
 
     LaunchedEffect(filteredConsoleLogs.size) {
         if (filteredConsoleLogs.isNotEmpty()) {
-            logListState.animateScrollToItem(filteredConsoleLogs.lastIndex)
+            val last = filteredConsoleLogs.lastIndex
+            val lastVisible = logListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (last - lastVisible > 10) {
+                logListState.scrollToItem(last)
+            } else {
+                kotlinx.coroutines.delay(60)
+                logListState.animateScrollToItem(last)
+            }
         }
     }
 
@@ -4235,7 +4243,7 @@ private fun DisplayConsoleSerialAndLogPane(
                     .testTag("qemu_logcat_list"),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                items(filteredConsoleLogs) { line ->
+                itemsIndexed(filteredConsoleLogs, key = { index, line -> "${index}_${line.timestamp}_${line.stream}" }) { _, line ->
                     val lineColor = when (line.stream) {
                         "STDERR", "EGL_ERR" -> MaterialTheme.colorScheme.error
                         "VIRGL" -> Color(0xFF00E5FF)

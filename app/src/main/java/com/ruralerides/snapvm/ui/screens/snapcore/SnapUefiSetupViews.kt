@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -851,6 +852,18 @@ private fun UefiShellTab(
     onExecuteCommand: (String) -> Unit
 ) {
     var cmdInput by remember { mutableStateOf("") }
+    val shellListState = rememberLazyListState()
+    LaunchedEffect(state.shellLines.size) {
+        if (state.shellLines.isNotEmpty()) {
+            val last = state.shellLines.lastIndex
+            val lastVis = shellListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (last - lastVis > 10) {
+                shellListState.scrollToItem(last)
+            } else {
+                shellListState.animateScrollToItem(last)
+            }
+        }
+    }
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Quick command buttons
         Row(
@@ -894,8 +907,11 @@ private fun UefiShellTab(
                 .border(1.dp, UefiBorder, RoundedCornerShape(8.dp))
                 .padding(8.dp)
         ) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                items(state.shellLines) { line ->
+            LazyColumn(
+                state = shellListState,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                itemsIndexed(state.shellLines, key = { idx, line -> "${idx}_${line.hashCode()}" }) { _, line ->
                     Text(
                         text = line,
                         color = if (line.startsWith("Shell>")) UefiAccentCyan else Color(0xFFCBD5E1),

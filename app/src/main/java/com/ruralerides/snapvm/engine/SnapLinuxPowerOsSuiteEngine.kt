@@ -825,15 +825,15 @@ object SnapLinuxPowerOsSuiteEngine {
                       fi
                       ;;
                     local-http)
-                      python3 -m http.server 8080 --directory /root/SnapShared >/tmp/snap-http.log 2>&1 &
+                      python3 -m http.server 8080 --bind 127.0.0.1 --directory /root/SnapShared >/tmp/snap-http.log 2>&1 &
                       echo ${'$'}! > "${'$'}PID_DIR/local-http.pid"
-                      echo "[snap-svc] local-http serving /root/SnapShared on http://${'$'}(lan_ip):8080"
+                      echo "[snap-svc] local-http serving /root/SnapShared on http://127.0.0.1:8080"
                       ;;
                     code-server)
                       if command -v code-server >/dev/null 2>&1; then
-                        code-server --bind-addr 0.0.0.0:8443 --auth none /root/SnapShared >/tmp/snap-code.log 2>&1 &
+                        code-server --bind-addr 127.0.0.1:8443 --auth none /root/SnapShared >/tmp/snap-code.log 2>&1 &
                         echo ${'$'}! > "${'$'}PID_DIR/code-server.pid"
-                        echo "[snap-svc] code-server active on http://${'$'}(lan_ip):8443"
+                        echo "[snap-svc] code-server active on http://127.0.0.1:8443"
                       else
                         echo "[snap-svc] code-server not installed. Install via SnapStore."
                         exit 1

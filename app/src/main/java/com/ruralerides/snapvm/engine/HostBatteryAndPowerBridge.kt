@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -12,9 +13,14 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.ruralerides.snapvm.data.AppDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -36,7 +42,9 @@ class HostBatteryAndPowerBridge(private val context: Context) {
     private val _batteryState = MutableStateFlow(HostBatterySnapshot())
     val batteryState: StateFlow<HostBatterySnapshot> = _batteryState.asStateFlow()
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var receiver: BroadcastReceiver? = null
+    private var qmpProbeJob: Job? = null
     private var qmpProbedForSession = false
     private var hasAcpiPowerNode = false
 
@@ -61,7 +69,12 @@ class HostBatteryAndPowerBridge(private val context: Context) {
             }
         }
         try {
-            val sticky = context.registerReceiver(br, intentFilter)
+            val sticky = ContextCompat.registerReceiver(
+                context,
+                br,
+                intentFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             receiver = br
             if (sticky != null) {
                 val initSnap = parseBatteryIntent(sticky, hasAcpiPowerNode)
@@ -72,7 +85,7 @@ class HostBatteryAndPowerBridge(private val context: Context) {
         }
 
         if (!qmpSocketPath.isNullOrBlank()) {
-            Thread {
+            qmpProbeJob = scope.launch {
                 val probed = probeQemuAcpiBatteryCapability(qmpSocketPath)
                 hasAcpiPowerNode = probed
                 qmpProbedForSession = true
@@ -80,11 +93,13 @@ class HostBatteryAndPowerBridge(private val context: Context) {
                     qemuBatteryDeviceDetected = probed,
                     lastSyncedAtMs = System.currentTimeMillis()
                 )
-            }.start()
+            }
         }
     }
 
     fun stopMonitoring() {
+        qmpProbeJob?.cancel()
+        qmpProbeJob = null
         receiver?.let { br ->
             try {
                 context.unregisterReceiver(br)
@@ -96,15 +111,13 @@ class HostBatteryAndPowerBridge(private val context: Context) {
         hasAcpiPowerNode = false
     }
 
-    private fun probeQemuAcpiBatteryCapability(socketPath: String): Boolean {
+    private suspend fun probeQemuAcpiBatteryCapability(socketPath: String): Boolean {
         return try {
-            val resp = kotlinx.coroutines.runBlocking {
-                QmpClient().executeCommand(
-                    socketPath,
-                    """{"execute":"qom-list","arguments":{"path":"/machine"}}""",
-                    "Probe ACPI power devices"
-                )
-            }
+            val resp = QmpClient().executeCommand(
+                socketPath,
+                """{"execute":"qom-list","arguments":{"path":"/machine"}}""",
+                "Probe ACPI power devices"
+            )
             val raw = resp.rawJson.lowercase()
             raw.contains("battery") || raw.contains("ac-adapter") || raw.contains("goldfish_battery")
         } catch (_: Exception) {
