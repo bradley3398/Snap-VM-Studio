@@ -140,8 +140,11 @@ import com.ruralerides.snapvm.ui.screens.ToolsAndSettingsScreen
 import com.ruralerides.snapvm.ui.screens.WelcomeScreen
 import com.ruralerides.snapvm.ui.screens.WineContainerViewerScreen
 import com.ruralerides.snapvm.ui.screens.WineWorkspaceScreen
+import com.ruralerides.snapvm.ui.screens.SnapOsUnifiedWorkspaceScreen
 import com.ruralerides.snapvm.ui.screens.snapcore.SnapUefiStudioSheet
 import com.ruralerides.snapvm.ui.components.AiVmAdvisorDialog
+import com.ruralerides.snapvm.ui.components.SnapOsHudPillOverlay
+import com.ruralerides.snapvm.ui.components.SnapSpotlightOverlay
 import com.ruralerides.snapvm.ui.components.StudioCommandPaletteDialog
 import com.ruralerides.snapvm.ui.components.VmDeepInspectorDialog
 import androidx.compose.ui.graphics.Brush
@@ -1015,11 +1018,26 @@ fun SnapVmStudioApp(
         processState == QemuProcessState.PAUSED ||
         processState == QemuProcessState.STARTING
 
+    var snapOsThemeId by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN) }
+    var snapOsPowerProfile by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapPerfPowerEngine.PowerProfile.BALANCED_DAILY) }
+    var showSnapOsV2Hub by remember { mutableStateOf(false) }
+    var showSnapOsSpotlight by remember { mutableStateOf(false) }
+    var showSnapOsHudPill by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        com.ruralerides.snapvm.engine.SnapApiBridgeServer.start(context)
+        onDispose {
+            com.ruralerides.snapvm.engine.SnapApiBridgeServer.stop()
+            com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine.stopSnapDropServer()
+        }
+    }
+
     var lastBackPressAtMs by remember { mutableStateOf(0L) }
 
     // Single persistent root BackHandler (always below child screen/dialog BackHandlers in LIFO order)
     BackHandler(enabled = true) {
         when {
+            showSnapOsSpotlight -> showSnapOsSpotlight = false
             showSnapCoreStudio -> vmViewModel.closeSnapCoreStudio()
             showCommandPalette -> showCommandPalette = false
             showAiAdvisorDialog -> showAiAdvisorDialog = false
@@ -1027,6 +1045,9 @@ fun SnapVmStudioApp(
             driversSheetVmId != null -> driversSheetVmId = null
             softwareSheetVmId != null -> softwareSheetVmId = null
             isImmersiveFullscreen -> vmViewModel.setImmersiveFullscreen(false)
+            showSnapOsV2Hub -> {
+                showSnapOsV2Hub = false
+            }
             workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS && wineTab != WineWorkspaceTab.CONTAINERS -> {
                 vmViewModel.selectWineTab(WineWorkspaceTab.CONTAINERS)
             }
@@ -1116,7 +1137,12 @@ fun SnapVmStudioApp(
                         workspaceMode = workspaceMode,
                         vmCount = vmOnlyList.size,
                         wineCount = wineContainers.size,
-                        onSelectWorkspaceMode = { mode -> vmViewModel.setWorkspaceMode(mode) },
+                        onSelectWorkspaceMode = { mode ->
+                            showSnapOsV2Hub = false
+                            vmViewModel.setWorkspaceMode(mode)
+                        },
+                        showSnapOsV2Hub = showSnapOsV2Hub,
+                        onOpenSnapOsV2Hub = { showSnapOsV2Hub = true },
                         processState = if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) wineRuntimeState else processState,
                         activeEngineId = if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) "WINE" else activeEngineId,
                         activePid = if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) activeWinePid else activePid,
@@ -1141,7 +1167,7 @@ fun SnapVmStudioApp(
                 }
             },
             bottomBar = {
-                if (!isExpandedScreen && !isImmersiveFullscreen) {
+                if (!isExpandedScreen && !isImmersiveFullscreen && !showSnapOsV2Hub) {
                     if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
                         SnapVmWineBottomNavigation(
                             selectedTab = wineTab,
@@ -1161,7 +1187,7 @@ fun SnapVmStudioApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (isExpandedScreen && !isImmersiveFullscreen) {
+                if (isExpandedScreen && !isImmersiveFullscreen && !showSnapOsV2Hub) {
                     if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
                         SnapVmWineNavigationRail(
                             selectedTab = wineTab,
@@ -1176,7 +1202,18 @@ fun SnapVmStudioApp(
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
+                    if (showSnapOsV2Hub) {
+                        SnapOsUnifiedWorkspaceScreen(
+                            activeThemeId = snapOsThemeId,
+                            onSelectThemeId = { snapOsThemeId = it },
+                            activePowerProfile = snapOsPowerProfile,
+                            onSelectPowerProfile = { snapOsPowerProfile = it },
+                            showHudPill = showSnapOsHudPill,
+                            onToggleHudPill = { showSnapOsHudPill = !showSnapOsHudPill },
+                            onOpenSpotlight = { showSnapOsSpotlight = true },
+                            onRequestBackToMain = { showSnapOsV2Hub = false }
+                        )
+                    } else if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
                         WineWorkspaceHost(
                             vmViewModel = vmViewModel,
                             wineTab = wineTab,
@@ -1756,6 +1793,38 @@ fun SnapVmStudioApp(
             SnapUefiStudioSheet(
                 viewModel = vmViewModel,
                 onDismiss = { vmViewModel.closeSnapCoreStudio() }
+            )
+        }
+
+        if (showSnapOsSpotlight) {
+            SnapSpotlightOverlay(
+                themeId = snapOsThemeId,
+                onDismiss = { showSnapOsSpotlight = false },
+                onExecuteResult = { msg ->
+                    runCatching {
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
+
+        if (showSnapOsHudPill && !isImmersiveFullscreen) {
+            SnapOsHudPillOverlay(
+                themeId = snapOsThemeId,
+                powerProfile = snapOsPowerProfile,
+                onOpenSpotlight = { showSnapOsSpotlight = true },
+                onCyclePowerProfile = {
+                    val all = com.ruralerides.snapvm.engine.SnapPerfPowerEngine.PowerProfile.entries
+                    snapOsPowerProfile = all[(snapOsPowerProfile.ordinal + 1) % all.size]
+                },
+                onPanicStop = {
+                    (context as? FragmentActivity)?.lifecycleScope?.launch(Dispatchers.IO) {
+                        com.ruralerides.snapvm.engine.SessionProcessWatchdog.panicStopAll(context)
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 84.dp)
             )
         }
 
@@ -2408,6 +2477,8 @@ private fun SnapVmTopAppBar(
     vmCount: Int,
     wineCount: Int,
     onSelectWorkspaceMode: (SnapVmWorkspaceMode) -> Unit,
+    showSnapOsV2Hub: Boolean = false,
+    onOpenSnapOsV2Hub: () -> Unit = {},
     processState: QemuProcessState,
     activeEngineId: String,
     activePid: Int?,
@@ -2650,13 +2721,12 @@ private fun SnapVmTopAppBar(
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        val vmSelected = workspaceMode == SnapVmWorkspaceMode.VIRTUAL_MACHINES
-                        val wineSelected = workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS
+                        val vmSelected = !showSnapOsV2Hub && workspaceMode == SnapVmWorkspaceMode.VIRTUAL_MACHINES
+                        val wineSelected = !showSnapOsV2Hub && workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS
+                        val snapOsSelected = showSnapOsV2Hub
                         val vmLabel = when {
-                            compactModeLabels && vmCount > 0 -> "VMs ($vmCount)"
-                            compactModeLabels -> "VMs"
-                            vmCount > 0 -> "Virtual Machines ($vmCount)"
-                            else -> "Virtual Machines"
+                            vmCount > 0 -> "VMs ($vmCount)"
+                            else -> "VMs"
                         }
                         val wineLabel = if (wineCount > 0) "Wine ($wineCount)" else "Wine"
 
@@ -2673,16 +2743,16 @@ private fun SnapVmTopAppBar(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    .padding(horizontal = 6.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Computer,
                                     contentDescription = "Virtual Machines Mode",
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = vmLabel,
                                     style = MaterialTheme.typography.labelMedium,
@@ -2707,20 +2777,54 @@ private fun SnapVmTopAppBar(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    .padding(horizontal = 6.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Apps,
                                     contentDescription = "Wine Containers Mode",
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = wineLabel,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (wineSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = onOpenSnapOsV2Hub,
+                            shape = RoundedCornerShape(11.dp),
+                            color = if (snapOsSelected) Color(0xFF00D4FF) else Color.Transparent,
+                            contentColor = if (snapOsSelected) Color(0xFF0B0F14) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("mode_switch_snapos_v2")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeveloperBoard,
+                                    contentDescription = "SnapOS v2 Suite",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "SnapOS v2",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (snapOsSelected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis

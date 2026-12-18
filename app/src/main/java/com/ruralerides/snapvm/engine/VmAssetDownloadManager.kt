@@ -3980,15 +3980,12 @@ class VmAssetDownloadManager(
                             runCatching {
                                 outFile.writeText(finalLinkTarget, Charsets.UTF_8)
                                 true
-                            }.getOrElse { e3 ->
-                                println("SYMLINK FAILED: e1=$e1, e2=$e2, e3=$e3")
+                            }.getOrElse {
                                 false
                             }
                         }
                     }
                     if (linked) extractedCount++
-                    println("PARENT EXISTS: ${outFile.parentFile?.exists()}, LIST: ${outFile.parentFile?.list()?.toList()}")
-                    println("EXTRACT SYMLINK: outFile=${outFile.absolutePath}, exists=${outFile.exists()}, isSymlink=${java.nio.file.Files.isSymbolicLink(outFile.toPath())}")
                     continue
                 }
 

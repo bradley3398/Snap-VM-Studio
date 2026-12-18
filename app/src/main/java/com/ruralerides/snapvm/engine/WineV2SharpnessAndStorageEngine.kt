@@ -1,0 +1,454 @@
+package com.ruralerides.snapvm.engine
+
+import android.content.Context
+import android.os.StatFs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+
+/**
+ * Wine / Proton v2.0 Visual Sharpness, Capability-Gated Performance Controls,
+ * Chromium/Electron Integrity Checker, Thin Shared-Base Slot Pointers,
+ * Visual DLL Override Editor, Auto-Backup Game/App Saves, and `SnapStorageManager`.
+ *
+ * Strictly executes all filesystem and storage I/O on `Dispatchers.IO`.
+ */
+object WineV2SharpnessAndStorageEngine {
+
+    enum class DllOverrideMode(val wineCode: String, val displayLabel: String) {
+        NATIVE_THEN_BUILTIN("n,b", "Native, then Builtin (n,b)"),
+        BUILTIN_THEN_NATIVE("b,n", "Builtin, then Native (b,n)"),
+        NATIVE_ONLY("n", "Native Only (n)"),
+        BUILTIN_ONLY("b", "Builtin Only (b)"),
+        DISABLED("", "Disabled (off)")
+    }
+
+    data class DllOverrideEntry(
+        val dllName: String,
+        val mode: DllOverrideMode
+    )
+
+    data class WineV2ContainerCapabilities(
+        val enableClearTypeLcdFonts: Boolean = true,
+        val hostMatchedDpi: Int = 120,
+        val enableVsyncMailbox: Boolean = true,
+        val enableArm64Ssbs: Boolean = false,
+        val enableWineFastYield: Boolean = true,
+        val enableEsyncIfSupported: Boolean = false,
+        val enableFsyncIfSupported: Boolean = false,
+        val enableNtsyncIfSupported: Boolean = false,
+        val enableAdrenoSsboEmulation: Boolean = false,
+        val chromiumCompatibilityFlags: Boolean = true
+    )
+
+    data class UcrtbaseIntegrityReport(
+        val system32Present: Boolean,
+        val syswow64Present: Boolean,
+        val repairedCount: Int,
+        val summary: String
+    )
+
+    data class SavesBackupResult(
+        val copiedFiles: Int,
+        val totalBytes: Long,
+        val destinationDir: File,
+        val summary: String
+    )
+
+    /**
+     * Generates ClearType / FreeType LCD subpixel font smoothing + host-matched DPI (`LogPixels`)
+     * registry snippet to merge cleanly into Wine `user.reg`.
+     */
+    fun buildSharpnessRegistryPatch(dpi: Int = 120, clearTypeLcd: Boolean = true): String {
+        val clampedDpi = dpi.coerceIn(96, 240)
+        val dpiHex = clampedDpi.toString(16).padStart(8, '0')
+        val smoothingType = if (clearTypeLcd) "00000002" else "00000001"
+        return buildString {
+            appendLine("[Control Panel\\\\Desktop]")
+            appendLine("\"FontSmoothing\"=\"2\"")
+            appendLine("\"FontSmoothingType\"=dword:$smoothingType")
+            appendLine("\"FontSmoothingOrientation\"=dword:00000001")
+            appendLine("\"FontSmoothingGamma\"=dword:00000578")
+            appendLine("\"LogPixels\"=dword:$dpiHex")
+            appendLine()
+            appendLine("[Software\\\\Wine\\\\X11 Driver]")
+            appendLine("\"ClientSideWithRender\"=\"Y\"")
+            appendLine("\"ClientSideAntiAliasWithRender\"=\"Y\"")
+            appendLine("\"ClientSideAntiAliasWithCore\"=\"Y\"")
+        }
+    }
+
+    /**
+     * Applies capability-gated Wine/Proton v2.0 performance & visual sharpness environment variables
+     * using [UniversalDeviceProfiler.UniversalDeviceProfile] so unsupported flags are never forced.
+     */
+    fun applyV2SharpnessAndCapabilities(
+        env: MutableMap<String, String>,
+        caps: WineV2ContainerCapabilities,
+        deviceProfile: UniversalDeviceProfiler.UniversalDeviceProfile?
+    ) {
+        if (caps.enableClearTypeLcdFonts) {
+            env["FREETYPE_PROPERTIES"] = "truetype:interpreter-version=40 cff:no-stem-darkening=0"
+        }
+        if (caps.enableVsyncMailbox) {
+            env["vblank_mode"] = "3"
+            env["MESA_VK_WSI_PRESENT_MODE"] = "mailbox"
+        }
+        if (caps.enableWineFastYield) {
+            env["WINE_FAST_YIELD"] = "1"
+        }
+        val kernel = deviceProfile?.kernel
+        if (caps.enableArm64Ssbs && kernel?.hasArm64Ssbs == true) {
+            env["SNAPVM_ARM64_SSBS"] = "1"
+        } else {
+            env.remove("SNAPVM_ARM64_SSBS")
+        }
+        if (caps.enableNtsyncIfSupported && kernel?.supportsNtsync == true) {
+            env["WINENTSYNC"] = "1"
+        }
+        if (caps.enableFsyncIfSupported && kernel?.supportsFsync == true) {
+            env["WINEFSYNC"] = "1"
+            env.remove("PROTON_NO_FSYNC")
+        }
+        if (caps.enableEsyncIfSupported && kernel?.supportsEsync == true) {
+            env["WINEESYNC"] = "1"
+            env.remove("PROTON_NO_ESYNC")
+        }
+        // Strictly gate Adreno SSBO emulation to Qualcomm Adreno GPUs only
+        if (caps.enableAdrenoSsboEmulation && deviceProfile?.gpuVendorFamily?.supportsTurnip == true) {
+            env["tu_enable_ssbo_emulation"] = "true"
+        } else {
+            env.remove("tu_enable_ssbo_emulation")
+        }
+    }
+
+    /**
+     * Returns Chromium / Supermium / Electron safe launch flags when running modern web-engine
+     * Windows binaries inside Android Wine containers.
+     */
+    fun decorateWindowsCommandArgs(executablePath: String, existingArgs: List<String>): List<String> {
+        val low = executablePath.lowercase(Locale.ROOT)
+        val isChromiumFamily = low.contains("chrome") ||
+            low.contains("supermium") ||
+            low.contains("chromium") ||
+            low.contains("msedge") ||
+            low.contains("brave") ||
+            low.contains("electron") ||
+            low.contains("code.exe") ||
+            low.contains("discord")
+        if (!isChromiumFamily) return existingArgs
+        val requiredFlags = listOf("--no-sandbox", "--disable-gpu", "--in-process-gpu")
+        val merged = existingArgs.toMutableList()
+        requiredFlags.forEach { flag ->
+            if (merged.none { it.equals(flag, ignoreCase = true) }) {
+                merged += flag
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Checks `ucrtbase.dll` integrity across `drive_c/windows/system32` and `drive_c/windows/syswow64`
+     * and repairs missing copies from the active Wine runtime's `x86_64-windows` / `i386-windows` dirs.
+     */
+    suspend fun verifyAndRepairUcrtbase(prefixDir: File, wineRoot: File?): UcrtbaseIntegrityReport =
+        withContext(Dispatchers.IO) {
+            val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+            val syswow = File(prefixDir, "drive_c/windows/syswow64").apply { mkdirs() }
+            val dst64 = File(sys32, "ucrtbase.dll")
+            val dst32 = File(syswow, "ucrtbase.dll")
+            var repaired = 0
+
+            if ((!dst64.isFile || dst64.length() == 0L) && wineRoot != null) {
+                val src64 = listOf(
+                    File(wineRoot, "lib/wine/x86_64-windows/ucrtbase.dll"),
+                    File(wineRoot, "lib/wine/arm64ec-windows/ucrtbase.dll"),
+                    File(wineRoot, "lib/wine/aarch64-windows/ucrtbase.dll"),
+                    File(wineRoot, "lib64/wine/x86_64-windows/ucrtbase.dll")
+                ).firstOrNull { it.isFile && it.length() > 0L }
+                if (src64 != null) {
+                    runCatching { src64.copyTo(dst64, overwrite = true); repaired++ }
+                }
+            }
+            if ((!dst32.isFile || dst32.length() == 0L) && wineRoot != null) {
+                val src32 = File(wineRoot, "lib/wine/i386-windows/ucrtbase.dll")
+                    .takeIf { it.isFile && it.length() > 0L }
+                if (src32 != null) {
+                    runCatching { src32.copyTo(dst32, overwrite = true); repaired++ }
+                }
+            }
+
+            val ok64 = dst64.isFile && dst64.length() > 0L
+            val ok32 = dst32.isFile && dst32.length() > 0L
+            UcrtbaseIntegrityReport(
+                system32Present = ok64,
+                syswow64Present = ok32,
+                repairedCount = repaired,
+                summary = "ucrtbase.dll sys32=$ok64 syswow64=$ok32 repaired=$repaired"
+            )
+        }
+
+    /**
+     * Parses a `WINEDLLOVERRIDES` string (e.g. `d3d11=n,b;dxgi=n,b;winegstreamer=d`) into
+     * structured entries for the Visual DLL Override Editor.
+     */
+    fun parseDllOverrides(raw: String?): List<DllOverrideEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { token ->
+                val eq = token.indexOf('=')
+                if (eq <= 0) return@mapNotNull null
+                val name = token.substring(0, eq).trim()
+                val code = token.substring(eq + 1).trim().lowercase(Locale.ROOT)
+                val mode = when (code) {
+                    "n,b", "native,builtin" -> DllOverrideMode.NATIVE_THEN_BUILTIN
+                    "b,n", "builtin,native" -> DllOverrideMode.BUILTIN_THEN_NATIVE
+                    "n", "native" -> DllOverrideMode.NATIVE_ONLY
+                    "b", "builtin" -> DllOverrideMode.BUILTIN_ONLY
+                    "", "d", "disabled" -> DllOverrideMode.DISABLED
+                    else -> DllOverrideMode.NATIVE_THEN_BUILTIN
+                }
+                DllOverrideEntry(name, mode)
+            }
+    }
+
+    fun serializeDllOverrides(entries: List<DllOverrideEntry>): String =
+        entries
+            .filter { it.dllName.isNotBlank() }
+            .distinctBy { it.dllName.lowercase(Locale.ROOT) }
+            .joinToString(";") { entry ->
+                val code = if (entry.mode == DllOverrideMode.DISABLED) "d" else entry.mode.wineCode
+                "${entry.dllName.trim()}=$code"
+            }
+
+    /**
+     * Creates/updates a thin shared-base runtime slot pointer file inside a container prefix
+     * so multiple containers share one extracted Proton/Wine rootfs without duplicating gigabytes.
+     */
+    fun writeSharedBaseSlotPointer(prefixDir: File, runtimeSlotDir: File): File {
+        prefixDir.mkdirs()
+        val pointerFile = File(prefixDir, ".snapvm_shared_runtime_slot")
+        pointerFile.writeText(runtimeSlotDir.absolutePath)
+        return pointerFile
+    }
+
+    fun readSharedBaseSlotPointer(prefixDir: File): File? {
+        val pointerFile = File(prefixDir, ".snapvm_shared_runtime_slot")
+        if (!pointerFile.isFile) return null
+        val path = runCatching { pointerFile.readText().trim() }.getOrDefault("")
+        return path.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isDirectory }
+    }
+
+    /**
+     * Automatically backs up Windows container game/app saves (`Documents`, `Saved Games`, `AppData/Roaming`)
+     * into `filesDir/SnapShared/Saves/<containerSlug>/` on `Dispatchers.IO`.
+     */
+    suspend fun backupContainerSavesToSnapShared(
+        filesDir: File,
+        prefixDir: File,
+        containerSlug: String
+    ): SavesBackupResult = withContext(Dispatchers.IO) {
+        val safeSlug = containerSlug.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "container" }
+        val dstRoot = File(filesDir, "${AppBrandConfig.SHARED_DIR_NAME}/${AppBrandConfig.SAVES_SUBDIR}/$safeSlug")
+            .apply { mkdirs() }
+        val usersDir = File(prefixDir, "drive_c/users")
+        var copied = 0
+        var totalBytes = 0L
+
+        val saveRelPaths = listOf("Documents", "Saved Games", "AppData/Roaming", "AppData/LocalLow")
+        usersDir.listFiles()?.filter { it.isDirectory && !it.name.equals("Public", ignoreCase = true) }
+            ?.forEach { userDir ->
+                for (rel in saveRelPaths) {
+                    val srcDir = File(userDir, rel)
+                    if (!srcDir.isDirectory) continue
+                    srcDir.walkTopDown().maxDepth(5).forEach { f ->
+                        if (!f.isFile || f.length() > 64L * 1024L * 1024L) return@forEach
+                        val relative = f.relativeTo(userDir).path
+                        val out = File(dstRoot, "${userDir.name}/$relative")
+                        if (!out.isFile || out.lastModified() < f.lastModified() || out.length() != f.length()) {
+                            out.parentFile?.mkdirs()
+                            runCatching {
+                                f.copyTo(out, overwrite = true)
+                                copied++
+                                totalBytes += f.length()
+                            }
+                        }
+                    }
+                }
+            }
+
+        SavesBackupResult(
+            copiedFiles = copied,
+            totalBytes = totalBytes,
+            destinationDir = dstRoot,
+            summary = "Backed up $copied save files (${totalBytes / 1024} KB) to ${dstRoot.name}"
+        )
+    }
+}
+
+/**
+ * Universal `SnapStorageManager` — `StatFs` 3x unpacked preflight checks, single-flight
+ * `try/finally` download locks, immediate partial archive deletion on failure, and disk breakdown.
+ */
+object SnapStorageManager {
+
+    private val slotLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+    data class StoragePreflightResult(
+        val allowed: Boolean,
+        val availableBytes: Long,
+        val requiredBytes: Long,
+        val message: String
+    )
+
+    data class DiskCategoryUsage(
+        val label: String,
+        val pathName: String,
+        val bytes: Long,
+        val fileCount: Int
+    )
+
+    data class StorageAuditSummary(
+        val availableBytes: Long,
+        val totalDeviceBytes: Long,
+        val categories: List<DiskCategoryUsage>,
+        val staleLocksCleaned: Int
+    ) {
+        val totalAppBytes: Long get() = categories.sumOf { it.bytes }
+    }
+
+    /**
+     * Enforces `compressedBytes + (3 * unpackedEstimateBytes)` free disk space before downloading
+     * or extracting any runtime archive, ISO, or rootfs tarball.
+     */
+    fun checkDownloadAndExtractPreflight(
+        targetDir: File,
+        compressedBytes: Long,
+        unpackedEstimateBytes: Long = compressedBytes * 2L,
+        overrideAvailableBytes: Long? = null
+    ): StoragePreflightResult {
+        targetDir.mkdirs()
+        val available = overrideAvailableBytes ?: runCatching {
+            StatFs(targetDir.absolutePath).availableBytes
+        }.getOrDefault(0L)
+        val required = compressedBytes.coerceAtLeast(0L) + (3L * unpackedEstimateBytes.coerceAtLeast(0L))
+        val ok = available >= required
+        val availMb = available / (1024L * 1024L)
+        val reqMb = required / (1024L * 1024L)
+        val msg = if (ok) {
+            "Storage preflight OK (${availMb} MB free, ${reqMb} MB required including 3x extraction headroom)"
+        } else {
+            "Insufficient storage: ${availMb} MB free, need at least ${reqMb} MB (compressed + 3x unpacked headroom)."
+        }
+        return StoragePreflightResult(ok, available, required, msg)
+    }
+
+    /**
+     * Runs a download or extraction inside a single-flight `try/finally` lock, cleaning up
+     * any partial archive immediately on exception or checksum mismatch.
+     */
+    suspend fun <T> withSingleFlightAssetLock(
+        slotKey: String,
+        partialArchiveFile: File?,
+        block: suspend () -> T
+    ): T = withContext(Dispatchers.IO) {
+        val lock = slotLocks.computeIfAbsent(slotKey) { ReentrantLock() }
+        if (!lock.tryLock()) {
+            throw IllegalStateException("Asset operation already in progress for '$slotKey'")
+        }
+        try {
+            block()
+        } catch (t: Throwable) {
+            // Immediate partial archive cleanup on failure/mismatch
+            if (partialArchiveFile != null && partialArchiveFile.exists()) {
+                runCatching { partialArchiveFile.delete() }
+            }
+            throw t
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    suspend fun auditAppStorage(context: Context): StorageAuditSummary = withContext(Dispatchers.IO) {
+        val filesDir = context.filesDir
+        val cacheDir = context.cacheDir
+        val staleRemoved = SessionProcessWatchdog.cleanupStaleLockFiles(filesDir)
+
+        val buckets = listOf(
+            "Wine & Proton Runtimes" to File(filesDir, "wine_rootfs"),
+            "Wine Containers & Prefixes" to filesDir,
+            "QEMU Disks & OS ISOs" to File(filesDir, "isos"),
+            "SnapLinux Rootfs" to File(filesDir, "snaplinux"),
+            "SnapShell Environment" to File(filesDir, "snapshell"),
+            "SnapAI Models (GGUF)" to File(filesDir, "snapai/models"),
+            "SnapShared & Saves" to File(filesDir, AppBrandConfig.SHARED_DIR_NAME),
+            "App Cache & Temp" to cacheDir
+        )
+
+        val categories = buckets.map { (label, dir) ->
+            if (label == "Wine Containers & Prefixes") {
+                var bytes = 0L
+                var count = 0
+                filesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("wine_prefix") }
+                    ?.forEach { prefix ->
+                        val (b, c) = measureDir(prefix)
+                        bytes += b
+                        count += c
+                    }
+                DiskCategoryUsage(label, "wine_prefix_*", bytes, count)
+            } else {
+                val (b, c) = measureDir(dir)
+                DiskCategoryUsage(label, dir.name, b, c)
+            }
+        }
+
+        val stat = runCatching { StatFs(filesDir.absolutePath) }.getOrNull()
+        StorageAuditSummary(
+            availableBytes = stat?.availableBytes ?: 0L,
+            totalDeviceBytes = stat?.totalBytes ?: 0L,
+            categories = categories,
+            staleLocksCleaned = staleRemoved
+        )
+    }
+
+    suspend fun compactCachesAndTemp(context: Context): Long = withContext(Dispatchers.IO) {
+        var reclaimed = 0L
+        val dirs = listOf(
+            context.cacheDir,
+            File(context.filesDir, "tmp"),
+            File(context.filesDir, "downloads")
+        )
+        dirs.forEach { d ->
+            if (!d.isDirectory) return@forEach
+            d.listFiles()?.forEach { child ->
+                if (child.isFile && (child.name.endsWith(".part") || child.name.endsWith(".tmp") || child.name.endsWith(".lock") || d == context.cacheDir)) {
+                    val len = child.length()
+                    if (runCatching { child.delete() }.getOrDefault(false)) {
+                        reclaimed += len
+                    }
+                }
+            }
+        }
+        reclaimed
+    }
+
+    private fun measureDir(dir: File): Pair<Long, Int> {
+        if (!dir.exists()) return 0L to 0
+        var total = 0L
+        var count = 0
+        runCatching {
+            dir.walkTopDown().maxDepth(6).forEach { f ->
+                if (f.isFile) {
+                    total += f.length()
+                    count++
+                }
+            }
+        }
+        return total to count
+    }
+}

@@ -3,4 +3,9 @@
     <string name="qs_tile_snapvm_active">SnapVM Active</string>
     <string name="widget_pinned_vms_label">SnapVM Quick Launch</string>
     <string name="widget_pinned_vms_description">Pinned virtual machines with live status and 1-tap launch</string>
+    <string name="snapos_v2_workspace_label">SnapOS v2</string>
+    <string name="snapos_spotlight_title">SnapOS Spotlight</string>
+    <string name="snapos_safe_mode_banner">Boot-Loop Safe Mode Active (llvmpipe)</string>
+    <string name="snapos_hud_pill_desc">SnapOS live telemetry and quick actions HUD</string>
+    <string name="snapos_rural_erides_channel">Rural Erides YouTube</string>
 </resources>

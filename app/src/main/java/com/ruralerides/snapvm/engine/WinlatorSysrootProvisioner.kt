@@ -2645,9 +2645,18 @@ object WinlatorSysrootProvisioner {
             "libtiff.so.6" to "libtiff.so",
             "libcurl.so.4" to "libcurl.so",
             "libdav1d.so.7" to "libdav1d.so",
-            "libunwind.so.1" to "libunwind.so",
-            "libc++.so" to "libc++_shared.so"
+            "libunwind.so.1" to "libunwind.so"
+            // NEVER alias "libc++.so" -> "libc++_shared.so" in sysroot!
+            // On Android 14+ (SDK 34+), /system/lib64/liblog.so links against platform /system/lib64/libc++.so;
+            // shadowing libc++.so with NDK libc++_shared.so breaks winex11.so & GStreamer with missing std::__1::basic_string::assign.
         )
+        // Proactively remove any legacy libc++.so symlink/shadow previously provisioned inside sysrootDir.
+        runCatching {
+            val shadowCxx = File(sysrootDir, "libc++.so")
+            if (shadowCxx.exists() || Files.isSymbolicLink(shadowCxx.toPath())) {
+                Files.deleteIfExists(shadowCxx.toPath())
+            }
+        }
         val hasLibGl = File(sysrootDir, "libGL.so.1").let { it.exists() && it.length() > 0L }
         if (!hasLibGl) {
             sysrootDir.listFiles()?.forEach { entry ->
@@ -2948,9 +2957,16 @@ object WinlatorSysrootProvisioner {
             "libspice-server.so" to listOf("libspice-server.so.1", "libspice-server.so"),
             "libusbredirparser.so" to listOf("libusbredirparser.so.1", "libusbredirparser.so"),
             "libvirglrenderer.so" to listOf("libvirglrenderer.so.1", "libvirglrenderer.so"),
-            "libc++_shared.so" to listOf("libc++_shared.so", "libc++.so"),
+            // Keep libc++_shared.so for Termux/Bionic .so deps; NEVER create a libc++.so shadow of /system/lib64/libc++.so.
+            "libc++_shared.so" to listOf("libc++_shared.so"),
             "libSvtAv1Enc.so" to listOf("libSvtAv1Enc.so.2", "libSvtAv1Enc.so.3", "libSvtAv1Enc.so")
         )
+        runCatching {
+            val shadowCxx = File(sysLibDir, "libc++.so")
+            if (shadowCxx.exists() || Files.isSymbolicLink(shadowCxx.toPath())) {
+                Files.deleteIfExists(shadowCxx.toPath())
+            }
+        }
         for ((nativeName, aliases) in bundledAliasMap) {
             val nativeFile = File(nativeDir, nativeName)
             if (!nativeFile.isFile || nativeFile.length() < 1024L) continue

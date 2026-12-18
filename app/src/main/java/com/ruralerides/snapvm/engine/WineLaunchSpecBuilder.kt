@@ -749,8 +749,12 @@ object WineLaunchSpecBuilder {
                             ) &&
                         !p.lowercase().contains("x86_64-unix")
                 }
-            env["LD_LIBRARY_PATH"] = (currentVulkanDirs + extraGpuDriverDirs + activeRuntimeLdDirs + hostLdParts)
+            val mergedLd = (currentVulkanDirs + extraGpuDriverDirs + activeRuntimeLdDirs + hostLdParts)
                 .filter { p -> p.isNotBlank() && !p.lowercase().contains("x86_64-unix") }
+                .distinct()
+            val nonSystemLd = mergedLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
+            val systemTailLd = mergedLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
+            env["LD_LIBRARY_PATH"] = (nonSystemLd + systemTailLd)
                 .distinct()
                 .joinToString(":")
         }

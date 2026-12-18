@@ -1252,6 +1252,16 @@ class WineContainerProcessManager(
             "DISPLAY=${env["DISPLAY"]} (unix:${xServer.isAbstractUnixListening()}, fsUnix:${xServer.isFilesystemUnixListening()}, tcp:${xServer.isTcpListening()}, $fsSocketPath exists=$fsSocketExists) | TMPDIR=${env["TMPDIR"]} | XDG_RUNTIME_DIR=${env["XDG_RUNTIME_DIR"]}"
         )
 
+        // [WINE-ARM64EC-CXX-AUDIT] Audit libc++_shared.so & quarantine any app-private libc++.so shadow
+        // before winex11.so / GStreamer dlopen so Android 14+ /system/lib64/liblog.so resolves platform libc++.so.
+        val cxxAudit = ProtonRuntimeAuditor.auditArm64EcCxxRuntime(
+            wineRoot = readyWineRootfs,
+            env = env,
+            filesDir = context.filesDir,
+            nativeLibraryDir = nativeLibDir
+        )
+        appendLog("SYSTEM", cxxAudit.logLine)
+
         // [WINE-X11-DRV-AUDIT] Parse winex11.so DT_NEEDED against every directory in LD_LIBRARY_PATH
         val dtAudit = auditWinex11DtNeededAgainstLdPath(readyWineRootfs, env)
         appendLog(if (dtAudit.missingLibs.isEmpty()) "SYSTEM" else "STDERR", dtAudit.logLine)

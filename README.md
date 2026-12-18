@@ -130,6 +130,26 @@ All 12 captures below were taken live on a **Samsung Galaxy S25+ (Snapdragon 8 E
 | **`x86_64` (QEMU)** | `q35` / `pc` (MTTCG 1–16 vCPU) | `qxl-vga`, `vmware-svga`, `virtio-gpu-gl-pci`, `std`, `cirrus` | SnapUEFI OVMF, `0x7C00` SeaBIOS, VGA VBIOS | `intel-hda` + `hda-duplex`, `e1000e`, `virtio-net-pci` |
 | **`i386` (QEMU)** | `pc` (`pentium3` / `qemu32` / `max`) | `vmware-svga`, `cirrus`, `std`, `qxl-vga` | SeaBIOS Legacy BIOS, Cirrus/Bochs VBIOS, PXE ROMs | `ac97` / `sb16` / `intel-hda`, `rtl8139` / `ne2k_pci` |
 | **Wine X11 (Zero QEMU)** | `Box64` / `WoWBox64` / `FEX-Emu` | `Turnip Adreno Vulkan` + `Mesa Zink` + `DXVK` | Android Bionic Wine + `SnapVM X11` (`127.0.0.1:0`) | PulseAudio/ALSA Bridge + TLS/DNS Network Bridge |
+| **SnapLinux (PRoot)** | Ubuntu 26.04 / Debian 13 / Arch / Fedora / Alpine / Kali | Native HiDPI X11 + XFCE 4.20 / LXQt 2.4 / MATE 1.28 / KDE | `SnapShell` POSIX PTY + `SnapStore` + `~/SnapShared` | Android DNS Sync + PulseAudio `127.0.0.1:4713` + `SnapAPI` |
+
+---
+
+## Universal Android Device & GPU Compatibility Matrix (v2.0)
+
+SnapVM Studio v2.0 dynamically profiles your Android SoC (`UniversalDeviceProfiler`) at runtime—zero hardcoded device paths, zero hardcoded CPU core indices, and full support for **both 4 KB and 16 KB ELF page-size kernels**.
+
+| GPU / SoC Family | Example Devices | Default Graphics Path | Notes |
+| :--- | :--- | :--- | :--- |
+| **Qualcomm Adreno 6xx / 7xx / 8xx** | Galaxy S23/S24/S25, OnePlus 11–13, RedMagic, Pixel/Fold Snapdragon | **Turnip Vulkan + Zink / DXVK** (Vortek fallback) | Optional `tu_enable_ssbo_emulation=true` toggle gated to Adreno only |
+| **ARM Mali / Immortalis** | Google Pixel 7–9 (Tensor), MediaTek Dimensity 8xxx/9xxx | **Native System Vulkan + Zink** (VirGL / llvmpipe fallback) | Turnip never forced on Mali/Immortalis |
+| **Samsung Xclipse (RDNA)** | Galaxy S24 / S25 Exynos, Tab S9 FE | **Native System Vulkan + Zink** | Full Vulkan WSI & 16 KB page support |
+| **PowerVR / Intel / Generic** | Budget & x86_64 tablets / ChromeOS | **VirGL OpenGL ES / llvmpipe Safe Mode** | Automatic Boot-Loop Safe Mode protection |
+
+### RAM Tier Defaults & OEM Phantom Process Killer Tips
+- **<= 6 GB RAM**: 2 GB container/VM default, lightweight Alpine/XFCE profiles, compact <= 2 GB GGUF AI models.
+- **8 GB RAM**: 4 GB Wine / 3 GB QEMU defaults, full XFCE/LXQt desktops, 3B–4B quantized GGUF models.
+- **12 GB+ RAM**: 6 GB+ containers/VMs, multi-monitor desktop mode, 7B–8B quantized GGUF models.
+- **Preventing Android 12–16 Signal 9 Child Kills**: Enable **Developer Options -> Disable child process restrictions** and set SnapVM Studio battery usage to **Unrestricted** (guided automatically per OEM inside SnapVM Studio v2.0 Welcome Wizard).
 
 ---
 

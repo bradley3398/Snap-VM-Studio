@@ -380,11 +380,21 @@ object ProtonRuntimeAuditor {
                 }
                 addAll(existingLd.filterNot(::isPriorityVulkanPath))
             }
-            env["LD_LIBRARY_PATH"] = (vulkanDirs + activeArm64LdDirs + otherLd).distinct().joinToString(":")
+            val systemTail = listOf("/system/lib64", "/vendor/lib64")
+            val merged = (vulkanDirs + activeArm64LdDirs + otherLd)
+                .filter { it.isNotBlank() }
+                .distinct()
+            val nonSystem = merged.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
+            val presentSystem = merged.filter { it == "/system/lib64" || it == "/vendor/lib64" }
+            env["LD_LIBRARY_PATH"] = (nonSystem + (presentSystem.ifEmpty { systemTail }))
+                .distinct()
+                .joinToString(":")
             env.remove("BOX64_LD_LIBRARY_PATH")
             env.remove("BOX64_PATH")
         } else {
-            env["LD_LIBRARY_PATH"] = existingLd.distinct().joinToString(":")
+            val nonSystem = existingLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
+            val presentSystem = existingLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
+            env["LD_LIBRARY_PATH"] = (nonSystem + presentSystem).distinct().joinToString(":")
             val sanitizedBox64Ld = WineLaunchSpecBuilder.sanitizeBox64LdLibraryPath(
                 rawPath = env["BOX64_LD_LIBRARY_PATH"],
                 wineRootfs = wineRoot,
@@ -418,6 +428,132 @@ object ProtonRuntimeAuditor {
                 WineEngineFutureGuard.GSTREAMER_DISABLED_OVERRIDES
             )
         }
+    }
+
+    data class Arm64EcCxxLibEntry(
+        val locationLabel: String,
+        val path: String,
+        val sizeBytes: Long,
+        val hasAssignSymbol: Boolean
+    )
+
+    data class Arm64EcCxxAuditResult(
+        val foundLibcxxShared: List<Arm64EcCxxLibEntry>,
+        val quarantinedShadowLibcxxPaths: List<String>,
+        val systemLibsOrderedAfterAppPaths: Boolean,
+        val logLine: String
+    )
+
+    private const val ANDROID_LIBLOG_CXX_ASSIGN_SYMBOL =
+        "_ZNSt3__112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE6assignERKS5_mm"
+
+    private fun fileContainsAsciiSymbol(file: File, symbol: String): Boolean {
+        if (!file.isFile || !file.canRead() || file.length() <= 0L) return false
+        return runCatching {
+            val needle = symbol.toByteArray(Charsets.US_ASCII)
+            val bytes = file.readBytes()
+            if (bytes.size < needle.size) return@runCatching false
+            outer@ for (i in 0..(bytes.size - needle.size)) {
+                for (j in needle.indices) {
+                    if (bytes[i + j] != needle[j]) continue@outer
+                }
+                return@runCatching true
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Audits `libc++_shared.so` and `libc++.so` across `nativeLibraryDir`, `bionic_arm64_sysroot`,
+     * and the active ARM64EC runtime rootfs before launching Wine.
+     *
+     * - Quarantines any app-private `libc++.so` symlink/copy inside `LD_LIBRARY_PATH` directories
+     *   so Android 14+ `/system/lib64/liblog.so` resolves platform `/system/lib64/libc++.so`
+     *   (preventing `cannot locate symbol "_ZNSt3__112basic_string...assignERKS5_mm"` during `winex11.so` dlopen).
+     * - Preserves `libc++_shared.so` and guarantees `/system/lib64` and `/vendor/lib64` remain strictly
+     *   after app/sysroot/runtime paths in `LD_LIBRARY_PATH`.
+     * - Emits `[WINE-ARM64EC-CXX-AUDIT]`.
+     */
+    fun auditArm64EcCxxRuntime(
+        wineRoot: File,
+        env: MutableMap<String, String>,
+        filesDir: File? = null,
+        nativeLibraryDir: String = ""
+    ): Arm64EcCxxAuditResult {
+        val scanDirs = buildList {
+            if (nativeLibraryDir.isNotBlank()) add("nativeLibDir" to File(nativeLibraryDir))
+            filesDir?.let { fd ->
+                add("sysroot/usr/lib" to File(fd, "bionic_arm64_sysroot/usr/lib"))
+                add("sysroot/lib" to File(fd, "bionic_arm64_sysroot/lib"))
+                add("custom_so" to File(fd, "custom_so/arm64_bionic"))
+            }
+            add("runtime/lib" to File(wineRoot, "lib"))
+            add("runtime/lib64" to File(wineRoot, "lib64"))
+            add("runtime/aarch64-unix" to File(wineRoot, "lib/wine/aarch64-unix"))
+            add("runtime/arm64ec-unix" to File(wineRoot, "lib/wine/arm64ec-unix"))
+            add("runtime/proton11-lib" to File(wineRoot, "lib/wine/bionic_proton_11_arm64ec/lib"))
+        }
+
+        val foundShared = mutableListOf<Arm64EcCxxLibEntry>()
+        val quarantinedShadows = mutableListOf<String>()
+        val seenPaths = mutableSetOf<String>()
+
+        for ((label, dir) in scanDirs) {
+            if (!dir.isDirectory) continue
+            val cxxShared = File(dir, "libc++_shared.so")
+            if (cxxShared.exists() && seenPaths.add(cxxShared.absolutePath)) {
+                val len = runCatching { cxxShared.length() }.getOrDefault(0L)
+                val hasSym = fileContainsAsciiSymbol(cxxShared, ANDROID_LIBLOG_CXX_ASSIGN_SYMBOL)
+                foundShared += Arm64EcCxxLibEntry(label, cxxShared.absolutePath, len, hasSym)
+            }
+            // Quarantine any app-private libc++.so (never touch /system or /vendor)
+            val shadowCxx = File(dir, "libc++.so")
+            val abs = shadowCxx.absolutePath
+            val isSystemPath = abs.startsWith("/system/") || abs.startsWith("/vendor/") || abs.startsWith("/apex/")
+            if (!isSystemPath && (shadowCxx.exists() || java.nio.file.Files.isSymbolicLink(shadowCxx.toPath()))) {
+                val deleted = runCatching { java.nio.file.Files.deleteIfExists(shadowCxx.toPath()) }.getOrDefault(false)
+                if (deleted) {
+                    quarantinedShadows += abs
+                }
+            }
+        }
+
+        // Normalize LD_LIBRARY_PATH so /system/lib64 and /vendor/lib64 always appear strictly after app/sysroot/runtime dirs
+        val rawLd = env["LD_LIBRARY_PATH"].orEmpty()
+            .split(':')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val nonSystem = rawLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
+        val systemPaths = rawLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
+            .ifEmpty { listOf("/system/lib64", "/vendor/lib64") }
+        val orderedLd = (nonSystem + systemPaths).distinct()
+        if (orderedLd.isNotEmpty()) {
+            env["LD_LIBRARY_PATH"] = orderedLd.joinToString(":")
+        }
+
+        val firstSystemIdx = orderedLd.indexOfFirst { it == "/system/lib64" || it == "/vendor/lib64" }
+        val lastNonSystemIdx = orderedLd.indexOfLast { it != "/system/lib64" && it != "/vendor/lib64" }
+        val systemOrderedAfter = firstSystemIdx == -1 || lastNonSystemIdx < firstSystemIdx
+
+        val sharedSummary = if (foundShared.isEmpty()) {
+            "none"
+        } else {
+            foundShared.joinToString("; ") { e ->
+                "${e.locationLabel}:${e.path}(${e.sizeBytes}B,assignSym=${e.hasAssignSymbol})"
+            }
+        }
+        val shadowSummary = if (quarantinedShadows.isEmpty()) "none" else quarantinedShadows.joinToString(",")
+        val logLine = "[WINE-ARM64EC-CXX-AUDIT] runtime=${wineRoot.name} " +
+            "libc++_shared=[$sharedSummary] quarantined_libc++.so=[$shadowSummary] " +
+            "sysLibsTailOrdered=$systemOrderedAfter ldEntries=${orderedLd.size}"
+
+        return Arm64EcCxxAuditResult(
+            foundLibcxxShared = foundShared,
+            quarantinedShadowLibcxxPaths = quarantinedShadows,
+            systemLibsOrderedAfterAppPaths = systemOrderedAfter,
+            logLine = logLine
+        )
     }
 
     data class X11ClientLibAuditResult(
@@ -465,7 +601,9 @@ object ProtonRuntimeAuditor {
             }
         }
         if (currentLd.isNotEmpty()) {
-            env["LD_LIBRARY_PATH"] = currentLd.distinct().joinToString(":")
+            val nonSystem = currentLd.filterNot { it == "/system/lib64" || it == "/vendor/lib64" }
+            val sysTail = currentLd.filter { it == "/system/lib64" || it == "/vendor/lib64" }
+            env["LD_LIBRARY_PATH"] = (nonSystem + sysTail).distinct().joinToString(":")
         }
 
         val resolved = LinkedHashMap<String, String>()

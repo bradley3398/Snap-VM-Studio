@@ -3266,7 +3266,14 @@ object WineContainerConfigStore {
                 val v = trimmed.substringAfter("=").trim()
                 if (currentSection == "system\\currentcontrolset" &&
                     k.equals("SymbolicLinkValue", ignoreCase = true) &&
-                    v.contains("controlset001", ignoreCase = true)
+                    (v.contains("controlset001", ignoreCase = true) ||
+                        decodeWineRegUtf16Hex(v).contains("controlset001", ignoreCase = true))
+                ) {
+                    hasCurrentControlSetSymlink = true
+                }
+                if (currentSection == "system\\select" &&
+                    k.equals("Current", ignoreCase = true) &&
+                    parseRegDwordValue(v) == 1L
                 ) {
                     hasCurrentControlSetSymlink = true
                 }
@@ -3338,6 +3345,24 @@ object WineContainerConfigStore {
             disabledX11Overrides = disabledX11Overrides,
             disabledVulkanOverrides = disabledVulkanOverrides
         )
+    }
+
+    /**
+     * Decodes Wine `.reg` UTF-16LE `hex(6):` / `hex(2):` values (e.g. `SymbolicLinkValue` for
+     * `System\CurrentControlSet` -> `\Registry\Machine\System\ControlSet001`).
+     */
+    private fun decodeWineRegUtf16Hex(rawValue: String): String {
+        val colonIdx = rawValue.indexOf(':')
+        if (colonIdx < 0 || !rawValue.substring(0, colonIdx).lowercase().startsWith("hex")) return ""
+        val bytes = rawValue.substring(colonIdx + 1)
+            .split(',')
+            .mapNotNull { token -> token.trim().takeIf { it.isNotEmpty() }?.toIntOrNull(16)?.toByte() }
+            .toByteArray()
+        if (bytes.size < 2) return ""
+        val evenLen = bytes.size - (bytes.size % 2)
+        return runCatching {
+            String(bytes, 0, evenLen, Charsets.UTF_16LE).replace("\u0000", "")
+        }.getOrDefault("")
     }
 
     /**
