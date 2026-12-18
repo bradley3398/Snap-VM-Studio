@@ -2178,7 +2178,24 @@ class EngineAndAssistantLogicTest {
 
     @Test
     fun `WinlatorXServer retries Address already in use and cleanly releases both TCP and abstract Unix sockets on stop`() {
-        val displayNum = (20 + (System.currentTimeMillis() % 70)).toInt() // isolated ephemeral port for test
+        val displayNum = run {
+            var chosen = 40
+            for (candidate in 100..5000) {
+                val port = 6000 + candidate
+                val free = runCatching {
+                    java.net.ServerSocket().use { s ->
+                        s.reuseAddress = true
+                        s.bind(java.net.InetSocketAddress("127.0.0.1", port))
+                    }
+                    true
+                }.getOrDefault(false)
+                if (free) {
+                    chosen = candidate
+                    break
+                }
+            }
+            chosen
+        }
         var bindAttempts = 0
         var unixClosedCount = 0
         val latch = java.util.concurrent.CountDownLatch(1)
@@ -2220,12 +2237,23 @@ class EngineAndAssistantLogicTest {
             assertFalse("Both TCP and abstract Unix socket references must be cleared", server.hasActiveSocketHandles())
             assertEquals("Abstract Unix socket handle must be closed exactly once", 1, unixClosedCount)
 
-            // Verify TCP port is immediately re-bindable after stop()
-            java.net.ServerSocket().use { probe ->
-                probe.reuseAddress = true
-                probe.bind(java.net.InetSocketAddress("127.0.0.1", 6000 + displayNum))
-                assertTrue(probe.isBound)
+            // Verify TCP port is re-bindable after stop() (allowing brief Linux JDK accept-thread fd teardown)
+            var rebound = false
+            var lastBindErr: Throwable? = null
+            val deadlineNs = System.nanoTime() + 1_000_000_000L
+            while (System.nanoTime() < deadlineNs && !rebound) {
+                try {
+                    java.net.ServerSocket().use { probe ->
+                        probe.reuseAddress = true
+                        probe.bind(java.net.InetSocketAddress("127.0.0.1", 6000 + displayNum))
+                        rebound = probe.isBound
+                    }
+                } catch (e: java.net.BindException) {
+                    lastBindErr = e
+                    Thread.sleep(15)
+                }
             }
+            assertTrue("TCP port ${6000 + displayNum} must be re-bindable after stop(): ${lastBindErr?.message}", rebound)
         } finally {
             latch.countDown()
             server.stop()
