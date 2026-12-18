@@ -75,6 +75,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,6 +127,7 @@ import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmExternalDisplayPresentation
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.ui.screens.DisksAndSnapshotsScreen
 import com.ruralerides.snapvm.ui.screens.IsolatedVmDisplayCanvas
@@ -140,6 +142,7 @@ import com.ruralerides.snapvm.ui.screens.ToolsAndSettingsScreen
 import com.ruralerides.snapvm.ui.screens.WelcomeScreen
 import com.ruralerides.snapvm.ui.screens.WineContainerViewerScreen
 import com.ruralerides.snapvm.ui.screens.WineWorkspaceScreen
+import com.ruralerides.snapvm.ui.screens.SnapLinuxX11DesktopViewer
 import com.ruralerides.snapvm.ui.screens.SnapOsUnifiedWorkspaceScreen
 import com.ruralerides.snapvm.ui.screens.snapcore.SnapUefiStudioSheet
 import com.ruralerides.snapvm.ui.components.AiVmAdvisorDialog
@@ -1103,21 +1106,63 @@ fun SnapVmStudioApp(
         vmViewModel.getVerifiedAssetAsPickedFile(VmAssetId.VIRTIO_WIN_DRIVER_ISO)
     }
 
+    val snapLinuxSessionState by SnapLinuxDesktopSessionManager.state.collectAsStateWithLifecycle()
+    val snapLinuxScope = rememberCoroutineScope()
+    val isSnapLinuxViewerActive = showSnapOsV2Hub && snapLinuxSessionState.isViewerOpen
+    val isSnapLinuxPureFullscreen = isSnapLinuxViewerActive && snapLinuxSessionState.isFullscreen
+
+    // TRUE "LINUX DESKTOP ONLY" PURE FULLSCREEN MODE:
+    // Bypass the outer Scaffold, SnapVM Studio header, VMs/Wine/SnapOS v2 tabs, status banners,
+    // bottom navigation, and all safeDrawing/systemBar insets completely.
+    if (isSnapLinuxPureFullscreen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("snaplinux_pure_fullscreen_root")
+        ) {
+            SnapLinuxX11DesktopViewer(
+                activeThemeId = snapOsThemeId,
+                activePowerProfile = snapOsPowerProfile,
+                showHudPill = false,
+                onOpenSpotlight = { showSnapOsSpotlight = true },
+                onCyclePowerProfile = {
+                    val entries = com.ruralerides.snapvm.engine.SnapPerfPowerEngine.PowerProfile.entries
+                    snapOsPowerProfile = entries[(entries.indexOf(snapOsPowerProfile) + 1) % entries.size]
+                },
+                onOpenShell = {
+                    SnapLinuxDesktopSessionManager.minimizeViewer()
+                },
+                onMinimize = {
+                    SnapLinuxDesktopSessionManager.minimizeViewer()
+                },
+                onStopAndClose = {
+                    snapLinuxScope.launch {
+                        SnapLinuxDesktopSessionManager.stopDesktop()
+                    }
+                }
+            )
+        }
+        return
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (isImmersiveFullscreen) Color.Black else MaterialTheme.colorScheme.background)
+            .background(if (isImmersiveFullscreen || isSnapLinuxViewerActive) Color.Black else MaterialTheme.colorScheme.background)
     ) {
         val isExpandedScreen = maxWidth >= 640.dp
+        val isLandscapeViewport = maxWidth > maxHeight
+        val effectiveFullscreenChrome = isImmersiveFullscreen || (isSnapLinuxViewerActive && isLandscapeViewport)
 
         Scaffold(
-            containerColor = if (isImmersiveFullscreen) Color.Black else MaterialTheme.colorScheme.background,
-            contentWindowInsets = if (isImmersiveFullscreen) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
+            containerColor = if (effectiveFullscreenChrome || isSnapLinuxViewerActive) Color.Black else MaterialTheme.colorScheme.background,
+            contentWindowInsets = if (effectiveFullscreenChrome) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 val hideGlobalTopBarForWineViewer = workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS &&
                     wineTab == WineWorkspaceTab.VIEWER
-                if (!isImmersiveFullscreen && !hideGlobalTopBarForWineViewer) {
+                if (!effectiveFullscreenChrome && !hideGlobalTopBarForWineViewer && !isSnapLinuxViewerActive) {
                     val jumpToLive: (() -> Unit)? = when {
                         activeRunningIsWine && (workspaceMode != SnapVmWorkspaceMode.WINE_CONTAINERS || wineTab != WineWorkspaceTab.VIEWER) -> {
                             {
@@ -1167,7 +1212,7 @@ fun SnapVmStudioApp(
                 }
             },
             bottomBar = {
-                if (!isExpandedScreen && !isImmersiveFullscreen && !showSnapOsV2Hub) {
+                if (!isExpandedScreen && !effectiveFullscreenChrome && !showSnapOsV2Hub && !isSnapLinuxViewerActive) {
                     if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
                         SnapVmWineBottomNavigation(
                             selectedTab = wineTab,
@@ -1187,7 +1232,7 @@ fun SnapVmStudioApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (isExpandedScreen && !isImmersiveFullscreen && !showSnapOsV2Hub) {
+                if (isExpandedScreen && !effectiveFullscreenChrome && !showSnapOsV2Hub && !isSnapLinuxViewerActive) {
                     if (workspaceMode == SnapVmWorkspaceMode.WINE_CONTAINERS) {
                         SnapVmWineNavigationRail(
                             selectedTab = wineTab,

@@ -3279,6 +3279,164 @@ class SnapVmProductionAuditTest {
         }
     }
 
+    @Test
+    fun `Standalone snap-desktop-session sh has Unix LF, balanced shell syntax, zero -c nesting, and proot executes script file`() {
+        val tempRoot = Files.createTempDirectory("snapvm_desktop_script_audit").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+            val prootBin = File(SnapLinuxContainerEngine.snapLinuxBinDir(filesDir), "proot").apply {
+                writeBytes(buildMinimalElfHeader(SnapLinuxContainerEngine.ELF_MACHINE_AARCH64))
+                setExecutable(true, false)
+            }
+
+            val debianRoot = File(tempRoot, "debian_rootfs").apply {
+                File(this, "bin").mkdirs()
+                File(this, "bin/bash").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
+                File(this, "bin/sh").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
+            }
+            val alpineRoot = File(tempRoot, "alpine_rootfs").apply {
+                File(this, "bin").mkdirs()
+                File(this, "bin/sh").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
+            }
+
+            val cfg = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "debian_desktop_audit",
+                name = "Debian 13 Pure Fullscreen",
+                distroId = "debian_13",
+                screenWidth = 2560,
+                screenHeight = 1080,
+                dpi = 144,
+                autoFullscreenLandscape = true,
+                enableConkyHud = true,
+                enableMangoHud = true
+            )
+
+            SnapLinuxContainerEngine.DesktopGuiProfile.entries.forEach { profile ->
+                listOf(true, false).forEach { isAdreno ->
+                    val scriptFile = SnapLinuxDesktopSessionManager.writeDesktopSessionScript(
+                        distroRoot = debianRoot,
+                        desktopProfile = profile,
+                        config = cfg,
+                        enableConkyHud = true,
+                        isAdrenoGpu = isAdreno
+                    )
+                    assertTrue("snap-desktop-session.sh must exist for ${profile.id}", scriptFile.isFile)
+                    assertTrue("snap-desktop-session.sh must be executable for ${profile.id}", scriptFile.canExecute())
+
+                    val rawBytes = scriptFile.readBytes()
+                    assertFalse("Script must NOT contain CR (\\r) for ${profile.id}", rawBytes.contains('\r'.code.toByte()))
+                    val text = rawBytes.toString(Charsets.UTF_8)
+                    assertTrue("Script must start with #!/bin/sh", text.startsWith("#!/bin/sh\n"))
+                    assertFalse("Script must NOT contain \\r\\n", text.contains("\r\n"))
+                    assertFalse("Script must NOT contain nested sh -c / bash -c", text.contains("sh -c") || text.contains("bash -c"))
+                    assertFalse("Script must NEVER concatenate fifi", text.contains("fifi"))
+                    assertTrue("Script must export DISPLAY=127.0.0.1:0", text.contains("export DISPLAY=\"127.0.0.1:0\""))
+                    assertTrue("Script must export PULSE_SERVER", text.contains("export PULSE_SERVER=\"tcp:127.0.0.1:4713\""))
+                    assertTrue("Script must export XDG_RUNTIME_DIR=/tmp/runtime-root", text.contains("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\""))
+                    assertTrue("Script must export DBUS_FATAL_WARNINGS=0", text.contains("export DBUS_FATAL_WARNINGS=\"0\""))
+                    assertTrue("Script must create /tmp/runtime-root and /dev/shm", text.contains("mkdir -p /tmp/runtime-root /dev/shm"))
+
+                    val nonCommentLines = text.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .toList()
+                    val bodyNoComments = nonCommentLines.joinToString("\n")
+                    assertEquals("Single quotes must be balanced for ${profile.id}", 0, bodyNoComments.count { it == '\'' } % 2)
+                    assertEquals("Double quotes must be balanced for ${profile.id}", 0, bodyNoComments.count { it == '"' } % 2)
+                    assertEquals(
+                        "Parentheses must be balanced for ${profile.id}",
+                        bodyNoComments.count { it == '(' },
+                        bodyNoComments.count { it == ')' }
+                    )
+
+                    val ifCount = Regex("""\bif\b""").findAll(bodyNoComments).count()
+                    val fiCount = Regex("""\bfi\b""").findAll(bodyNoComments).count()
+                    assertEquals("if/fi blocks must be balanced for ${profile.id}", ifCount, fiCount)
+
+                    val doCount = Regex("""\bdo\b""").findAll(bodyNoComments).count()
+                    val doneCount = Regex("""\bdone\b""").findAll(bodyNoComments).count()
+                    assertEquals("do/done blocks must be balanced for ${profile.id}", doCount, doneCount)
+
+                    val hostSh = File("/bin/sh")
+                    if (hostSh.canExecute()) {
+                        val proc = ProcessBuilder(hostSh.absolutePath, "-n", scriptFile.absolutePath)
+                            .redirectErrorStream(true)
+                            .start()
+                        val finished = proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                        assertTrue("Host /bin/sh -n timed out for ${profile.id}", finished)
+                        val shOut = proc.inputStream.bufferedReader().readText()
+                        assertEquals("Host /bin/sh -n failed for ${profile.id}: $shOut", 0, proc.exitValue())
+                    }
+                }
+            }
+
+            val (debianCmd, _) = SnapLinuxDesktopSessionManager.buildDesktopProotLaunchCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = debianRoot,
+                config = cfg,
+                isAdrenoGpu = true
+            )
+            assertFalse("PRoot desktop launch must NOT pass -c flag", debianCmd.contains("-c"))
+            assertEquals(
+                listOf("/bin/bash", SnapLinuxDesktopSessionManager.DESKTOP_SESSION_SCRIPT_GUEST_PATH),
+                debianCmd.takeLast(2)
+            )
+
+            val (alpineCmd, _) = SnapLinuxDesktopSessionManager.buildDesktopProotLaunchCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = alpineRoot,
+                config = cfg,
+                isAdrenoGpu = false
+            )
+            assertFalse("Alpine PRoot desktop launch must NOT pass -c flag", alpineCmd.contains("-c"))
+            assertEquals(
+                listOf("/bin/sh", SnapLinuxDesktopSessionManager.DESKTOP_SESSION_SCRIPT_GUEST_PATH),
+                alpineCmd.takeLast(2)
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Pure Fullscreen Linux Desktop mode hides app chrome and permanent floating pills until summoned via Back or 3-finger tap`() {
+        try {
+            SnapLinuxDesktopSessionManager.minimizeViewer()
+            assertFalse(SnapLinuxDesktopSessionManager.isAppChromeHidden())
+            assertFalse(SnapLinuxDesktopSessionManager.isPureFullscreenActive())
+            assertTrue(SnapLinuxDesktopSessionManager.shouldShowPermanentFloatingOverlay())
+
+            SnapLinuxDesktopSessionManager.setViewerOpen(open = true, fullscreen = true)
+            assertTrue("App header & VMs/Wine/SnapOS v2 tabs must be hidden when viewer is active", SnapLinuxDesktopSessionManager.isAppChromeHidden())
+            assertTrue("Pure Fullscreen must be active", SnapLinuxDesktopSessionManager.isPureFullscreenActive())
+            assertFalse("Permanent floating pill/toolbar must be 100% hidden in Pure Fullscreen", SnapLinuxDesktopSessionManager.shouldShowPermanentFloatingOverlay())
+            assertFalse("Quick Menu must stay hidden until explicitly summoned", SnapLinuxDesktopSessionManager.state.value.isPureFullscreenQuickMenuOpen)
+
+            assertTrue(SnapLinuxDesktopSessionManager.onPureFullscreenBackPressed())
+            assertTrue("Back press must summon translucent Quick Menu", SnapLinuxDesktopSessionManager.state.value.isPureFullscreenQuickMenuOpen)
+            assertTrue(SnapLinuxDesktopSessionManager.onPureFullscreenBackPressed())
+            assertFalse("Second Back press must dismiss Quick Menu", SnapLinuxDesktopSessionManager.state.value.isPureFullscreenQuickMenuOpen)
+
+            SnapLinuxDesktopSessionManager.onPureFullscreenThreeFingerTap()
+            assertTrue("3-finger tap must summon Quick Menu", SnapLinuxDesktopSessionManager.state.value.isPureFullscreenQuickMenuOpen)
+
+            SnapLinuxDesktopSessionManager.setFullscreen(false)
+            assertFalse(SnapLinuxDesktopSessionManager.isPureFullscreenActive())
+            assertFalse(SnapLinuxDesktopSessionManager.state.value.isPureFullscreenQuickMenuOpen)
+            assertTrue(SnapLinuxDesktopSessionManager.shouldShowPermanentFloatingOverlay())
+
+            SnapLinuxDesktopSessionManager.minimizeViewer()
+            assertFalse(SnapLinuxDesktopSessionManager.isAppChromeHidden())
+        } finally {
+            SnapLinuxDesktopSessionManager.minimizeViewer()
+        }
+    }
+
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {
         val bytes = ByteArray(128)
         bytes[0] = 0x7F

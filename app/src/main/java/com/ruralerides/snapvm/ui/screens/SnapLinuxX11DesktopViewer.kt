@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -13,6 +15,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -176,21 +179,7 @@ fun SnapLinuxX11DesktopViewer(
     var keyboardText by remember { mutableStateOf("") }
     var viewerToast by remember { mutableStateOf<String?>(null) }
 
-    // Draggable Floating SnapOS Pill state for Fullscreen mode
-    var pillOffsetX by remember { mutableFloatStateOf(16f) }
-    var pillOffsetY by remember { mutableFloatStateOf(16f) }
-    var pillExpanded by remember { mutableStateOf(false) }
-    var pillDimmed by remember { mutableStateOf(false) }
-
-    LaunchedEffect(session.isFullscreen, pillExpanded) {
-        if (session.isFullscreen && !pillExpanded) {
-            pillDimmed = false
-            delay(3500L)
-            pillDimmed = true
-        } else {
-            pillDimmed = false
-        }
-    }
+    val isPureFullscreen = session.isFullscreen
 
     LaunchedEffect(viewerToast) {
         if (viewerToast != null) {
@@ -199,23 +188,44 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
-    // Manage True Fullscreen Immersive Landscape + clean restore on exit/dispose
-    DisposableEffect(session.isFullscreen) {
+    // True Edge-to-Edge Pure Fullscreen Window (hides status & nav bars, spans punch-hole camera cutout,
+    // locks sensor landscape, and cleanly restores bars + cutout + orientation on exit/dispose).
+    DisposableEffect(isPureFullscreen) {
         val activity = context.findActivity()
-        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         val window = activity?.window
+        val prevCutoutMode = if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else {
+            0
+        }
         val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
-        if (session.isFullscreen && activity != null && controller != null) {
+        if (isPureFullscreen && activity != null && window != null && controller != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val attrs = window.attributes
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                window.attributes = attrs
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val attrs = window.attributes
+                attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = attrs
+            }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else if (controller != null) {
             controller.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
-            if (session.isFullscreen && activity != null) {
+            if (isPureFullscreen && activity != null && window != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val attrs = window.attributes
+                    attrs.layoutInDisplayCutoutMode = prevCutoutMode
+                    window.attributes = attrs
+                }
                 controller?.show(WindowInsetsCompat.Type.systemBars())
-                activity.requestedOrientation = prevOrientation
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
     }
@@ -224,7 +234,8 @@ fun SnapLinuxX11DesktopViewer(
         when {
             showFullConfigSheet -> showFullConfigSheet = false
             showOptionsDrawer -> showOptionsDrawer = false
-            session.isFullscreen -> SnapLinuxDesktopSessionManager.setFullscreen(false)
+            showKeyboardBar -> showKeyboardBar = false
+            session.isFullscreen -> SnapLinuxDesktopSessionManager.onPureFullscreenBackPressed()
             else -> onMinimize()
         }
     }
@@ -310,15 +321,17 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF05070A))
+            .background(Color.Black)
             .testTag("snaplinux_x11_desktop_viewer")
     ) {
+        val isPureFs = session.isFullscreen
+
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Desktop Control Strip (hidden in True Fullscreen mode)
-            if (!session.isFullscreen) {
+            // Top Desktop Control Strip (100% hidden in Pure Fullscreen Desktop-Only mode)
+            if (!isPureFs) {
                 Surface(
                     color = surfaceBg,
                     border = BorderStroke(1.dp, border),
@@ -415,9 +428,11 @@ fun SnapLinuxX11DesktopViewer(
                 }
             }
 
-            if (session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.INSTALLING_DESKTOP ||
-                session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.STARTING_X11 ||
-                session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION
+            if (!isPureFs && (
+                    session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.INSTALLING_DESKTOP ||
+                        session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.STARTING_X11 ||
+                        session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION
+                    )
             ) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth(),
@@ -431,21 +446,23 @@ fun SnapLinuxX11DesktopViewer(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Color(0xFF05070A)),
+                    .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = frameBitmap
-                val viewportModifier = when (session.scalingMode) {
-                    SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN ->
+                val useEdgeToEdgeFill = session.scalingMode == SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN ||
+                    session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
+                val viewportModifier = when {
+                    useEdgeToEdgeFill ->
                         Modifier.fillMaxSize()
-                    SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT ->
+                    session.scalingMode == SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT ->
                         Modifier
                             .fillMaxSize()
                             .aspectRatio(
                                 session.screenWidth.toFloat() / session.screenHeight.coerceAtLeast(1).toFloat(),
                                 matchHeightConstraintsFirst = false
                             )
-                    SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT ->
+                    else ->
                         Modifier
                             .fillMaxWidth()
                             .aspectRatio(session.screenWidth.toFloat() / session.screenHeight.coerceAtLeast(1).toFloat())
@@ -454,6 +471,30 @@ fun SnapLinuxX11DesktopViewer(
                 Box(
                     modifier = viewportModifier
                         .onSizeChanged { canvasSize = it }
+                        .pointerInput(isPureFs) {
+                            if (isPureFs) {
+                                awaitPointerEventScope {
+                                    var edgeSwipeStartY = -1f
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.size >= 3) {
+                                            SnapLinuxDesktopSessionManager.onPureFullscreenThreeFingerTap()
+                                        } else if (pressed.size == 1) {
+                                            val p = pressed.first()
+                                            if (p.position.y <= 36f && edgeSwipeStartY < 0f) {
+                                                edgeSwipeStartY = p.position.y
+                                            } else if (edgeSwipeStartY >= 0f && (p.position.y - edgeSwipeStartY) > 72f) {
+                                                edgeSwipeStartY = -1f
+                                                SnapLinuxDesktopSessionManager.onPureFullscreenThreeFingerTap()
+                                            }
+                                        } else {
+                                            edgeSwipeStartY = -1f
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         .pointerInput(pointerMode, session.screenWidth, session.screenHeight) {
                             detectTapGestures { offset ->
                                 val (x, y) = if (pointerMode == ViewerPointerMode.TRACKPAD) {
@@ -541,8 +582,8 @@ fun SnapLinuxX11DesktopViewer(
                     }
                 }
 
-                // Floating SnapOsHudPillOverlay (windowed mode)
-                if (showHudPill && !session.isFullscreen) {
+                // Floating SnapOsHudPillOverlay (windowed mode ONLY — 100% hidden in Pure Fullscreen)
+                if (showHudPill && !isPureFs) {
                     SnapOsHudPillOverlay(
                         themeId = activeThemeId,
                         powerProfile = activePowerProfile,
@@ -555,65 +596,141 @@ fun SnapLinuxX11DesktopViewer(
                     )
                 }
 
-                // True Fullscreen Draggable Auto-Dimming Floating SnapOS Pill
-                if (session.isFullscreen) {
-                    Surface(
-                        color = Color(0xE6121821),
-                        shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
+                // Pure Fullscreen Translucent Quick Menu Overlay — ZERO permanent clutter;
+                // summoned ONLY by pressing Android Back, 3-finger tap, or subtle top-edge swipe!
+                if (isPureFs && session.isPureFullscreenQuickMenuOpen) {
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset { IntOffset(pillOffsetX.roundToInt(), pillOffsetY.roundToInt()) }
-                            .alpha(if (pillDimmed && !pillExpanded) 0.38f else 0.96f)
+                            .fillMaxSize()
+                            .background(Color(0x88000000))
                             .pointerInput(Unit) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    pillDimmed = false
-                                    pillOffsetX = (pillOffsetX + dragAmount.x).coerceIn(0f, 1600f)
-                                    pillOffsetY = (pillOffsetY + dragAmount.y).coerceIn(0f, 900f)
+                                detectTapGestures {
+                                    SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
                                 }
                             }
-                            .testTag("floating_snapos_pill")
+                            .testTag("pure_fullscreen_quick_menu"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        Surface(
+                            color = Color(0xF0121821),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .padding(20.dp)
+                                .pointerInput(Unit) { detectTapGestures { } }
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    pillDimmed = false
-                                    pillExpanded = !pillExpanded
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("floating_pill_expand_btn"),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                border = BorderStroke(0.dp, Color.Transparent)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("SnapOS", color = accent, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            }
-                            if (pillExpanded) {
-                                IconButton(
-                                    onClick = { showOptionsDrawer = true; pillExpanded = false },
-                                    modifier = Modifier.testTag("floating_pill_options_btn")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(Icons.Default.Tune, contentDescription = "Options", tint = secondary, modifier = Modifier.size(18.dp))
+                                    Column {
+                                        Text(
+                                            text = "${session.activeDistroName} • Pure Fullscreen",
+                                            color = Color(0xFFF8FAFC),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp
+                                        )
+                                        Text(
+                                            text = "${session.screenWidth}×${session.screenHeight} • Press Back or 3-finger tap anytime",
+                                            color = Color(0xFF94A3B8),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false) },
+                                        modifier = Modifier.testTag("pure_fs_dismiss_btn")
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Dismiss Quick Menu", tint = Color(0xFF94A3B8))
+                                    }
                                 }
-                                IconButton(
-                                    onClick = { showKeyboardBar = !showKeyboardBar; pillExpanded = false }
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.Keyboard, contentDescription = "Keyboard", tint = Color(0xFFE2E8F0), modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = { SnapLinuxDesktopSessionManager.setFullscreen(false); pillExpanded = false },
-                                    modifier = Modifier.testTag("floating_pill_exit_fullscreen_btn")
-                                ) {
-                                    Icon(Icons.Default.FullscreenExit, contentDescription = "Exit Fullscreen", tint = accent, modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(onClick = onOpenShell) {
-                                    Icon(Icons.Default.Terminal, contentDescription = "Open Shell", tint = Color(0xFFE2E8F0), modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(onClick = onStopAndClose) {
-                                    Icon(Icons.Default.StopCircle, contentDescription = "Stop Session", tint = Color(0xFFEF4444), modifier = Modifier.size(18.dp))
+                                    Button(
+                                        onClick = { SnapLinuxDesktopSessionManager.setFullscreen(false) },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_exit_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
+                                    ) {
+                                        Icon(Icons.Default.FullscreenExit, contentDescription = "Exit Fullscreen", modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Exit Fullscreen", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val entries = ViewerPointerMode.entries
+                                            pointerMode = entries[(entries.indexOf(pointerMode) + 1) % entries.size]
+                                            viewerToast = "Input Mode: ${pointerMode.label}"
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_input_mode_btn")
+                                    ) {
+                                        Icon(Icons.Default.Mouse, contentDescription = "Switch Input Mode", tint = secondary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Input: ${pointerMode.label}", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            showKeyboardBar = !showKeyboardBar
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_keyboard_btn")
+                                    ) {
+                                        Icon(Icons.Default.Keyboard, contentDescription = "Virtual Keyboard", tint = Color(0xFFE2E8F0), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Keyboard", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            onOpenShell()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_shell_btn")
+                                    ) {
+                                        Icon(Icons.Default.Terminal, contentDescription = "Floating SnapShell", tint = Color(0xFFE2E8F0), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("SnapShell", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            showOptionsDrawer = true
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_options_btn")
+                                    ) {
+                                        Icon(Icons.Default.Tune, contentDescription = "Options & Configure", tint = secondary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Options / Configure", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            captureScreenshot()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_screenshot_btn")
+                                    ) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = "Screenshot", tint = accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Screenshot", fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            onStopAndClose()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_stop_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White)
+                                    ) {
+                                        Icon(Icons.Default.StopCircle, contentDescription = "Stop Session", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Stop Session", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }

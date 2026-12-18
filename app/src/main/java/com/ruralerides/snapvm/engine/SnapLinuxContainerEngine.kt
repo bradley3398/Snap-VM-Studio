@@ -1402,13 +1402,28 @@ object SnapLinuxContainerEngine {
             return@withContext ProotCommandResult(127, "", msg, System.currentTimeMillis() - startMs)
         }
 
+        val normalizedCmd = shellCommand.replace("\r\n", "\n").replace("\r", "\n").trim()
         val guestShell = if (hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
+        var tempScriptHost: File? = null
+        val guestCommand: List<String> = if (normalizedCmd.contains('\n')) {
+            val tmpDir = File(distroRoot, "tmp").apply { mkdirs() }
+            val scriptName = "snap_cmd_${System.currentTimeMillis()}_${System.nanoTime() and 0xFFFF}.sh"
+            val hostScript = File(tmpDir, scriptName)
+            val scriptText = "#!$guestShell\n$normalizedCmd\n"
+            hostScript.writeBytes(scriptText.toByteArray(Charsets.UTF_8))
+            hostScript.setReadable(true, false)
+            hostScript.setExecutable(true, false)
+            tempScriptHost = hostScript
+            listOf(guestShell, "/tmp/$scriptName")
+        } else {
+            listOf(guestShell, "-c", normalizedCmd)
+        }
         val (cmd, hostEnv) = buildProotCommand(
             prootBinary = prootBin,
             filesDir = context.filesDir,
             cacheDir = context.cacheDir,
             distroRoot = distroRoot,
-            guestCommand = listOf(guestShell, "-c", shellCommand),
+            guestCommand = guestCommand,
             extraEnv = extraEnv
         )
 
@@ -1422,7 +1437,7 @@ object SnapLinuxContainerEngine {
             SessionProcessWatchdog.register(
                 id = watchId,
                 domain = SessionProcessWatchdog.EngineDomain.SNAPLINUX,
-                label = "PRoot: ${shellCommand.take(48)}",
+                label = "PRoot: ${normalizedCmd.lineSequence().firstOrNull().orEmpty().take(48)}",
                 process = proc
             )
             try {
@@ -1438,8 +1453,10 @@ object SnapLinuxContainerEngine {
                 ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
             } finally {
                 SessionProcessWatchdog.unregister(watchId)
+                tempScriptHost?.delete()
             }
         }.getOrElse { err ->
+            tempScriptHost?.delete()
             val msg = "PRoot execution error: ${err.message}"
             onLogLine(msg)
             ProotCommandResult(1, outBuf.toString(), msg, System.currentTimeMillis() - startMs)

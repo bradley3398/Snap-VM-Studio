@@ -734,7 +734,8 @@ object SnapShellEngine {
         }
 
         runCatching {
-            val pb = ProcessBuilder(resolveHostShellBinary(), "-c", trimmed)
+            val sanitizedCmd = trimmed.replace("\r\n", "\n").replace("\r", "\n")
+            val pb = ProcessBuilder(resolveHostShellBinary(), "-c", sanitizedCmd)
             pb.directory(root)
             val env = pb.environment()
             env["HOME"] = root.absolutePath

@@ -392,14 +392,18 @@ object SnapAiLocalEngine {
             return@withContext Result.failure(it)
         }
         val pm = SnapLinuxContainerEngine.detectPackageManager(distro.rootDir, distro.distro.pkgManager)
-        val setupCmd = buildLocalLlamaServerSetupCommand(pm)
+        val setupCmd = buildLocalLlamaServerSetupCommand(pm).replace("\r\n", "\n").replace("\r", "\n")
         val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(distro.rootDir, "bash")) "/bin/bash" else "/bin/sh"
+        val aiScriptFile = File(File(distro.rootDir, "usr/local/bin").apply { mkdirs() }, "snap-ai-bootstrap.sh")
+        aiScriptFile.writeBytes("#!$guestShell\n$setupCmd\n".toByteArray(Charsets.UTF_8))
+        aiScriptFile.setReadable(true, false)
+        aiScriptFile.setExecutable(true, false)
         val (cmd, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
             prootBinary = prootBin,
             filesDir = context.filesDir,
             cacheDir = context.cacheDir,
             distroRoot = distro.rootDir,
-            guestCommand = listOf(guestShell, "-c", setupCmd)
+            guestCommand = listOf(guestShell, "/usr/local/bin/snap-ai-bootstrap.sh")
         )
         onLogLine("[SnapAI] Bootstrapping local AI server in ${distro.distro.displayName} (${pm.binary})...")
         runCatching {

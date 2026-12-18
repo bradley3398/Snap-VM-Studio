@@ -47,6 +47,7 @@ object SnapLinuxDesktopSessionManager {
         val statusMessage: String = "Ready to deploy Linux GUI desktop.",
         val isViewerOpen: Boolean = false,
         val isFullscreen: Boolean = false,
+        val isPureFullscreenQuickMenuOpen: Boolean = false,
         val scalingMode: SnapLinuxContainerConfigStore.DisplayScalingMode =
             SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT,
         val desktopLayout: SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout =
@@ -89,20 +90,85 @@ object SnapLinuxDesktopSessionManager {
 
     fun openViewer() {
         if (activeXServer != null) {
-            _state.value = _state.value.copy(isViewerOpen = true)
+            val autoFs = _state.value.activeConfig?.autoFullscreenLandscape == true
+            _state.value = _state.value.copy(
+                isViewerOpen = true,
+                isFullscreen = autoFs || _state.value.isFullscreen,
+                isPureFullscreenQuickMenuOpen = false
+            )
         }
     }
 
+    fun setViewerOpen(open: Boolean, fullscreen: Boolean = _state.value.isFullscreen) {
+        _state.value = _state.value.copy(
+            isViewerOpen = open,
+            isFullscreen = open && fullscreen,
+            isPureFullscreenQuickMenuOpen = false
+        )
+    }
+
     fun minimizeViewer() {
-        _state.value = _state.value.copy(isViewerOpen = false, isFullscreen = false)
+        _state.value = _state.value.copy(
+            isViewerOpen = false,
+            isFullscreen = false,
+            isPureFullscreenQuickMenuOpen = false
+        )
     }
 
     fun setFullscreen(fullscreen: Boolean) {
-        _state.value = _state.value.copy(isFullscreen = fullscreen)
+        _state.value = _state.value.copy(
+            isFullscreen = fullscreen,
+            isPureFullscreenQuickMenuOpen = false
+        )
     }
 
     fun toggleFullscreen() {
-        _state.value = _state.value.copy(isFullscreen = !_state.value.isFullscreen)
+        _state.value = _state.value.copy(
+            isFullscreen = !_state.value.isFullscreen,
+            isPureFullscreenQuickMenuOpen = false
+        )
+    }
+
+    fun setPureFullscreenQuickMenuOpen(open: Boolean) {
+        _state.value = _state.value.copy(isPureFullscreenQuickMenuOpen = open && _state.value.isFullscreen)
+    }
+
+    fun onPureFullscreenBackPressed(): Boolean {
+        val cur = _state.value
+        if (!cur.isViewerOpen || !cur.isFullscreen) return false
+        _state.value = cur.copy(isPureFullscreenQuickMenuOpen = !cur.isPureFullscreenQuickMenuOpen)
+        return true
+    }
+
+    fun onPureFullscreenThreeFingerTap() {
+        val cur = _state.value
+        if (cur.isViewerOpen && cur.isFullscreen) {
+            _state.value = cur.copy(isPureFullscreenQuickMenuOpen = true)
+        }
+    }
+
+    fun isAppChromeHidden(state: DesktopSessionState = _state.value): Boolean = state.isViewerOpen
+
+    fun isPureFullscreenActive(state: DesktopSessionState = _state.value): Boolean =
+        state.isViewerOpen && state.isFullscreen
+
+    fun shouldShowPermanentFloatingOverlay(state: DesktopSessionState = _state.value): Boolean =
+        !isPureFullscreenActive(state)
+
+    @Suppress("DEPRECATION")
+    fun resolvePhysicalLandscapeDimensions(context: Context): Pair<Int, Int>? {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager ?: return null
+        val rawPair = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val dm = android.util.DisplayMetrics()
+            wm.defaultDisplay?.getRealMetrics(dm)
+            dm.widthPixels to dm.heightPixels
+        }
+        val landW = maxOf(rawPair.first, rawPair.second).coerceIn(800, 4096)
+        val landH = minOf(rawPair.first, rawPair.second).coerceIn(480, 2160)
+        return if (landW >= 800 && landH >= 480) landW to landH else null
     }
 
     /**
@@ -126,59 +192,276 @@ object SnapLinuxDesktopSessionManager {
         }
     }
 
+    const val DESKTOP_SESSION_SCRIPT_GUEST_PATH = "/usr/local/bin/snap-desktop-session.sh"
+
     /**
-     * Builds the guest command string launched inside PRoot to start the selected Desktop Environment.
+     * Generates a clean, standalone POSIX/sh desktop bootstrap script written to
+     * `<rootfs>/usr/local/bin/snap-desktop-session.sh` using strict Unix `\n` line endings.
+     *
+     * Eliminates all fragile inline `/bin/bash -c "..."` and nested `dbus-run-session -- sh -c '...'`
+     * quoting by re-executing itself with `--in-dbus` when `dbus-run-session` is available.
      *
      * CRITICAL BORDERLESS DESKTOP FIX:
      * For XFCE4, starts `xfwm4 --compositor=off --daemon` FIRST and waits until the window manager
      * registers on SNAPVM-X11 before launching `xfce4-panel` and `xfdesktop --disable-wm-check`,
-     * preventing `xfdesktop` from ever rendering inside a separate framed "Desktop" window!
+     * preventing `xfdesktop` from ever rendering inside a separate framed "Desktop" window.
      */
+    fun generateDesktopSessionScript(
+        desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile,
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
+        enableConkyHud: Boolean = config?.enableConkyHud ?: false,
+        isAdrenoGpu: Boolean = false,
+        pulseServerEndpoint: String = "127.0.0.1:4713",
+        dpi: Int = config?.dpi ?: 120,
+        scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f)
+    ): String {
+        val safeDpi = dpi.coerceIn(96, 240)
+        val intScale = if (scaleFactor >= 1.75f) 2 else 1
+        val invDpiScale = String.format(java.util.Locale.US, "%.3f", scaleFactor / intScale.toFloat())
+        val qtScale = String.format(java.util.Locale.US, "%.2f", scaleFactor)
+        val cursorSize = (24 * scaleFactor).toInt().coerceIn(24, 64)
+        val pulseEnabled = config?.pulseAudioEnabled ?: true
+        val xdgDesktop = when (desktopProfile) {
+            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> "XFCE"
+            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> "LXQt"
+            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> "MATE"
+            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> "KDE"
+            SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> "i3"
+            SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> "X11"
+        }
+
+        val effectiveGpuBackend = when {
+            config?.safeModeForced == true -> SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE
+            config == null -> if (isAdrenoGpu) {
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO
+            } else {
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL
+            }
+            (config.gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK ||
+                config.gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO) && !isAdrenoGpu ->
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL
+            else -> config.gpuBackend
+        }
+
+        val gpuExports = buildString {
+            when (effectiveGpuBackend) {
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {
+                    append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                    append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                    append("export MESA_LOADER_DRIVER_OVERRIDE=\"swrast\"\n")
+                }
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK -> {
+                    if (isAdrenoGpu) {
+                        append("export MESA_LOADER_DRIVER_OVERRIDE=\"zink\"\n")
+                        append("export TU_DEBUG=\"noconform\"\n")
+                        append("export MESA_GL_VERSION_OVERRIDE=\"4.6\"\n")
+                        append("export MESA_GLES_VERSION_OVERRIDE=\"3.2\"\n")
+                        append("export GALLIUM_DRIVER=\"zink\"\n")
+                    } else {
+                        append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                    }
+                }
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO -> {
+                    if (isAdrenoGpu) {
+                        append("export GALLIUM_DRIVER=\"freedreno\"\n")
+                        append("export MESA_LOADER_DRIVER_OVERRIDE=\"kgsl\"\n")
+                    } else {
+                        append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                    }
+                }
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.SYSTEM_VULKAN_VIRGL -> {
+                    append("export MESA_GL_VERSION_OVERRIDE=\"4.3\"\n")
+                    append("export LIBGL_ALWAYS_INDIRECT=\"0\"\n")
+                }
+                SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO -> {
+                    if (isAdrenoGpu) {
+                        append("export MESA_LOADER_DRIVER_OVERRIDE=\"zink\"\n")
+                        append("export TU_DEBUG=\"noconform\"\n")
+                    } else {
+                        append("export LIBGL_ALWAYS_SOFTWARE=\"1\"\n")
+                        append("export GALLIUM_DRIVER=\"llvmpipe\"\n")
+                    }
+                }
+            }
+            if (config?.enableMangoHud == true) {
+                append("export MANGOHUD=\"1\"\n")
+                append("export MANGOHUD_CONFIGFILE=\"/root/.config/MangoHud/MangoHud.conf\"\n")
+            }
+        }
+
+        val deLaunchBlock = when (desktopProfile) {
+            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> buildString {
+                append("if command -v xfconfd >/dev/null 2>&1; then\n")
+                append("    xfconfd >/dev/null 2>&1 &\n")
+                append("fi\n\n")
+                append("if command -v xfwm4 >/dev/null 2>&1; then\n")
+                append("    xfwm4 --compositor=off --daemon >/tmp/xfwm4.log 2>&1 &\n")
+                append("    XFWM_WAIT=0\n")
+                append("    while [ \"\$XFWM_WAIT\" -lt 25 ]; do\n")
+                append("        if pgrep -x xfwm4 >/dev/null 2>&1; then\n")
+                append("            break\n")
+                append("        fi\n")
+                append("        sleep 0.1\n")
+                append("        XFWM_WAIT=\$((XFWM_WAIT + 1))\n")
+                append("    done\n")
+                append("    sleep 0.2\n")
+                append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
+                append("        xfce4-panel --disable-wm-check >/tmp/xfce4-panel.log 2>&1 &\n")
+                append("    fi\n")
+                append("    if command -v xfdesktop >/dev/null 2>&1; then\n")
+                append("        xfdesktop --disable-wm-check >/tmp/xfdesktop.log 2>&1 &\n")
+                append("    fi\n")
+                append("    if command -v xfce4-notifyd >/dev/null 2>&1; then\n")
+                append("        xfce4-notifyd >/dev/null 2>&1 &\n")
+                append("    fi\n")
+                if (enableConkyHud) {
+                    append("    if command -v conky >/dev/null 2>&1 && [ -f /root/.config/conky/conky.conf ]; then\n")
+                    append("        conky -d -c /root/.config/conky/conky.conf >/dev/null 2>&1 &\n")
+                    append("    fi\n")
+                }
+                append("    wait\n")
+                append("else\n")
+                append("    exec startxfce4\n")
+                append("fi\n")
+            }
+            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> "exec startlxqt\n"
+            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> "exec mate-session\n"
+            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> "exec startplasma-x11\n"
+            SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> buildString {
+                append("if command -v i3 >/dev/null 2>&1; then\n")
+                append("    exec i3\n")
+                append("elif command -v openbox-session >/dev/null 2>&1; then\n")
+                append("    exec openbox-session\n")
+                append("elif command -v openbox >/dev/null 2>&1; then\n")
+                append("    exec openbox\n")
+                append("else\n")
+                append("    exec xterm\n")
+                append("fi\n")
+            }
+            SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> buildString {
+                append("if command -v xfce4-terminal >/dev/null 2>&1; then\n")
+                append("    exec xfce4-terminal\n")
+                append("elif command -v xterm >/dev/null 2>&1; then\n")
+                append("    exec xterm\n")
+                append("else\n")
+                append("    exec /bin/sh\n")
+                append("fi\n")
+            }
+        }
+
+        val script = buildString {
+            append("#!/bin/sh\n")
+            append("# Auto-generated by SnapVM Studio — SnapLinux X11 Desktop Session Launcher\n")
+            append("set +e\n\n")
+            append("export DISPLAY=\"127.0.0.1:0\"\n")
+            if (pulseEnabled) {
+                append("export PULSE_SERVER=\"tcp:$pulseServerEndpoint\"\n")
+            }
+            append("export HOME=\"/root\"\n")
+            append("export USER=\"root\"\n")
+            append("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\"\n")
+            append("export DBUS_FATAL_WARNINGS=\"0\"\n")
+            append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
+            append("export GTK_THEME=\"${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}\"\n")
+            append("export GDK_SCALE=\"$intScale\"\n")
+            append("export GDK_DPI_SCALE=\"$invDpiScale\"\n")
+            append("export QT_SCALE_FACTOR=\"$qtScale\"\n")
+            append("export QT_AUTO_SCREEN_SCALE_FACTOR=\"1\"\n")
+            append("export XCURSOR_SIZE=\"$cursorSize\"\n")
+            append("export XFT_DPI=\"$safeDpi\"\n")
+            append(gpuExports)
+            append("\n")
+            append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/.config\n")
+            append("chmod 700 /tmp/runtime-root 2>/dev/null || true\n\n")
+            append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
+            append("    exec dbus-run-session -- /bin/sh $DESKTOP_SESSION_SCRIPT_GUEST_PATH --in-dbus\n")
+            append("fi\n\n")
+            append("if [ -f /etc/profile.d/snapvm_hidpi.sh ]; then\n")
+            append("    . /etc/profile.d/snapvm_hidpi.sh\n")
+            append("fi\n")
+            append("if [ -f /root/.Xresources ] && command -v xrdb >/dev/null 2>&1; then\n")
+            append("    xrdb -merge /root/.Xresources 2>/dev/null || true\n")
+            append("fi\n")
+            append("if command -v gio >/dev/null 2>&1; then\n")
+            append("    for f in /root/Desktop/*.desktop; do\n")
+            append("        if [ -f \"\$f\" ]; then\n")
+            append("            gio set \"\$f\" metadata::trusted true 2>/dev/null || true\n")
+            append("        fi\n")
+            append("    done\n")
+            append("fi\n")
+            append("if [ -x /root/.config/snapos/on_boot.sh ]; then\n")
+            append("    /root/.config/snapos/on_boot.sh >/tmp/snapos_onboot.log 2>&1 &\n")
+            append("fi\n\n")
+            append(deLaunchBlock)
+        }
+        return script.replace("\r\n", "\n").replace("\r", "\n")
+    }
+
+    fun writeDesktopSessionScript(
+        distroRoot: File,
+        desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile,
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
+        enableConkyHud: Boolean = config?.enableConkyHud ?: false,
+        isAdrenoGpu: Boolean = false,
+        pulseServerEndpoint: String = "127.0.0.1:4713",
+        dpi: Int = config?.dpi ?: 120,
+        scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f)
+    ): File {
+        val binDir = File(distroRoot, "usr/local/bin").apply { mkdirs() }
+        val target = File(binDir, "snap-desktop-session.sh")
+        val staging = File(binDir, "snap-desktop-session.sh.part")
+        val content = generateDesktopSessionScript(
+            desktopProfile = desktopProfile,
+            config = config,
+            enableConkyHud = enableConkyHud,
+            isAdrenoGpu = isAdrenoGpu,
+            pulseServerEndpoint = pulseServerEndpoint,
+            dpi = dpi,
+            scaleFactor = scaleFactor
+        )
+        staging.writeBytes(content.toByteArray(Charsets.UTF_8))
+        staging.setReadable(true, false)
+        staging.setExecutable(true, false)
+        if (!staging.renameTo(target)) {
+            target.writeBytes(content.toByteArray(Charsets.UTF_8))
+            staging.delete()
+        }
+        target.setReadable(true, false)
+        target.setExecutable(true, false)
+        return target
+    }
+
+    fun buildDesktopProotLaunchCommand(
+        prootBinary: File,
+        filesDir: File,
+        cacheDir: File,
+        distroRoot: File,
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
+        isAdrenoGpu: Boolean = false,
+        extraEnv: Map<String, String> = emptyMap()
+    ): Pair<List<String>, Map<String, String>> {
+        val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
+        return SnapLinuxContainerEngine.buildProotCommand(
+            prootBinary = prootBinary,
+            filesDir = filesDir,
+            cacheDir = cacheDir,
+            distroRoot = distroRoot,
+            guestCommand = listOf(guestShell, DESKTOP_SESSION_SCRIPT_GUEST_PATH),
+            extraEnv = extraEnv,
+            config = config,
+            isAdrenoGpu = isAdrenoGpu
+        )
+    }
+
     fun buildDesktopSessionShellCommand(
         desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile,
         enableConkyHud: Boolean = false
-    ): String {
-        val startCmd = desktopProfile.startCommand
-        return buildString {
-            append("export DISPLAY=127.0.0.1:0; ")
-            append("export PULSE_SERVER=tcp:127.0.0.1:4713; ")
-            append("export XDG_RUNTIME_DIR=/tmp; ")
-            append("export XDG_CURRENT_DESKTOP=XFCE; ")
-            append("if [ -f /etc/profile.d/snapvm_hidpi.sh ]; then . /etc/profile.d/snapvm_hidpi.sh; fi; ")
-            append("if [ -f /root/.Xresources ] && command -v xrdb >/dev/null 2>&1; then xrdb -merge /root/.Xresources 2>/dev/null || true; fi; ")
-            append("if command -v gio >/dev/null 2>&1; then ")
-            append("for f in /root/Desktop/*.desktop; do [ -f \"\$f\" ] && gio set \"\$f\" metadata::trusted true 2>/dev/null || true; done; ")
-            append("fi; ")
-            append("if [ -x /root/.config/snapos/on_boot.sh ]; then /root/.config/snapos/on_boot.sh >/tmp/snapos_onboot.log 2>&1 & fi; ")
-            if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20) {
-                val xfceBody = buildString {
-                    append("if command -v xfconfd >/dev/null 2>&1; then xfconfd >/dev/null 2>&1 & fi; ")
-                    append("if command -v xfwm4 >/dev/null 2>&1; then ")
-                    append("xfwm4 --compositor=off --daemon >/tmp/xfwm4.log 2>&1 & ")
-                    append("i=0; while [ \$i -lt 20 ]; do pgrep -x xfwm4 >/dev/null 2>&1 && break; sleep 0.1; i=\$((i+1)); done; ")
-                    append("if command -v xfce4-panel >/dev/null 2>&1; then xfce4-panel --disable-wm-check >/tmp/xfce4-panel.log 2>&1 & fi; ")
-                    append("if command -v xfdesktop >/dev/null 2>&1; then xfdesktop --disable-wm-check >/tmp/xfdesktop.log 2>&1 & fi; ")
-                    append("if command -v xfce4-notifyd >/dev/null 2>&1; then xfce4-notifyd >/dev/null 2>&1 & fi; ")
-                    if (enableConkyHud) {
-                        append("if command -v conky >/dev/null 2>&1; then conky -d -c /root/.config/conky/conky.conf >/dev/null 2>&1 & fi; ")
-                    }
-                    append("wait; ")
-                    append("else exec startxfce4; fi")
-                }
-                append("if command -v dbus-run-session >/dev/null 2>&1; then ")
-                append("exec dbus-run-session -- sh -c '$xfceBody'; ")
-                append("else ")
-                append(xfceBody)
-                append("fi")
-            } else {
-                append("if command -v dbus-run-session >/dev/null 2>&1; then ")
-                append("exec dbus-run-session -- $startCmd; ")
-                append("else ")
-                append("exec $startCmd; ")
-                append("fi")
-            }
-        }
-    }
+    ): String = generateDesktopSessionScript(
+        desktopProfile = desktopProfile,
+        enableConkyHud = enableConkyHud
+    )
 
     /**
      * Deploys and boots a live themed Linux GUI desktop for [distro] on `Dispatchers.IO`.
@@ -194,11 +477,18 @@ object SnapLinuxDesktopSessionManager {
         screenHeight: Int = distro.config.screenHeight,
         dpi: Int = distro.config.dpi
     ) {
+        val shouldMatchPhysicalViewport = distro.config.resolutionPresetId ==
+            SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id ||
+            distro.config.scalingMode == SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN
+        val physicalDims = if (shouldMatchPhysicalViewport) resolvePhysicalLandscapeDimensions(context) else null
+        val targetWidth = (physicalDims?.first ?: screenWidth).coerceIn(640, 4096)
+        val targetHeight = (physicalDims?.second ?: screenHeight).coerceIn(480, 2160)
+
         val effectiveConfig = distro.config.copy(
             desktopProfileId = desktopProfile.id,
             themeId = themeId,
-            screenWidth = screenWidth.coerceIn(640, 4096),
-            screenHeight = screenHeight.coerceIn(480, 2160),
+            screenWidth = targetWidth,
+            screenHeight = targetHeight,
             dpi = dpi.coerceIn(96, 240)
         )
         val effectiveInstance = distro.copy(
@@ -361,35 +651,41 @@ object SnapLinuxDesktopSessionManager {
                 )
             }
 
-            // 6. Launch desktop session inside PRoot targeting DISPLAY=127.0.0.1:0
+            // 6. Write standalone snap-desktop-session.sh & launch inside PRoot targeting DISPLAY=127.0.0.1:0
             _state.value = _state.value.copy(
                 phase = DesktopPhase.LAUNCHING_SESSION,
                 statusMessage = "Booting ${desktopProfile.label} (${effectiveConfig.desktopLayout.label}) on DISPLAY=127.0.0.1:0..."
             )
-            val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, "bash")) "/bin/bash" else "/bin/sh"
-            val sessionCmd = buildDesktopSessionShellCommand(
-                desktopProfile = desktopProfile,
-                enableConkyHud = effectiveConfig.enableConkyHud
-            )
             val pulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()
+            writeDesktopSessionScript(
+                distroRoot = effectiveInstance.rootDir,
+                desktopProfile = desktopProfile,
+                config = effectiveConfig,
+                enableConkyHud = effectiveConfig.enableConkyHud,
+                isAdrenoGpu = isAdreno,
+                pulseServerEndpoint = pulseEndpoint,
+                dpi = effectiveConfig.dpi,
+                scaleFactor = effectiveConfig.hidpiScale
+            )
             val extraEnv = linkedMapOf(
                 "DISPLAY" to "127.0.0.1:0",
-                "GTK_THEME" to SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME
+                "GTK_THEME" to SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME,
+                "DBUS_FATAL_WARNINGS" to "0",
+                "XDG_RUNTIME_DIR" to "/tmp/runtime-root"
             )
             if (effectiveConfig.pulseAudioEnabled) {
                 extraEnv["PULSE_SERVER"] = "tcp:$pulseEndpoint"
             }
-            val (cmd, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+            val (cmd, hostEnv) = buildDesktopProotLaunchCommand(
                 prootBinary = prootBin,
                 filesDir = context.filesDir,
                 cacheDir = context.cacheDir,
                 distroRoot = effectiveInstance.rootDir,
-                guestCommand = listOf(guestShell, "-c", sessionCmd),
-                extraEnv = extraEnv,
                 config = effectiveConfig,
-                isAdrenoGpu = isAdreno
+                isAdrenoGpu = isAdreno,
+                extraEnv = extraEnv
             )
-            appendLog("[SnapLinux] Executing borderless PRoot desktop session: ${desktopProfile.startCommand} (gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")
+            appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")
 
             runCatching {
                 val pb = ProcessBuilder(cmd)
