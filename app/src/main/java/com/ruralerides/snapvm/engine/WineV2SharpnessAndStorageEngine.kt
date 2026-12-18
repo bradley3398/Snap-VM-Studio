@@ -380,17 +380,21 @@ object SnapStorageManager {
         val staleRemoved = SessionProcessWatchdog.cleanupStaleLockFiles(filesDir)
 
         val buckets = listOf(
-            "Wine & Proton Runtimes" to File(filesDir, "wine_rootfs"),
-            "Wine Containers & Prefixes" to filesDir,
-            "QEMU Disks & OS ISOs" to File(filesDir, "isos"),
-            "SnapLinux Rootfs" to File(filesDir, "snaplinux"),
-            "SnapShell Environment" to File(filesDir, "snapshell"),
-            "SnapAI Models (GGUF)" to File(filesDir, "snapai/models"),
-            "SnapShared & Saves" to File(filesDir, AppBrandConfig.SHARED_DIR_NAME),
-            "App Cache & Temp" to cacheDir
+            "Wine & Proton Runtimes" to listOf(File(filesDir, "wine_rootfs")),
+            "Wine Containers & Prefixes" to emptyList(),
+            "QEMU Disks & OS ISOs" to listOf(File(filesDir, "isos")),
+            "SnapLinux Rootfs" to listOf(
+                File(filesDir, SnapLinuxContainerEngine.ROOTFS_DIR_NAME),
+                File(filesDir, SnapLinuxContainerEngine.BIN_DIR_NAME),
+                File(filesDir, "snaplinux")
+            ),
+            "SnapShell Environment" to listOf(File(filesDir, "snapshell")),
+            "SnapAI Models (GGUF)" to listOf(File(filesDir, "snapai/models"), File(filesDir, "snapai")),
+            "SnapShared & Saves" to listOf(File(filesDir, AppBrandConfig.SHARED_DIR_NAME)),
+            "App Cache & Temp" to listOf(cacheDir)
         )
 
-        val categories = buckets.map { (label, dir) ->
+        val categories = buckets.map { (label, dirs) ->
             if (label == "Wine Containers & Prefixes") {
                 var bytes = 0L
                 var count = 0
@@ -402,8 +406,14 @@ object SnapStorageManager {
                     }
                 DiskCategoryUsage(label, "wine_prefix_*", bytes, count)
             } else {
-                val (b, c) = measureDir(dir)
-                DiskCategoryUsage(label, dir.name, b, c)
+                var bytes = 0L
+                var count = 0
+                dirs.distinctBy { it.absolutePath }.forEach { dir ->
+                    val (b, c) = measureDir(dir)
+                    bytes += b
+                    count += c
+                }
+                DiskCategoryUsage(label, dirs.firstOrNull()?.name ?: label, bytes, count)
             }
         }
 
@@ -442,8 +452,9 @@ object SnapStorageManager {
         var total = 0L
         var count = 0
         runCatching {
-            dir.walkTopDown().maxDepth(6).forEach { f ->
-                if (f.isFile) {
+            dir.walkTopDown().maxDepth(16).forEach { f ->
+                val isSym = runCatching { java.nio.file.Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+                if (!isSym && f.isFile) {
                     total += f.length()
                     count++
                 }

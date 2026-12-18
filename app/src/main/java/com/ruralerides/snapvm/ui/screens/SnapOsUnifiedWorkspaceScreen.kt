@@ -1,6 +1,9 @@
 package com.ruralerides.snapvm.ui.screens
 
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +35,8 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderShared
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
@@ -39,9 +44,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
@@ -61,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -86,6 +92,7 @@ import com.ruralerides.snapvm.engine.SnapAiLocalEngine
 import com.ruralerides.snapvm.engine.SnapApiBridgeServer
 import com.ruralerides.snapvm.engine.SnapCaptureAndMacrosEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapPerfPowerEngine
 import com.ruralerides.snapvm.engine.SnapShellEngine
@@ -94,8 +101,10 @@ import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
 import com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine
 import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
 import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
+import com.ruralerides.snapvm.ui.components.SnapShellTerminalPanel
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 
 enum class SnapOsHubSection(val label: String) {
     OVERVIEW("HAL & Perf"),
@@ -138,15 +147,23 @@ fun SnapOsUnifiedWorkspaceScreen(
     var unifiedApps by remember { mutableStateOf<List<SnapStoreAndAppHubEngine.UnifiedAppEntry>>(emptyList()) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
-    // SnapShell state
-    var shellInput by remember { mutableStateOf("") }
-    val shellLines = remember { mutableStateListOf<String>() }
+    // SnapLinux live desktop session state
+    val desktopSession by SnapLinuxDesktopSessionManager.state.collectAsState()
 
-    // SnapLinux Dual-Pane Provisioner state
+    // SnapLinux Provisioner & XoDos-style Local Archive Import state
     var selectedDesktopProfile by remember { mutableStateOf(SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20) }
     var isProvisioning by remember { mutableStateOf(false) }
     var provisionProgress by remember { mutableFloatStateOf(0f) }
     val provisionLogs = remember { mutableStateListOf<String>() }
+    var localRootfsArchives by remember {
+        mutableStateOf(SnapLinuxContainerEngine.scanLocalRootfsDropFolders(context.filesDir))
+    }
+
+    // Store & Apps live package install state
+    var storeTargetDistroId by remember { mutableStateOf<String?>(null) }
+    var isInstallingPackage by remember { mutableStateOf(false) }
+    var showStoreLogDrawer by remember { mutableStateOf(false) }
+    val storeInstallLogs = remember { mutableStateListOf<String>() }
 
     // QEMU ISO download & LAN VNC state
     var downloadingIsoId by remember { mutableStateOf<String?>(null) }
@@ -158,6 +175,8 @@ fun SnapOsUnifiedWorkspaceScreen(
     var aiStatus by remember { mutableStateOf<SnapAiLocalEngine.LocalAiServerStatus?>(null) }
     var aiPrompt by remember { mutableStateOf("") }
     var aiReply by remember { mutableStateOf("") }
+    var isBootstrappingAi by remember { mutableStateOf(false) }
+    val aiServerLogs = remember { mutableStateListOf<String>() }
     var crashLogInput by remember { mutableStateOf("") }
     var crashReport by remember { mutableStateOf<SnapAiLocalEngine.CrashAnalysisReport?>(null) }
     var mcpOutput by remember { mutableStateOf("") }
@@ -177,6 +196,72 @@ fun SnapOsUnifiedWorkspaceScreen(
     var macros by remember { mutableStateOf(SnapCaptureAndMacrosEngine.loadMacros(context.filesDir)) }
     var newMacroCmd by remember { mutableStateOf("") }
 
+    // Zero-permission Android SAF picker for XoDos-style local .tar.xz / .tar.gz rootfs import
+    val localRootfsPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val fileName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "custom_rootfs.tar.xz"
+
+            scope.launch {
+                isProvisioning = true
+                provisionLogs.clear()
+                provisionProgress = 0.05f
+                val res = SnapLinuxContainerEngine.importLocalRootfsUri(
+                    context = context,
+                    uri = uri,
+                    displayName = fileName,
+                    desktopProfile = selectedDesktopProfile,
+                    themeId = activeThemeId
+                ) { step ->
+                    provisionProgress = step.progressFraction
+                    provisionLogs.add("[${step.stepIndex}/${step.totalSteps}] ${step.stepTitle}: ${step.logLine}")
+                }
+                isProvisioning = false
+                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                storageSummary = SnapStorageManager.auditAppStorage(context)
+                unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                statusNotice = res.fold(
+                    onSuccess = { "Imported ${it.distro.displayName} (${it.fileCount} files, ${formatStorageSize(it.diskBytes)})" },
+                    onFailure = { "Local rootfs import failed: ${it.message}" }
+                )
+            }
+        }
+    }
+
+    // Full-screen Live SNAPVM-X11 Linux Desktop Viewer takes precedence when open
+    if (desktopSession.isViewerOpen) {
+        SnapLinuxX11DesktopViewer(
+            activeThemeId = activeThemeId,
+            activePowerProfile = activePowerProfile,
+            showHudPill = showHudPill,
+            onOpenSpotlight = onOpenSpotlight,
+            onCyclePowerProfile = {
+                val entries = SnapPerfPowerEngine.PowerProfile.entries
+                val next = entries[(entries.indexOf(activePowerProfile) + 1) % entries.size]
+                onSelectPowerProfile(next)
+            },
+            onOpenShell = {
+                SnapLinuxDesktopSessionManager.minimizeViewer()
+                selectedSection = SnapOsHubSection.SNAPSHELL
+            },
+            onMinimize = {
+                SnapLinuxDesktopSessionManager.minimizeViewer()
+            },
+            onStopAndClose = {
+                scope.launch {
+                    SnapLinuxDesktopSessionManager.stopDesktop()
+                    statusNotice = "Stopped SnapLinux desktop session."
+                }
+            }
+        )
+        return
+    }
+
     BackHandler(enabled = selectedSection != SnapOsHubSection.OVERVIEW) {
         selectedSection = SnapOsHubSection.OVERVIEW
     }
@@ -189,12 +274,13 @@ fun SnapOsUnifiedWorkspaceScreen(
             apiPort = SnapApiBridgeServer.activePort,
             apiToken = SnapApiBridgeServer.sessionToken
         )
+        installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+        localRootfsArchives = SnapLinuxContainerEngine.scanLocalRootfsDropFolders(context.filesDir)
+        if (storeTargetDistroId == null) {
+            storeTargetDistroId = installedLinux.firstOrNull()?.distro?.id
+        }
         unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
         aiStatus = SnapAiLocalEngine.probeServerStatus(aiEndpoint)
-        if (shellLines.isEmpty()) {
-            shellLines.add(SnapOsThemeAndBrandingEngine.buildFastfetchMotd(deviceProfile))
-            shellLines.add("Type 'help', 'snap-doctor', 'snap-gpu', 'rural', or any POSIX command.")
-        }
     }
 
     val bg = activeThemeId.bgColor()
@@ -450,74 +536,50 @@ fun SnapOsUnifiedWorkspaceScreen(
 
                 SnapOsHubSection.SNAPSHELL -> {
                     item {
-                        SharpSectionCard(title = "SnapShell — Self-Contained POSIX Terminal", icon = Icons.Default.Terminal, cardBg = cardBg, border = border, accent = accent) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("snap-doctor", "snap-gpu", "snap-battery", "snap-share", "snap-export", "rural", "snapvm-about", "help").forEach { cmd ->
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                val res = SnapShellEngine.executeCommand(context, cmd, deviceProfile)
-                                                shellLines.add("$ $cmd")
-                                                if (res.stdout.isNotBlank()) shellLines.add(res.stdout)
-                                                if (res.stderr.isNotBlank()) shellLines.add("[stderr] ${res.stderr}")
-                                            }
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp).testTag("snapshell_quick_$cmd"),
-                                        contentPadding = PaddingValues(horizontal = 10.dp),
-                                        border = BorderStroke(1.dp, border)
-                                    ) {
-                                        Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = accent)
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Surface(
-                                color = Color(0xFF06090D),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, border),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    shellLines.takeLast(24).forEach { line ->
-                                        Text(line, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color(0xFFCBD5E1))
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = shellInput,
-                                    onValueChange = { shellInput = it },
-                                    label = { Text("POSIX / snap-* command") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f).testTag("snapshell_input")
-                                )
-                                Button(
-                                    onClick = {
-                                        val cmd = shellInput.trim()
-                                        if (cmd.isNotEmpty()) {
-                                            shellInput = ""
-                                            scope.launch {
-                                                val res = SnapShellEngine.executeCommand(context, cmd, deviceProfile)
-                                                shellLines.add("$ $cmd")
-                                                if (res.stdout.isNotBlank()) shellLines.add(res.stdout)
-                                                if (res.stderr.isNotBlank()) shellLines.add("[stderr] ${res.stderr}")
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("snapshell_run_btn"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Run command", modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        }
+                        SnapShellTerminalPanel(
+                            activeThemeId = activeThemeId,
+                            deviceProfile = deviceProfile,
+                            installedDistros = installedLinux,
+                            onStatusMessage = { statusNotice = it }
+                        )
                     }
                 }
 
                 SnapOsHubSection.SNAPLINUX -> {
+                    if (desktopSession.phase == SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING && !desktopSession.isViewerOpen) {
+                        item {
+                            Surface(
+                                color = secondary.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, secondary),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Live Desktop Active: ${desktopSession.activeDistroName}",
+                                        fontWeight = FontWeight.Bold,
+                                        color = secondary,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = { SnapLinuxDesktopSessionManager.openViewer() },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("resume_live_desktop_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
+                                    ) {
+                                        Text("Resume Desktop", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
-                        SharpSectionCard(title = "Desktop GUI Profile (HiDPI + FreeType LCD + PulseAudio)", icon = Icons.Default.Computer, cardBg = cardBg, border = border, accent = accent) {
+                        SharpSectionCard(title = "Desktop GUI Profile & XoDos-Style Local Rootfs Import", icon = Icons.Default.Computer, cardBg = cardBg, border = border, accent = accent) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SnapLinuxContainerEngine.DesktopGuiProfile.entries.forEach { profile ->
                                     val selected = profile == selectedDesktopProfile
@@ -529,13 +591,65 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     )
                                 }
                             }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !isProvisioning,
+                                    onClick = {
+                                        localRootfsPicker.launch(arrayOf("*/*"))
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("import_local_rootfs_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
+                                ) {
+                                    Icon(Icons.Default.FileOpen, contentDescription = "Import Local Rootfs", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Import Local Rootfs (.tar.xz / .tar.gz)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                            if (localRootfsArchives.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text("Detected in Downloads/SnapVM_Rootfs/:", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                Spacer(Modifier.height(4.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    localRootfsArchives.forEach { cand ->
+                                        OutlinedButton(
+                                            enabled = !isProvisioning,
+                                            onClick = {
+                                                scope.launch {
+                                                    isProvisioning = true
+                                                    provisionLogs.clear()
+                                                    val res = SnapLinuxContainerEngine.importLocalRootfsFile(
+                                                        context = context,
+                                                        archiveFile = cand.file,
+                                                        desktopProfile = selectedDesktopProfile,
+                                                        themeId = activeThemeId
+                                                    ) { step ->
+                                                        provisionProgress = step.progressFraction
+                                                        provisionLogs.add("[${step.stepIndex}/${step.totalSteps}] ${step.stepTitle}: ${step.logLine}")
+                                                    }
+                                                    isProvisioning = false
+                                                    installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                                    storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                    statusNotice = res.fold(
+                                                        onSuccess = { "Imported ${cand.file.name} (${formatStorageSize(it.diskBytes)})" },
+                                                        onFailure = { "Import failed: ${it.message}" }
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text("${cand.file.name} (${formatStorageSize(cand.sizeBytes)})", fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
                             if (isProvisioning || provisionLogs.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
                                 LinearProgressIndicator(progress = { provisionProgress }, modifier = Modifier.fillMaxWidth(), color = secondary)
                                 Spacer(Modifier.height(6.dp))
                                 Surface(color = Color(0xFF06090D), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, border), modifier = Modifier.fillMaxWidth()) {
                                     Column(modifier = Modifier.padding(8.dp)) {
-                                        provisionLogs.takeLast(8).forEach { log ->
+                                        provisionLogs.takeLast(10).forEach { log ->
                                             Text(log, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Color(0xFF94A3B8))
                                         }
                                     }
@@ -544,12 +658,102 @@ fun SnapOsUnifiedWorkspaceScreen(
                         }
                     }
 
-                    items(SnapLinuxContainerEngine.DISTRO_CATALOG, key = { it.id }) { distro ->
+                    // Show any custom imported distros not in the online catalog
+                    val customInstalled = installedLinux.filter { inst ->
+                        SnapLinuxContainerEngine.DISTRO_CATALOG.none { it.id == inst.distro.id }
+                    }
+                    items(customInstalled, key = { it.distro.id }) { inst ->
+                        SharpSectionCard(
+                            title = "${inst.distro.displayName} (${inst.distro.pkgManager.binary}) • ${formatStorageSize(inst.diskBytes)}",
+                            icon = Icons.Default.Dns,
+                            cardBg = cardBg,
+                            border = border,
+                            accent = secondary
+                        ) {
+                            Text("Imported ARM64 rootfs • ${inst.fileCount} files extracted • Theme: SnapOS-Obsidian-Rural", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        SnapLinuxDesktopSessionManager.deployDesktop(
+                                            context = context,
+                                            distro = inst,
+                                            desktopProfile = selectedDesktopProfile,
+                                            themeId = activeThemeId
+                                        )
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("deploy_desktop_${inst.distro.id}"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = "Deploy Desktop", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Deploy Desktop", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            SnapShellEngine.SessionManager.openOrFocusDistroTab(context, inst)
+                                            selectedSection = SnapOsHubSection.SNAPSHELL
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("open_shell_${inst.distro.id}")
+                                ) {
+                                    Icon(Icons.Default.Terminal, contentDescription = "Open Shell", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Open Shell")
+                                }
+                            }
+                        }
+                    }
+
+                    items(SnapLinuxContainerEngine.DISTRO_CATALOG.filter { it.rootfsUrlArm64.isNotBlank() }, key = { it.id }) { distro ->
                         val installed = installedLinux.firstOrNull { it.distro.id == distro.id }
-                        SharpSectionCard(title = "${distro.displayName} (${distro.pkgManager.binary})", icon = Icons.Default.Dns, cardBg = cardBg, border = border, accent = if (installed != null) secondary else accent) {
+                        val sizeBadge = if (installed != null) {
+                            " • ${formatStorageSize(installed.diskBytes)} (${installed.fileCount} files)"
+                        } else {
+                            " • ~${distro.approxSizeMb} MB"
+                        }
+                        SharpSectionCard(
+                            title = "${distro.displayName} (${distro.pkgManager.binary})$sizeBadge",
+                            icon = Icons.Default.Dns,
+                            cardBg = cardBg,
+                            border = border,
+                            accent = if (installed != null) secondary else accent
+                        ) {
                             Text(distro.description, color = Color(0xFFCBD5E1), fontSize = 12.sp)
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (installed != null) {
+                                    Button(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.deployDesktop(
+                                                context = context,
+                                                distro = installed,
+                                                desktopProfile = selectedDesktopProfile,
+                                                themeId = activeThemeId
+                                            )
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("deploy_desktop_${distro.id}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Deploy Desktop", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Deploy Desktop", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                SnapShellEngine.SessionManager.openOrFocusDistroTab(context, installed)
+                                                selectedSection = SnapOsHubSection.SNAPSHELL
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_shell_${distro.id}")
+                                    ) {
+                                        Icon(Icons.Default.Terminal, contentDescription = "Open Shell", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Open Shell")
+                                    }
+                                }
                                 Button(
                                     enabled = !isProvisioning,
                                     onClick = {
@@ -567,17 +771,24 @@ fun SnapOsUnifiedWorkspaceScreen(
                                             }
                                             isProvisioning = false
                                             installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                            storageSummary = SnapStorageManager.auditAppStorage(context)
+                                            if (storeTargetDistroId == null) {
+                                                storeTargetDistroId = installedLinux.firstOrNull()?.distro?.id
+                                            }
                                             unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
                                             statusNotice = result.fold(
-                                                onSuccess = { "Provisioned ${it.distro.displayName} with ${it.desktopProfile.label}" },
+                                                onSuccess = { "Installed ${it.distro.displayName} (${formatStorageSize(it.diskBytes)}, ${it.fileCount} files)" },
                                                 onFailure = { "Provisioning failed: ${it.message}" }
                                             )
                                         }
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("provision_distro_${distro.id}"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (installed != null) Color(0xFF1E293B) else accent,
+                                        contentColor = if (installed != null) Color(0xFFF1F5F9) else Color(0xFF0B0F14)
+                                    )
                                 ) {
-                                    Text(if (installed != null) "Re-Sync ${selectedDesktopProfile.id.uppercase()}" else "Provision (${distro.approxSizeMb} MB)")
+                                    Text(if (installed != null) "Re-Download" else "Download & Extract (${distro.approxSizeMb} MB)")
                                 }
                                 if (installed != null) {
                                     OutlinedButton(
@@ -592,7 +803,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("snapshot_distro_${distro.id}")
                                     ) {
-                                        Text("Time Machine Snapshot")
+                                        Text("Snapshot")
                                     }
                                 }
                             }
@@ -601,14 +812,153 @@ fun SnapOsUnifiedWorkspaceScreen(
                 }
 
                 SnapOsHubSection.SNAPSTORE -> {
+                    val activeStoreDistro = installedLinux.firstOrNull { it.distro.id == storeTargetDistroId }
+                        ?: installedLinux.firstOrNull()
+                    val activePm = activeStoreDistro?.distro?.pkgManager ?: SnapLinuxContainerEngine.PackageManagerKind.APK
+
                     item {
-                        SharpSectionCard(title = "SnapStore — One-Tap SnapDev Stacks", icon = Icons.Default.Build, cardBg = cardBg, border = border, accent = accent) {
+                        SharpSectionCard(title = "SnapStore Target Container & Live Install Logs", icon = Icons.Default.Terminal, cardBg = cardBg, border = border, accent = accent) {
+                            if (installedLinux.isEmpty()) {
+                                Text(
+                                    text = "Provision a SnapLinux distro (e.g. Alpine ~3.5 MB) in the SnapLinux tab first to enable one-tap package installs.",
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 12.sp
+                                )
+                            } else {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    installedLinux.forEach { inst ->
+                                        val selected = inst.distro.id == activeStoreDistro?.distro?.id
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { storeTargetDistroId = inst.distro.id },
+                                            label = { Text("${inst.distro.displayName} (${inst.distro.pkgManager.binary})") },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (isInstallingPackage || storeInstallLogs.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isInstallingPackage) "Installing via ${activePm.binary}..." else "Install Log (${storeInstallLogs.size} lines)",
+                                        color = secondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    OutlinedButton(
+                                        onClick = { showStoreLogDrawer = !showStoreLogDrawer },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("store_log_drawer_toggle")
+                                    ) {
+                                        Text(if (showStoreLogDrawer) "Hide Logs" else "Show Logs", fontSize = 11.sp)
+                                    }
+                                }
+                                if (isInstallingPackage) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = secondary)
+                                }
+                                if (showStoreLogDrawer) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Surface(color = Color(0xFF06090D), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, border), modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            storeInstallLogs.takeLast(18).forEach { line ->
+                                                Text(line, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFFCBD5E1))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        SharpSectionCard(title = "SnapStore — One-Tap SnapDev Stacks (${activePm.binary})", icon = Icons.Default.Build, cardBg = cardBg, border = border, accent = accent) {
                             SnapStoreAndAppHubEngine.SNAPDEV_STACKS.forEach { stack ->
-                                val cmd = SnapStoreAndAppHubEngine.buildInstallCommand(SnapLinuxContainerEngine.PackageManagerKind.APT, stack.packages)
-                                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                    Text("${stack.title} [${stack.category}]", fontWeight = FontWeight.Bold, color = Color(0xFFF1F5F9), fontSize = 13.sp)
-                                    Text(stack.summary, color = Color(0xFF94A3B8), fontSize = 11.sp)
-                                    Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = secondary)
+                                val pkgs = stack.packagesFor(activePm)
+                                val cmd = SnapStoreAndAppHubEngine.buildInstallCommand(activePm, pkgs)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("${stack.title} [${stack.category}]", fontWeight = FontWeight.Bold, color = Color(0xFFF1F5F9), fontSize = 13.sp)
+                                        Text(stack.summary, color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                        Text(cmd, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Button(
+                                        enabled = activeStoreDistro != null && !isInstallingPackage,
+                                        onClick = {
+                                            val target = activeStoreDistro ?: return@Button
+                                            scope.launch {
+                                                isInstallingPackage = true
+                                                showStoreLogDrawer = true
+                                                storeInstallLogs.clear()
+                                                val res = SnapStoreAndAppHubEngine.installPackagesInDistro(
+                                                    context = context,
+                                                    distro = target,
+                                                    packages = pkgs,
+                                                    itemTitle = stack.title
+                                                ) { line -> storeInstallLogs.add(line) }
+                                                isInstallingPackage = false
+                                                storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                statusNotice = if (res.exitCode == 0) "Installed ${stack.title} in ${target.distro.displayName}" else "Install ${stack.title} failed (code ${res.exitCode})"
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("install_stack_${stack.id}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = "Install ${stack.title}", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Install", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                HorizontalDivider(color = border)
+                            }
+                        }
+                    }
+
+                    item {
+                        SharpSectionCard(title = "Linux Desktop Apps (Firefox, LibreOffice, VS Code & More)", icon = Icons.Default.Computer, cardBg = cardBg, border = border, accent = secondary) {
+                            SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.forEach { app ->
+                                val pkgName = app.packageNameFor(activePm)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("${app.name} [${app.category}]", fontWeight = FontWeight.Bold, color = Color(0xFFF1F5F9), fontSize = 13.sp)
+                                        Text("${app.description} (${activePm.binary}: $pkgName)", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        enabled = activeStoreDistro != null && !isInstallingPackage,
+                                        onClick = {
+                                            val target = activeStoreDistro ?: return@Button
+                                            scope.launch {
+                                                isInstallingPackage = true
+                                                showStoreLogDrawer = true
+                                                storeInstallLogs.clear()
+                                                val res = SnapStoreAndAppHubEngine.installPackagesInDistro(
+                                                    context = context,
+                                                    distro = target,
+                                                    packages = listOf(pkgName),
+                                                    itemTitle = app.name
+                                                ) { line -> storeInstallLogs.add(line) }
+                                                isInstallingPackage = false
+                                                unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                                                storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                statusNotice = if (res.exitCode == 0) "Installed ${app.name} in ${target.distro.displayName}" else "Install ${app.name} failed (code ${res.exitCode})"
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("install_app_${app.id}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
+                                    ) {
+                                        Text("Install", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                                 HorizontalDivider(color = border)
                             }
@@ -717,16 +1067,60 @@ fun SnapOsUnifiedWorkspaceScreen(
 
                 SnapOsHubSection.SNAPAI -> {
                     item {
-                        SharpSectionCard(title = "SnapAI — Local / LAN OpenAI-Compatible Runtime", icon = Icons.Default.AutoAwesome, cardBg = cardBg, border = border, accent = accent) {
+                        val aiTargetDistro = installedLinux.firstOrNull()
+                        SharpSectionCard(title = "SnapAI — Local llama.cpp Server (127.0.0.1:11434) & LAN Offload", icon = Icons.Default.AutoAwesome, cardBg = cardBg, border = border, accent = accent) {
                             OutlinedTextField(
                                 value = aiEndpoint,
                                 onValueChange = { aiEndpoint = it },
-                                label = { Text("Ollama / llama.cpp Endpoint (Local or LAN)") },
+                                label = { Text("Ollama / LM Studio / llama.cpp Endpoint URL") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("snapai_endpoint_input")
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = aiTargetDistro != null && !isBootstrappingAi,
+                                    onClick = {
+                                        val target = aiTargetDistro ?: return@Button
+                                        scope.launch {
+                                            isBootstrappingAi = true
+                                            aiServerLogs.clear()
+                                            val res = SnapAiLocalEngine.setupAndStartLocalAiServer(
+                                                context = context,
+                                                distro = target
+                                            ) { line ->
+                                                aiServerLogs.add(line)
+                                            }
+                                            isBootstrappingAi = false
+                                            aiStatus = SnapAiLocalEngine.probeServerStatus(aiEndpoint)
+                                            statusNotice = res.fold(
+                                                onSuccess = { it },
+                                                onFailure = { "Local AI server: ${it.message}" }
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("snapai_start_llama_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = "Start Local AI", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isBootstrappingAi) "Running llama.cpp..." else "Start Local AI / Setup llama.cpp", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                if (isBootstrappingAi || SnapAiLocalEngine.isManagedLocalAiRunning()) {
+                                    Button(
+                                        onClick = {
+                                            SnapAiLocalEngine.stopLocalAiServer()
+                                            isBootstrappingAi = false
+                                            statusNotice = "Stopped local llama-server process."
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("snapai_stop_llama_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White)
+                                    ) {
+                                        Icon(Icons.Default.StopCircle, contentDescription = "Stop Local AI", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop AI", fontSize = 12.sp)
+                                    }
+                                }
                                 Button(
                                     onClick = {
                                         scope.launch {
@@ -746,6 +1140,20 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("snapai_mcp_list_btn")
                                 ) { Text("MCP List SnapShared") }
+                            }
+                            if (aiTargetDistro == null) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("Provision a SnapLinux distro to run local llama.cpp on-device, or enter a LAN Ollama/LM Studio URL above.", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                            }
+                            if (aiServerLogs.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(color = Color(0xFF06090D), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, border), modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        aiServerLogs.takeLast(12).forEach { line ->
+                                            Text(line, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFFCBD5E1))
+                                        }
+                                    }
+                                }
                             }
                             aiStatus?.let { st ->
                                 Spacer(Modifier.height(6.dp))
@@ -807,11 +1215,11 @@ fun SnapOsUnifiedWorkspaceScreen(
                         SharpSectionCard(title = "SnapStorage Manager (StatFs 3x Guard)", icon = Icons.Default.Storage, cardBg = cardBg, border = border, accent = accent) {
                             val st = storageSummary
                             if (st != null) {
-                                KeyValueRow("Device Free Space", "${st.availableBytes / (1024 * 1024)} MB")
-                                KeyValueRow("App Total Usage", "${st.totalAppBytes / (1024 * 1024)} MB (Stale locks cleaned: ${st.staleLocksCleaned})")
+                                KeyValueRow("Device Free Space", formatStorageSize(st.availableBytes))
+                                KeyValueRow("App Total Usage", "${formatStorageSize(st.totalAppBytes)} (Stale locks cleaned: ${st.staleLocksCleaned})")
                                 Spacer(Modifier.height(4.dp))
                                 st.categories.forEach { cat ->
-                                    KeyValueRow(cat.label, "${cat.bytes / (1024 * 1024)} MB (${cat.fileCount} files)")
+                                    KeyValueRow(cat.label, "${formatStorageSize(cat.bytes)} (${cat.fileCount} files)")
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
@@ -1063,4 +1471,11 @@ private fun KeyValueRow(label: String, value: String) {
         Text(label, color = Color(0xFF94A3B8), fontSize = 12.sp, modifier = Modifier.weight(0.42f))
         Text(value, color = Color(0xFFE2E8F0), fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(0.58f))
     }
+}
+
+private fun formatStorageSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
 }

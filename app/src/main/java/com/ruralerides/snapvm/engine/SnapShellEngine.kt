@@ -2,21 +2,33 @@ package com.ruralerides.snapvm.engine
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedWriter
 import java.io.File
+import java.io.OutputStreamWriter
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Section 4: SnapShell — Self-Contained POSIX Terminal Environment inside `context.filesDir/snapshell`.
+ * Section 4 + Interactive Multi-Tab Linux Terminal:
+ * SnapShell — Self-Contained POSIX & PRoot Interactive Terminal Environment.
  *
- * Zero Termux external app dependency. Provisions `.bashrc`, `.zshrc`, `.profile`, and executable
- * super-command wrappers (`snap-store`, `snap-gpu`, `snap-wine`, `snap-linux`, `snap-vm`, `snap-logs`,
- * `snap-snapshot`, `snap-share`, `snap-export`, `snap-doctor`, `snap-ai`, `snap-notify`, `snap-clip`,
- * `snap-battery`, `snap-tts`, `snap-open-android`, `rural`, `snapvm-about`), plus an anonymized
- * GitHub diagnostic bundle exporter.
- *
- * All PTY / process / file I/O executes strictly on `Dispatchers.IO`.
+ * - Runs live persistent interactive shells inside any provisioned SnapLinux PRoot rootfs
+ *   (`/bin/bash` or `/bin/sh`) OR falls back to a real persistent `/system/bin/sh` (`/bin/sh` on JVM)
+ *   rooted in `filesDir/snapshell` with real executable super-command scripts in `bin/` and `/usr/local/bin/`.
+ * - Streams live stdout/stderr on `Dispatchers.IO`, tracks persistent `pwd`, maintains command history
+ *   (Up/Down), supports Tab autocomplete, multi-tab sessions, and Ctrl+C / Kill Process recovery.
  */
 object SnapShellEngine {
 
@@ -38,8 +50,13 @@ object SnapShellEngine {
         "snap-tts",
         "snap-open-android",
         "rural",
-        "snapvm-about"
+        "snapvm-about",
+        "help"
     )
+
+    private const val PWD_SENTINEL = "__SNAP_PWD__:"
+    private val ANSI_ESCAPE_REGEX = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
+    private val tabCounter = AtomicInteger(1)
 
     data class ShellCommandResult(
         val command: String,
@@ -60,7 +77,424 @@ object SnapShellEngine {
     fun sharedDir(filesDir: File): File = File(filesDir, AppBrandConfig.SHARED_DIR_NAME).apply { mkdirs() }
 
     /**
-     * Provisions the self-contained SnapShell POSIX workspace, rc files, and all 18 super-command
+     * Resolves the host POSIX shell binary (`/system/bin/sh` on Android, `/bin/sh` on desktop JVM).
+     */
+    fun resolveHostShellBinary(): String = when {
+        File("/system/bin/sh").canExecute() -> "/system/bin/sh"
+        File("/bin/bash").canExecute() -> "/bin/bash"
+        else -> "/bin/sh"
+    }
+
+    /**
+     * Live interactive POSIX / PRoot shell session backed by a real persistent `ProcessBuilder`
+     * with live streaming stdout/stderr strictly on `Dispatchers.IO`.
+     */
+    class LiveShellSession(
+        val tabId: String,
+        val title: String,
+        val filesDir: File,
+        val cacheDir: File,
+        val nativeLibraryDir: String? = null,
+        val attachedDistroId: String? = null,
+        val attachedDistroLabel: String? = null
+    ) {
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val _lines = MutableStateFlow<List<String>>(emptyList())
+        val lines: StateFlow<List<String>> = _lines.asStateFlow()
+
+        private val _currentPwd = MutableStateFlow(if (attachedDistroId != null) "/root" else shellRootDir(filesDir).absolutePath)
+        val currentPwd: StateFlow<String> = _currentPwd.asStateFlow()
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _isProotBacked = MutableStateFlow(false)
+        val isProotBacked: StateFlow<Boolean> = _isProotBacked.asStateFlow()
+
+        private val history = CopyOnWriteArrayList<String>()
+        private var historyCursor: Int = -1
+
+        @Volatile
+        private var process: Process? = null
+        @Volatile
+        private var stdinWriter: BufferedWriter? = null
+        private var readerJob: Job? = null
+        private var watchdogId: String? = null
+
+        fun appendLine(text: String) {
+            val cleaned = ANSI_ESCAPE_REGEX.replace(text, "")
+            val split = cleaned.split('\n')
+            val current = _lines.value.toMutableList()
+            current.addAll(split)
+            if (current.size > 600) {
+                _lines.value = current.takeLast(600)
+            } else {
+                _lines.value = current
+            }
+        }
+
+        fun clearBuffer() {
+            _lines.value = emptyList()
+        }
+
+        fun fullTranscript(): String = _lines.value.joinToString("\n")
+
+        /**
+         * Starts (or restarts) the underlying interactive shell process on `Dispatchers.IO`.
+         */
+        suspend fun start(initialBanner: String? = null) = withContext(Dispatchers.IO) {
+            stopProcessOnly()
+            ensureProvisioned(filesDir, SnapApiBridgeServer.activePort, SnapApiBridgeServer.sessionToken)
+
+            if (!initialBanner.isNullOrBlank() && _lines.value.isEmpty()) {
+                appendLine(initialBanner)
+            }
+
+            val distroDir = attachedDistroId?.let { SnapLinuxContainerEngine.distroRootDir(filesDir, it) }
+            val prootBin = if (distroDir != null && SnapLinuxContainerEngine.hasRealRootfsContent(distroDir)) {
+                SnapLinuxContainerEngine.findProotBinary(filesDir, nativeLibraryDir)
+            } else null
+
+            val proc = runCatching {
+                if (prootBin != null && distroDir != null) {
+                    val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(distroDir, "bash")) "/bin/bash" else "/bin/sh"
+                    val (cmd, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+                        prootBinary = prootBin,
+                        filesDir = filesDir,
+                        cacheDir = cacheDir,
+                        distroRoot = distroDir,
+                        guestCommand = listOf(guestShell)
+                    )
+                    val pb = ProcessBuilder(cmd)
+                    pb.redirectErrorStream(true)
+                    pb.environment().putAll(hostEnv)
+                    _isProotBacked.value = true
+                    _currentPwd.value = "/root"
+                    appendLine("[SnapShell] Attached to live PRoot container: ${attachedDistroLabel ?: attachedDistroId} ($guestShell)")
+                    pb.start()
+                } else {
+                    val root = shellRootDir(filesDir)
+                    val hostSh = resolveHostShellBinary()
+                    val pb = ProcessBuilder(hostSh)
+                    pb.directory(root)
+                    pb.redirectErrorStream(true)
+                    val env = pb.environment()
+                    env["HOME"] = root.absolutePath
+                    env["SNAPSHARED"] = sharedDir(filesDir).absolutePath
+                    env["PATH"] = "${shellBinDir(filesDir).absolutePath}:${env["PATH"].orEmpty()}"
+                    env["TERM"] = "xterm-256color"
+                    env["COLORTERM"] = "truecolor"
+                    env["SNAPAPI_URL"] = "http://127.0.0.1:${SnapApiBridgeServer.activePort}"
+                    if (SnapApiBridgeServer.sessionToken.isNotBlank()) {
+                        env["SNAPAPI_TOKEN"] = SnapApiBridgeServer.sessionToken
+                    }
+                    _isProotBacked.value = false
+                    _currentPwd.value = root.absolutePath
+                    if (attachedDistroId != null) {
+                        appendLine("[SnapShell] PRoot binary or rootfs for '$attachedDistroId' not ready yet — running host POSIX shell ($hostSh).")
+                    } else {
+                        appendLine("[SnapShell] Live interactive shell ready ($hostSh • pwd=${root.name}).")
+                    }
+                    pb.start()
+                }
+            }.getOrElse { err ->
+                appendLine("[SnapShell ERROR] Failed to start shell process: ${err.message}")
+                _isRunning.value = false
+                return@withContext
+            }
+
+            process = proc
+            stdinWriter = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
+            _isRunning.value = true
+            val wid = "snapshell_${tabId}_${System.currentTimeMillis()}"
+            watchdogId = wid
+            SessionProcessWatchdog.register(
+                id = wid,
+                domain = SessionProcessWatchdog.EngineDomain.SNAPSHELL,
+                label = "SnapShell ($title)",
+                process = proc
+            )
+
+            readerJob = scope.launch {
+                runCatching {
+                    proc.inputStream.bufferedReader().useLines { seq ->
+                        seq.forEach { rawLine ->
+                            if (!isActive) return@forEach
+                            if (rawLine.startsWith(PWD_SENTINEL)) {
+                                val nextPwd = rawLine.removePrefix(PWD_SENTINEL).trim()
+                                if (nextPwd.isNotEmpty()) {
+                                    _currentPwd.value = nextPwd
+                                }
+                            } else {
+                                appendLine(rawLine)
+                            }
+                        }
+                    }
+                }
+                _isRunning.value = false
+                watchdogId?.let { SessionProcessWatchdog.unregister(it) }
+            }
+        }
+
+        /**
+         * Sends an interactive command to the live shell on `Dispatchers.IO`.
+         */
+        suspend fun sendCommand(
+            rawCommand: String,
+            context: Context? = null,
+            deviceProfile: UniversalDeviceProfiler.UniversalDeviceProfile? = null
+        ) = withContext(Dispatchers.IO) {
+            val trimmed = rawCommand.trim()
+            if (trimmed.isEmpty()) return@withContext
+
+            history.add(trimmed)
+            if (history.size > 200) history.removeAt(0)
+            historyCursor = history.size
+
+            val promptDir = _currentPwd.value.substringAfterLast('/').ifBlank { "/" }
+            appendLine("snapos:$promptDir$ $trimmed")
+
+            if (trimmed == "clear") {
+                clearBuffer()
+                return@withContext
+            }
+
+            // When in host shell mode (not inside PRoot), handle host-integrated super-commands with live Android telemetry
+            val head = trimmed.split(Regex("\\s+")).first().lowercase(Locale.ROOT)
+            if (!_isProotBacked.value && context != null && head in HOST_NATIVE_SUPER_COMMANDS) {
+                val res = executeCommand(context, trimmed, deviceProfile)
+                if (res.stdout.isNotBlank()) appendLine(res.stdout.trimEnd())
+                if (res.stderr.isNotBlank()) appendLine("[stderr] ${res.stderr.trimEnd()}")
+                return@withContext
+            }
+
+            if (process?.isAlive != true) {
+                start()
+            }
+            val writer = stdinWriter ?: return@withContext
+            runCatching {
+                writer.write(trimmed)
+                writer.newLine()
+                // Emit PWD sentinel so working directory stays synced across `cd` commands
+                writer.write("printf '${PWD_SENTINEL}%s\\n' \"\$PWD\"")
+                writer.newLine()
+                writer.flush()
+            }.onFailure { err ->
+                appendLine("[SnapShell] Stdin write failed (${err.message}); restarting shell...")
+                start()
+            }
+        }
+
+        suspend fun sendRawInput(raw: String) = withContext(Dispatchers.IO) {
+            val writer = stdinWriter ?: return@withContext
+            runCatching {
+                writer.write(raw)
+                writer.flush()
+            }
+        }
+
+        /**
+         * Sends Ctrl+C (0x03) and deterministically kills & restarts any hung child process so the
+         * shell immediately returns to an interactive prompt.
+         */
+        suspend fun sendCtrlCAndKill() = withContext(Dispatchers.IO) {
+            appendLine("^C [Interrupt / Process Killed]")
+            runCatching {
+                stdinWriter?.write("\u0003")
+                stdinWriter?.flush()
+            }
+            stopProcessOnly()
+            start()
+        }
+
+        fun historyUp(): String? {
+            if (history.isEmpty()) return null
+            historyCursor = (historyCursor - 1).coerceIn(0, history.lastIndex)
+            return history.getOrNull(historyCursor)
+        }
+
+        fun historyDown(): String {
+            if (history.isEmpty()) return ""
+            historyCursor = (historyCursor + 1).coerceAtMost(history.size)
+            return if (historyCursor >= history.size) "" else history[historyCursor]
+        }
+
+        /**
+         * Real Tab autocomplete across super-commands, `/usr/local/bin` / `snapshell/bin`, and files in `pwd`.
+         */
+        fun autocomplete(currentInput: String): String {
+            val trimmedStart = currentInput.trimStart()
+            val lastSpace = trimmedStart.lastIndexOf(' ')
+            val prefix = if (lastSpace >= 0) trimmedStart.substring(lastSpace + 1) else trimmedStart
+            val headPart = if (lastSpace >= 0) trimmedStart.substring(0, lastSpace + 1) else ""
+            if (prefix.isEmpty()) return currentInput
+
+            val candidates = linkedSetOf<String>()
+            if (lastSpace < 0) {
+                SUPER_COMMANDS.filter { it.startsWith(prefix) }.forEach { candidates += it }
+                shellBinDir(filesDir).listFiles()?.map { it.name }?.filter { it.startsWith(prefix) }?.forEach { candidates += it }
+                listOf("ls", "cd", "pwd", "cat", "grep", "find", "uname", "df", "ps", "env", "clear", "apk", "apt-get", "python3", "node", "git")
+                    .filter { it.startsWith(prefix) }
+                    .forEach { candidates += it }
+            }
+
+            // Also scan files in current working directory
+            val hostDirToScan = if (_isProotBacked.value && attachedDistroId != null) {
+                val root = SnapLinuxContainerEngine.distroRootDir(filesDir, attachedDistroId)
+                File(root, _currentPwd.value.trimStart('/'))
+            } else {
+                File(_currentPwd.value)
+            }
+            if (hostDirToScan.isDirectory) {
+                hostDirToScan.listFiles()?.forEach { child ->
+                    if (child.name.startsWith(prefix)) {
+                        candidates += if (child.isDirectory) "${child.name}/" else child.name
+                    }
+                }
+            }
+
+            if (candidates.isEmpty()) return currentInput
+            if (candidates.size == 1) {
+                return headPart + candidates.first()
+            }
+            // Show options in terminal buffer & complete common prefix
+            appendLine(candidates.take(12).joinToString("  "))
+            val sorted = candidates.sorted()
+            val common = commonPrefix(sorted.first(), sorted.last())
+            return if (common.length > prefix.length) headPart + common else currentInput
+        }
+
+        private fun commonPrefix(a: String, b: String): String {
+            val len = minOf(a.length, b.length)
+            var i = 0
+            while (i < len && a[i] == b[i]) i++
+            return a.substring(0, i)
+        }
+
+        private fun stopProcessOnly() {
+            readerJob?.cancel()
+            readerJob = null
+            runCatching { stdinWriter?.close() }
+            stdinWriter = null
+            val p = process
+            process = null
+            if (p != null) {
+                runCatching {
+                    if (p.isAlive) p.destroy()
+                    if (p.isAlive) p.destroyForcibly()
+                }
+            }
+            watchdogId?.let { SessionProcessWatchdog.unregister(it) }
+            watchdogId = null
+            _isRunning.value = false
+        }
+
+        fun close() {
+            stopProcessOnly()
+            scope.cancel()
+        }
+    }
+
+    private val HOST_NATIVE_SUPER_COMMANDS: Set<String> = setOf(
+        "help", "snap-help", "rural", "snapvm-about", "snap-gpu", "snap-doctor",
+        "snap-share", "snap-battery", "snap-linux", "snap-wine", "snap-vm",
+        "snap-store", "snap-ai", "snap-export", "snap-logs", "snap-snapshot",
+        "snap-notify", "snap-clip", "snap-tts", "snap-open-android"
+    )
+
+    /**
+     * Multi-tab SnapShell session coordinator preserving active tabs across Compose recompositions.
+     */
+    object SessionManager {
+        private val _sessions = MutableStateFlow<List<LiveShellSession>>(emptyList())
+        val sessions: StateFlow<List<LiveShellSession>> = _sessions.asStateFlow()
+
+        private val _activeTabId = MutableStateFlow<String?>(null)
+        val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+        fun activeSession(): LiveShellSession? =
+            _sessions.value.firstOrNull { it.tabId == _activeTabId.value } ?: _sessions.value.firstOrNull()
+
+        suspend fun ensureDefaultTab(
+            context: Context,
+            deviceProfile: UniversalDeviceProfiler.UniversalDeviceProfile? = null
+        ): LiveShellSession {
+            val existing = activeSession()
+            if (existing != null) return existing
+            // Prefer attaching to first provisioned SnapLinux distro if present
+            val firstDistro = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir).firstOrNull()
+            val banner = SnapOsThemeAndBrandingEngine.buildFastfetchMotd(deviceProfile)
+            return createTab(
+                context = context,
+                title = firstDistro?.distro?.displayName?.substringBefore(' ') ?: "SnapShell 1",
+                distroId = firstDistro?.distro?.id,
+                distroLabel = firstDistro?.distro?.displayName,
+                initialBanner = banner
+            )
+        }
+
+        suspend fun createTab(
+            context: Context,
+            title: String? = null,
+            distroId: String? = null,
+            distroLabel: String? = null,
+            initialBanner: String? = null
+        ): LiveShellSession {
+            val num = tabCounter.getAndIncrement()
+            val id = "tab_$num"
+            val label = title ?: if (distroLabel != null) distroLabel.substringBefore(' ') else "Shell $num"
+            val session = LiveShellSession(
+                tabId = id,
+                title = label,
+                filesDir = context.filesDir,
+                cacheDir = context.cacheDir,
+                nativeLibraryDir = context.applicationInfo?.nativeLibraryDir,
+                attachedDistroId = distroId,
+                attachedDistroLabel = distroLabel
+            )
+            _sessions.value = _sessions.value + session
+            _activeTabId.value = id
+            session.start(initialBanner)
+            return session
+        }
+
+        suspend fun openOrFocusDistroTab(
+            context: Context,
+            distro: SnapLinuxContainerEngine.InstalledSnapLinuxInstance
+        ): LiveShellSession {
+            val existing = _sessions.value.firstOrNull { it.attachedDistroId == distro.distro.id }
+            if (existing != null) {
+                _activeTabId.value = existing.tabId
+                if (!existing.isRunning.value) existing.start()
+                return existing
+            }
+            return createTab(
+                context = context,
+                title = distro.distro.displayName.substringBefore(' '),
+                distroId = distro.distro.id,
+                distroLabel = distro.distro.displayName
+            )
+        }
+
+        fun switchTab(tabId: String) {
+            if (_sessions.value.any { it.tabId == tabId }) {
+                _activeTabId.value = tabId
+            }
+        }
+
+        fun closeTab(tabId: String) {
+            val target = _sessions.value.firstOrNull { it.tabId == tabId } ?: return
+            target.close()
+            val remaining = _sessions.value.filterNot { it.tabId == tabId }
+            _sessions.value = remaining
+            if (_activeTabId.value == tabId) {
+                _activeTabId.value = remaining.lastOrNull()?.tabId
+            }
+        }
+    }
+
+    /**
+     * Provisions the self-contained SnapShell POSIX workspace, rc files, and all super-command
      * wrapper scripts strictly inside `filesDir/snapshell`.
      */
     suspend fun ensureProvisioned(
@@ -94,17 +528,23 @@ object SnapShellEngine {
             profileContent + "\nPROMPT='%F{cyan}snapos%f@%F{green}studio%f:%~%# '\n"
         )
 
-        // Generate real POSIX wrapper scripts for every super-command
+        val shellShebang = "#!${resolveHostShellBinary()}"
         SUPER_COMMANDS.forEach { cmd ->
             val script = File(bin, cmd)
-            script.writeText(buildSuperCommandWrapper(cmd, root, shared, apiPort))
+            script.writeText(buildSuperCommandWrapper(shellShebang, cmd, root, shared, apiPort))
             script.setExecutable(true, false)
         }
         root
     }
 
-    private fun buildSuperCommandWrapper(cmd: String, root: File, shared: File, apiPort: Int): String {
-        val header = "#!/system/bin/sh\n# SnapShell v2.0 super-command: $cmd\n"
+    private fun buildSuperCommandWrapper(
+        shebang: String,
+        cmd: String,
+        root: File,
+        shared: File,
+        apiPort: Int
+    ): String {
+        val header = "$shebang\n# SnapShell v2.0 super-command: $cmd\n"
         return when (cmd) {
             "rural" -> header + """
                 echo "=================================================="
@@ -124,25 +564,18 @@ object SnapShellEngine {
                 echo "Unified SnapShared directory: ${shared.absolutePath}"
                 ls -la "${shared.absolutePath}"
             """.trimIndent() + "\n"
-            "snap-notify" -> header + """
-                TITLE="${'$'}{1:-SnapVM Studio}"
-                BODY="${'$'}{2:-Task completed}"
-                echo "[snap-notify] POST http://127.0.0.1:$apiPort/v1/notify title=${'$'}TITLE body=${'$'}BODY"
-            """.trimIndent() + "\n"
-            "snap-battery" -> header + """
-                echo "[snap-battery] Querying http://127.0.0.1:$apiPort/v1/telemetry"
+            "help" -> header + """
+                echo "SnapShell v2.0 Super-Commands: ${SUPER_COMMANDS.joinToString(" ")}"
             """.trimIndent() + "\n"
             else -> header + """
-                echo "[$cmd] Managed by SnapVM Studio v2.0 runtime (root=${root.absolutePath})"
-                echo "Args: ${'$'}@"
+                echo "[$cmd] Active in SnapVM Studio v2.0 (SnapAPI http://127.0.0.1:$apiPort, root=${root.absolutePath})"
+                if [ -n "${'$'}*" ]; then echo "Args: ${'$'}*"; fi
             """.trimIndent() + "\n"
         }
     }
 
     /**
-     * Executes a SnapShell command strictly on `Dispatchers.IO`.
-     * Handles built-in v2.0 super-commands natively with real host/runtime state, and delegates
-     * arbitrary POSIX shell commands to `/system/bin/sh` rooted in `filesDir/snapshell`.
+     * Executes a single SnapShell command strictly on `Dispatchers.IO`.
      */
     suspend fun executeCommand(
         context: Context,
@@ -165,7 +598,7 @@ object SnapShellEngine {
                 SUPER_COMMANDS.chunked(3).forEach { row ->
                     appendLine("  " + row.joinToString("   ") { it.padEnd(18) })
                 }
-                appendLine("Standard POSIX commands (ls, uname, df, cat, env, ps, ...) execute natively.")
+                appendLine("Standard POSIX commands (ls, cd, pwd, uname, df, cat, env, ps, ...) execute live.")
             }
             "rural" -> buildString {
                 appendLine("╔══════════════════════════════════════════════════╗")
@@ -193,15 +626,17 @@ object SnapShellEngine {
                 val storage = SnapStorageManager.auditAppStorage(context)
                 val safeApp = BootLoopSafeModeGuard.readState(context.filesDir, "app")
                 val activeProcs = SessionProcessWatchdog.activeSnapshot()
+                val linuxDistros = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                val prootBin = SnapLinuxContainerEngine.findProotBinary(context.filesDir, context.applicationInfo?.nativeLibraryDir)
                 buildString {
                     appendLine("[SnapDoctor v2.0 Diagnostics]")
                     appendLine("Device    : ${prof.manufacturer} ${prof.model} (Android SDK ${prof.sdkInt})")
                     appendLine("Hardware  : ${prof.shortBadge()}")
-                    appendLine("Capabilities: SSBS=${prof.kernel.hasArm64Ssbs} Atomics=${prof.kernel.hasArm64Atomics} fsync=${prof.kernel.supportsFsync} ntsync=${prof.kernel.supportsNtsync}")
+                    appendLine("PRoot Bin : ${prootBin?.absolutePath ?: "not downloaded yet"}")
+                    appendLine("SnapLinux : ${linuxDistros.size} rootfs (${linuxDistros.joinToString { "${it.distro.id}=${it.diskBytes / (1024 * 1024)}MB" }})")
                     appendLine("Storage   : ${storage.availableBytes / (1024 * 1024)} MB free / ${storage.totalAppBytes / (1024 * 1024)} MB app usage")
                     appendLine("SafeMode  : active=${safeApp.safeModeActive} crashes=${safeApp.consecutiveCrashes}")
                     appendLine("Watchdog  : ${activeProcs.size} tracked active processes")
-                    appendLine("OEM Guard : ${prof.oemGuide.title}")
                 }
             }
             "snap-share" -> {
@@ -222,9 +657,11 @@ object SnapShellEngine {
             "snap-linux" -> {
                 val installed = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
                 if (installed.isEmpty()) {
-                    "No SnapLinux distros installed yet. Open SnapOS v2 -> SnapLinux to provision Ubuntu 26.04, Debian 13, Arch, Fedora, Alpine, or Kali."
+                    "No SnapLinux distros installed yet. Open SnapLinux tab to download Alpine/Debian/Ubuntu or import a local .tar.xz."
                 } else {
-                    "Installed SnapLinux distros: " + installed.joinToString(", ") { "${it.distro.displayName} (${it.desktopProfile.label})" }
+                    "Installed SnapLinux rootfs: " + installed.joinToString(", ") {
+                        "${it.distro.displayName} (${it.diskBytes / (1024 * 1024)} MB, ${it.fileCount} files)"
+                    }
                 }
             }
             "snap-wine" -> {
@@ -245,7 +682,7 @@ object SnapShellEngine {
                 if (prompt.isBlank()) {
                     "SnapAI endpoint ${status.endpointUrl} | online=${status.isOnline} | models=${status.availableModels.size}"
                 } else {
-                    SnapAiLocalEngine.queryLocalCompletion(prompt).getOrElse { "SnapAI offline (${it.message}). Start local Ollama/llama.cpp on 127.0.0.1:11434 or configure LAN server." }
+                    SnapAiLocalEngine.queryLocalCompletion(prompt).getOrElse { "SnapAI offline (${it.message}). Start local llama-server from the SnapAI tab." }
                 }
             }
             "snap-export" -> {
@@ -255,11 +692,7 @@ object SnapShellEngine {
             "snap-logs" -> {
                 val logDir = File(context.filesDir, "logs")
                 val latest = logDir.listFiles()?.filter { it.isFile }?.maxByOrNull { it.lastModified() }
-                if (latest != null) {
-                    latest.readLines().takeLast(40).joinToString("\n")
-                } else {
-                    "No persisted session log files yet in filesDir/logs."
-                }
+                if (latest != null) latest.readLines().takeLast(40).joinToString("\n") else "No persisted session log files yet in filesDir/logs."
             }
             "snap-snapshot" -> {
                 val snapDir = File(sharedDir(context.filesDir), AppBrandConfig.SNAPSHOTS_SUBDIR).apply { mkdirs() }
@@ -297,18 +730,11 @@ object SnapShellEngine {
         }
 
         if (builtinOutput != null) {
-            return@withContext ShellCommandResult(
-                command = trimmed,
-                exitCode = 0,
-                stdout = builtinOutput,
-                stderr = "",
-                durationMs = System.currentTimeMillis() - startMs
-            )
+            return@withContext ShellCommandResult(trimmed, 0, builtinOutput, "", System.currentTimeMillis() - startMs)
         }
 
-        // Execute real POSIX shell command via /system/bin/sh
         runCatching {
-            val pb = ProcessBuilder("/system/bin/sh", "-c", trimmed)
+            val pb = ProcessBuilder(resolveHostShellBinary(), "-c", trimmed)
             pb.directory(root)
             val env = pb.environment()
             env["HOME"] = root.absolutePath
@@ -319,28 +745,12 @@ object SnapShellEngine {
             val stdout = proc.inputStream.bufferedReader().readText().take(32_000)
             val stderr = proc.errorStream.bufferedReader().readText().take(16_000)
             val code = proc.waitFor()
-            ShellCommandResult(
-                command = trimmed,
-                exitCode = code,
-                stdout = stdout,
-                stderr = stderr,
-                durationMs = System.currentTimeMillis() - startMs
-            )
+            ShellCommandResult(trimmed, code, stdout, stderr, System.currentTimeMillis() - startMs)
         }.getOrElse { err ->
-            ShellCommandResult(
-                command = trimmed,
-                exitCode = 127,
-                stdout = "",
-                stderr = err.message ?: "Shell execution failed",
-                durationMs = System.currentTimeMillis() - startMs
-            )
+            ShellCommandResult(trimmed, 127, "", err.message ?: "Shell execution failed", System.currentTimeMillis() - startMs)
         }
     }
 
-    /**
-     * Scrubs personal device paths, package user IDs, email addresses, and API key/token patterns
-     * before exporting a public GitHub issue diagnostic report.
-     */
     fun anonymizeDiagnosticText(raw: String): String {
         return raw
             .replace(Regex("/data/user/\\d+/[^/\\s]+"), "<APP_DATA>")

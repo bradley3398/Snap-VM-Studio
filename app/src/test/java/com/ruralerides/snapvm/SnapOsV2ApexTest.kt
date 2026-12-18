@@ -306,4 +306,228 @@ class SnapOsV2ApexTest {
             tmp.deleteRecursively()
         }
     }
+
+    @Test
+    fun `real tar_gz and tar_xz rootfs extraction preserves symlinks executables blocks zipslip and builds valid PRoot command`() = runBlocking {
+        val tmp = createTempDirectory("snapvm_real_rootfs").toFile()
+        try {
+            // 1. Build a real .tar.gz archive in memory with regular executable, symlink, /etc/alpine-release, and a zipslip attempt
+            val gzBytes = java.io.ByteArrayOutputStream().apply {
+                java.util.zip.GZIPOutputStream(this).use { gz ->
+                    org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(gz).use { tar ->
+                        val shData = "#!/bin/sh\necho alpine\n".toByteArray()
+                        tar.putArchiveEntry(org.apache.commons.compress.archivers.tar.TarArchiveEntry("bin/sh").apply {
+                            size = shData.size.toLong()
+                            mode = 0b111_101_101 // 0755
+                        })
+                        tar.write(shData)
+                        tar.closeArchiveEntry()
+
+                        val relData = "3.21.3\n".toByteArray()
+                        tar.putArchiveEntry(org.apache.commons.compress.archivers.tar.TarArchiveEntry("etc/alpine-release").apply {
+                            size = relData.size.toLong()
+                            mode = 0b110_100_100 // 0644
+                        })
+                        tar.write(relData)
+                        tar.closeArchiveEntry()
+
+                        // Symlink: usr/bin/env -> /bin/sh
+                        tar.putArchiveEntry(
+                            org.apache.commons.compress.archivers.tar.TarArchiveEntry(
+                                "usr/bin/env",
+                                org.apache.commons.compress.archivers.tar.TarConstants.LF_SYMLINK
+                            ).apply { linkName = "/bin/sh" }
+                        )
+                        tar.closeArchiveEntry()
+
+                        // ZipSlip attempt must be ignored safely
+                        val evil = "escaped".toByteArray()
+                        tar.putArchiveEntry(org.apache.commons.compress.archivers.tar.TarArchiveEntry("../../evil_escape.txt").apply {
+                            size = evil.size.toLong()
+                        })
+                        tar.write(evil)
+                        tar.closeArchiveEntry()
+                    }
+                }
+            }.toByteArray()
+
+            val alpineRoot = SnapLinuxContainerEngine.distroRootDir(tmp, "alpine_3_21")
+            val stats = SnapLinuxContainerEngine.extractRootfsTarArchive(
+                rawStream = java.io.ByteArrayInputStream(gzBytes),
+                fileNameHint = "alpine-minirootfs-3.21.3-aarch64.tar.gz",
+                targetRootDir = alpineRoot
+            )
+
+            assertTrue("Expected extracted regular files > 0", stats.extractedFiles >= 2)
+            assertTrue("Expected extracted symlinks >= 1", stats.extractedSymlinks >= 1)
+            assertTrue("Expected non-zero extracted bytes", stats.totalBytes > 0L)
+            assertTrue(File(alpineRoot, "bin/sh").canExecute())
+            assertTrue(SnapLinuxContainerEngine.hasRealRootfsContent(alpineRoot))
+            assertEquals(
+                SnapLinuxContainerEngine.PackageManagerKind.APK,
+                SnapLinuxContainerEngine.detectPackageManager(alpineRoot)
+            )
+            assertFalse("ZipSlip file must never escape rootfs", File(tmp, "evil_escape.txt").exists())
+
+            // Verify listInstalledDistros reports non-zero real bytes & file count
+            val installed = SnapLinuxContainerEngine.listInstalledDistros(tmp)
+            val alpineInst = installed.firstOrNull { it.distro.id == "alpine_3_21" }
+            assertNotNull(alpineInst)
+            assertTrue(alpineInst!!.diskBytes > 0L)
+            assertTrue(alpineInst.fileCount >= 2)
+
+            // 2. Verify exact PRoot command & environment construction
+            val fakeProot = File(SnapLinuxContainerEngine.snapLinuxBinDir(tmp), "proot").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())) }
+            val cacheDir = File(tmp, "cache").apply { mkdirs() }
+            val (cmd, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = tmp,
+                cacheDir = cacheDir,
+                distroRoot = alpineRoot,
+                guestCommand = listOf("/bin/sh", "-c", "startxfce4")
+            )
+            assertEquals(fakeProot.absolutePath, cmd.first())
+            assertTrue("-0" in cmd)
+            assertTrue(alpineRoot.absolutePath in cmd)
+            assertTrue("/dev" in cmd)
+            assertTrue("/proc" in cmd)
+            assertTrue("/sys" in cmd)
+            assertTrue(cmd.any { it.endsWith(":/root/SnapShared") })
+            assertTrue("DISPLAY=127.0.0.1:0" in cmd)
+            assertTrue("PULSE_SERVER=tcp:127.0.0.1:4713" in cmd)
+            assertEquals("1", hostEnv["PROOT_NO_SECCOMP"])
+            assertTrue(hostEnv["PROOT_TMP_DIR"].orEmpty().endsWith(SnapLinuxContainerEngine.PROOT_TMP_SUBDIR))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Section 4 custom SnapOS Obsidian Rural theme SVG icon pack PNG wallpaper XFCE4 XMLs and super-commands are generated cleanly`() {
+        val tmp = createTempDirectory("snapvm_theme_suite").toFile()
+        try {
+            val root = File(tmp, "snaplinux_rootfs/debian_13").apply { mkdirs() }
+            SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
+                distroRoot = root,
+                theme = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN,
+                dpi = 144,
+                apiPort = 47821
+            )
+
+            // Theme files
+            val gtk3Css = File(root, "usr/share/themes/SnapOS-Obsidian-Rural/gtk-3.0/gtk.css")
+            assertTrue(gtk3Css.isFile)
+            assertTrue(gtk3Css.readText().contains("#0B0F14"))
+            assertTrue(gtk3Css.readText().contains("#0EA5E9"))
+            assertTrue(gtk3Css.readText().contains("#10B981"))
+            assertTrue(File(root, "usr/share/themes/SnapOS-Obsidian-Rural/xfwm4/themerc").isFile)
+            assertTrue(File(root, "usr/share/themes/SnapOS-Obsidian-Rural/xfwm4/close-active.xpm").isFile)
+
+            // Icon theme + SVGs
+            val iconIndex = File(root, "usr/share/icons/SnapOS-Icons/index.theme")
+            assertTrue(iconIndex.isFile)
+            assertTrue(iconIndex.readText().contains("Inherits=Papirus-Dark,Adwaita,hicolor"))
+            listOf(
+                "usr/share/icons/SnapOS-Icons/scalable/places/folder.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/utilities-terminal.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/system-file-manager.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/web-browser.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/snapstore.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/snapai.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/preferences-system.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/wine.svg",
+                "usr/share/icons/SnapOS-Icons/scalable/apps/rural-erides.svg"
+            ).forEach { rel ->
+                assertTrue("Missing SVG icon: $rel", File(root, rel).isFile)
+            }
+
+            // Real PNG wallpaper header check (\x89PNG)
+            val wp = File(root, "usr/share/backgrounds/snapos/snapos-obsidian-rural.png")
+            assertTrue(wp.isFile && wp.length() > 1024L)
+            val hdr = wp.readBytes().take(4)
+            assertEquals(0x89.toByte(), hdr[0])
+            assertEquals('P'.code.toByte(), hdr[1])
+            assertEquals('N'.code.toByte(), hdr[2])
+            assertEquals('G'.code.toByte(), hdr[3])
+
+            // XFCE4 XMLs
+            val xsettings = File(root, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml").readText()
+            assertTrue(xsettings.contains("SnapOS-Obsidian-Rural"))
+            assertTrue(xsettings.contains("SnapOS-Icons"))
+            assertTrue(xsettings.contains("value=\"144\""))
+
+            val xfwm4 = File(root, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml").readText()
+            assertTrue(xfwm4.contains("use_compositing\" type=\"bool\" value=\"false\""))
+
+            val desktopXml = File(root, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml").readText()
+            assertTrue(desktopXml.contains("/usr/share/backgrounds/snapos/snapos-obsidian-rural.png"))
+
+            val panelXml = File(root, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml").readText()
+            assertTrue(panelXml.contains("snapshell.desktop"))
+            assertTrue(panelXml.contains("firefox.desktop"))
+            assertFalse("Panel must not include broken PRoot power-manager plugin", panelXml.contains("power-manager"))
+
+            // RuralErides.desktop + /usr/local/bin super-commands
+            val ruralDesktop = File(root, "root/Desktop/RuralErides.desktop")
+            assertTrue(ruralDesktop.isFile && ruralDesktop.canExecute())
+            assertTrue(ruralDesktop.readText().contains("Icon=rural-erides"))
+            assertTrue(ruralDesktop.readText().contains("snap-open-android ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}"))
+            assertTrue(File(root, "usr/local/bin/snap-doctor").canExecute())
+            assertTrue(File(root, "usr/local/bin/snap-open-android").canExecute())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `live interactive SnapShell session executes POSIX commands tracks persistent pwd supports autocomplete and builds real Store and SnapAI commands`() = runBlocking {
+        val tmp = createTempDirectory("snapvm_live_shell").toFile()
+        val cache = File(tmp, "cache").apply { mkdirs() }
+        val session = SnapShellEngine.LiveShellSession(
+            tabId = "test_tab",
+            title = "TestShell",
+            filesDir = tmp,
+            cacheDir = cache
+        )
+        try {
+            session.start()
+            session.sendCommand("echo SNAPSHELL_LIVE_OK")
+            val subDir = File(SnapShellEngine.shellRootDir(tmp), "worksub").apply { mkdirs() }
+            session.sendCommand("cd worksub")
+
+            // Poll briefly for async Dispatchers.IO reader to ingest stdout + pwd sentinel
+            var sawEcho = false
+            var sawPwd = false
+            repeat(30) {
+                if (session.lines.value.any { it.contains("SNAPSHELL_LIVE_OK") }) sawEcho = true
+                if (session.currentPwd.value.endsWith("worksub")) sawPwd = true
+                if (sawEcho && sawPwd) return@repeat
+                kotlinx.coroutines.delay(50)
+            }
+            assertTrue("Expected live shell stdout output", sawEcho)
+            assertTrue("Expected persistent pwd update to ${subDir.absolutePath} (was ${session.currentPwd.value})", sawPwd)
+
+            // History navigation & Tab autocomplete
+            assertEquals("cd worksub", session.historyUp())
+            assertEquals("echo SNAPSHELL_LIVE_OK", session.historyUp())
+            assertEquals("snap-doctor", session.autocomplete("snap-doc"))
+
+            // Store & SnapAI command builders
+            val apkStack = SnapStoreAndAppHubEngine.SNAPDEV_STACKS.first { it.id == "python_ai" }
+                .packagesFor(SnapLinuxContainerEngine.PackageManagerKind.APK)
+            assertTrue("build-base" in apkStack)
+            val deCmd = com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager.buildDesktopSessionShellCommand(
+                SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+            )
+            assertTrue(deCmd.contains("dbus-run-session"))
+            assertTrue(deCmd.contains("startxfce4"))
+            val llamaCmd = SnapAiLocalEngine.buildLocalLlamaServerSetupCommand(SnapLinuxContainerEngine.PackageManagerKind.APK)
+            assertTrue(llamaCmd.contains("llama-server"))
+            assertTrue(llamaCmd.contains("127.0.0.1"))
+            assertTrue(llamaCmd.contains("11434"))
+        } finally {
+            session.close()
+            tmp.deleteRecursively()
+        }
+    }
 }

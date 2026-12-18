@@ -1,16 +1,31 @@
 package com.ruralerides.snapvm.engine
 
 import androidx.compose.ui.graphics.Color
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
 
 /**
- * Section 13: Unified SnapOS Cross-World Theme Generator & Rural Erides Branding Engine.
+ * Section 13 + XoDos-style Desktop Branding Suite:
+ * Unified SnapOS Cross-World Theme Generator & Rural Erides Branding Engine.
  *
- * Synchronizes Cyber Obsidian, Windows 11 Mica & Bloom, Rural Blue-Green, and Classic 95–98
- * themes across Compose UI tokens, SnapShell ANSI palettes, Wine registry themes,
- * Linux GTK3/4 (`settings.ini`), Qt (`qt5ct.conf`), Xfwm4/Openbox, and crisp vector SVG icons.
+ * Injects complete, production-ready Linux desktop styling into any SnapLinux PRoot rootfs:
+ * - `/usr/share/themes/SnapOS-Obsidian-Rural/` (GTK3/GTK4 CSS + Xfwm4 `themerc` & XPM window buttons)
+ * - `/usr/share/icons/SnapOS-Icons/` (`index.theme` inheriting `Papirus-Dark,Adwaita,hicolor` + custom vector SVGs)
+ * - `/usr/share/backgrounds/snapos/snapos-obsidian-rural.png` (real generated PNG wallpaper)
+ * - `/root/.config/xfce4/xfconf/xfce-perchannel-xml/` (`xsettings.xml`, `xfwm4.xml`, `xfce4-desktop.xml`, `xfce4-panel.xml`)
+ * - `/root/Desktop/RuralErides.desktop` (`chmod +x`, `Icon=rural-erides`)
+ * - `/usr/local/bin/` executable super-commands (`snap-doctor`, `snap-gpu`, `snap-battery`, `snap-wine`,
+ *   `snap-store`, `snap-open-android`, `rural`, `help`, `snapvm-about`)
  */
 object SnapOsThemeAndBrandingEngine {
+
+    const val LINUX_THEME_NAME = "SnapOS-Obsidian-Rural"
+    const val LINUX_ICON_THEME_NAME = "SnapOS-Icons"
+    const val LINUX_WALLPAPER_GUEST_PATH = "/usr/share/backgrounds/snapos/snapos-obsidian-rural.png"
 
     enum class SnapOsThemeId(
         val id: String,
@@ -28,14 +43,14 @@ object SnapOsThemeAndBrandingEngine {
         CYBER_OBSIDIAN(
             id = "cyber_obsidian",
             displayName = "Cyber Obsidian",
-            subtitle = "Razor-sharp #0B0F14 dark studio with neon cyan & emerald hairlines",
+            subtitle = "Razor-sharp #0B0F14 dark studio with #0EA5E9 blue & #10B981 emerald hairlines",
             bgHex = "#0B0F14",
             surfaceHex = "#121821",
             borderHex = "#1E293B",
-            primaryAccentHex = "#00D4FF",
+            primaryAccentHex = "#0EA5E9",
             secondaryAccentHex = "#10B981",
             textHex = "#F1F5F9",
-            gtkThemeName = "Adwaita-dark",
+            gtkThemeName = LINUX_THEME_NAME,
             isDark = true
         ),
         WINDOWS_11_MICA(
@@ -48,7 +63,7 @@ object SnapOsThemeAndBrandingEngine {
             primaryAccentHex = "#60CDFF",
             secondaryAccentHex = "#4CC2FF",
             textHex = "#F8FAFC",
-            gtkThemeName = "Adwaita-dark",
+            gtkThemeName = LINUX_THEME_NAME,
             isDark = true
         ),
         RURAL_BLUE_GREEN(
@@ -58,10 +73,10 @@ object SnapOsThemeAndBrandingEngine {
             bgHex = "#081414",
             surfaceHex = "#0E2020",
             borderHex = "#1B3B38",
-            primaryAccentHex = "#00B4D8",
+            primaryAccentHex = "#0EA5E9",
             secondaryAccentHex = "#10B981",
             textHex = "#ECFDF5",
-            gtkThemeName = "Adwaita-dark",
+            gtkThemeName = LINUX_THEME_NAME,
             isDark = true
         ),
         CLASSIC_95_98(
@@ -74,7 +89,7 @@ object SnapOsThemeAndBrandingEngine {
             primaryAccentHex = "#7DD3FC",
             secondaryAccentHex = "#34D399",
             textHex = "#F8FAFC",
-            gtkThemeName = "Adwaita",
+            gtkThemeName = LINUX_THEME_NAME,
             isDark = true
         );
 
@@ -93,57 +108,786 @@ object SnapOsThemeAndBrandingEngine {
     }
 
     /**
-     * Generates synchronized GTK3, GTK4, Qt5ct, and Openbox/Xfwm4 theme files inside a SnapLinux rootfs,
-     * plus a crisp vector SVG icon for the Rural Erides desktop launcher.
+     * Backward-compatible entry point delegating to the full Section 4 desktop theme suite.
      */
     fun writeLinuxDesktopThemeConfigs(distroRoot: File, theme: SnapOsThemeId) {
+        injectSnapLinuxDesktopThemeSuite(distroRoot = distroRoot, theme = theme)
+    }
+
+    /**
+     * Injects the full custom SnapOS Linux GUI Desktop Suite into a PRoot rootfs:
+     * 1. `/usr/share/themes/SnapOS-Obsidian-Rural/` (GTK3, GTK4, Xfwm4 `themerc` & XPM window buttons)
+     * 2. `/usr/share/icons/SnapOS-Icons/` (`index.theme` + custom vector SVGs for all core apps/places)
+     * 3. `/usr/share/backgrounds/snapos/snapos-obsidian-rural.png` (real valid PNG wallpaper)
+     * 4. `/root/.config/xfce4/xfconf/xfce-perchannel-xml/` (`xsettings.xml`, `xfwm4.xml`, `xfce4-desktop.xml`, `xfce4-panel.xml`)
+     * 5. `/root/.config/gtk-3.0/settings.ini`, `gtk-4.0/settings.ini`, `qt5ct/qt5ct.conf`
+     * 6. `/root/Desktop/RuralErides.desktop` (`chmod +x`) & pinned panel `.desktop` launchers
+     * 7. `/usr/local/bin/` executable super-commands (`snap-doctor`, `snap-gpu`, `snap-battery`, `snap-wine`,
+     *    `snap-store`, `snap-open-android`, `rural`, `help`, `snapvm-about`)
+     */
+    fun injectSnapLinuxDesktopThemeSuite(
+        distroRoot: File,
+        theme: SnapOsThemeId = SnapOsThemeId.CYBER_OBSIDIAN,
+        dpi: Int = 120,
+        apiPort: Int = SnapApiBridgeServer.DEFAULT_PORT,
+        apiToken: String = ""
+    ) {
+        val clampedDpi = dpi.coerceIn(96, 240)
         val home = File(distroRoot, "root").apply { mkdirs() }
+
+        // 1. Custom GTK3 / GTK4 / Xfwm4 Theme: /usr/share/themes/SnapOS-Obsidian-Rural/
+        writeObsidianRuralThemeFiles(distroRoot, theme)
+
+        // 2. Custom SVG Icon Pack: /usr/share/icons/SnapOS-Icons/
+        writeSnapOsIconPack(distroRoot, theme)
+
+        // 3. Real Generated PNG Wallpaper: /usr/share/backgrounds/snapos/snapos-obsidian-rural.png
+        val bgDir = File(distroRoot, "usr/share/backgrounds/snapos").apply { mkdirs() }
+        val wallpaperFile = File(bgDir, "snapos-obsidian-rural.png")
+        if (!wallpaperFile.isFile || wallpaperFile.length() < 1024L) {
+            wallpaperFile.writeBytes(generateObsidianRuralWallpaperPng(width = 640, height = 360))
+        }
+
+        // 4. GTK3, GTK4 & Qt5ct user settings
         val gtk3 = File(home, ".config/gtk-3.0").apply { mkdirs() }
         val gtk4 = File(home, ".config/gtk-4.0").apply { mkdirs() }
         val qt5ct = File(home, ".config/qt5ct").apply { mkdirs() }
-        val iconsDir = File(home, ".local/share/icons/hicolor/scalable/apps").apply { mkdirs() }
-
         val gtkIni = buildString {
             appendLine("[Settings]")
-            appendLine("gtk-theme-name=${theme.gtkThemeName}")
-            appendLine("gtk-application-prefer-dark-theme=${if (theme.isDark) 1 else 0}")
+            appendLine("gtk-theme-name=$LINUX_THEME_NAME")
+            appendLine("gtk-icon-theme-name=$LINUX_ICON_THEME_NAME")
+            appendLine("gtk-application-prefer-dark-theme=1")
             appendLine("gtk-xft-antialias=1")
             appendLine("gtk-xft-hinting=1")
             appendLine("gtk-xft-hintstyle=hintslight")
             appendLine("gtk-xft-rgba=rgb")
-            appendLine("gtk-font-name=Sans 10")
+            appendLine("gtk-font-name=DejaVu Sans 10")
         }
         File(gtk3, "settings.ini").writeText(gtkIni)
         File(gtk4, "settings.ini").writeText(gtkIni)
-
-        val gtkCss = """
-            window, .background { background-color: ${theme.bgHex}; color: ${theme.textHex}; }
-            headerbar, .titlebar { background-color: ${theme.surfaceHex}; border-bottom: 1px solid ${theme.borderHex}; }
-            button:checked, selection { background-color: ${theme.primaryAccentHex}; color: #0B0F14; }
-        """.trimIndent()
-        File(gtk3, "gtk.css").writeText(gtkCss)
-        File(gtk4, "gtk.css").writeText(gtkCss)
+        val userCss = buildObsidianGtkCss(theme)
+        File(gtk3, "gtk.css").writeText(userCss)
+        File(gtk4, "gtk.css").writeText(userCss)
 
         File(qt5ct, "qt5ct.conf").writeText(
             buildString {
                 appendLine("[Appearance]")
                 appendLine("style=Fusion")
+                appendLine("icon_theme=$LINUX_ICON_THEME_NAME")
                 appendLine("custom_palette=true")
                 appendLine("[Fonts]")
-                appendLine("general=\"Sans Serif,10,-1,5,50,0,0,0,0,0\"")
+                appendLine("general=\"DejaVu Sans,10,-1,5,50,0,0,0,0,0\"")
             }
         )
 
-        // Crisp vector SVG icon for SnapVM Studio / Rural Erides
-        File(iconsDir, "snapvm-studio.svg").writeText(
+        // 5. Pre-wired XFCE4 per-channel XMLs
+        writeXfce4PerChannelXmls(home, clampedDpi)
+
+        // 6. Pinned Application `.desktop` entries + `/root/Desktop/RuralErides.desktop`
+        writeSnapOsDesktopLaunchers(distroRoot, home)
+
+        // 7. Executable super-commands in `/usr/local/bin/`
+        writeGuestSuperCommandScripts(distroRoot, apiPort, apiToken)
+    }
+
+    private fun buildObsidianGtkCss(theme: SnapOsThemeId): String = """
+        /* SnapOS-Obsidian-Rural GTK3/GTK4 Theme */
+        @define-color theme_bg_color #0B0F14;
+        @define-color theme_base_color #121821;
+        @define-color theme_fg_color #F1F5F9;
+        @define-color theme_selected_bg_color #0EA5E9;
+        @define-color theme_selected_fg_color #0B0F14;
+        @define-color borders #1E293B;
+        @define-color accent_blue #0EA5E9;
+        @define-color accent_green #10B981;
+
+        window, .background, dialog {
+            background-color: #0B0F14;
+            color: #F1F5F9;
+        }
+        headerbar, .titlebar, menubar, toolbar, .xfce4-panel, panel {
+            background-color: #121821;
+            color: #F1F5F9;
+            border: 1px solid #1E293B;
+        }
+        menu, popover, .popup {
+            background-color: #121821;
+            color: #F1F5F9;
+            border: 1px solid #1E293B;
+            border-radius: 6px;
+        }
+        menuitem:hover, modelbutton:hover, row:selected, treeview.view:selected {
+            background-color: #0EA5E9;
+            color: #0B0F14;
+        }
+        button {
+            background-color: #121821;
+            color: #F1F5F9;
+            border: 1px solid #1E293B;
+            border-radius: 6px;
+            padding: 4px 10px;
+        }
+        button:hover {
+            border-color: #0EA5E9;
+            background-color: #162231;
+        }
+        button:checked, button.suggested-action {
+            background-color: #10B981;
+            color: #0B0F14;
+            border-color: #10B981;
+        }
+        entry, textview, treeview {
+            background-color: #0E141C;
+            color: #F1F5F9;
+            border: 1px solid #1E293B;
+        }
+        scrollbar slider {
+            background-color: #1E293B;
+            border-radius: 4px;
+        }
+        scrollbar slider:hover {
+            background-color: ${theme.primaryAccentHex};
+        }
+    """.trimIndent() + "\n"
+
+    private fun writeObsidianRuralThemeFiles(distroRoot: File, theme: SnapOsThemeId) {
+        val themeRoot = File(distroRoot, "usr/share/themes/$LINUX_THEME_NAME").apply { mkdirs() }
+        val gtk3Dir = File(themeRoot, "gtk-3.0").apply { mkdirs() }
+        val gtk4Dir = File(themeRoot, "gtk-4.0").apply { mkdirs() }
+        val xfwm4Dir = File(themeRoot, "xfwm4").apply { mkdirs() }
+
+        File(themeRoot, "index.theme").writeText(
             """
+            [Desktop Entry]
+            Type=X-GNOME-Metatheme
+            Name=$LINUX_THEME_NAME
+            Comment=SnapVM Studio Obsidian & Rural Blue/Green Desktop Theme
+            Encoding=UTF-8
+
+            [X-GNOME-Metatheme]
+            GtkTheme=$LINUX_THEME_NAME
+            MetacityTheme=$LINUX_THEME_NAME
+            IconTheme=$LINUX_ICON_THEME_NAME
+            """.trimIndent() + "\n"
+        )
+
+        val css = buildObsidianGtkCss(theme)
+        File(gtk3Dir, "gtk.css").writeText(css)
+        File(gtk4Dir, "gtk.css").writeText(css)
+
+        File(xfwm4Dir, "themerc").writeText(
+            """
+            # SnapOS-Obsidian-Rural Xfwm4 Window Manager Theme
+            active_text_color=#F1F5F9
+            inactive_text_color=#94A3B8
+            active_text_shadow_color=#0B0F14
+            inactive_text_shadow_color=#0B0F14
+            active_border_color=#0EA5E9
+            inactive_border_color=#1E293B
+            active_color_1=#121821
+            active_color_2=#0B0F14
+            inactive_color_1=#0E131B
+            inactive_color_2=#0B0F14
+            button_offset=4
+            button_spacing=4
+            full_width_title=true
+            maximized_offset=0
+            shadow_delta_height=0
+            shadow_delta_width=0
+            shadow_opacity=0
+            show_app_icon=true
+            title_horizontal_offset=8
+            title_shadow_active=false
+            title_shadow_inactive=false
+            title_vertical_offset_active=0
+            title_vertical_offset_inactive=0
+            """.trimIndent() + "\n"
+        )
+
+        // Crisp 24px-tall XPM window decorations (titlebar + close/maximize/hide/menu buttons)
+        val titleActiveXpm = solidXpm(width = 8, height = 26, hex = "#121821", borderHex = "#1E293B")
+        val titleInactiveXpm = solidXpm(width = 8, height = 26, hex = "#0B0F14", borderHex = "#1E293B")
+        listOf(
+            "title-1-active.xpm", "title-2-active.xpm", "title-3-active.xpm", "title-4-active.xpm", "title-5-active.xpm",
+            "top-left-active.xpm", "top-right-active.xpm"
+        ).forEach { File(xfwm4Dir, it).writeText(titleActiveXpm) }
+        listOf(
+            "title-1-inactive.xpm", "title-2-inactive.xpm", "title-3-inactive.xpm", "title-4-inactive.xpm", "title-5-inactive.xpm",
+            "top-left-inactive.xpm", "top-right-inactive.xpm"
+        ).forEach { File(xfwm4Dir, it).writeText(titleInactiveXpm) }
+
+        val borderActiveXpm = solidXpm(width = 2, height = 2, hex = "#0EA5E9", borderHex = "#0EA5E9")
+        val borderInactiveXpm = solidXpm(width = 2, height = 2, hex = "#1E293B", borderHex = "#1E293B")
+        listOf("left-active.xpm", "right-active.xpm", "bottom-active.xpm", "bottom-left-active.xpm", "bottom-right-active.xpm")
+            .forEach { File(xfwm4Dir, it).writeText(borderActiveXpm) }
+        listOf("left-inactive.xpm", "right-inactive.xpm", "bottom-inactive.xpm", "bottom-left-inactive.xpm", "bottom-right-inactive.xpm")
+            .forEach { File(xfwm4Dir, it).writeText(borderInactiveXpm) }
+
+        File(xfwm4Dir, "close-active.xpm").writeText(circleButtonXpm("#121821", "#EF4444"))
+        File(xfwm4Dir, "close-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
+        File(xfwm4Dir, "maximize-active.xpm").writeText(circleButtonXpm("#121821", "#10B981"))
+        File(xfwm4Dir, "maximize-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
+        File(xfwm4Dir, "hide-active.xpm").writeText(circleButtonXpm("#121821", "#0EA5E9"))
+        File(xfwm4Dir, "hide-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
+        File(xfwm4Dir, "menu-active.xpm").writeText(circleButtonXpm("#121821", "#0EA5E9"))
+        File(xfwm4Dir, "menu-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
+    }
+
+    private fun solidXpm(width: Int, height: Int, hex: String, borderHex: String): String = buildString {
+        appendLine("/* XPM */")
+        appendLine("static char * xpm[] = {")
+        appendLine("\"$width $height 2 1\",")
+        appendLine("\"a c $hex\",")
+        appendLine("\"b c $borderHex\",")
+        for (y in 0 until height) {
+            val ch = if (y == height - 1) 'b' else 'a'
+            val row = ch.toString().repeat(width)
+            appendLine("\"$row\"${if (y == height - 1) "" else ","}")
+        }
+        appendLine("};")
+    }
+
+    private fun circleButtonXpm(bgHex: String, dotHex: String): String = buildString {
+        val rows = listOf(
+            "................",
+            "................",
+            ".....oooooo.....",
+            "....oooooooo....",
+            "...oooooooooo...",
+            "...oooooooooo...",
+            "...oooooooooo...",
+            "...oooooooooo...",
+            "...oooooooooo...",
+            "...oooooooooo...",
+            "....oooooooo....",
+            ".....oooooo.....",
+            "................",
+            "................",
+            "................",
+            "................"
+        )
+        appendLine("/* XPM */")
+        appendLine("static char * btn_xpm[] = {")
+        appendLine("\"16 16 2 1\",")
+        appendLine("\". c $bgHex\",")
+        appendLine("\"o c $dotHex\",")
+        rows.forEachIndexed { idx, r ->
+            appendLine("\"$r\"${if (idx == rows.lastIndex) "" else ","}")
+        }
+        appendLine("};")
+    }
+
+    private fun writeSnapOsIconPack(distroRoot: File, theme: SnapOsThemeId) {
+        val iconRoot = File(distroRoot, "usr/share/icons/$LINUX_ICON_THEME_NAME").apply { mkdirs() }
+        val appsDir = File(iconRoot, "scalable/apps").apply { mkdirs() }
+        val placesDir = File(iconRoot, "scalable/places").apply { mkdirs() }
+
+        File(iconRoot, "index.theme").writeText(
+            """
+            [Icon Theme]
+            Name=$LINUX_ICON_THEME_NAME
+            Comment=SnapVM Studio Custom Obsidian & Rural Blue/Green SVG Icon Theme
+            Inherits=Papirus-Dark,Adwaita,hicolor
+            Directories=scalable/apps,scalable/places
+
+            [scalable/apps]
+            Size=64
+            MinSize=16
+            MaxSize=256
+            Context=Applications
+            Type=Scalable
+
+            [scalable/places]
+            Size=64
+            MinSize=16
+            MaxSize=256
+            Context=Places
+            Type=Scalable
+            """.trimIndent() + "\n"
+        )
+
+        // Folders
+        val folderSvg = """
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-              <rect width="64" height="64" rx="14" fill="${theme.bgHex}" stroke="${theme.primaryAccentHex}" stroke-width="2"/>
-              <path d="M16 42 L26 20 L36 34 L48 18" fill="none" stroke="${theme.secondaryAccentHex}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-              <circle cx="48" cy="18" r="4" fill="${theme.primaryAccentHex}"/>
+              <path d="M6 16a6 6 0 0 1 6-6h15l5 6h20a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6z" fill="#121821" stroke="#0EA5E9" stroke-width="2.5"/>
+              <path d="M6 24h52v24a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6z" fill="#0E2233" stroke="#10B981" stroke-width="2"/>
             </svg>
+        """.trimIndent()
+        File(placesDir, "folder.svg").writeText(folderSvg)
+        File(placesDir, "user-home.svg").writeText(folderSvg)
+        File(appsDir, "system-file-manager.svg").writeText(folderSvg)
+        File(appsDir, "thunar.svg").writeText(folderSvg)
+
+        // Terminal / SnapShell
+        val termSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <rect x="4" y="8" width="56" height="48" rx="10" fill="#0B0F14" stroke="#0EA5E9" stroke-width="2.5"/>
+              <path d="M16 24l10 8-10 8" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+              <line x1="30" y1="40" x2="46" y2="40" stroke="#0EA5E9" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "utilities-terminal.svg").writeText(termSvg)
+        File(appsDir, "snapshell.svg").writeText(termSvg)
+        File(appsDir, "org.xfce.terminal.svg").writeText(termSvg)
+
+        // Web Browser
+        val browserSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="#0B0F14" stroke="#0EA5E9" stroke-width="3"/>
+              <ellipse cx="32" cy="32" rx="12" ry="25" fill="none" stroke="#10B981" stroke-width="2.5"/>
+              <line x1="8" y1="32" x2="56" y2="32" stroke="#0EA5E9" stroke-width="2.5"/>
+              <line x1="12" y1="20" x2="52" y2="20" stroke="#1E293B" stroke-width="2"/>
+              <line x1="12" y1="44" x2="52" y2="44" stroke="#1E293B" stroke-width="2"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "web-browser.svg").writeText(browserSvg)
+        File(appsDir, "firefox.svg").writeText(browserSvg)
+
+        // App Store / SnapStore
+        val storeSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <rect x="8" y="16" width="48" height="40" rx="8" fill="#121821" stroke="#10B981" stroke-width="2.5"/>
+              <path d="M22 18v-4a10 10 0 0 1 20 0v4" fill="none" stroke="#0EA5E9" stroke-width="3" stroke-linecap="round"/>
+              <path d="M24 36l6 6 12-12" fill="none" stroke="#10B981" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "snapstore.svg").writeText(storeSvg)
+        File(appsDir, "system-software-install.svg").writeText(storeSvg)
+
+        // Local AI / SnapAI
+        val aiSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <rect x="6" y="6" width="52" height="52" rx="14" fill="#0B0F14" stroke="#0EA5E9" stroke-width="2.5"/>
+              <circle cx="32" cy="32" r="10" fill="#10B981"/>
+              <circle cx="18" cy="18" r="4" fill="#0EA5E9"/>
+              <circle cx="46" cy="18" r="4" fill="#0EA5E9"/>
+              <circle cx="18" cy="46" r="4" fill="#0EA5E9"/>
+              <circle cx="46" cy="46" r="4" fill="#0EA5E9"/>
+              <path d="M21 21l6 6M43 21l-6 6M21 43l6-6M43 43l-6-6" stroke="#1E293B" stroke-width="2.5"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "snapai.svg").writeText(aiSvg)
+
+        // Settings
+        val settingsSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="22" fill="#121821" stroke="#0EA5E9" stroke-width="4" stroke-dasharray="8 4"/>
+              <circle cx="32" cy="32" r="9" fill="#0B0F14" stroke="#10B981" stroke-width="3"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "preferences-system.svg").writeText(settingsSvg)
+
+        // Wine / Proton Bridge
+        val wineSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <rect x="8" y="8" width="21" height="21" rx="4" fill="#0EA5E9"/>
+              <rect x="35" y="8" width="21" height="21" rx="4" fill="#10B981"/>
+              <rect x="8" y="35" width="21" height="21" rx="4" fill="#10B981"/>
+              <rect x="35" y="35" width="21" height="21" rx="4" fill="#0EA5E9"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "wine.svg").writeText(wineSvg)
+
+        // Rural Erides Icon
+        val ruralSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <rect width="64" height="64" rx="14" fill="${theme.bgHex}" stroke="#0EA5E9" stroke-width="2.5"/>
+              <path d="M14 44 L26 20 L36 34 L48 18" fill="none" stroke="#10B981" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="48" cy="18" r="5" fill="#0EA5E9"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "rural-erides.svg").writeText(ruralSvg)
+        File(appsDir, "snapvm-studio.svg").writeText(ruralSvg)
+
+        // Mirror rural-erides into hicolor fallback as well
+        val hicolorApps = File(distroRoot, "root/.local/share/icons/hicolor/scalable/apps").apply { mkdirs() }
+        File(hicolorApps, "rural-erides.svg").writeText(ruralSvg)
+        File(hicolorApps, "snapvm-studio.svg").writeText(ruralSvg)
+    }
+
+    private fun writeXfce4PerChannelXmls(home: File, dpi: Int) {
+        val xfconfDir = File(home, ".config/xfce4/xfconf/xfce-perchannel-xml").apply { mkdirs() }
+
+        File(xfconfDir, "xsettings.xml").writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xsettings" version="1.0">
+              <property name="Net" type="empty">
+                <property name="ThemeName" type="string" value="$LINUX_THEME_NAME"/>
+                <property name="IconThemeName" type="string" value="$LINUX_ICON_THEME_NAME"/>
+                <property name="DoubleClickTime" type="int" value="400"/>
+              </property>
+              <property name="Xft" type="empty">
+                <property name="DPI" type="int" value="$dpi"/>
+                <property name="Antialias" type="int" value="1"/>
+                <property name="Hinting" type="int" value="1"/>
+                <property name="HintStyle" type="string" value="hintslight"/>
+                <property name="RGBA" type="string" value="rgb"/>
+              </property>
+              <property name="Gtk" type="empty">
+                <property name="FontName" type="string" value="DejaVu Sans 10"/>
+              </property>
+            </channel>
+            """.trimIndent() + "\n"
+        )
+
+        File(xfconfDir, "xfwm4.xml").writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfwm4" version="1.0">
+              <property name="general" type="empty">
+                <property name="theme" type="string" value="$LINUX_THEME_NAME"/>
+                <property name="use_compositing" type="bool" value="false"/>
+                <property name="workspace_count" type="int" value="2"/>
+                <property name="button_layout" type="string" value="O|HMC"/>
+                <property name="title_font" type="string" value="DejaVu Sans Bold 10"/>
+              </property>
+            </channel>
+            """.trimIndent() + "\n"
+        )
+
+        File(xfconfDir, "xfce4-desktop.xml").writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfce4-desktop" version="1.0">
+              <property name="backdrop" type="empty">
+                <property name="screen0" type="empty">
+                  <property name="monitor0" type="empty">
+                    <property name="workspace0" type="empty">
+                      <property name="color-style" type="int" value="0"/>
+                      <property name="image-style" type="int" value="5"/>
+                      <property name="last-image" type="string" value="$LINUX_WALLPAPER_GUEST_PATH"/>
+                    </property>
+                  </property>
+                  <property name="monitorVNC-0" type="empty">
+                    <property name="workspace0" type="empty">
+                      <property name="image-style" type="int" value="5"/>
+                      <property name="last-image" type="string" value="$LINUX_WALLPAPER_GUEST_PATH"/>
+                    </property>
+                  </property>
+                </property>
+              </property>
+            </channel>
+            """.trimIndent() + "\n"
+        )
+
+        // Bottom Obsidian Taskbar: Applications Menu + pinned SnapShell, Thunar, Firefox, SnapStore, SnapAI + Tasklist + Clock
+        // Deliberately excludes broken PRoot power-manager / pulseaudio-plugin applets
+        File(xfconfDir, "xfce4-panel.xml").writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfce4-panel" version="1.0">
+              <property name="configver" type="int" value="2"/>
+              <property name="panels" type="array">
+                <value type="int" value="1"/>
+                <property name="dark-mode" type="bool" value="true"/>
+                <property name="panel-1" type="empty">
+                  <property name="position" type="string" value="p=8;x=640;y=700"/>
+                  <property name="length" type="uint" value="100"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="size" type="uint" value="40"/>
+                  <property name="background-style" type="uint" value="1"/>
+                  <property name="background-rgba" type="array">
+                    <value type="double" value="0.070588"/>
+                    <value type="double" value="0.094118"/>
+                    <value type="double" value="0.129412"/>
+                    <value type="double" value="0.96"/>
+                  </property>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="1"/>
+                    <value type="int" value="2"/>
+                    <value type="int" value="3"/>
+                    <value type="int" value="4"/>
+                    <value type="int" value="5"/>
+                    <value type="int" value="6"/>
+                    <value type="int" value="7"/>
+                    <value type="int" value="8"/>
+                    <value type="int" value="9"/>
+                  </property>
+                </property>
+              </property>
+              <property name="plugins" type="empty">
+                <property name="plugin-1" type="string" value="applicationsmenu">
+                  <property name="button-title" type="string" value="SnapOS"/>
+                  <property name="button-icon" type="string" value="rural-erides"/>
+                </property>
+                <property name="plugin-2" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="snapshell.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-3" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="thunar.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-4" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="firefox.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-5" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="snapstore.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-6" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="snapai.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-7" type="string" value="tasklist">
+                  <property name="grouping" type="uint" value="1"/>
+                </property>
+                <property name="plugin-8" type="string" value="separator">
+                  <property name="expand" type="bool" value="true"/>
+                  <property name="style" type="uint" value="0"/>
+                </property>
+                <property name="plugin-9" type="string" value="clock">
+                  <property name="digital-format" type="string" value="%H:%M"/>
+                </property>
+              </property>
+            </channel>
+            """.trimIndent() + "\n"
+        )
+    }
+
+    private fun writeSnapOsDesktopLaunchers(distroRoot: File, home: File) {
+        val appsDir = File(distroRoot, "usr/share/applications").apply { mkdirs() }
+        val desktopDir = File(home, "Desktop").apply { mkdirs() }
+
+        val ruralDesktopContent = buildString {
+            appendLine("[Desktop Entry]")
+            appendLine("Version=1.0")
+            appendLine("Type=Application")
+            appendLine("Name=Rural Erides")
+            appendLine("Comment=SnapVM Studio Official Channel (${AppBrandConfig.BRAND_ORG})")
+            appendLine("Exec=snap-open-android ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}")
+            appendLine("Icon=rural-erides")
+            appendLine("Terminal=false")
+            appendLine("Categories=Network;WebBrowser;")
+            appendLine("X-SnapVM-Trusted=true")
+        }
+        File(desktopDir, "RuralErides.desktop").apply {
+            writeText(ruralDesktopContent)
+            setExecutable(true, false)
+        }
+
+        val pinnedApps = listOf(
+            Triple("snapshell.desktop", "SnapShell Terminal", "xfce4-terminal --title=\"SnapShell\" -e /bin/sh") to "snapshell",
+            Triple("thunar.desktop", "Files (Thunar)", "thunar /root/SnapShared") to "system-file-manager",
+            Triple("firefox.desktop", "Firefox Browser", "firefox") to "web-browser",
+            Triple("snapstore.desktop", "SnapStore Hub", "xfce4-terminal --title=\"SnapStore\" -e snap-store") to "snapstore",
+            Triple("snapai.desktop", "SnapAI Local", "xfce4-terminal --title=\"SnapAI\" -e snap-ai") to "snapai"
+        )
+
+        pinnedApps.forEachIndexed { idx, (triple, iconName) ->
+            val (fileName, name, execCmd) = triple
+            val content = buildString {
+                appendLine("[Desktop Entry]")
+                appendLine("Version=1.0")
+                appendLine("Type=Application")
+                appendLine("Name=$name")
+                appendLine("Exec=$execCmd")
+                appendLine("Icon=$iconName")
+                appendLine("Terminal=false")
+                appendLine("Categories=Utility;System;")
+            }
+            File(appsDir, fileName).apply {
+                writeText(content)
+                setExecutable(true, false)
+            }
+            // Mirror into XFCE panel launcher directory (`launcher-2` .. `launcher-6`)
+            val panelLauncherDir = File(home, ".config/xfce4/panel/launcher-${idx + 2}").apply { mkdirs() }
+            File(panelLauncherDir, fileName).apply {
+                writeText(content)
+                setExecutable(true, false)
+            }
+        }
+    }
+
+    private fun writeGuestSuperCommandScripts(distroRoot: File, apiPort: Int, apiToken: String) {
+        val usrLocalBin = File(distroRoot, "usr/local/bin").apply { mkdirs() }
+        val tokenHeader = if (apiToken.isNotBlank()) "-H \"X-SnapAPI-Token: $apiToken\"" else ""
+        val scripts = mapOf(
+            "rural" to """
+                #!/bin/sh
+                echo "=================================================="
+                echo "  ${AppBrandConfig.BRAND_ORG} — ${AppBrandConfig.APP_NAME} ${AppBrandConfig.SUITE_NAME}"
+                echo "  Creator : ${AppBrandConfig.CREATOR_NAME}"
+                echo "  YouTube : ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}"
+                echo "  GitHub  : ${AppBrandConfig.GITHUB_REPO_URL}"
+                echo "=================================================="
+            """.trimIndent(),
+            "snap-open-android" to """
+                #!/bin/sh
+                URL="${'$'}1"
+                if [ -z "${'$'}URL" ]; then
+                  echo "Usage: snap-open-android <https://url>"
+                  exit 1
+                fi
+                if command -v curl >/dev/null 2>&1; then
+                  curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
+                    -d "{\"url\":\"${'$'}URL\"}" "http://127.0.0.1:$apiPort/v1/open-url" || true
+                else
+                  echo "[snap-open-android] Host URL request: ${'$'}URL"
+                fi
+            """.trimIndent(),
+            "snap-battery" to """
+                #!/bin/sh
+                if command -v curl >/dev/null 2>&1; then
+                  curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/telemetry"
+                  echo ""
+                else
+                  echo "SnapAPI Telemetry endpoint: http://127.0.0.1:$apiPort/v1/telemetry"
+                fi
+            """.trimIndent(),
+            "snap-doctor" to """
+                #!/bin/sh
+                echo "=== SnapLinux Guest Doctor ==="
+                uname -a
+                echo "DISPLAY=${'$'}DISPLAY | PULSE_SERVER=${'$'}PULSE_SERVER"
+                if [ -f /etc/os-release ]; then grep -E '^(PRETTY_NAME|VERSION)=' /etc/os-release; fi
+                df -h / 2>/dev/null || true
+                if command -v curl >/dev/null 2>&1; then
+                  echo "--- Host SnapAPI Telemetry ---"
+                  curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/telemetry" || true
+                  echo ""
+                fi
+            """.trimIndent(),
+            "snap-gpu" to """
+                #!/bin/sh
+                echo "=== SnapLinux GPU / Display Check ==="
+                echo "DISPLAY=${'$'}DISPLAY | GALLIUM_DRIVER=${'$'}{GALLIUM_DRIVER:-auto}"
+                if command -v glxinfo >/dev/null 2>&1; then glxinfo -B | head -n 20; else echo "Install mesa-demos for glxinfo"; fi
+            """.trimIndent(),
+            "snap-wine" to """
+                #!/bin/sh
+                echo "SnapVM Studio Wine/Proton Bridge: Shared folder at /root/SnapShared"
+                ls -la /root/SnapShared 2>/dev/null || true
+            """.trimIndent(),
+            "snap-store" to """
+                #!/bin/sh
+                echo "=== SnapStore Package Hub ==="
+                if command -v apk >/dev/null 2>&1; then echo "Package manager: apk (Alpine)"; apk info | head -n 20
+                elif command -v apt-get >/dev/null 2>&1; then echo "Package manager: apt-get (Debian/Ubuntu)"; dpkg -l | head -n 25
+                elif command -v pacman >/dev/null 2>&1; then echo "Package manager: pacman (Arch)"; pacman -Q | head -n 25
+                elif command -v dnf >/dev/null 2>&1; then echo "Package manager: dnf (Fedora)"; rpm -qa | head -n 25
+                fi
+            """.trimIndent(),
+            "snap-ai" to """
+                #!/bin/sh
+                echo "=== SnapAI Local Endpoint (127.0.0.1:11434) ==="
+                if command -v curl >/dev/null 2>&1; then
+                  curl -sS "http://127.0.0.1:11434/v1/models" || echo "Local AI server offline. Start it from the SnapAI tab."
+                  echo ""
+                fi
+            """.trimIndent(),
+            "help" to """
+                #!/bin/sh
+                echo "SnapOS v2.0 Super-Commands:"
+                echo "  snap-doctor  snap-gpu  snap-battery  snap-wine  snap-store  snap-ai  snap-open-android  rural  help"
+            """.trimIndent(),
+            "snapvm-about" to """
+                #!/bin/sh
+                echo "${AppBrandConfig.APP_NAME} (${AppBrandConfig.SUITE_NAME}) • ${AppBrandConfig.BRAND_ORG}"
+                echo "Creator: ${AppBrandConfig.CREATOR_NAME}"
+                echo "YouTube: ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}"
             """.trimIndent()
         )
+        scripts.forEach { (name, body) ->
+            File(usrLocalBin, name).apply {
+                writeText(body + "\n")
+                setExecutable(true, false)
+            }
+        }
+    }
+
+    /**
+     * Generates a real, standards-compliant PNG wallpaper (`snapos-obsidian-rural.png`) in pure Kotlin
+     * using `#0B0F14` -> `#121821` obsidian gradient, subtle `#1E293B` grid lines, and a glowing
+     * `#0EA5E9` Rural Blue / `#10B981` Rural Green accent horizon curve. Zero Android Bitmap
+     * dependency so it executes identically on Android devices and JVM unit tests.
+     */
+    fun generateObsidianRuralWallpaperPng(width: Int = 640, height: Int = 360): ByteArray {
+        val rawScanlines = ByteArray(height * (1 + width * 3))
+        var pos = 0
+        for (y in 0 until height) {
+            rawScanlines[pos++] = 0 // PNG filter type: None
+            val fy = y.toFloat() / height.toFloat()
+            for (x in 0 until width) {
+                val fx = x.toFloat() / width.toFloat()
+                // Obsidian base gradient (#0B0F14 -> #121821)
+                var r = (11f + fy * 7f).toInt()
+                var g = (15f + fy * 9f).toInt()
+                var b = (20f + fy * 13f).toInt()
+
+                // Subtle 32px technical grid (#1E293B)
+                if (x % 32 == 0 || y % 32 == 0) {
+                    r = (r + 12).coerceAtMost(255)
+                    g = (g + 16).coerceAtMost(255)
+                    b = (b + 24).coerceAtMost(255)
+                }
+
+                // Dual Rural Blue (#0EA5E9) & Rural Green (#10B981) horizon glow
+                val dxBlue = fx - 0.28f
+                val dyBlue = fy - 0.62f
+                val blueGlow = (1f - (dxBlue * dxBlue * 4.5f + dyBlue * dyBlue * 9.0f)).coerceIn(0f, 1f)
+
+                val dxGreen = fx - 0.72f
+                val dyGreen = fy - 0.42f
+                val greenGlow = (1f - (dxGreen * dxGreen * 4.5f + dyGreen * dyGreen * 9.0f)).coerceIn(0f, 1f)
+
+                r = (r + (14f * blueGlow * 0.55f) + (16f * greenGlow * 0.50f)).toInt().coerceIn(0, 255)
+                g = (g + (165f * blueGlow * 0.42f) + (185f * greenGlow * 0.45f)).toInt().coerceIn(0, 255)
+                b = (b + (233f * blueGlow * 0.52f) + (129f * greenGlow * 0.38f)).toInt().coerceIn(0, 255)
+
+                rawScanlines[pos++] = r.toByte()
+                rawScanlines[pos++] = g.toByte()
+                rawScanlines[pos++] = b.toByte()
+            }
+        }
+
+        val compressedIdat = ByteArrayOutputStream().apply {
+            DeflaterOutputStream(this, Deflater(Deflater.DEFAULT_COMPRESSION)).use { dos ->
+                dos.write(rawScanlines)
+            }
+        }.toByteArray()
+
+        val out = ByteArrayOutputStream()
+        val dos = DataOutputStream(out)
+        // PNG Signature
+        dos.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+
+        // IHDR chunk (8-bit RGB)
+        val ihdr = ByteArrayOutputStream().apply {
+            DataOutputStream(this).apply {
+                writeInt(width)
+                writeInt(height)
+                writeByte(8) // bit depth
+                writeByte(2) // color type: Truecolor RGB
+                writeByte(0) // compression
+                writeByte(0) // filter
+                writeByte(0) // interlace
+            }
+        }.toByteArray()
+        writePngChunk(dos, "IHDR", ihdr)
+        writePngChunk(dos, "IDAT", compressedIdat)
+        writePngChunk(dos, "IEND", ByteArray(0))
+        dos.flush()
+        return out.toByteArray()
+    }
+
+    private fun writePngChunk(dos: DataOutputStream, type: String, data: ByteArray) {
+        val typeBytes = type.toByteArray(Charsets.US_ASCII)
+        dos.writeInt(data.size)
+        dos.write(typeBytes)
+        dos.write(data)
+        val crc = CRC32().apply {
+            update(typeBytes)
+            update(data)
+        }
+        dos.writeInt(crc.value.toInt())
     }
 
     /**

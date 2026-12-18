@@ -1,12 +1,13 @@
 package com.ruralerides.snapvm.engine
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 /**
- * Section 6: SnapStore PRoot-Native Package Hub, One-Tap SnapDev Stacks,
+ * Section 6: Real SnapStore PRoot-Native Package Hub, One-Tap SnapDev Stacks,
  * Unified SnapOS App Drawer (Linux `.desktop` + Wine Start Menu),
  * Cross-World File Handler Routing (`.exe`/`.msi`/`.iso`/`.qcow2`/`.AppImage`),
  * and Pre-Trusted `~/Desktop/RuralErides.desktop` Shortcut Generator.
@@ -33,8 +34,18 @@ object SnapStoreAndAppHubEngine {
         val title: String,
         val category: String,
         val summary: String,
-        val packages: List<String>
-    )
+        val packages: List<String>,
+        val apkPackages: List<String> = packages,
+        val pacmanPackages: List<String> = packages,
+        val dnfPackages: List<String> = packages
+    ) {
+        fun packagesFor(pm: SnapLinuxContainerEngine.PackageManagerKind): List<String> = when (pm) {
+            SnapLinuxContainerEngine.PackageManagerKind.APT -> packages
+            SnapLinuxContainerEngine.PackageManagerKind.APK -> apkPackages
+            SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> pacmanPackages
+            SnapLinuxContainerEngine.PackageManagerKind.DNF -> dnfPackages
+        }
+    }
 
     data class CuratedLinuxApp(
         val id: String,
@@ -76,44 +87,59 @@ object SnapStoreAndAppHubEngine {
             title = "Python & Local AI Stack",
             category = "AI / Data",
             summary = "Python 3, pip, venv, git, cmake, and build tools for local inference & scripting.",
-            packages = listOf("python3", "python3-pip", "python3-venv", "git", "cmake", "build-essential")
+            packages = listOf("python3", "python3-pip", "python3-venv", "git", "cmake", "build-essential"),
+            apkPackages = listOf("python3", "py3-pip", "git", "cmake", "build-base"),
+            pacmanPackages = listOf("python", "python-pip", "git", "cmake", "base-devel"),
+            dnfPackages = listOf("python3", "python3-pip", "git", "cmake", "gcc-c++", "make")
         ),
         SnapDevStack(
             id = "web_node",
             title = "Web & TypeScript Stack",
             category = "Web Dev",
             summary = "Node.js, npm, curl, jq, and ripgrep for full-stack JavaScript & TypeScript.",
-            packages = listOf("nodejs", "npm", "curl", "jq", "ripgrep")
+            packages = listOf("nodejs", "npm", "curl", "jq", "ripgrep"),
+            apkPackages = listOf("nodejs", "npm", "curl", "jq", "ripgrep"),
+            pacmanPackages = listOf("nodejs", "npm", "curl", "jq", "ripgrep"),
+            dnfPackages = listOf("nodejs", "npm", "curl", "jq", "ripgrep")
         ),
         SnapDevStack(
             id = "systems_c_rust",
             title = "Systems C/C++ & Rust Stack",
             category = "Systems",
-            summary = "Clang, GCC, Ninja, GDB, pkg-config, and Rust toolchain prerequisites.",
-            packages = listOf("clang", "gcc", "g++", "ninja-build", "gdb", "pkg-config", "cargo")
+            summary = "Clang, GCC, Ninja, GDB, pkg-config, and build toolchain prerequisites.",
+            packages = listOf("clang", "gcc", "g++", "ninja-build", "gdb", "pkg-config", "cargo"),
+            apkPackages = listOf("clang", "gcc", "g++", "ninja", "gdb", "pkgconf", "cargo"),
+            pacmanPackages = listOf("clang", "gcc", "ninja", "gdb", "pkgconf", "rust"),
+            dnfPackages = listOf("clang", "gcc", "gcc-c++", "ninja-build", "gdb", "pkgconf", "cargo")
         ),
         SnapDevStack(
             id = "java_kotlin",
             title = "JVM & Android CLI Stack",
             category = "JVM / Mobile",
-            summary = "OpenJDK 21, Gradle prerequisites, unzip, and git for Kotlin/Java builds.",
-            packages = listOf("openjdk-21-jdk", "git", "unzip", "curl")
+            summary = "OpenJDK 21, unzip, curl, and git for Kotlin/Java builds.",
+            packages = listOf("openjdk-21-jdk", "git", "unzip", "curl"),
+            apkPackages = listOf("openjdk21-jdk", "git", "unzip", "curl"),
+            pacmanPackages = listOf("jdk21-openjdk", "git", "unzip", "curl"),
+            dnfPackages = listOf("java-21-openjdk-devel", "git", "unzip", "curl")
         ),
         SnapDevStack(
             id = "sec_re",
             title = "Diagnostics & NetOps Stack",
             category = "NetOps",
-            summary = "nmap, tcpdump, strace, lsof, binutils, and Python networking utilities.",
-            packages = listOf("nmap", "strace", "lsof", "binutils", "iproute2", "dnsutils")
+            summary = "nmap, strace, lsof, binutils, and networking utilities.",
+            packages = listOf("nmap", "strace", "lsof", "binutils", "iproute2", "dnsutils"),
+            apkPackages = listOf("nmap", "strace", "lsof", "binutils", "iproute2", "bind-tools"),
+            pacmanPackages = listOf("nmap", "strace", "lsof", "binutils", "iproute2", "bind"),
+            dnfPackages = listOf("nmap", "strace", "lsof", "binutils", "iproute", "bind-utils")
         )
     )
 
     val CURATED_LINUX_APPS: List<CuratedLinuxApp> = listOf(
-        CuratedLinuxApp("firefox", "Firefox ESR", "Browser", "Desktop web browser with full extension support.", "firefox-esr", "firefox", "firefox", "firefox"),
-        CuratedLinuxApp("gimp", "GIMP", "Creative", "Open-source raster image editor.", "gimp", "gimp", "gimp", "gimp"),
-        CuratedLinuxApp("libreoffice", "LibreOffice", "Productivity", "Complete desktop office suite.", "libreoffice", "libreoffice-still", "libreoffice", "libreoffice"),
-        CuratedLinuxApp("vlc", "VLC Media Player", "Media", "Universal media player routed to PulseAudio.", "vlc", "vlc", "vlc", "vlc"),
-        CuratedLinuxApp("blender", "Blender", "3D", "3D modeling & rendering studio.", "blender", "blender", "blender", "blender"),
+        CuratedLinuxApp("firefox", "Firefox", "Browser", "Desktop web browser with full extension support.", "firefox-esr", "firefox", "firefox", "firefox"),
+        CuratedLinuxApp("libreoffice", "LibreOffice", "Productivity", "Complete desktop office suite (Writer, Calc, Impress).", "libreoffice", "libreoffice-still", "libreoffice", "libreoffice"),
+        CuratedLinuxApp("vscode", "VS Code / Code-OSS", "Developer", "Full desktop code editor & integrated terminal.", "code-oss", "code", "code-oss", "code"),
+        CuratedLinuxApp("gimp", "GIMP", "Creative", "Open-source raster image & photo editor.", "gimp", "gimp", "gimp", "gimp"),
+        CuratedLinuxApp("vlc", "VLC Media Player", "Media", "Universal media player routed to PulseAudio 127.0.0.1:4713.", "vlc", "vlc", "vlc", "vlc"),
         CuratedLinuxApp("geany", "Geany IDE", "Developer", "Fast lightweight GTK code editor & IDE.", "geany", "geany", "geany", "geany"),
         CuratedLinuxApp("htop", "htop Monitor", "System", "Interactive process & CPU cluster viewer.", "htop", "htop", "htop", "htop"),
         CuratedLinuxApp("tmux", "tmux Multiplexer", "Terminal", "Persistent terminal sessions & splits.", "tmux", "tmux", "tmux", "tmux")
@@ -130,6 +156,36 @@ object SnapStoreAndAppHubEngine {
 
     fun buildBrokenPackageRepairCommand(pm: SnapLinuxContainerEngine.PackageManagerKind): String =
         pm.repairCmd
+
+    /**
+     * Executes a real package installation inside the selected SnapLinux PRoot rootfs on `Dispatchers.IO`,
+     * streaming live package manager output line-by-line.
+     */
+    suspend fun installPackagesInDistro(
+        context: Context,
+        distro: SnapLinuxContainerEngine.InstalledSnapLinuxInstance,
+        packages: List<String>,
+        itemTitle: String,
+        onLogLine: (String) -> Unit
+    ): SnapLinuxContainerEngine.ProotCommandResult = withContext(Dispatchers.IO) {
+        val pm = SnapLinuxContainerEngine.detectPackageManager(distro.rootDir, distro.distro.pkgManager)
+        val cmd = buildInstallCommand(pm, packages)
+        onLogLine("[SnapStore] Installing '$itemTitle' in ${distro.distro.displayName} (${pm.binary})...")
+        onLogLine("[SnapStore] $ $cmd")
+        val res = SnapLinuxContainerEngine.runProotCommandStreaming(
+            context = context,
+            distroRoot = distro.rootDir,
+            shellCommand = cmd,
+            processTag = "snapstore_install_${itemTitle.take(16)}",
+            onLogLine = onLogLine
+        )
+        if (res.exitCode == 0) {
+            onLogLine("[SnapStore] Installed '$itemTitle' cleanly in ${res.durationMs / 1000}s.")
+        } else {
+            onLogLine("[SnapStore ERROR] Install '$itemTitle' exited with code ${res.exitCode}.")
+        }
+        res
+    }
 
     /**
      * Routes cross-world files (`.exe`, `.msi`, `.iso`, `.qcow2`, `.AppImage`) to the proper
@@ -179,7 +235,7 @@ object SnapStoreAndAppHubEngine {
 
     /**
      * Writes a pre-trusted `Desktop/RuralErides.desktop` shortcut inside a Linux container home
-     * (linking cleanly to `https://www.youtube.com/@bradleycallison` with executable bit set).
+     * (linking cleanly to `https://www.youtube.com/@bradleycallison` with `Icon=rural-erides` & `chmod +x`).
      */
     fun writeTrustedRuralEridesDesktopEntry(linuxHomeDir: File): File {
         val desktopDir = File(linuxHomeDir, "Desktop").apply { mkdirs() }
@@ -189,10 +245,10 @@ object SnapStoreAndAppHubEngine {
                 appendLine("[Desktop Entry]")
                 appendLine("Version=1.0")
                 appendLine("Type=Application")
-                appendLine("Name=Rural Erides YouTube")
+                appendLine("Name=Rural Erides")
                 appendLine("Comment=SnapVM Studio Official Channel (${AppBrandConfig.BRAND_ORG})")
-                appendLine("Exec=xdg-open ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}")
-                appendLine("Icon=web-browser")
+                appendLine("Exec=snap-open-android ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}")
+                appendLine("Icon=rural-erides")
                 appendLine("Terminal=false")
                 appendLine("Categories=Network;WebBrowser;")
                 appendLine("X-SnapVM-Trusted=true")
@@ -209,11 +265,10 @@ object SnapStoreAndAppHubEngine {
     suspend fun scanUnifiedAppDrawer(filesDir: File): List<UnifiedAppEntry> = withContext(Dispatchers.IO) {
         val results = mutableListOf<UnifiedAppEntry>()
 
-        // 1. Built-in SnapShell super-apps
         results += UnifiedAppEntry(
             id = "builtin_snapshell",
             name = "SnapShell Terminal",
-            subtitle = "Self-contained POSIX shell & 18 snap-* super-commands",
+            subtitle = "Interactive POSIX & PRoot terminal with super-commands",
             execCommand = "snap-doctor",
             world = UnifiedAppWorld.SNAPSHELL,
             sourcePath = "builtin://snapshell"
@@ -227,7 +282,6 @@ object SnapStoreAndAppHubEngine {
             sourcePath = "builtin://rural"
         )
 
-        // 2. SnapLinux `.desktop` entries across installed distros
         val linuxRoot = SnapLinuxContainerEngine.snapLinuxRoot(filesDir)
         linuxRoot.listFiles()?.filter { it.isDirectory }?.forEach { distroDir ->
             val appDirs = listOf(
@@ -241,7 +295,6 @@ object SnapStoreAndAppHubEngine {
             }
         }
 
-        // 3. Wine Start Menu `.lnk` / `.desktop` entries across wine_prefix_* directories
         filesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("wine_prefix") }?.forEach { prefixDir ->
             val startMenuDirs = listOf(
                 File(prefixDir, "drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs"),

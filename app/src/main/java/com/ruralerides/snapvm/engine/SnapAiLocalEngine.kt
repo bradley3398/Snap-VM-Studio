@@ -324,4 +324,124 @@ object SnapAiLocalEngine {
             )
         }
     }
+
+    @Volatile
+    private var managedAiProcess: Process? = null
+    @Volatile
+    private var managedAiWatchdogId: String? = null
+
+    fun isManagedLocalAiRunning(): Boolean =
+        managedAiProcess?.let { runCatching { it.isAlive }.getOrDefault(false) } == true
+
+    /**
+     * Builds the real shell bootstrap script that installs/locates `llama-server` (or `ollama`)
+     * inside an ARM64 SnapLinux PRoot container and launches an OpenAI-compatible HTTP server
+     * on `127.0.0.1:11434`.
+     */
+    fun buildLocalLlamaServerSetupCommand(
+        pm: SnapLinuxContainerEngine.PackageManagerKind,
+        modelPathInGuest: String = "/root/SnapShared/Models"
+    ): String {
+        val depsInstall = when (pm) {
+            SnapLinuxContainerEngine.PackageManagerKind.APK ->
+                "apk update && apk add --no-cache git cmake build-base curl curl-dev linux-headers"
+            SnapLinuxContainerEngine.PackageManagerKind.APT ->
+                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git cmake build-essential curl libcurl4-openssl-dev ca-certificates"
+            SnapLinuxContainerEngine.PackageManagerKind.PACMAN ->
+                "pacman -Sy --noconfirm git cmake base-devel curl"
+            SnapLinuxContainerEngine.PackageManagerKind.DNF ->
+                "dnf install -y git cmake gcc-c++ make curl libcurl-devel"
+        }
+        return buildString {
+            append("set -e; ")
+            append("mkdir -p \"$modelPathInGuest\"; ")
+            append("if command -v ollama >/dev/null 2>&1; then ")
+            append("echo '[SnapAI] Starting existing ollama serve on 127.0.0.1:11434...'; ")
+            append("OLLAMA_HOST=127.0.0.1:11434 exec ollama serve; ")
+            append("fi; ")
+            append("if ! command -v llama-server >/dev/null 2>&1 && [ ! -x /opt/llama.cpp/build/bin/llama-server ]; then ")
+            append("echo '[SnapAI] Installing ARM64 build toolchain & compiling llama.cpp llama-server...'; ")
+            append("$depsInstall; ")
+            append("mkdir -p /opt && cd /opt; ")
+            append("if [ ! -d /opt/llama.cpp ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp /opt/llama.cpp; fi; ")
+            append("cd /opt/llama.cpp && cmake -B build -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF && cmake --build build --target llama-server -j$(nproc 2>/dev/null || echo 4); ")
+            append("ln -sf /opt/llama.cpp/build/bin/llama-server /usr/local/bin/llama-server; ")
+            append("fi; ")
+            append("LLAMA_BIN=$(command -v llama-server || echo /opt/llama.cpp/build/bin/llama-server); ")
+            append("GGUF=$(find \"$modelPathInGuest\" -maxdepth 2 -name '*.gguf' 2>/dev/null | head -n 1); ")
+            append("if [ -n \"\$GGUF\" ]; then ")
+            append("echo \"[SnapAI] Launching llama-server on 127.0.0.1:11434 with \$GGUF...\"; ")
+            append("exec \"\$LLAMA_BIN\" --host 127.0.0.1 --port 11434 -m \"\$GGUF\" -c 4096; ")
+            append("else ")
+            append("echo \"[SnapAI] llama-server built & ready at \$LLAMA_BIN. Drop any .gguf model into ~/SnapShared/Models/ and tap Start Local AI again.\"; ")
+            append("fi")
+        }
+    }
+
+    /**
+     * Installs (if needed) and starts the real local ARM64 `llama-server` / Ollama inside [distro]
+     * on `127.0.0.1:11434`, streaming live output on `Dispatchers.IO`.
+     */
+    suspend fun setupAndStartLocalAiServer(
+        context: android.content.Context,
+        distro: SnapLinuxContainerEngine.InstalledSnapLinuxInstance,
+        onLogLine: (String) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        stopLocalAiServer()
+        val prootBin = SnapLinuxContainerEngine.ensureProotBinary(context, onLogLine).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val pm = SnapLinuxContainerEngine.detectPackageManager(distro.rootDir, distro.distro.pkgManager)
+        val setupCmd = buildLocalLlamaServerSetupCommand(pm)
+        val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(distro.rootDir, "bash")) "/bin/bash" else "/bin/sh"
+        val (cmd, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+            prootBinary = prootBin,
+            filesDir = context.filesDir,
+            cacheDir = context.cacheDir,
+            distroRoot = distro.rootDir,
+            guestCommand = listOf(guestShell, "-c", setupCmd)
+        )
+        onLogLine("[SnapAI] Bootstrapping local AI server in ${distro.distro.displayName} (${pm.binary})...")
+        runCatching {
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            pb.environment().putAll(hostEnv)
+            val proc = pb.start()
+            managedAiProcess = proc
+            val wid = "snapai_server_${System.currentTimeMillis()}"
+            managedAiWatchdogId = wid
+            SessionProcessWatchdog.register(
+                id = wid,
+                domain = SessionProcessWatchdog.EngineDomain.SNAPAI,
+                label = "SnapAI Local Server (127.0.0.1:11434)",
+                process = proc,
+                loopbackPorts = listOf(11434)
+            )
+            proc.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { line -> onLogLine(line) }
+            }
+            val exitCode = proc.waitFor()
+            SessionProcessWatchdog.unregister(wid)
+            managedAiWatchdogId = null
+            managedAiProcess = null
+            if (exitCode == 0) {
+                "Local AI setup/server exited cleanly."
+            } else {
+                throw IllegalStateException("Local AI server exited with code $exitCode")
+            }
+        }
+    }
+
+    fun stopLocalAiServer() {
+        val p = managedAiProcess
+        managedAiProcess = null
+        if (p != null) {
+            runCatching {
+                if (p.isAlive) p.destroy()
+                if (p.isAlive) p.destroyForcibly()
+            }
+        }
+        managedAiWatchdogId?.let { SessionProcessWatchdog.unregister(it) }
+        managedAiWatchdogId = null
+    }
 }
