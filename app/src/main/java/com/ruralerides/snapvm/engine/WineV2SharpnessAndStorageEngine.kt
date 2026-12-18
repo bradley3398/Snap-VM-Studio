@@ -223,7 +223,7 @@ object WineV2SharpnessAndStorageEngine {
                     val hasLivePid = File(child, "lock").let { lf ->
                         lf.isFile && (System.currentTimeMillis() - lf.lastModified()) < 15_000L
                     }
-                    if (!hasLivePid && runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                    if (!hasLivePid && runCatching { RootfsSafeIo.deleteDirectoryNoFollow(child) }.getOrDefault(false)) {
                         removed++
                     }
                 }
@@ -321,7 +321,7 @@ object WineV2SharpnessAndStorageEngine {
     fun writeSharedBaseSlotPointer(prefixDir: File, runtimeSlotDir: File): File {
         prefixDir.mkdirs()
         val pointerFile = File(prefixDir, ".snapvm_shared_runtime_slot")
-        pointerFile.writeText(runtimeSlotDir.absolutePath)
+        RootfsSafeIo.safeWriteFileAtomic(pointerFile, runtimeSlotDir.absolutePath)
         return pointerFile
     }
 
@@ -354,18 +354,44 @@ object WineV2SharpnessAndStorageEngine {
                 for (rel in saveRelPaths) {
                     val srcDir = File(userDir, rel)
                     if (!srcDir.isDirectory) continue
-                    srcDir.walkTopDown().maxDepth(5).forEach { f ->
-                        if (!f.isFile || f.length() > 64L * 1024L * 1024L) return@forEach
-                        val relative = f.relativeTo(userDir).path
-                        val out = File(dstRoot, "${userDir.name}/$relative")
-                        if (!out.isFile || out.lastModified() < f.lastModified() || out.length() != f.length()) {
-                            out.parentFile?.mkdirs()
-                            runCatching {
-                                f.copyTo(out, overwrite = true)
-                                copied++
-                                totalBytes += f.length()
+                    runCatching {
+                        java.nio.file.Files.walkFileTree(
+                            srcDir.toPath(),
+                            emptySet(),
+                            5,
+                            object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                                override fun visitFile(
+                                    file: java.nio.file.Path,
+                                    attrs: java.nio.file.attribute.BasicFileAttributes
+                                ): java.nio.file.FileVisitResult {
+                                    if (attrs.isSymbolicLink || !attrs.isRegularFile || attrs.size() > 64L * 1024L * 1024L) {
+                                        return java.nio.file.FileVisitResult.CONTINUE
+                                    }
+                                    val f = file.toFile()
+                                    val relative = userDir.toPath().relativize(file).toString()
+                                    val out = File(dstRoot, "${userDir.name}/$relative")
+                                    if (!out.isFile || out.lastModified() < f.lastModified() || out.length() != attrs.size()) {
+                                        out.parentFile?.mkdirs()
+                                        runCatching {
+                                            java.nio.file.Files.copy(
+                                                file,
+                                                out.toPath(),
+                                                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                                                java.nio.file.LinkOption.NOFOLLOW_LINKS
+                                            )
+                                            copied++
+                                            totalBytes += attrs.size()
+                                        }
+                                    }
+                                    return java.nio.file.FileVisitResult.CONTINUE
+                                }
+
+                                override fun visitFileFailed(
+                                    file: java.nio.file.Path,
+                                    exc: java.io.IOException
+                                ): java.nio.file.FileVisitResult = java.nio.file.FileVisitResult.CONTINUE
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -537,19 +563,6 @@ object SnapStorageManager {
         reclaimed
     }
 
-    private fun measureDir(dir: File): Pair<Long, Int> {
-        if (!dir.exists()) return 0L to 0
-        var total = 0L
-        var count = 0
-        runCatching {
-            dir.walkTopDown().maxDepth(16).forEach { f ->
-                val isSym = runCatching { java.nio.file.Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
-                if (!isSym && f.isFile) {
-                    total += f.length()
-                    count++
-                }
-            }
-        }
-        return total to count
-    }
+    private fun measureDir(dir: File): Pair<Long, Int> =
+        RootfsSafeIo.measureDirectoryNoFollow(dir, maxDepth = 16)
 }

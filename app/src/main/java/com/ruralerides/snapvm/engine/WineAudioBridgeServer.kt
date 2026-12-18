@@ -112,11 +112,18 @@ object WineAudioBridgeServer {
         if (isRunning()) {
             return true
         }
+        val addr = InetAddress.getByName(DEFAULT_PULSE_HOST)
         val boundSocket = runCatching {
-            ServerSocket(preferredPort, 16, InetAddress.getByName(DEFAULT_PULSE_HOST))
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(addr, preferredPort), 16)
+            }
         }.getOrElse {
             runCatching {
-                ServerSocket(0, 16, InetAddress.getByName(DEFAULT_PULSE_HOST))
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(addr, 0), 16)
+                }
             }.getOrNull()
         }
         if (boundSocket == null) {
@@ -147,6 +154,28 @@ object WineAudioBridgeServer {
         }
         ensureWatchdogRunning()
         return true
+    }
+
+    /**
+     * Bounded loopback readiness poll confirming the PulseAudio TCP socket is accepting connections.
+     */
+    fun waitForTcpReady(timeoutMs: Long = 1500L): Boolean {
+        val sock = serverSocket ?: return false
+        val port = sock.localPort
+        if (port <= 0 || sock.isClosed) return false
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(100L)
+        while (System.currentTimeMillis() < deadline) {
+            if (!running.get() || sock.isClosed) return false
+            val ok = runCatching {
+                Socket().use { probe ->
+                    probe.connect(java.net.InetSocketAddress(DEFAULT_PULSE_HOST, port), 150)
+                    true
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+            runCatching { Thread.sleep(25L) }
+        }
+        return false
     }
 
     /**

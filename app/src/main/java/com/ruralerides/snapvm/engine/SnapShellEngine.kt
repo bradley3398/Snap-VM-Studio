@@ -167,7 +167,7 @@ object SnapShellEngine {
                     )
                     val pb = ProcessBuilder(cmd)
                     pb.redirectErrorStream(true)
-                    pb.environment().putAll(hostEnv)
+                    SnapLinuxContainerEngine.applySanitizedProotEnv(pb.environment(), hostEnv)
                     _isProotBacked.value = true
                     _currentPwd.value = "/root"
                     appendLine("[SnapShell] Attached to live PRoot container: ${attachedDistroLabel ?: attachedDistroId} ($guestShell)")
@@ -733,7 +733,8 @@ object SnapShellEngine {
             return@withContext ShellCommandResult(trimmed, 0, builtinOutput, "", System.currentTimeMillis() - startMs)
         }
 
-        runCatching {
+        var proc: Process? = null
+        try {
             val sanitizedCmd = trimmed.replace("\r\n", "\n").replace("\r", "\n")
             val pb = ProcessBuilder(resolveHostShellBinary(), "-c", sanitizedCmd)
             pb.directory(root)
@@ -742,13 +743,34 @@ object SnapShellEngine {
             env["SNAPSHARED"] = sharedDir(context.filesDir).absolutePath
             env["PATH"] = "${shellBinDir(context.filesDir).absolutePath}:${env["PATH"].orEmpty()}"
             env["TERM"] = "xterm-256color"
-            val proc = pb.start()
-            val stdout = proc.inputStream.bufferedReader().readText().take(32_000)
-            val stderr = proc.errorStream.bufferedReader().readText().take(16_000)
-            val code = proc.waitFor()
-            ShellCommandResult(trimmed, code, stdout, stderr, System.currentTimeMillis() - startMs)
-        }.getOrElse { err ->
+            val started = pb.start()
+            proc = started
+            // Drain stdout and stderr concurrently to avoid 64 KB pipe buffer deadlocks
+            val stdoutRef = java.util.concurrent.atomic.AtomicReference("")
+            val stderrRef = java.util.concurrent.atomic.AtomicReference("")
+            val outThread = Thread {
+                runCatching {
+                    stdoutRef.set(started.inputStream.bufferedReader().readText().take(32_000))
+                }
+            }.apply { isDaemon = true; start() }
+            val errThread = Thread {
+                runCatching {
+                    stderrRef.set(started.errorStream.bufferedReader().readText().take(16_000))
+                }
+            }.apply { isDaemon = true; start() }
+            val code = started.waitFor()
+            runCatching { outThread.join(2_000L) }
+            runCatching { errThread.join(2_000L) }
+            ShellCommandResult(trimmed, code, stdoutRef.get(), stderrRef.get(), System.currentTimeMillis() - startMs)
+        } catch (err: Throwable) {
             ShellCommandResult(trimmed, 127, "", err.message ?: "Shell execution failed", System.currentTimeMillis() - startMs)
+        } finally {
+            proc?.let { p ->
+                runCatching {
+                    if (p.isAlive) p.destroy()
+                    if (p.isAlive) p.destroyForcibly()
+                }
+            }
         }
     }
 

@@ -137,80 +137,102 @@ object SnapOsThemeAndBrandingEngine {
         screenWidth: Int = 1280,
         screenHeight: Int = 720,
         isAdrenoGpu: Boolean = false,
-        enableMangoHud: Boolean = false
+        enableMangoHud: Boolean = false,
+        onWarn: (String) -> Unit = {}
     ) {
         val clampedDpi = dpi.coerceIn(96, 240)
-        val home = File(distroRoot, "root").apply { mkdirs() }
+        val home = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.").apply { mkdirs() }
+
+        fun safeStep(stepLabel: String, block: () -> Unit) {
+            runCatching(block).onFailure { err ->
+                onWarn("[SnapLinux WARN] Non-critical theme step '$stepLabel' skipped: ${RootfsSafeIo.formatIoErrorSummary(err)}")
+            }
+        }
 
         // 1. Custom GTK3 / GTK4 / Xfwm4 Theme: /usr/share/themes/SnapOS-Obsidian-Rural/
-        writeObsidianRuralThemeFiles(distroRoot, theme)
+        safeStep("gtk_xfwm4_theme") { writeObsidianRuralThemeFiles(distroRoot, theme) }
 
         // 2. Custom SVG Icon Pack & Dark Obsidian X11 Cursor Theme
-        writeSnapOsIconPack(distroRoot, theme)
-        writeSnapOsCursorTheme(distroRoot, home, clampedDpi)
+        safeStep("icon_pack") { writeSnapOsIconPack(distroRoot, theme) }
+        safeStep("cursor_theme") { writeSnapOsCursorTheme(distroRoot, home, clampedDpi, onWarn) }
 
         // 3. Real Generated PNG Wallpaper: /usr/share/backgrounds/snapos/snapos-obsidian-rural.png
-        val bgDir = File(distroRoot, "usr/share/backgrounds/snapos").apply { mkdirs() }
-        val wallpaperFile = File(bgDir, "snapos-obsidian-rural.png")
-        if (!wallpaperFile.isFile || wallpaperFile.length() < 1024L) {
-            wallpaperFile.writeBytes(generateObsidianRuralWallpaperPng(width = 640, height = 360))
+        safeStep("wallpaper") {
+            val wallpaperFile = RootfsSafeIo.resolveInsideRootfs(
+                distroRoot,
+                "usr/share/backgrounds/snapos/snapos-obsidian-rural.png"
+            )
+            if (!wallpaperFile.isFile || wallpaperFile.length() < 1024L) {
+                RootfsSafeIo.safeWriteRootfsBytes(
+                    rootfsDir = distroRoot,
+                    relativePath = "usr/share/backgrounds/snapos/snapos-obsidian-rural.png",
+                    bytes = generateObsidianRuralWallpaperPng(width = 640, height = 360)
+                )
+            }
         }
 
         // 4. GTK3, GTK4 & Qt5ct user settings
-        val gtk3 = File(home, ".config/gtk-3.0").apply { mkdirs() }
-        val gtk4 = File(home, ".config/gtk-4.0").apply { mkdirs() }
-        val qt5ct = File(home, ".config/qt5ct").apply { mkdirs() }
-        val cursorPx = if (clampedDpi >= 144) 32 else 24
-        val gtkIni = buildString {
-            appendLine("[Settings]")
-            appendLine("gtk-theme-name=$LINUX_THEME_NAME")
-            appendLine("gtk-icon-theme-name=$LINUX_ICON_THEME_NAME")
-            appendLine("gtk-cursor-theme-name=$LINUX_CURSOR_THEME_NAME")
-            appendLine("gtk-cursor-theme-size=$cursorPx")
-            appendLine("gtk-application-prefer-dark-theme=1")
-            appendLine("gtk-xft-antialias=1")
-            appendLine("gtk-xft-hinting=1")
-            appendLine("gtk-xft-hintstyle=hintslight")
-            appendLine("gtk-xft-rgba=rgb")
-            appendLine("gtk-font-name=DejaVu Sans 10")
-        }
-        File(gtk3, "settings.ini").writeText(gtkIni)
-        File(gtk4, "settings.ini").writeText(gtkIni)
-        val userCss = buildObsidianGtkCss(theme)
-        File(gtk3, "gtk.css").writeText(userCss)
-        File(gtk4, "gtk.css").writeText(userCss)
-
-        File(qt5ct, "qt5ct.conf").writeText(
-            buildString {
-                appendLine("[Appearance]")
-                appendLine("style=Fusion")
-                appendLine("icon_theme=$LINUX_ICON_THEME_NAME")
-                appendLine("custom_palette=true")
-                appendLine("[Fonts]")
-                appendLine("general=\"DejaVu Sans,10,-1,5,50,0,0,0,0,0\"")
+        safeStep("gtk_qt_settings") {
+            val cursorPx = if (clampedDpi >= 144) 32 else 24
+            val gtkIni = buildString {
+                appendLine("[Settings]")
+                appendLine("gtk-theme-name=$LINUX_THEME_NAME")
+                appendLine("gtk-icon-theme-name=$LINUX_ICON_THEME_NAME")
+                appendLine("gtk-cursor-theme-name=$LINUX_CURSOR_THEME_NAME")
+                appendLine("gtk-cursor-theme-size=$cursorPx")
+                appendLine("gtk-application-prefer-dark-theme=1")
+                appendLine("gtk-xft-antialias=1")
+                appendLine("gtk-xft-hinting=1")
+                appendLine("gtk-xft-hintstyle=hintslight")
+                appendLine("gtk-xft-rgba=rgb")
+                appendLine("gtk-font-name=DejaVu Sans 10")
             }
-        )
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/gtk-3.0/settings.ini", gtkIni)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/gtk-4.0/settings.ini", gtkIni)
+            val userCss = buildObsidianGtkCss(theme)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/gtk-3.0/gtk.css", userCss)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/gtk-4.0/gtk.css", userCss)
+
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.config/qt5ct/qt5ct.conf",
+                buildString {
+                    appendLine("[Appearance]")
+                    appendLine("style=Fusion")
+                    appendLine("icon_theme=$LINUX_ICON_THEME_NAME")
+                    appendLine("custom_palette=true")
+                    appendLine("[Fonts]")
+                    appendLine("general=\"DejaVu Sans,10,-1,5,50,0,0,0,0,0\"")
+                }
+            )
+        }
 
         // 5. Pre-wired XFCE4 per-channel XMLs (borderless xfdesktop + 4-mode layout switcher + Aero shortcuts)
-        writeXfce4PerChannelXmls(home, clampedDpi, desktopLayout, screenWidth, screenHeight)
+        safeStep("xfce4_xmls") {
+            writeXfce4PerChannelXmls(distroRoot, clampedDpi, desktopLayout, screenWidth, screenHeight)
+        }
 
         // 6. Pinned Application `.desktop` entries + `/root/Desktop/RuralErides.desktop`
-        writeSnapOsDesktopLaunchers(distroRoot, home)
+        safeStep("desktop_launchers") { writeSnapOsDesktopLaunchers(distroRoot) }
 
         // 7. Executable super-commands in `/usr/local/bin/`
-        writeGuestSuperCommandScripts(distroRoot, apiPort, apiToken)
+        safeStep("super_commands") { writeGuestSuperCommandScripts(distroRoot, apiPort, apiToken) }
 
         // 8. Full Power-OS Suite: 12 Thunar uca.xml actions, rofi Spotlight, conky HUD, snap-svc,
         //    snapos-settings, snap-webapp, snap-clean-cache, PRoot-safe firefox wrapper & snap-steam
-        SnapLinuxPowerOsSuiteEngine.writeXfce4KeyboardShortcutsXml(home)
-        SnapLinuxPowerOsSuiteEngine.writeThunarCustomActionsXml(home)
-        SnapLinuxPowerOsSuiteEngine.writeRofiAndConkyConfigs(home, theme)
-        SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(distroRoot, apiPort, apiToken)
-        SnapLinuxSteamAndGamingEngine.writeProotSafeSteamLauncher(
-            distroRoot = distroRoot,
-            isAdrenoGpu = isAdrenoGpu,
-            enableMangoHud = enableMangoHud
-        )
+        safeStep("xfce4_shortcuts") { SnapLinuxPowerOsSuiteEngine.writeXfce4KeyboardShortcutsXml(home) }
+        safeStep("thunar_uca") { SnapLinuxPowerOsSuiteEngine.writeThunarCustomActionsXml(home) }
+        safeStep("rofi_conky") { SnapLinuxPowerOsSuiteEngine.writeRofiAndConkyConfigs(home, theme) }
+        safeStep("proot_power_scripts") {
+            SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(distroRoot, apiPort, apiToken)
+        }
+        safeStep("steam_launcher") {
+            SnapLinuxSteamAndGamingEngine.writeProotSafeSteamLauncher(
+                distroRoot = distroRoot,
+                isAdrenoGpu = isAdrenoGpu,
+                enableMangoHud = enableMangoHud
+            )
+        }
     }
 
     private fun buildObsidianGtkCss(theme: SnapOsThemeId): String = """
@@ -274,12 +296,12 @@ object SnapOsThemeAndBrandingEngine {
     """.trimIndent() + "\n"
 
     private fun writeObsidianRuralThemeFiles(distroRoot: File, theme: SnapOsThemeId) {
-        val themeRoot = File(distroRoot, "usr/share/themes/$LINUX_THEME_NAME").apply { mkdirs() }
-        val gtk3Dir = File(themeRoot, "gtk-3.0").apply { mkdirs() }
-        val gtk4Dir = File(themeRoot, "gtk-4.0").apply { mkdirs() }
-        val xfwm4Dir = File(themeRoot, "xfwm4").apply { mkdirs() }
+        val baseRel = "usr/share/themes/$LINUX_THEME_NAME"
+        val xfwm4Rel = "$baseRel/xfwm4"
 
-        File(themeRoot, "index.theme").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "$baseRel/index.theme",
             """
             [Desktop Entry]
             Type=X-GNOME-Metatheme
@@ -295,10 +317,12 @@ object SnapOsThemeAndBrandingEngine {
         )
 
         val css = buildObsidianGtkCss(theme)
-        File(gtk3Dir, "gtk.css").writeText(css)
-        File(gtk4Dir, "gtk.css").writeText(css)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$baseRel/gtk-3.0/gtk.css", css)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$baseRel/gtk-4.0/gtk.css", css)
 
-        File(xfwm4Dir, "themerc").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "$xfwm4Rel/themerc",
             """
             # SnapOS-Obsidian-Rural Xfwm4 Window Manager Theme
             active_text_color=#F1F5F9
@@ -333,27 +357,27 @@ object SnapOsThemeAndBrandingEngine {
         listOf(
             "title-1-active.xpm", "title-2-active.xpm", "title-3-active.xpm", "title-4-active.xpm", "title-5-active.xpm",
             "top-left-active.xpm", "top-right-active.xpm"
-        ).forEach { File(xfwm4Dir, it).writeText(titleActiveXpm) }
+        ).forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", titleActiveXpm) }
         listOf(
             "title-1-inactive.xpm", "title-2-inactive.xpm", "title-3-inactive.xpm", "title-4-inactive.xpm", "title-5-inactive.xpm",
             "top-left-inactive.xpm", "top-right-inactive.xpm"
-        ).forEach { File(xfwm4Dir, it).writeText(titleInactiveXpm) }
+        ).forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", titleInactiveXpm) }
 
         val borderActiveXpm = solidXpm(width = 2, height = 2, hex = "#0EA5E9", borderHex = "#0EA5E9")
         val borderInactiveXpm = solidXpm(width = 2, height = 2, hex = "#1E293B", borderHex = "#1E293B")
         listOf("left-active.xpm", "right-active.xpm", "bottom-active.xpm", "bottom-left-active.xpm", "bottom-right-active.xpm")
-            .forEach { File(xfwm4Dir, it).writeText(borderActiveXpm) }
+            .forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", borderActiveXpm) }
         listOf("left-inactive.xpm", "right-inactive.xpm", "bottom-inactive.xpm", "bottom-left-inactive.xpm", "bottom-right-inactive.xpm")
-            .forEach { File(xfwm4Dir, it).writeText(borderInactiveXpm) }
+            .forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", borderInactiveXpm) }
 
-        File(xfwm4Dir, "close-active.xpm").writeText(circleButtonXpm("#121821", "#EF4444"))
-        File(xfwm4Dir, "close-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
-        File(xfwm4Dir, "maximize-active.xpm").writeText(circleButtonXpm("#121821", "#10B981"))
-        File(xfwm4Dir, "maximize-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
-        File(xfwm4Dir, "hide-active.xpm").writeText(circleButtonXpm("#121821", "#0EA5E9"))
-        File(xfwm4Dir, "hide-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
-        File(xfwm4Dir, "menu-active.xpm").writeText(circleButtonXpm("#121821", "#0EA5E9"))
-        File(xfwm4Dir, "menu-inactive.xpm").writeText(circleButtonXpm("#0B0F14", "#475569"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-active.xpm", circleButtonXpm("#121821", "#EF4444"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-active.xpm", circleButtonXpm("#121821", "#10B981"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-active.xpm", circleButtonXpm("#121821", "#0EA5E9"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-active.xpm", circleButtonXpm("#121821", "#0EA5E9"))
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-inactive.xpm", circleButtonXpm("#0B0F14", "#475569"))
     }
 
     private fun solidXpm(width: Int, height: Int, hex: String, borderHex: String): String = buildString {
@@ -401,11 +425,13 @@ object SnapOsThemeAndBrandingEngine {
     }
 
     private fun writeSnapOsIconPack(distroRoot: File, theme: SnapOsThemeId) {
-        val iconRoot = File(distroRoot, "usr/share/icons/$LINUX_ICON_THEME_NAME").apply { mkdirs() }
-        val appsDir = File(iconRoot, "scalable/apps").apply { mkdirs() }
-        val placesDir = File(iconRoot, "scalable/places").apply { mkdirs() }
+        val iconBase = "usr/share/icons/$LINUX_ICON_THEME_NAME"
+        val appsRel = "$iconBase/scalable/apps"
+        val placesRel = "$iconBase/scalable/places"
 
-        File(iconRoot, "index.theme").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "$iconBase/index.theme",
             """
             [Icon Theme]
             Name=$LINUX_ICON_THEME_NAME
@@ -436,10 +462,10 @@ object SnapOsThemeAndBrandingEngine {
               <path d="M6 24h52v24a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6z" fill="#0E2233" stroke="#10B981" stroke-width="2"/>
             </svg>
         """.trimIndent()
-        File(placesDir, "folder.svg").writeText(folderSvg)
-        File(placesDir, "user-home.svg").writeText(folderSvg)
-        File(appsDir, "system-file-manager.svg").writeText(folderSvg)
-        File(appsDir, "thunar.svg").writeText(folderSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$placesRel/folder.svg", folderSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$placesRel/user-home.svg", folderSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/system-file-manager.svg", folderSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/thunar.svg", folderSvg)
 
         // Terminal / SnapShell
         val termSvg = """
@@ -449,9 +475,9 @@ object SnapOsThemeAndBrandingEngine {
               <line x1="30" y1="40" x2="46" y2="40" stroke="#0EA5E9" stroke-width="4" stroke-linecap="round"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "utilities-terminal.svg").writeText(termSvg)
-        File(appsDir, "snapshell.svg").writeText(termSvg)
-        File(appsDir, "org.xfce.terminal.svg").writeText(termSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/utilities-terminal.svg", termSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/snapshell.svg", termSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/org.xfce.terminal.svg", termSvg)
 
         // Web Browser
         val browserSvg = """
@@ -463,8 +489,8 @@ object SnapOsThemeAndBrandingEngine {
               <line x1="12" y1="44" x2="52" y2="44" stroke="#1E293B" stroke-width="2"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "web-browser.svg").writeText(browserSvg)
-        File(appsDir, "firefox.svg").writeText(browserSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/web-browser.svg", browserSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/firefox.svg", browserSvg)
 
         // App Store / SnapStore
         val storeSvg = """
@@ -474,8 +500,8 @@ object SnapOsThemeAndBrandingEngine {
               <path d="M24 36l6 6 12-12" fill="none" stroke="#10B981" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "snapstore.svg").writeText(storeSvg)
-        File(appsDir, "system-software-install.svg").writeText(storeSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/snapstore.svg", storeSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/system-software-install.svg", storeSvg)
 
         // Local AI / SnapAI
         val aiSvg = """
@@ -489,7 +515,7 @@ object SnapOsThemeAndBrandingEngine {
               <path d="M21 21l6 6M43 21l-6 6M21 43l6-6M43 43l-6-6" stroke="#1E293B" stroke-width="2.5"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "snapai.svg").writeText(aiSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/snapai.svg", aiSvg)
 
         // Settings
         val settingsSvg = """
@@ -498,7 +524,7 @@ object SnapOsThemeAndBrandingEngine {
               <circle cx="32" cy="32" r="9" fill="#0B0F14" stroke="#10B981" stroke-width="3"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "preferences-system.svg").writeText(settingsSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/preferences-system.svg", settingsSvg)
 
         // Wine / Proton Bridge
         val wineSvg = """
@@ -509,7 +535,7 @@ object SnapOsThemeAndBrandingEngine {
               <rect x="35" y="35" width="21" height="21" rx="4" fill="#0EA5E9"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "wine.svg").writeText(wineSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/wine.svg", wineSvg)
 
         // Rural Erides Icon
         val ruralSvg = """
@@ -519,8 +545,8 @@ object SnapOsThemeAndBrandingEngine {
               <circle cx="48" cy="18" r="5" fill="#0EA5E9"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "rural-erides.svg").writeText(ruralSvg)
-        File(appsDir, "snapvm-studio.svg").writeText(ruralSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/rural-erides.svg", ruralSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/snapvm-studio.svg", ruralSvg)
 
         // Steam Gaming Icon
         val steamSvg = """
@@ -531,33 +557,58 @@ object SnapOsThemeAndBrandingEngine {
               <line x1="28" y1="36" x2="35" y2="29" stroke="#F1F5F9" stroke-width="4" stroke-linecap="round"/>
             </svg>
         """.trimIndent()
-        File(appsDir, "steam.svg").writeText(steamSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$appsRel/steam.svg", steamSvg)
 
         // Mirror rural-erides into hicolor fallback as well
-        val hicolorApps = File(distroRoot, "root/.local/share/icons/hicolor/scalable/apps").apply { mkdirs() }
-        File(hicolorApps, "rural-erides.svg").writeText(ruralSvg)
-        File(hicolorApps, "snapvm-studio.svg").writeText(ruralSvg)
-        File(hicolorApps, "steam.svg").writeText(steamSvg)
+        val hicolorRel = "root/.local/share/icons/hicolor/scalable/apps"
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/rural-erides.svg", ruralSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/snapvm-studio.svg", ruralSvg)
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "$hicolorRel/steam.svg", steamSvg)
     }
 
-    private fun writeSnapOsCursorTheme(distroRoot: File, home: File, dpi: Int) {
+    private fun writeSnapOsCursorTheme(
+        distroRoot: File,
+        home: File,
+        dpi: Int,
+        onWarn: (String) -> Unit = {}
+    ) {
         val cursorPx = if (dpi >= 144) 32 else 24
-        val cursorThemeDir = File(distroRoot, "usr/share/icons/$LINUX_CURSOR_THEME_NAME").apply { mkdirs() }
-        File(cursorThemeDir, "cursors").mkdirs()
-        File(cursorThemeDir, "index.theme").writeText(
-            """
-            [Icon Theme]
-            Name=$LINUX_CURSOR_THEME_NAME
-            Comment=SnapOS Dark Obsidian X11 Pointer Theme
-            Inherits=Adwaita,DMZ-Black,default
-            """.trimIndent() + "\n"
-        )
-        val defaultGlobal = File(distroRoot, "usr/share/icons/default").apply { mkdirs() }
-        val defaultHome = File(home, ".icons/default").apply { mkdirs() }
         val defaultThemeBody = "[Icon Theme]\nInherits=$LINUX_CURSOR_THEME_NAME,Adwaita\n"
-        File(defaultGlobal, "index.theme").writeText(defaultThemeBody)
-        File(defaultHome, "index.theme").writeText(defaultThemeBody)
-        File(home, ".Xresources").writeText(
+
+        // Always write user-level cursor theme & ~/.icons/default/index.theme first
+        runCatching {
+            val cursorDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/share/icons/$LINUX_CURSOR_THEME_NAME/cursors")
+            cursorDir.mkdirs()
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "usr/share/icons/$LINUX_CURSOR_THEME_NAME/index.theme",
+                """
+                [Icon Theme]
+                Name=$LINUX_CURSOR_THEME_NAME
+                Comment=SnapOS Dark Obsidian X11 Pointer Theme
+                Inherits=Adwaita,DMZ-Black,default
+                """.trimIndent() + "\n"
+            )
+        }.onFailure { err ->
+            onWarn("[SnapLinux WARN] Cursor theme metadata write skipped: ${RootfsSafeIo.formatIoErrorSummary(err)}")
+        }
+
+        // Safely replace Debian's /usr/share/icons/default/index.theme (often a dangling symlink -> /etc/alternatives/x-cursor-theme)
+        runCatching {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "usr/share/icons/default/index.theme",
+                defaultThemeBody
+            )
+        }.onFailure { err ->
+            onWarn("[SnapLinux WARN] Global default cursor symlink replace skipped: ${RootfsSafeIo.formatIoErrorSummary(err)}")
+        }
+
+        // Always write <rootfs>/root/.icons/default/index.theme and .Xresources
+        RootfsSafeIo.safeWriteUnder(distroRoot, File(home, ".icons/default/index.theme"), defaultThemeBody)
+        RootfsSafeIo.safeWriteUnder(
+            distroRoot,
+            File(home, ".Xresources"),
             """
             Xft.dpi: $dpi
             Xcursor.theme: $LINUX_CURSOR_THEME_NAME
@@ -567,17 +618,19 @@ object SnapOsThemeAndBrandingEngine {
     }
 
     private fun writeXfce4PerChannelXmls(
-        home: File,
+        distroRoot: File,
         dpi: Int,
         desktopLayout: SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout =
             SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
         screenWidth: Int = 1280,
         screenHeight: Int = 720
     ) {
-        val xfconfDir = File(home, ".config/xfce4/xfconf/xfce-perchannel-xml").apply { mkdirs() }
+        val xfconfRel = "root/.config/xfce4/xfconf/xfce-perchannel-xml"
         val cursorPx = if (dpi >= 144) 32 else 24
 
-        File(xfconfDir, "xsettings.xml").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "$xfconfRel/xsettings.xml",
             """
             <?xml version="1.0" encoding="UTF-8"?>
             <channel name="xsettings" version="1.0">
@@ -602,7 +655,9 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent() + "\n"
         )
 
-        File(xfconfDir, "xfwm4.xml").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "$xfconfRel/xfwm4.xml",
             """
             <?xml version="1.0" encoding="UTF-8"?>
             <channel name="xfwm4" version="1.0">
@@ -619,11 +674,15 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent() + "\n"
         )
 
-        File(xfconfDir, "xfce4-desktop.xml").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "$xfconfRel/xfce4-desktop.xml",
             SnapLinuxPowerOsSuiteEngine.generateBorderlessXfdesktopXml(LINUX_WALLPAPER_GUEST_PATH)
         )
 
-        File(xfconfDir, "xfce4-panel.xml").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "$xfconfRel/xfce4-panel.xml",
             SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(
                 layout = desktopLayout,
                 screenWidth = screenWidth,
@@ -632,10 +691,7 @@ object SnapOsThemeAndBrandingEngine {
         )
     }
 
-    private fun writeSnapOsDesktopLaunchers(distroRoot: File, home: File) {
-        val appsDir = File(distroRoot, "usr/share/applications").apply { mkdirs() }
-        val desktopDir = File(home, "Desktop").apply { mkdirs() }
-
+    private fun writeSnapOsDesktopLaunchers(distroRoot: File) {
         val ruralDesktopContent = buildString {
             appendLine("[Desktop Entry]")
             appendLine("Version=1.0")
@@ -648,10 +704,7 @@ object SnapOsThemeAndBrandingEngine {
             appendLine("Categories=Network;WebBrowser;")
             appendLine("X-SnapVM-Trusted=true")
         }
-        File(desktopDir, "RuralErides.desktop").apply {
-            writeText(ruralDesktopContent)
-            setExecutable(true, false)
-        }
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/Desktop/RuralErides.desktop", ruralDesktopContent, executable = true)
 
         val pinnedApps = listOf(
             Triple("snapshell.desktop", "SnapShell Terminal", "xfce4-terminal --title=\"SnapShell\" -e /bin/sh") to "snapshell",
@@ -673,21 +726,13 @@ object SnapOsThemeAndBrandingEngine {
                 appendLine("Terminal=false")
                 appendLine("Categories=Utility;System;")
             }
-            File(appsDir, fileName).apply {
-                writeText(content)
-                setExecutable(true, false)
-            }
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/applications/$fileName", content, executable = true)
             // Mirror into XFCE panel launcher directory (`launcher-2` .. `launcher-6`)
-            val panelLauncherDir = File(home, ".config/xfce4/panel/launcher-${idx + 2}").apply { mkdirs() }
-            File(panelLauncherDir, fileName).apply {
-                writeText(content)
-                setExecutable(true, false)
-            }
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/xfce4/panel/launcher-${idx + 2}/$fileName", content, executable = true)
         }
     }
 
     private fun writeGuestSuperCommandScripts(distroRoot: File, apiPort: Int, apiToken: String) {
-        val usrLocalBin = File(distroRoot, "usr/local/bin").apply { mkdirs() }
         val tokenHeader = if (apiToken.isNotBlank()) "-H \"X-SnapAPI-Token: $apiToken\"" else ""
         val scripts = mapOf(
             "rural" to """
@@ -776,10 +821,7 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent()
         )
         scripts.forEach { (name, body) ->
-            File(usrLocalBin, name).apply {
-                writeText(body + "\n")
-                setExecutable(true, false)
-            }
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/local/bin/$name", body + "\n", executable = true)
         }
     }
 

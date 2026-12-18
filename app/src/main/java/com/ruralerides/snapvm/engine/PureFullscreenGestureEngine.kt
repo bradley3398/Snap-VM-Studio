@@ -189,7 +189,7 @@ object PureFullscreenGestureEngine {
     fun saveSelectedGamepadProfileId(containerDir: File, profileId: String) {
         runCatching {
             containerDir.mkdirs()
-            File(containerDir, PROFILE_FILE).writeText(profileId.trim())
+            RootfsSafeIo.safeWriteFileAtomic(File(containerDir, PROFILE_FILE), profileId.trim(), backupBak = true)
         }
     }
 

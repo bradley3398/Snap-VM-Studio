@@ -2,6 +2,8 @@ package com.ruralerides.snapvm.engine
 
 import android.content.Context
 import android.system.Os
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -10,6 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -200,7 +208,17 @@ object SnapLinuxHardeningAndProvisionEngine {
     )
 
     private val prootCapCache = ConcurrentHashMap<String, ProotCapabilities>()
-    private val queueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queueExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        val summary = RootfsSafeIo.formatIoErrorSummary(throwable)
+        val cur = _packQueueState.value
+        _packQueueState.value = cur.copy(
+            activePackId = null,
+            activePackTitle = "",
+            statusMessage = "Feature pack failed: $summary",
+            liveLogs = (cur.liveLogs + "[FeaturePack ERROR] $summary").takeLast(120)
+        )
+    }
+    private val queueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + queueExceptionHandler)
     private val _packQueueState = MutableStateFlow(FeaturePackQueueState())
     val packQueueState: StateFlow<FeaturePackQueueState> = _packQueueState.asStateFlow()
 
@@ -347,9 +365,12 @@ object SnapLinuxHardeningAndProvisionEngine {
             SnapLinuxContainerEngine.detectPackageManager(distroRoot),
         liveDnsServers: List<String> = emptyList()
     ) {
-        // 1. Writable /tmp, /var/tmp, /dev/shm (chmod 1777)
+        // 1. Writable /root, /tmp, /var/tmp, /dev/shm (chmod 1777 on tmp/shm)
+        RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.keep").parentFile?.mkdirs()
         listOf("tmp", "var/tmp", "dev/shm").forEach { rel ->
-            val dir = File(distroRoot, rel).apply { mkdirs() }
+            val dir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "$rel/.keep").parentFile
+                ?: File(distroRoot, rel).apply { mkdirs() }
+            dir.mkdirs()
             runCatching { Os.chmod(dir.absolutePath, 0x3FF /* 01777 */) }
                 .onFailure {
                     dir.setReadable(true, false)
@@ -358,27 +379,43 @@ object SnapLinuxHardeningAndProvisionEngine {
                 }
         }
 
+        // 1b. Guarantee valid /etc/hosts (prevents X11/D-Bus/XFCE loopback lookup stalls)
+        val etcDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/.keep").parentFile
+            ?: File(distroRoot, "etc").apply { mkdirs() }
+        val hostsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/hosts")
+        val existingHosts = runCatching {
+            if (hostsFile.isFile && !Files.isSymbolicLink(hostsFile.toPath())) hostsFile.readText() else ""
+        }.getOrDefault("")
+        if (!existingHosts.contains("127.0.0.1") || !existingHosts.contains("localhost")) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/hosts",
+                "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
+            )
+        }
+
         // 2. Persistent /etc/machine-id & /var/lib/dbus/machine-id
-        val etcDir = File(distroRoot, "etc").apply { mkdirs() }
-        val dbusDir = File(distroRoot, "var/lib/dbus").apply { mkdirs() }
-        val etcMachineId = File(etcDir, "machine-id")
-        val dbusMachineId = File(dbusDir, "machine-id")
-        val existingId = runCatching { etcMachineId.takeIf { it.isFile }?.readText()?.trim() }.getOrNull()
+        val etcMachineId = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/machine-id")
+        val existingId = runCatching {
+            if (etcMachineId.isFile && !Files.isSymbolicLink(etcMachineId.toPath())) etcMachineId.readText().trim() else null
+        }.getOrNull()
         val machineId = if (!existingId.isNullOrBlank() && existingId.length == 32) {
             existingId
         } else {
             java.util.UUID.randomUUID().toString().replace("-", "")
         }
-        writeUnixFile(etcMachineId, "$machineId\n")
-        writeUnixFile(dbusMachineId, "$machineId\n")
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/machine-id", "$machineId\n")
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "var/lib/dbus/machine-id", "$machineId\n")
 
         // 3. Reliable /etc/resolv.conf with live host/VPN DNS + Cloudflare/Google/Quad9 fallback
+        // (Replaces dangling Debian/Ubuntu symlink -> /run/systemd/resolve/stub-resolv.conf safely!)
         val dnsList = (liveDnsServers + listOf("1.1.1.1", "8.8.8.8", "9.9.9.9"))
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("127.") && it != "::1" }
             .distinct()
-        writeUnixFile(
-            File(etcDir, "resolv.conf"),
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "etc/resolv.conf",
             buildString {
                 append("# Synced by SnapVM Studio AndroidHostDnsSync\n")
                 dnsList.forEach { ns -> append("nameserver $ns\n") }
@@ -921,71 +958,80 @@ object SnapLinuxHardeningAndProvisionEngine {
         isAdrenoGpu: Boolean = false,
         onLogLine: (String) -> Unit = {}
     ): Result<SnapLinuxContainerEngine.ProotCommandResult> = withContext(Dispatchers.IO) {
-        val root = instance.rootDir
-        val cfg = instance.config
-        val pm = SnapLinuxContainerEngine.detectPackageManager(root, instance.distro.pkgManager)
-        onLogLine("[SnapRepair] Starting non-destructive repair for '${instance.displayTitle}' (${pm.binary})...")
+        try {
+            val root = instance.rootDir
+            val cfg = instance.config
+            val pm = SnapLinuxContainerEngine.detectPackageManager(root, instance.distro.pkgManager)
+            onLogLine("[SnapRepair] Starting non-destructive repair for '${instance.displayTitle}' (${pm.binary})...")
 
-        val liveDns = runCatching { AndroidHostDnsSync.readActiveHostDnsServers(context) }.getOrDefault(emptyList())
-        prepareHardenedGuestEnvironment(
-            distroRoot = root,
-            distroId = instance.distro.id,
-            pkgManager = pm,
-            liveDnsServers = liveDns
-        )
-        onLogLine("[SnapRepair] Refreshed 99snap-proot, policy-rc.d (exit 101), resolv.conf, ARM64 sources & 1777 permissions.")
+            val liveDns = runCatching { AndroidHostDnsSync.readActiveHostDnsServers(context) }.getOrDefault(emptyList())
+            prepareHardenedGuestEnvironment(
+                distroRoot = root,
+                distroId = instance.distro.id,
+                pkgManager = pm,
+                liveDnsServers = liveDns
+            )
+            onLogLine("[SnapRepair] Refreshed 99snap-proot, policy-rc.d (exit 101), resolv.conf, etc/hosts, ARM64 sources & 1777 permissions.")
 
-        writeResilientDesktopInstallScript(
-            distroRoot = root,
-            distroId = instance.distro.id,
-            pm = pm,
-            desktopProfile = cfg.desktopProfile,
-            includeTier2 = true
-        )
-        val res = SnapLinuxContainerEngine.runProotScriptFileStreaming(
-            context = context,
-            distroRoot = root,
-            guestScriptPath = TIER_INSTALL_SCRIPT_GUEST_PATH,
-            processTag = "snaplinux_repair_${instance.containerId}",
-            config = cfg,
-            isAdrenoGpu = isAdrenoGpu,
-            onLogLine = onLogLine
-        )
+            writeResilientDesktopInstallScript(
+                distroRoot = root,
+                distroId = instance.distro.id,
+                pm = pm,
+                desktopProfile = cfg.desktopProfile,
+                includeTier2 = true
+            )
+            val res = SnapLinuxContainerEngine.runProotScriptFileStreaming(
+                context = context,
+                distroRoot = root,
+                guestScriptPath = TIER_INSTALL_SCRIPT_GUEST_PATH,
+                processTag = "snaplinux_repair_${instance.containerId}",
+                config = cfg,
+                isAdrenoGpu = isAdrenoGpu,
+                onLogLine = onLogLine
+            )
 
-        // Regenerate Cyber Obsidian theme XMLs, Power-OS Suite & standalone snap-desktop-session.sh
-        SnapLinuxContainerEngine.writeSharpnessAndIntegrationConfigs(
-            filesDir = context.filesDir,
-            distroRoot = root,
-            desktopProfile = cfg.desktopProfile,
-            dpi = cfg.dpi,
-            scaleFactor = cfg.hidpiScale,
-            themeId = cfg.themeId,
-            desktopLayout = cfg.desktopLayout,
-            screenWidth = cfg.screenWidth,
-            screenHeight = cfg.screenHeight,
-            isAdrenoGpu = isAdrenoGpu,
-            enableMangoHud = cfg.enableMangoHud,
-            onBootScript = cfg.onBootScript
-        )
-        SnapLinuxDesktopSessionManager.writeDesktopSessionScript(
-            distroRoot = root,
-            desktopProfile = cfg.desktopProfile,
-            config = cfg,
-            enableConkyHud = cfg.enableConkyHud,
-            isAdrenoGpu = isAdrenoGpu,
-            dpi = cfg.dpi,
-            scaleFactor = cfg.hidpiScale
-        )
+            // Regenerate Cyber Obsidian theme XMLs, Power-OS Suite & standalone snap-desktop-session.sh
+            SnapLinuxContainerEngine.writeSharpnessAndIntegrationConfigs(
+                filesDir = context.filesDir,
+                distroRoot = root,
+                desktopProfile = cfg.desktopProfile,
+                dpi = cfg.dpi,
+                scaleFactor = cfg.hidpiScale,
+                themeId = cfg.themeId,
+                desktopLayout = cfg.desktopLayout,
+                screenWidth = cfg.screenWidth,
+                screenHeight = cfg.screenHeight,
+                isAdrenoGpu = isAdrenoGpu,
+                enableMangoHud = cfg.enableMangoHud,
+                onBootScript = cfg.onBootScript,
+                onWarn = onLogLine
+            )
+            SnapLinuxDesktopSessionManager.writeDesktopSessionScript(
+                distroRoot = root,
+                desktopProfile = cfg.desktopProfile,
+                config = cfg,
+                enableConkyHud = cfg.enableConkyHud,
+                isAdrenoGpu = isAdrenoGpu,
+                dpi = cfg.dpi,
+                scaleFactor = cfg.hidpiScale
+            )
 
-        val coreReady = cfg.desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY ||
-            SnapLinuxContainerEngine.hasGuestBinary(root, cfg.desktopProfile.binaryCheckName)
-        if (coreReady) {
-            markDesktopWarmBootReady(root, instance.distro.id, cfg.desktopProfile)
-            onLogLine("[SnapRepair] Container '${instance.displayTitle}' repaired & marked Ready • Warm Boot (user data untouched).")
-            Result.success(res)
-        } else {
-            onLogLine("[SnapRepair ERROR] Repair finished (exit=${res.exitCode}), but '${cfg.desktopProfile.binaryCheckName}' is still missing.")
-            Result.failure(IllegalStateException("Repair completed (exit=${res.exitCode}), core binary missing."))
+            val coreReady = cfg.desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY ||
+                SnapLinuxContainerEngine.hasGuestBinary(root, cfg.desktopProfile.binaryCheckName)
+            if (coreReady) {
+                markDesktopWarmBootReady(root, instance.distro.id, cfg.desktopProfile)
+                onLogLine("[SnapRepair] Container '${instance.displayTitle}' repaired & marked Ready • Warm Boot (user data untouched).")
+                Result.success(res)
+            } else {
+                onLogLine("[SnapRepair ERROR] Repair finished (exit=${res.exitCode}), but '${cfg.desktopProfile.binaryCheckName}' is still missing.")
+                Result.failure(IllegalStateException("Repair completed (exit=${res.exitCode}), core binary missing."))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val summary = RootfsSafeIo.formatIoErrorSummary(t)
+            onLogLine("[SnapRepair ERROR] $summary")
+            Result.failure(IllegalStateException(summary, t))
         }
     }
 
@@ -1172,51 +1218,54 @@ object SnapLinuxHardeningAndProvisionEngine {
 
         scanRoots.forEach { root ->
             runCatching {
-                root.walkTopDown().maxDepth(4).forEach { f ->
-                    if (!f.isFile) return@forEach
-                    val age = (now - f.lastModified()).coerceAtLeast(0L)
-                    when {
-                        f.name.endsWith(".part") && age >= minAgeMs -> {
-                            val sz = f.length()
-                            if (f.delete()) {
-                                parts++
-                                freed += sz
+                Files.walkFileTree(
+                    root.toPath(),
+                    emptySet(),
+                    4,
+                    object : SimpleFileVisitor<Path>() {
+                        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                            if (attrs.isSymbolicLink || !attrs.isRegularFile) return FileVisitResult.CONTINUE
+                            val f = file.toFile()
+                            val age = (now - f.lastModified()).coerceAtLeast(0L)
+                            when {
+                                f.name.endsWith(".part") && age >= minAgeMs -> {
+                                    val sz = attrs.size()
+                                    if (runCatching { Files.deleteIfExists(file); true }.getOrDefault(false)) {
+                                        parts++
+                                        freed += sz
+                                    }
+                                }
+                                f.name.endsWith(".lock") && age >= minAgeMs -> {
+                                    if (runCatching { Files.deleteIfExists(file); true }.getOrDefault(false)) locks++
+                                }
+                                attrs.size() == 0L && (
+                                    f.name.endsWith(".tar.xz") ||
+                                        f.name.endsWith(".tar.gz") ||
+                                        f.name.endsWith(".zip") ||
+                                        f.name.endsWith(".deb") ||
+                                        f.name.endsWith(".iso")
+                                    ) && age >= minAgeMs -> {
+                                    if (runCatching { Files.deleteIfExists(file); true }.getOrDefault(false)) zeroBytes++
+                                }
                             }
+                            return FileVisitResult.CONTINUE
                         }
-                        f.name.endsWith(".lock") && age >= minAgeMs -> {
-                            if (f.delete()) locks++
-                        }
-                        f.length() == 0L && (
-                            f.name.endsWith(".tar.xz") ||
-                                f.name.endsWith(".tar.gz") ||
-                                f.name.endsWith(".zip") ||
-                                f.name.endsWith(".deb") ||
-                                f.name.endsWith(".iso")
-                            ) && age >= minAgeMs -> {
-                            if (f.delete()) zeroBytes++
-                        }
+
+                        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult =
+                            FileVisitResult.CONTINUE
                     }
-                }
+                )
             }
         }
         OrphanScrubReport(parts, zeroBytes, locks, freed)
     }
 
     internal fun writeUnixFile(target: File, content: String, executable: Boolean = false) {
-        target.parentFile?.mkdirs()
-        val normalized = content.replace("\r\n", "\n").replace("\r", "\n")
-        val staging = File(target.parentFile, "${target.name}.part")
-        staging.writeBytes(normalized.toByteArray(Charsets.UTF_8))
-        staging.setReadable(true, false)
-        if (executable) staging.setExecutable(true, false)
-        if (!staging.renameTo(target)) {
-            target.writeBytes(normalized.toByteArray(Charsets.UTF_8))
-            runCatching { staging.delete() }
-        }
-        target.setReadable(true, false)
-        if (executable) {
-            target.setExecutable(true, false)
-            runCatching { Os.chmod(target.absolutePath, 0x1ED /* 0755 */) }
-        }
+        RootfsSafeIo.safeWriteFileAtomic(
+            target = target,
+            content = content,
+            backupBak = false,
+            executable = executable
+        )
     }
 }

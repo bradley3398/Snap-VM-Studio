@@ -76,7 +76,8 @@ object SnapLinuxSteamAndGamingEngine {
     fun writeMangoHudConfig(home: File): File {
         val dir = File(home, ".config/MangoHud").apply { mkdirs() }
         val file = File(dir, "MangoHud.conf")
-        file.writeText(
+        return RootfsSafeIo.safeWriteFileAtomic(
+            file,
             """
             # SnapOS Cyber Obsidian MangoHud Overlay
             fps
@@ -100,7 +101,6 @@ object SnapLinuxSteamAndGamingEngine {
             round_corners=6
             """.trimIndent() + "\n"
         )
-        return file
     }
 
     /**
@@ -133,8 +133,9 @@ object SnapLinuxSteamAndGamingEngine {
             """.trimIndent()
         }
 
-        val launcher = File(usrLocalBin, "snap-steam")
-        launcher.writeText(
+        return RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-steam",
             """
             #!/bin/sh
             # SnapOS PRoot-Safe 64-Bit Steam + Box64/Box86 Launcher
@@ -162,10 +163,9 @@ object SnapLinuxSteamAndGamingEngine {
               echo "[snap-steam] Steam is not installed in this container yet. Tap 'Setup Steam' in SnapLinux or SnapStore."
               exit 1
             fi
-            """.trimIndent() + "\n"
+            """.trimIndent() + "\n",
+            executable = true
         )
-        launcher.setExecutable(true, false)
-        return launcher
     }
 
     /**

@@ -13,9 +13,16 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -389,7 +396,8 @@ object SnapPrefixStudioEngine {
         }
 
         val markerDir = File(prefixDir, ".snapvm_runtime_packs").apply { mkdirs() }
-        File(markerDir, "${pack.id}.installed").writeText(
+        RootfsSafeIo.safeWriteFileAtomic(
+            File(markerDir, "${pack.id}.installed"),
             "pack=${pack.id}\ntimestamp=${System.currentTimeMillis()}\ncopiedDlls=$copied\n"
         )
 
@@ -525,16 +533,29 @@ object SnapPrefixStudioEngine {
         var totalBytes = 0L
 
         if (vaultDir.isDirectory) {
-            vaultDir.walkTopDown().maxDepth(7).forEach { src ->
-                if (!src.isFile) return@forEach
-                val rel = src.relativeTo(vaultDir).path
-                val dst = File(usersDir, rel)
-                dst.parentFile?.mkdirs()
-                runCatching {
-                    src.copyTo(dst, overwrite = true)
-                    restored++
-                    totalBytes += src.length()
-                }
+            runCatching {
+                Files.walkFileTree(
+                    vaultDir.toPath(),
+                    emptySet(),
+                    7,
+                    object : SimpleFileVisitor<Path>() {
+                        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                            if (attrs.isSymbolicLink || !attrs.isRegularFile) return FileVisitResult.CONTINUE
+                            val rel = vaultDir.toPath().relativize(file).toString()
+                            val dst = File(usersDir, rel)
+                            dst.parentFile?.mkdirs()
+                            runCatching {
+                                Files.copy(file, dst.toPath(), StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS)
+                                restored++
+                                totalBytes += attrs.size()
+                            }
+                            return FileVisitResult.CONTINUE
+                        }
+
+                        override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult =
+                            FileVisitResult.CONTINUE
+                    }
+                )
             }
         }
         WineV2SharpnessAndStorageEngine.SavesBackupResult(
@@ -571,8 +592,8 @@ object SnapPrefixStudioEngine {
                 val sys32 = File(prefixDir, "drive_c/windows/system32")
                 val syswow = File(prefixDir, "drive_c/windows/syswow64")
                 val cleanedSys = runCatching {
-                    if (sys32.isDirectory) sys32.deleteRecursively()
-                    if (syswow.isDirectory) syswow.deleteRecursively()
+                    if (sys32.exists()) RootfsSafeIo.deleteDirectoryNoFollow(sys32)
+                    if (syswow.exists()) RootfsSafeIo.deleteDirectoryNoFollow(syswow)
                     sys32.mkdirs()
                     syswow.mkdirs()
                     true
@@ -772,7 +793,8 @@ object SnapPrefixStudioEngine {
 
             val now = System.currentTimeMillis()
             val metaFile = File(dir, "$slug.meta")
-            metaFile.writeText(
+            RootfsSafeIo.safeWriteFileAtomic(
+                metaFile,
                 buildString {
                     appendLine("id=$slug")
                     appendLine("name=$templateName")
@@ -794,7 +816,7 @@ object SnapPrefixStudioEngine {
                 sizeBytes = destArchive.length(),
                 createdAtMs = now
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     fun listMasterTemplates(filesDir: File): List<ReusableMasterTemplate> {
@@ -926,13 +948,13 @@ object SnapPrefixStudioEngine {
                 throw IllegalStateException("No clean snapshot saved for '${instance.displayTitle}'.")
             }
             if (instance.rootDir.exists()) {
-                instance.rootDir.deleteRecursively()
+                RootfsSafeIo.deleteDirectoryNoFollow(instance.rootDir)
             }
             instance.rootDir.mkdirs()
             FileInputStream(snap).use { fis ->
                 SnapLinuxContainerEngine.extractRootfsTarArchive(fis, snap.name, instance.rootDir)
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun tarGzipDirectory(sourceRoot: File, outTarGz: File) {
@@ -945,45 +967,66 @@ object SnapPrefixStudioEngine {
                         tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
                         tar.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
                         val buf = ByteArray(32 * 1024)
-                        sourceRoot.walkTopDown().forEach { item ->
-                            if (item == sourceRoot) return@forEach
-                            val rel = rootPath.relativize(item.toPath()).toString().replace('\\', '/')
-                            if (rel.startsWith("tmp/") || rel.startsWith("proc/") || rel.startsWith("sys/") || rel.startsWith("dev/")) {
-                                return@forEach
-                            }
-                            val isSym = runCatching { Files.isSymbolicLink(item.toPath()) }.getOrDefault(false)
-                            when {
-                                isSym -> {
-                                    val linkTarget = runCatching { Files.readSymbolicLink(item.toPath()).toString() }.getOrNull()
-                                        ?: return@forEach
-                                    val entry = TarArchiveEntry(rel, TarArchiveEntry.LF_SYMLINK).apply {
-                                        linkName = linkTarget
+                        Files.walkFileTree(
+                            rootPath,
+                            emptySet(),
+                            Int.MAX_VALUE,
+                            object : SimpleFileVisitor<Path>() {
+                                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                                    if (dir == rootPath) return FileVisitResult.CONTINUE
+                                    val rel = rootPath.relativize(dir).toString().replace('\\', '/')
+                                    if (rel == "tmp" || rel.startsWith("tmp/") ||
+                                        rel == "proc" || rel.startsWith("proc/") ||
+                                        rel == "sys" || rel.startsWith("sys/") ||
+                                        rel == "dev" || rel.startsWith("dev/")
+                                    ) {
+                                        return FileVisitResult.SKIP_SUBTREE
                                     }
-                                    tar.putArchiveEntry(entry)
-                                    tar.closeArchiveEntry()
-                                }
-                                item.isDirectory -> {
-                                    val entry = TarArchiveEntry(item, "$rel/")
-                                    tar.putArchiveEntry(entry)
-                                    tar.closeArchiveEntry()
-                                }
-                                item.isFile -> {
-                                    val entry = TarArchiveEntry(item, rel).apply {
-                                        size = item.length()
-                                        mode = if (item.canExecute()) 0b111101101 else 0b110100100 // 0755 or 0644
+                                    runCatching {
+                                        val entry = TarArchiveEntry(dir.toFile(), "$rel/")
+                                        tar.putArchiveEntry(entry)
+                                        tar.closeArchiveEntry()
                                     }
-                                    tar.putArchiveEntry(entry)
-                                    FileInputStream(item).use { fis ->
-                                        var n = fis.read(buf)
-                                        while (n > 0) {
-                                            tar.write(buf, 0, n)
-                                            n = fis.read(buf)
+                                    return FileVisitResult.CONTINUE
+                                }
+
+                                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                                    val rel = rootPath.relativize(file).toString().replace('\\', '/')
+                                    if (rel.startsWith("tmp/") || rel.startsWith("proc/") || rel.startsWith("sys/") || rel.startsWith("dev/")) {
+                                        return FileVisitResult.CONTINUE
+                                    }
+                                    runCatching {
+                                        if (attrs.isSymbolicLink) {
+                                            val linkTarget = Files.readSymbolicLink(file).toString()
+                                            val entry = TarArchiveEntry(rel, TarArchiveEntry.LF_SYMLINK).apply {
+                                                linkName = linkTarget
+                                            }
+                                            tar.putArchiveEntry(entry)
+                                            tar.closeArchiveEntry()
+                                        } else if (attrs.isRegularFile) {
+                                            val item = file.toFile()
+                                            val entry = TarArchiveEntry(item, rel).apply {
+                                                size = attrs.size()
+                                                mode = if (item.canExecute()) 0b111101101 else 0b110100100 // 0755 or 0644
+                                            }
+                                            tar.putArchiveEntry(entry)
+                                            FileInputStream(item).use { fis ->
+                                                var n = fis.read(buf)
+                                                while (n > 0) {
+                                                    tar.write(buf, 0, n)
+                                                    n = fis.read(buf)
+                                                }
+                                            }
+                                            tar.closeArchiveEntry()
                                         }
                                     }
-                                    tar.closeArchiveEntry()
+                                    return FileVisitResult.CONTINUE
                                 }
+
+                                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult =
+                                    FileVisitResult.CONTINUE
                             }
-                        }
+                        )
                     }
                 }
             }

@@ -2015,12 +2015,32 @@ object WineContainerConfigStore {
 
     fun loadConfig(filesDir: File, containerId: Int): WineContainerConfig {
         val file = configFile(filesDir, containerId)
-        if (file.exists() && file.length() > 2L) {
-            runCatching {
-                return fromJson(JSONObject(file.readText()), containerId)
+        tryParseWineConfigFile(file, containerId)?.let { return it }
+        val bakFile = File(file.parentFile, "${file.name}.bak")
+        if (bakFile.isFile) {
+            tryParseWineConfigFile(bakFile, containerId)?.let { recovered ->
+                runCatching {
+                    android.util.Log.w("WineEnvConfig", "Recovered container_$containerId config from ${bakFile.name}")
+                    RootfsSafeIo.safeWriteFileAtomic(
+                        target = file,
+                        content = recovered.toJson().toString(2),
+                        backupBak = false,
+                        executable = false
+                    )
+                }
+                return recovered
             }
         }
         return WineContainerConfig(containerId = containerId)
+    }
+
+    private fun tryParseWineConfigFile(candidate: File, containerId: Int): WineContainerConfig? {
+        if (!candidate.isFile || candidate.length() <= 2L) return null
+        return runCatching {
+            val text = candidate.readText(Charsets.UTF_8).trim()
+            if (!text.startsWith("{") || !text.endsWith("}")) return@runCatching null
+            fromJson(JSONObject(text), containerId)
+        }.getOrNull()
     }
 
     fun saveConfig(filesDir: File, containerId: Int, config: WineContainerConfig): File =
@@ -2028,9 +2048,20 @@ object WineContainerConfigStore {
 
     fun loadOrCreate(context: Context, vm: VirtualMachineEntity): WineContainerConfig {
         val file = configFile(context.filesDir, vm.id)
-        if (file.exists() && file.length() > 2L) {
-            runCatching {
-                return fromJson(JSONObject(file.readText()), vm.id)
+        tryParseWineConfigFile(file, vm.id)?.let { return it }
+        val bakFile = File(file.parentFile, "${file.name}.bak")
+        if (bakFile.isFile) {
+            tryParseWineConfigFile(bakFile, vm.id)?.let { recovered ->
+                runCatching {
+                    android.util.Log.w("WineEnvConfig", "Recovered container_${vm.id} config from ${bakFile.name}")
+                    RootfsSafeIo.safeWriteFileAtomic(
+                        target = file,
+                        content = recovered.toJson().toString(2),
+                        backupBak = false,
+                        executable = false
+                    )
+                }
+                return recovered
             }
         }
         val envType = if (vm.wineEnvironmentType.isNotBlank()) {
@@ -2062,7 +2093,12 @@ object WineContainerConfigStore {
         ContainerLockManager.withSyncContainerLock(config.containerId) {
             val file = configFile(filesDir, config.containerId)
             file.parentFile?.mkdirs()
-            ContainerLockManager.atomicWriteText(file, config.toJson().toString(2), Charsets.UTF_8)
+            RootfsSafeIo.safeWriteFileAtomic(
+                target = file,
+                content = config.toJson().toString(2),
+                backupBak = true,
+                executable = false
+            )
             file
         }
 

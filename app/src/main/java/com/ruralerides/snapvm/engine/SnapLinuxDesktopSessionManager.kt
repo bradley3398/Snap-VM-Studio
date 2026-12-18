@@ -1,6 +1,8 @@
 package com.ruralerides.snapvm.engine
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,7 +77,18 @@ object SnapLinuxDesktopSessionManager {
         val logs: List<String> = emptyList()
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        val summary = RootfsSafeIo.formatIoErrorSummary(throwable)
+        appendLog("[SnapLinux ERROR] Uncaught session exception: $summary")
+        _state.value = _state.value.copy(
+            phase = DesktopPhase.ERROR,
+            earlyCrashDetected = true,
+            lastErrorSummary = summary,
+            statusMessage = summary
+        )
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + sessionExceptionHandler)
 
     private val _state = MutableStateFlow(DesktopSessionState())
     val state: StateFlow<DesktopSessionState> = _state.asStateFlow()
@@ -480,9 +493,6 @@ object SnapLinuxDesktopSessionManager {
         dpi: Int = config?.dpi ?: 120,
         scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f)
     ): File {
-        val binDir = File(distroRoot, "usr/local/bin").apply { mkdirs() }
-        val target = File(binDir, "snap-desktop-session.sh")
-        val staging = File(binDir, "snap-desktop-session.sh.part")
         val content = generateDesktopSessionScript(
             desktopProfile = desktopProfile,
             config = config,
@@ -492,16 +502,12 @@ object SnapLinuxDesktopSessionManager {
             dpi = dpi,
             scaleFactor = scaleFactor
         )
-        staging.writeBytes(content.toByteArray(Charsets.UTF_8))
-        staging.setReadable(true, false)
-        staging.setExecutable(true, false)
-        if (!staging.renameTo(target)) {
-            target.writeBytes(content.toByteArray(Charsets.UTF_8))
-            staging.delete()
-        }
-        target.setReadable(true, false)
-        target.setExecutable(true, false)
-        return target
+        return RootfsSafeIo.safeWriteRootfsText(
+            rootfsDir = distroRoot,
+            relativePath = DESKTOP_SESSION_SCRIPT_GUEST_PATH.trimStart('/'),
+            content = content,
+            executable = true
+        )
     }
 
     fun buildDesktopProotLaunchCommand(
@@ -571,6 +577,7 @@ object SnapLinuxDesktopSessionManager {
 
         launchJob?.cancel()
         launchJob = scope.launch {
+            try {
             val bootStartMs = System.currentTimeMillis()
             val deviceProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
             val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
@@ -611,7 +618,7 @@ object SnapLinuxDesktopSessionManager {
                 )
             )
 
-            // 1. Start PulseAudio bridge (127.0.0.1:4713) with latency preset & watchdog
+            // 1. Start PulseAudio bridge (127.0.0.1:4713) with latency preset, watchdog & bounded poll
             if (effectiveConfig.pulseAudioEnabled) {
                 WineAudioBridgeServer.applyLatencyPreset(
                     WineAudioBridgeServer.AudioLatencyPreset.fromId(effectiveConfig.audioLatencyPresetId)
@@ -620,10 +627,14 @@ object SnapLinuxDesktopSessionManager {
                 val audioOk = WineAudioBridgeServer.start(preferredPort = 4713) { msg ->
                     appendLog(msg)
                 }
-                appendLog("[SNAPVM-AUDIO] PulseAudio bridge started=$audioOk endpoint=${WineAudioBridgeServer.currentServerEndpoint()} latency=${WineAudioBridgeServer.latencyPreset.label}")
+                val audioReady = if (audioOk) WineAudioBridgeServer.waitForTcpReady(timeoutMs = 1200L) else false
+                appendLog("[SNAPVM-AUDIO] PulseAudio bridge started=$audioOk ready=$audioReady endpoint=${WineAudioBridgeServer.currentServerEndpoint()} latency=${WineAudioBridgeServer.latencyPreset.label}")
             } else {
                 appendLog("[SNAPVM-AUDIO] PulseAudio disabled in container config.")
             }
+
+            // 1b. Clean stale X11 locks/sockets/PIDs & guarantee /etc/hosts, /root, /tmp, /dev/shm (1777)
+            SnapLinuxContainerEngine.prepareGuestRuntimeBasics(effectiveInstance.rootDir, cleanStaleSessionLocks = true)
 
             // 2. Start embedded SNAPVM-X11 server (127.0.0.1:6000 -> DISPLAY=127.0.0.1:0 + rootfs /tmp/.X11-unix/X0)
             val guestTmpDir = File(effectiveInstance.rootDir, "tmp").apply { mkdirs() }
@@ -665,6 +676,7 @@ object SnapLinuxDesktopSessionManager {
                 return@launch
             }
             activeXServer = xServer
+            val x11Ready = xServer.waitForTcpReady(timeoutMs = 1500L)
             // Watch mappedWindows StateFlow to complete True First-Frame Handshake
             launch {
                 xServer.mappedWindows.collect { mapped ->
@@ -673,7 +685,7 @@ object SnapLinuxDesktopSessionManager {
                     }
                 }
             }
-            appendLog("[SNAPVM-X11] Listening on DISPLAY=${xServer.displayEnvValue} (TCP ${xServer.tcpPort}, ${effectiveConfig.resolutionLabel})")
+            appendLog("[SNAPVM-X11] Listening on DISPLAY=${xServer.displayEnvValue} (TCP ${xServer.tcpPort}, ready=$x11Ready, ${effectiveConfig.resolutionLabel})")
 
             // 3. Provision ARM64 proot binary (Stage 2)
             _state.value = _state.value.copy(
@@ -710,7 +722,8 @@ object SnapLinuxDesktopSessionManager {
                 enableMangoHud = effectiveConfig.enableMangoHud,
                 onBootScript = effectiveConfig.onBootScript,
                 distroId = effectiveInstance.distro.id,
-                dnsServers = liveDns
+                dnsServers = liveDns,
+                onWarn = { appendLog(it) }
             )
             appendLog("[SnapOS-Theme] Applied ${effectiveConfig.themeId.displayName} + ${effectiveConfig.desktopLayout.label} borderless layout (DNS=${liveDns.joinToString(",")}).")
 
@@ -798,7 +811,8 @@ object SnapLinuxDesktopSessionManager {
                         screenWidth = effectiveConfig.screenWidth,
                         screenHeight = effectiveConfig.screenHeight,
                         isAdrenoGpu = isAdreno,
-                        enableMangoHud = effectiveConfig.enableMangoHud
+                        enableMangoHud = effectiveConfig.enableMangoHud,
+                        onWarn = { appendLog(it) }
                     )
                 } finally {
                     com.ruralerides.snapvm.service.SnapVmSessionService.releaseProvisioningWakeLock(context)
@@ -852,13 +866,17 @@ object SnapLinuxDesktopSessionManager {
             appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")
             val sessionExecStartMs = System.currentTimeMillis()
 
-            runCatching {
+            var launchedProc: Process? = null
+            var launchedWid: String? = null
+            try {
                 val pb = ProcessBuilder(cmd)
                 pb.redirectErrorStream(true)
-                pb.environment().putAll(hostEnv)
+                SnapLinuxContainerEngine.applySanitizedProotEnv(pb.environment(), hostEnv)
                 val proc = pb.start()
+                launchedProc = proc
                 desktopProcess = proc
                 val wid = "snaplinux_desktop_${effectiveInstance.containerId}_${System.currentTimeMillis()}"
+                launchedWid = wid
                 watchdogId = wid
                 SessionProcessWatchdog.register(
                     id = wid,
@@ -908,8 +926,31 @@ object SnapLinuxDesktopSessionManager {
                         statusMessage = summary
                     )
                 }
-            }.onFailure { err ->
-                val summary = "Failed to launch desktop: ${err.message}"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val summary = "Failed to launch desktop: ${RootfsSafeIo.formatIoErrorSummary(err)}"
+                appendLog("[SnapLinux ERROR] $summary")
+                _state.value = _state.value.copy(
+                    phase = DesktopPhase.ERROR,
+                    earlyCrashDetected = true,
+                    lastErrorSummary = summary,
+                    statusMessage = summary
+                )
+            } finally {
+                launchedWid?.let { SessionProcessWatchdog.unregister(it) }
+                launchedProc?.let { p ->
+                    runCatching {
+                        if (p.isAlive) p.destroy()
+                        if (p.isAlive) p.destroyForcibly()
+                    }
+                }
+                if (desktopProcess === launchedProc) desktopProcess = null
+            }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val summary = RootfsSafeIo.formatIoErrorSummary(t)
                 appendLog("[SnapLinux ERROR] $summary")
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.ERROR,
@@ -934,25 +975,38 @@ object SnapLinuxDesktopSessionManager {
     fun repairAptAndRetry(context: Context) {
         val inst = activeInstance ?: return
         scope.launch {
-            _state.value = _state.value.copy(
-                earlyCrashDetected = false,
-                phase = DesktopPhase.INSTALLING_DESKTOP,
-                bootStageIndex = 3,
-                bootStageLabel = "Repairing APT/DPKG & Mirrors",
-                statusMessage = "Running non-destructive APT/DPKG repair..."
-            )
-            appendLog("[SnapLinux-Repair] Starting non-destructive container repair...")
-            val res = SnapLinuxHardeningAndProvisionEngine.repairContainer(
-                context = context,
-                instance = inst
-            ) { line -> appendLog(line) }
-            appendLog(
-                res.fold(
-                    onSuccess = { "[SnapLinux-Repair] Repair completed (exit=${it.exitCode})." },
-                    onFailure = { "[SnapLinux-Repair] Warning: ${it.message}" }
+            try {
+                _state.value = _state.value.copy(
+                    earlyCrashDetected = false,
+                    phase = DesktopPhase.INSTALLING_DESKTOP,
+                    bootStageIndex = 3,
+                    bootStageLabel = "Repairing APT/DPKG & Mirrors",
+                    statusMessage = "Running non-destructive APT/DPKG repair..."
                 )
-            )
-            deployDesktop(context = context, distro = inst)
+                appendLog("[SnapLinux-Repair] Starting non-destructive container repair...")
+                val res = SnapLinuxHardeningAndProvisionEngine.repairContainer(
+                    context = context,
+                    instance = inst
+                ) { line -> appendLog(line) }
+                appendLog(
+                    res.fold(
+                        onSuccess = { "[SnapLinux-Repair] Repair completed (exit=${it.exitCode})." },
+                        onFailure = { "[SnapLinux-Repair] Warning: ${it.message}" }
+                    )
+                )
+                deployDesktop(context = context, distro = inst)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val summary = RootfsSafeIo.formatIoErrorSummary(t)
+                appendLog("[SnapLinux-Repair ERROR] $summary")
+                _state.value = _state.value.copy(
+                    phase = DesktopPhase.ERROR,
+                    earlyCrashDetected = true,
+                    lastErrorSummary = summary,
+                    statusMessage = summary
+                )
+            }
         }
     }
 
@@ -973,17 +1027,26 @@ object SnapLinuxDesktopSessionManager {
         val joined = tailLines.joinToString("\n")
         _state.value = _state.value.copy(isSnapAiDiagnosing = true, snapAiDiagnosis = null)
         scope.launch {
-            val quickRuleHint = diagnoseLinuxCrashHeuristics(joined)
-            val crashReport = SnapAiLocalEngine.analyzeCrashLog(joined)
-            val prompt = "Diagnose this Android PRoot SnapLinux crash in 3 concise bullet points and name the exact fix:\n$joined"
-            val aiAnswer = runCatching {
-                SnapAiLocalEngine.queryLocalCompletion(prompt).getOrNull()?.takeIf { it.isNotBlank() }
-            }.getOrNull()
-            val formattedFallback = "[${crashReport.severity}] ${crashReport.rootCauseTitle}\n${quickRuleHint}"
-            _state.value = _state.value.copy(
-                isSnapAiDiagnosing = false,
-                snapAiDiagnosis = aiAnswer ?: formattedFallback
-            )
+            try {
+                val quickRuleHint = diagnoseLinuxCrashHeuristics(joined)
+                val crashReport = SnapAiLocalEngine.analyzeCrashLog(joined)
+                val prompt = "Diagnose this Android PRoot SnapLinux crash in 3 concise bullet points and name the exact fix:\n$joined"
+                val aiAnswer = runCatching {
+                    SnapAiLocalEngine.queryLocalCompletion(prompt).getOrNull()?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+                val formattedFallback = "[${crashReport.severity}] ${crashReport.rootCauseTitle}\n${quickRuleHint}"
+                _state.value = _state.value.copy(
+                    isSnapAiDiagnosing = false,
+                    snapAiDiagnosis = aiAnswer ?: formattedFallback
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.value = _state.value.copy(
+                    isSnapAiDiagnosing = false,
+                    snapAiDiagnosis = "Diagnosis unavailable: ${RootfsSafeIo.formatIoErrorSummary(t)}"
+                )
+            }
         }
     }
 
@@ -1018,48 +1081,54 @@ object SnapLinuxDesktopSessionManager {
         val inst = activeInstance ?: return
 
         scope.launch {
-            val deviceProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
-            val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
-            val savedRes = SnapLinuxContainerEngine.saveAndApplyContainerConfig(
-                filesDir = context.filesDir,
-                instance = inst,
-                updatedConfig = updatedConfig,
-                isAdrenoGpu = isAdreno
-            )
-            val savedInst = savedRes.getOrNull() ?: return@launch
-            activeInstance = savedInst
-            val resChanged = savedInst.config.screenWidth != _state.value.screenWidth ||
-                savedInst.config.screenHeight != _state.value.screenHeight ||
-                savedInst.config.dpi != _state.value.dpi ||
-                savedInst.config.safeModeForced != _state.value.safeModeActive
-
-            _state.value = _state.value.copy(
-                activeDistroName = savedInst.displayTitle,
-                scalingMode = savedInst.config.scalingMode,
-                desktopLayout = savedInst.config.desktopLayout,
-                safeModeActive = savedInst.config.safeModeForced,
-                activeConfig = savedInst.config,
-                needsRestartForDisplay = if (restartNow) false else (resChanged || _state.value.needsRestartForDisplay)
-            )
-            appendLog("[SnapLinux-Config] Saved config.json (${savedInst.config.resolutionLabel}, ${savedInst.config.dpi} DPI, ${savedInst.config.desktopLayout.label}).")
-
-            if (restartNow) {
-                deployDesktop(context = context, distro = savedInst)
-            } else {
-                // Live hot-apply layout & xrandr hint inside running PRoot without dropping open apps
-                val liveCmd = buildString {
-                    append("export DISPLAY=127.0.0.1:0; ")
-                    append("if command -v xrandr >/dev/null 2>&1; then xrandr --fb ${savedInst.config.screenWidth}x${savedInst.config.screenHeight} 2>/dev/null || true; fi; ")
-                    append("if command -v xrdb >/dev/null 2>&1 && [ -f /root/.Xresources ]; then xrdb -merge /root/.Xresources 2>/dev/null || true; fi; ")
-                    append("if command -v xfce4-panel >/dev/null 2>&1; then xfce4-panel -r >/dev/null 2>&1 & fi; ")
-                    append("if command -v xfdesktop >/dev/null 2>&1; then xfdesktop --reload >/dev/null 2>&1 & fi")
-                }
-                SnapLinuxContainerEngine.runProotCommandStreaming(
-                    context = context,
-                    distroRoot = savedInst.rootDir,
-                    shellCommand = liveCmd,
-                    processTag = "snaplinux_live_apply"
+            try {
+                val deviceProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
+                val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+                val savedRes = SnapLinuxContainerEngine.saveAndApplyContainerConfig(
+                    filesDir = context.filesDir,
+                    instance = inst,
+                    updatedConfig = updatedConfig,
+                    isAdrenoGpu = isAdreno
                 )
+                val savedInst = savedRes.getOrNull() ?: return@launch
+                activeInstance = savedInst
+                val resChanged = savedInst.config.screenWidth != _state.value.screenWidth ||
+                    savedInst.config.screenHeight != _state.value.screenHeight ||
+                    savedInst.config.dpi != _state.value.dpi ||
+                    savedInst.config.safeModeForced != _state.value.safeModeActive
+
+                _state.value = _state.value.copy(
+                    activeDistroName = savedInst.displayTitle,
+                    scalingMode = savedInst.config.scalingMode,
+                    desktopLayout = savedInst.config.desktopLayout,
+                    safeModeActive = savedInst.config.safeModeForced,
+                    activeConfig = savedInst.config,
+                    needsRestartForDisplay = if (restartNow) false else (resChanged || _state.value.needsRestartForDisplay)
+                )
+                appendLog("[SnapLinux-Config] Saved config.json (${savedInst.config.resolutionLabel}, ${savedInst.config.dpi} DPI, ${savedInst.config.desktopLayout.label}).")
+
+                if (restartNow) {
+                    deployDesktop(context = context, distro = savedInst)
+                } else {
+                    // Live hot-apply layout & xrandr hint inside running PRoot without dropping open apps
+                    val liveCmd = buildString {
+                        append("export DISPLAY=127.0.0.1:0; ")
+                        append("if command -v xrandr >/dev/null 2>&1; then xrandr --fb ${savedInst.config.screenWidth}x${savedInst.config.screenHeight} 2>/dev/null || true; fi; ")
+                        append("if command -v xrdb >/dev/null 2>&1 && [ -f /root/.Xresources ]; then xrdb -merge /root/.Xresources 2>/dev/null || true; fi; ")
+                        append("if command -v xfce4-panel >/dev/null 2>&1; then xfce4-panel -r >/dev/null 2>&1 & fi; ")
+                        append("if command -v xfdesktop >/dev/null 2>&1; then xfdesktop --reload >/dev/null 2>&1 & fi")
+                    }
+                    SnapLinuxContainerEngine.runProotCommandStreaming(
+                        context = context,
+                        distroRoot = savedInst.rootDir,
+                        shellCommand = liveCmd,
+                        processTag = "snaplinux_live_apply"
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                appendLog("[SnapLinux-Config ERROR] ${RootfsSafeIo.formatIoErrorSummary(t)}")
             }
         }
     }
@@ -1090,16 +1159,22 @@ object SnapLinuxDesktopSessionManager {
             else -> "1.0:1.0:1.0"
         }
         scope.launch {
-            val cmd = "export DISPLAY=127.0.0.1:0; " +
-                "if command -v sct >/dev/null 2>&1; then sct $clamped 2>/dev/null || true; " +
-                "elif command -v xrandr >/dev/null 2>&1; then xrandr --output default --gamma $gamma 2>/dev/null || true; fi"
-            SnapLinuxContainerEngine.runProotCommandStreaming(
-                context = context,
-                distroRoot = inst.rootDir,
-                shellCommand = cmd,
-                processTag = "snaplinux_night_light"
-            )
-            appendLog("[SNAPVM-X11] Night Light set to ${clamped}K (gamma=$gamma).")
+            try {
+                val cmd = "export DISPLAY=127.0.0.1:0; " +
+                    "if command -v sct >/dev/null 2>&1; then sct $clamped 2>/dev/null || true; " +
+                    "elif command -v xrandr >/dev/null 2>&1; then xrandr --output default --gamma $gamma 2>/dev/null || true; fi"
+                SnapLinuxContainerEngine.runProotCommandStreaming(
+                    context = context,
+                    distroRoot = inst.rootDir,
+                    shellCommand = cmd,
+                    processTag = "snaplinux_night_light"
+                )
+                appendLog("[SNAPVM-X11] Night Light set to ${clamped}K (gamma=$gamma).")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                appendLog("[SNAPVM-X11 WARN] Night Light update skipped: ${RootfsSafeIo.formatIoErrorSummary(t)}")
+            }
         }
     }
 

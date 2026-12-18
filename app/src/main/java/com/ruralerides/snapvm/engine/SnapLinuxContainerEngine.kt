@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.system.Os
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -1124,20 +1125,8 @@ object SnapLinuxContainerEngine {
         } else emptyMap()
     }.getOrDefault(emptyMap())
 
-    private fun measureRootfsQuick(dir: File): Pair<Long, Int> {
-        var total = 0L
-        var count = 0
-        runCatching {
-            dir.walkTopDown().maxDepth(14).forEach { f ->
-                val isLink = runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
-                if (!isLink && f.isFile) {
-                    total += f.length()
-                    count++
-                }
-            }
-        }
-        return total to count
-    }
+    private fun measureRootfsQuick(dir: File): Pair<Long, Int> =
+        RootfsSafeIo.measureDirectoryNoFollow(dir, maxDepth = 14)
 
     /**
      * Scans standard drop folders (`Downloads/SnapVM_Rootfs/` and `filesDir/SnapShared/Rootfs/`)
@@ -1204,9 +1193,17 @@ object SnapLinuxContainerEngine {
         overrideForceNoSeccomp: Boolean = false
     ): Pair<List<String>, Map<String, String>> {
         val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
-        val prootTmp = File(cacheDir, PROOT_TMP_SUBDIR).apply { mkdirs() }
+        // Place PROOT_TMP_DIR under filesDir/proot_tmp (durable writable app-private storage) with 0777/0755 perms
+        val prootTmp = File(filesDir, PROOT_TMP_SUBDIR).apply { mkdirs() }
+        runCatching { Os.chmod(prootTmp.absolutePath, 0x1FF /* 0777 */) }
+            .onFailure {
+                prootTmp.setReadable(true, false)
+                prootTmp.setWritable(true, false)
+                prootTmp.setExecutable(true, false)
+            }
         val shmKey = sanitizeContainerId(distroRoot.parentFile?.name?.takeIf { distroRoot.name == "rootfs" } ?: distroRoot.name)
         val prootShm = File(cacheDir, "$PROOT_SHM_SUBDIR/$shmKey").apply { mkdirs() }
+        runCatching { Os.chmod(prootShm.absolutePath, 0x3FF /* 01777 */) }
         val wineDrivesHost = File(filesDir, "wine_drives_bridge").apply { mkdirs() }
         val winePrefixesHost = File(filesDir, "wine_prefixes_bridge").apply { mkdirs() }
 
@@ -1416,6 +1413,76 @@ object SnapLinuxContainerEngine {
     }
 
     /**
+     * Strips hostile Android host env vars (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `CLASSPATH`,
+     * `BOOTCLASSPATH`, `ANDROID_ROOT`, `ANDROID_DATA`, etc.) before applying PRoot overrides.
+     */
+    fun applySanitizedProotEnv(
+        processEnv: MutableMap<String, String>,
+        hostEnv: Map<String, String>
+    ) {
+        RootfsSafeIo.sanitizeChildProcessEnv(processEnv, hostEnv)
+    }
+
+    /**
+     * Ensures `<rootfs>/etc/hosts` (`127.0.0.1 localhost`, `::1 localhost`), `<rootfs>/root`,
+     * `<rootfs>/tmp`, and `<rootfs>/dev/shm` (`1777`) exist, and clears stale X11 locks/sockets
+     * and stale D-Bus/session PID files before a fresh desktop launch.
+     */
+    fun prepareGuestRuntimeBasics(distroRoot: File, cleanStaleSessionLocks: Boolean = true) {
+        RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.keep").parentFile?.mkdirs()
+        listOf("tmp", "var/tmp", "dev/shm", "tmp/.X11-unix").forEach { rel ->
+            val dir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "$rel/.keep").parentFile
+                ?: File(distroRoot, rel)
+            dir.mkdirs()
+            runCatching { Os.chmod(dir.absolutePath, 0x3FF /* 01777 */) }
+                .onFailure {
+                    dir.setReadable(true, false)
+                    dir.setWritable(true, false)
+                    dir.setExecutable(true, false)
+                }
+        }
+        val hostsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/hosts")
+        val existingHosts = runCatching {
+            if (hostsFile.isFile && !Files.isSymbolicLink(hostsFile.toPath())) hostsFile.readText() else ""
+        }.getOrDefault("")
+        if (!existingHosts.contains("127.0.0.1") || !existingHosts.contains("localhost")) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/hosts",
+                "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
+            )
+        }
+        if (cleanStaleSessionLocks) {
+            val guestTmp = RootfsSafeIo.resolveInsideRootfs(distroRoot, "tmp")
+            guestTmp.listFiles()?.forEach { child ->
+                val name = child.name
+                if (name.startsWith(".X") && name.endsWith("-lock") ||
+                    name.startsWith("dbus-") ||
+                    name.endsWith(".pid")
+                ) {
+                    RootfsSafeIo.unlinkQuietly(child.toPath())
+                }
+            }
+            val x11Unix = File(guestTmp, ".X11-unix")
+            if (x11Unix.isDirectory) {
+                x11Unix.listFiles()?.forEach { sock ->
+                    if (sock.name.startsWith("X")) {
+                        RootfsSafeIo.unlinkQuietly(sock.toPath())
+                    }
+                }
+            }
+            val runtimeRoot = File(guestTmp, "runtime-root")
+            if (runtimeRoot.isDirectory) {
+                runtimeRoot.listFiles()?.forEach { child ->
+                    if (child.name == "bus" || child.name.endsWith(".pid")) {
+                        RootfsSafeIo.unlinkQuietly(child.toPath())
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Executes a standalone guest script file (e.g. `/usr/local/bin/snap-tier-install.sh`) directly
      * inside PRoot on `Dispatchers.IO`, with automatic `PROOT_NO_SECCOMP=1` retry on `SIGSYS` (159).
      */
@@ -1439,6 +1506,7 @@ object SnapLinuxContainerEngine {
         val cleanPath = if (guestScriptPath.startsWith("/")) guestScriptPath else "/$guestScriptPath"
 
         suspend fun execOnce(forceNoSeccomp: Boolean): ProotCommandResult {
+            prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = false)
             val (cmd, hostEnv) = buildProotCommand(
                 prootBinary = prootBin,
                 filesDir = context.filesDir,
@@ -1451,34 +1519,44 @@ object SnapLinuxContainerEngine {
                 overrideForceNoSeccomp = forceNoSeccomp
             )
             val outBuf = StringBuilder()
-            return runCatching {
+            var proc: Process? = null
+            var watchId: String? = null
+            return try {
                 val pb = ProcessBuilder(cmd)
                 pb.redirectErrorStream(true)
-                pb.environment().putAll(hostEnv)
-                val proc = pb.start()
-                val watchId = "${processTag}_${System.currentTimeMillis()}"
+                applySanitizedProotEnv(pb.environment(), hostEnv)
+                val started = pb.start()
+                proc = started
+                val wid = "${processTag}_${System.currentTimeMillis()}"
+                watchId = wid
                 SessionProcessWatchdog.register(
-                    id = watchId,
+                    id = wid,
                     domain = SessionProcessWatchdog.EngineDomain.SNAPLINUX,
                     label = "PRoot Script: $cleanPath",
-                    process = proc
+                    process = started
                 )
-                try {
-                    proc.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach { line ->
-                            if (outBuf.length < 180_000) outBuf.appendLine(line)
-                            onLogLine(line)
-                        }
+                started.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (outBuf.length < 180_000) outBuf.appendLine(line)
+                        onLogLine(line)
                     }
-                    val code = proc.waitFor()
-                    ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
-                } finally {
-                    SessionProcessWatchdog.unregister(watchId)
                 }
-            }.getOrElse { err ->
-                val msg = "PRoot script error ($cleanPath): ${err.message}"
+                val code = started.waitFor()
+                ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                val msg = "PRoot script error ($cleanPath): ${RootfsSafeIo.formatIoErrorSummary(err)}"
                 onLogLine(msg)
                 ProotCommandResult(1, outBuf.toString(), msg, System.currentTimeMillis() - startMs)
+            } finally {
+                watchId?.let { SessionProcessWatchdog.unregister(it) }
+                proc?.let { p ->
+                    runCatching {
+                        if (p.isAlive) p.destroy()
+                        if (p.isAlive) p.destroyForcibly()
+                    }
+                }
             }
         }
 
@@ -1523,18 +1601,19 @@ object SnapLinuxContainerEngine {
         val guestShell = if (hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
         var tempScriptHost: File? = null
         val guestCommand: List<String> = if (normalizedCmd.contains('\n')) {
-            val tmpDir = File(distroRoot, "tmp").apply { mkdirs() }
             val scriptName = "snap_cmd_${System.currentTimeMillis()}_${System.nanoTime() and 0xFFFF}.sh"
-            val hostScript = File(tmpDir, scriptName)
             val scriptText = "#!$guestShell\n$normalizedCmd\n"
-            hostScript.writeBytes(scriptText.toByteArray(Charsets.UTF_8))
-            hostScript.setReadable(true, false)
-            hostScript.setExecutable(true, false)
-            tempScriptHost = hostScript
+            tempScriptHost = RootfsSafeIo.safeWriteRootfsText(
+                rootfsDir = distroRoot,
+                relativePath = "tmp/$scriptName",
+                content = scriptText,
+                executable = true
+            )
             listOf(guestShell, "/tmp/$scriptName")
         } else {
             listOf(guestShell, "-c", normalizedCmd)
         }
+        prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = false)
         val (cmd, hostEnv) = buildProotCommand(
             prootBinary = prootBin,
             filesDir = context.filesDir,
@@ -1545,38 +1624,47 @@ object SnapLinuxContainerEngine {
         )
 
         val outBuf = StringBuilder()
-        runCatching {
+        var proc: Process? = null
+        var watchId: String? = null
+        try {
             val pb = ProcessBuilder(cmd)
             pb.redirectErrorStream(true)
-            pb.environment().putAll(hostEnv)
-            val proc = pb.start()
-            val watchId = "${processTag}_${System.currentTimeMillis()}"
+            applySanitizedProotEnv(pb.environment(), hostEnv)
+            val started = pb.start()
+            proc = started
+            val wid = "${processTag}_${System.currentTimeMillis()}"
+            watchId = wid
             SessionProcessWatchdog.register(
-                id = watchId,
+                id = wid,
                 domain = SessionProcessWatchdog.EngineDomain.SNAPLINUX,
                 label = "PRoot: ${normalizedCmd.lineSequence().firstOrNull().orEmpty().take(48)}",
-                process = proc
+                process = started
             )
-            try {
-                proc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        if (outBuf.length < 120_000) {
-                            outBuf.appendLine(line)
-                        }
-                        onLogLine(line)
+            started.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    if (outBuf.length < 120_000) {
+                        outBuf.appendLine(line)
                     }
+                    onLogLine(line)
                 }
-                val code = proc.waitFor()
-                ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
-            } finally {
-                SessionProcessWatchdog.unregister(watchId)
-                tempScriptHost?.delete()
             }
-        }.getOrElse { err ->
-            tempScriptHost?.delete()
-            val msg = "PRoot execution error: ${err.message}"
+            val code = started.waitFor()
+            ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            val msg = "PRoot execution error: ${RootfsSafeIo.formatIoErrorSummary(err)}"
             onLogLine(msg)
             ProotCommandResult(1, outBuf.toString(), msg, System.currentTimeMillis() - startMs)
+        } finally {
+            watchId?.let { SessionProcessWatchdog.unregister(it) }
+            proc?.let { p ->
+                runCatching {
+                    if (p.isAlive) p.destroy()
+                    if (p.isAlive) p.destroyForcibly()
+                }
+            }
+            tempScriptHost?.let { RootfsSafeIo.unlinkQuietly(it.toPath()) }
         }
     }
 
@@ -1804,20 +1892,16 @@ object SnapLinuxContainerEngine {
         enableMangoHud: Boolean = false,
         onBootScript: String = "",
         distroId: String = "",
-        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
+        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9"),
+        onWarn: (String) -> Unit = {}
     ) {
-        val etcDir = File(distroRoot, "etc").apply { mkdirs() }
-        val profileD = File(etcDir, "profile.d").apply { mkdirs() }
-        val homeDir = File(distroRoot, "root").apply { mkdirs() }
-        val usrBin = File(distroRoot, "usr/local/bin").apply { mkdirs() }
-        val dbusDir = File(distroRoot, "var/lib/dbus").apply { mkdirs() }
-        File(distroRoot, "mnt/WineDrives").mkdirs()
-        File(distroRoot, "mnt/WinePrefixes").mkdirs()
-        File(distroRoot, "dev/shm").mkdirs()
         val sharedHost = SnapShellEngine.sharedDir(filesDir)
+        RootfsSafeIo.resolveInsideRootfs(distroRoot, "mnt/WineDrives/.keep").parentFile?.mkdirs()
+        RootfsSafeIo.resolveInsideRootfs(distroRoot, "mnt/WinePrefixes/.keep").parentFile?.mkdirs()
+        RootfsSafeIo.resolveInsideRootfs(distroRoot, "dev/shm/.keep").parentFile?.mkdirs()
 
-        // 0. Hardened PRoot guest environment: writable /tmp, /var/tmp, /dev/shm (1777),
-        //    persistent machine-id, live DNS sync, 99snap-proot, policy-rc.d, clean ARM64 sources.list
+        // 0. Hardened PRoot guest environment: writable /root, /tmp, /var/tmp, /dev/shm (1777),
+        //    etc/hosts, persistent machine-id, live DNS sync, 99snap-proot, policy-rc.d, clean ARM64 sources.list
         SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
             distroRoot = distroRoot,
             distroId = distroId,
@@ -1825,26 +1909,27 @@ object SnapLinuxContainerEngine {
         )
 
         // Ensure Alpine community repo is enabled so xfce4 / firefox / thunar install cleanly
-        val apkRepos = File(etcDir, "apk/repositories")
-        if (apkRepos.isFile) {
+        val apkRepos = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/apk/repositories")
+        if (apkRepos.isFile && !Files.isSymbolicLink(apkRepos.toPath())) {
             val lines = runCatching { apkRepos.readLines() }.getOrDefault(emptyList())
             val updated = lines.map { line ->
                 if (line.trimStart().startsWith("#") && line.contains("community")) {
                     line.trimStart().removePrefix("#").trimStart()
                 } else line
             }
-            if (updated.none { it.contains("community") }) {
-                apkRepos.writeText(
-                    (updated + "https://dl-cdn.alpinelinux.org/alpine/v3.21/community").joinToString("\n") + "\n"
-                )
+            val nextBody = if (updated.none { it.contains("community") }) {
+                (updated + "https://dl-cdn.alpinelinux.org/alpine/v3.21/community").joinToString("\n") + "\n"
             } else {
-                apkRepos.writeText(updated.joinToString("\n") + "\n")
+                updated.joinToString("\n") + "\n"
             }
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/apk/repositories", nextBody)
         }
 
         // 2. Crisp HiDPI + FreeType LCD Subpixel + PulseAudio + SnapShared profile
         val clampedDpi = dpi.coerceIn(96, 240)
-        File(profileD, "snapvm_hidpi.sh").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "etc/profile.d/snapvm_hidpi.sh",
             buildString {
                 appendLine("#!/bin/sh")
                 appendLine("export DISPLAY=\"127.0.0.1:0\"")
@@ -1861,7 +1946,9 @@ object SnapLinuxContainerEngine {
         )
 
         // 3. Xresources for razor-sharp Xft LCD subpixel antialiasing
-        File(homeDir, ".Xresources").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "root/.Xresources",
             buildString {
                 appendLine("Xft.dpi: $clampedDpi")
                 appendLine("Xft.antialias: true")
@@ -1873,8 +1960,9 @@ object SnapLinuxContainerEngine {
         )
 
         // 4. FUSE-less snap-appimage runner (--appimage-extract-and-run)
-        val appImageScript = File(usrBin, "snap-appimage")
-        appImageScript.writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-appimage",
             buildString {
                 appendLine("#!/bin/sh")
                 appendLine("# FUSE-less AppImage runner for Android PRoot/SnapLinux")
@@ -1883,18 +1971,21 @@ object SnapLinuxContainerEngine {
                 appendLine("chmod +x \"\$APP\" 2>/dev/null || true")
                 appendLine("export APPIMAGE_EXTRACT_AND_RUN=1")
                 appendLine("exec \"\$APP\" --appimage-extract-and-run \"\$@\"")
-            }
+            },
+            executable = true
         )
-        appImageScript.setExecutable(true, false)
 
         // 4b. Optional user custom onBoot startup script
-        val snapConfigDir = File(homeDir, ".config/snapos").apply { mkdirs() }
-        val onBootFile = File(snapConfigDir, "on_boot.sh")
+        val onBootFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/snapos/on_boot.sh")
         if (onBootScript.isNotBlank()) {
-            onBootFile.writeText("#!/bin/sh\n${onBootScript.trim()}\n")
-            onBootFile.setExecutable(true, false)
-        } else if (onBootFile.exists()) {
-            runCatching { onBootFile.delete() }
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.config/snapos/on_boot.sh",
+                "#!/bin/sh\n${onBootScript.trim()}\n",
+                executable = true
+            )
+        } else if (onBootFile.exists() || Files.isSymbolicLink(onBootFile.toPath())) {
+            RootfsSafeIo.unlinkQuietly(onBootFile.toPath())
         }
 
         // 5. Full Section 4+5+6+12 Custom SnapOS Theme, SVG Icon Pack, Wallpaper, Borderless XFCE4 XMLs,
@@ -1909,7 +2000,8 @@ object SnapLinuxContainerEngine {
             screenWidth = screenWidth,
             screenHeight = screenHeight,
             isAdrenoGpu = isAdrenoGpu,
-            enableMangoHud = enableMangoHud
+            enableMangoHud = enableMangoHud,
+            onWarn = onWarn
         )
     }
 
@@ -1988,7 +2080,7 @@ object SnapLinuxContainerEngine {
 
                 onStep(ProvisionStepUpdate(4, totalSteps, "Extracting Rootfs", "Extracting real Linux rootfs (${archiveFile.length() / (1024 * 1024)} MB archive) into ${rootDir.name}...", 0.65f))
                 if (rootDir.exists()) {
-                    rootDir.deleteRecursively()
+                    RootfsSafeIo.deleteDirectoryNoFollow(rootDir)
                 }
                 rootDir.mkdirs()
                 val stats = FileInputStream(archiveFile).use { fis ->
@@ -2010,7 +2102,7 @@ object SnapLinuxContainerEngine {
                     onStep = onStep
                 )
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**
@@ -2039,7 +2131,7 @@ object SnapLinuxContainerEngine {
                 }
 
                 onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Streaming $displayName into ${rootDir.name}...", 0.40f))
-                if (rootDir.exists()) rootDir.deleteRecursively()
+                if (rootDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(rootDir)
                 rootDir.mkdirs()
 
                 val input = context.contentResolver.openInputStream(uri)
@@ -2112,7 +2204,7 @@ object SnapLinuxContainerEngine {
                 }
 
                 onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Extracting ${archiveFile.name}...", 0.45f))
-                if (rootDir.exists()) rootDir.deleteRecursively()
+                if (rootDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(rootDir)
                 rootDir.mkdirs()
 
                 val stats = FileInputStream(archiveFile).use { fis ->
@@ -2181,17 +2273,17 @@ object SnapLinuxContainerEngine {
             desktopProfile = desktopProfile,
             distroId = finalDistro.id
         )
-        val bootstrapScript = File(rootDir, "usr/local/bin/snap-bootstrap-desktop")
-        bootstrapScript.parentFile?.mkdirs()
-        bootstrapScript.writeText(
-            "#!/bin/sh\n" +
-                "exec /bin/sh /usr/local/bin/snap-tier-install.sh\n"
+        RootfsSafeIo.safeWriteRootfsText(
+            rootfsDir = rootDir,
+            relativePath = "usr/local/bin/snap-bootstrap-desktop",
+            content = "#!/bin/sh\nexec /bin/sh /usr/local/bin/snap-tier-install.sh\n",
+            executable = true
         )
-        bootstrapScript.setExecutable(true, false)
 
         val createdAt = System.currentTimeMillis()
-        File(rootDir, ".snaplinux_meta").writeText(
-            buildString {
+        RootfsSafeIo.safeWriteFileAtomic(
+            target = File(rootDir, ".snaplinux_meta"),
+            content = buildString {
                 appendLine("distro=${finalDistro.id}")
                 appendLine("displayName=${finalDistro.displayName}")
                 appendLine("version=${finalDistro.version}")
@@ -2324,7 +2416,7 @@ object SnapLinuxContainerEngine {
                 }
 
                 onStep(ProvisionStepUpdate(4, totalSteps, "Extracting Container", "Extracting into snaplinux_containers/$uniqueId/rootfs...", 0.65f))
-                if (cDir.exists()) cDir.deleteRecursively()
+                if (cDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(cDir)
                 rootfsDir.mkdirs()
                 val stats = FileInputStream(archiveToExtract).use { fis ->
                     extractRootfsTarArchive(fis, sourceHint, rootfsDir) { count, bytes ->
@@ -2344,7 +2436,7 @@ object SnapLinuxContainerEngine {
                     onStep = onStep
                 )
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**
@@ -2373,7 +2465,7 @@ object SnapLinuxContainerEngine {
                     onStep(ProvisionStepUpdate(2, totalSteps, "ARM64 PRoot Binary", line, 0.25f))
                 }
                 onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Archive", "Streaming $displayName into snaplinux_containers/$uniqueId/rootfs...", 0.42f))
-                if (cDir.exists()) cDir.deleteRecursively()
+                if (cDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(cDir)
                 rootfsDir.mkdirs()
 
                 val input = context.contentResolver.openInputStream(uri)
@@ -2454,16 +2546,16 @@ object SnapLinuxContainerEngine {
             desktopProfile = desktopProfile,
             distroId = finalDistro.id
         )
-        val bootstrapScript = File(rootfsDir, "usr/local/bin/snap-bootstrap-desktop")
-        bootstrapScript.parentFile?.mkdirs()
-        bootstrapScript.writeText(
-            "#!/bin/sh\n" +
-                "exec /bin/sh /usr/local/bin/snap-tier-install.sh\n"
+        RootfsSafeIo.safeWriteRootfsText(
+            rootfsDir = rootfsDir,
+            relativePath = "usr/local/bin/snap-bootstrap-desktop",
+            content = "#!/bin/sh\nexec /bin/sh /usr/local/bin/snap-tier-install.sh\n",
+            executable = true
         )
-        bootstrapScript.setExecutable(true, false)
 
-        File(rootfsDir, ".snaplinux_meta").writeText(
-            buildString {
+        RootfsSafeIo.safeWriteFileAtomic(
+            target = File(rootfsDir, ".snaplinux_meta"),
+            content = buildString {
                 appendLine("containerId=${config.containerId}")
                 appendLine("distro=${finalDistro.id}")
                 appendLine("displayName=${config.name}")
@@ -2534,7 +2626,10 @@ object SnapLinuxContainerEngine {
             existing["displayName"] = normalized.name
             existing["desktop"] = normalized.desktopProfileId
             existing["hidpiScale"] = normalized.hidpiScale.toString()
-            metaFile.writeText(existing.entries.joinToString("\n") { "${it.key}=${it.value}" } + "\n")
+            RootfsSafeIo.safeWriteFileAtomic(
+                target = metaFile,
+                content = existing.entries.joinToString("\n") { "${it.key}=${it.value}" } + "\n"
+            )
 
             instance.copy(
                 desktopProfile = normalized.desktopProfile,
@@ -2593,38 +2688,11 @@ object SnapLinuxContainerEngine {
                 containerDir = destContainerDir,
                 config = newCfg
             )
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun copyRootfsPreservingSymlinks(srcRoot: File, dstRoot: File) {
-        val srcPath = srcRoot.toPath()
-        val dstPath = dstRoot.toPath()
-        srcRoot.walkTopDown().forEach { item ->
-            val rel = srcPath.relativize(item.toPath())
-            if (rel.toString().isEmpty()) return@forEach
-            val target = dstPath.resolve(rel)
-            val targetFile = target.toFile()
-            val isSymlink = runCatching { Files.isSymbolicLink(item.toPath()) }.getOrDefault(false)
-            when {
-                isSymlink -> {
-                    targetFile.parentFile?.mkdirs()
-                    deleteQuietlyIncludingBrokenSymlink(targetFile)
-                    runCatching {
-                        val linkTarget = Files.readSymbolicLink(item.toPath()).toString()
-                        createSymlinkSafe(linkTarget, targetFile)
-                    }
-                }
-                item.isDirectory -> targetFile.mkdirs()
-                item.isFile -> {
-                    targetFile.parentFile?.mkdirs()
-                    deleteQuietlyIncludingBrokenSymlink(targetFile)
-                    runCatching {
-                        item.copyTo(targetFile, overwrite = true)
-                        if (item.canExecute()) targetFile.setExecutable(true, false)
-                    }
-                }
-            }
-        }
+        RootfsSafeIo.copyDirectoryPreservingSymlinksNoFollow(srcRoot, dstRoot)
     }
 
     /**
@@ -2636,11 +2704,11 @@ object SnapLinuxContainerEngine {
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val target = if (instance.isMultiContainer) instance.containerDir else instance.rootDir
-            val ok = target.deleteRecursively()
+            val ok = RootfsSafeIo.deleteDirectoryNoFollow(target)
             val shmDir = File(filesDir.parentFile?.let { File(it, "cache") } ?: filesDir, "$PROOT_SHM_SUBDIR/${sanitizeContainerId(instance.containerId)}")
-            if (shmDir.exists()) runCatching { shmDir.deleteRecursively() }
+            if (shmDir.exists()) runCatching { RootfsSafeIo.deleteDirectoryNoFollow(shmDir) }
             ok
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     /**
@@ -2659,17 +2727,18 @@ object SnapLinuxContainerEngine {
             val outDir = File(SnapShellEngine.sharedDir(filesDir), AppBrandConfig.SNAPSHOTS_SUBDIR).apply { mkdirs() }
             val outFile = File(outDir, "snaplinux_${distroId}_${System.currentTimeMillis()}.tar.gz")
             GZIPOutputStream(FileOutputStream(outFile)).use { gz ->
+                val files = RootfsSafeIo.collectRegularFilesNoFollow(root, maxDepth = 6)
                 val manifest = buildString {
                     appendLine("# SnapVM Studio Time Machine Snapshot Manifest")
                     appendLine("container=$distroId")
                     appendLine("timestampMs=${System.currentTimeMillis()}")
-                    root.walkTopDown().maxDepth(6).filter { it.isFile }.forEach { f ->
-                        appendLine("${f.relativeTo(root).path}\t${f.length()}")
+                    files.forEach { (rel, sz) ->
+                        appendLine("$rel\t$sz")
                     }
                 }
                 gz.write(manifest.toByteArray(Charsets.UTF_8))
             }
             outFile
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 }

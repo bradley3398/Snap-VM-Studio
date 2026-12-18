@@ -30,6 +30,7 @@ import com.ruralerides.snapvm.engine.QemuDiskCreator
 import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.QmpClient
 import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
+import com.ruralerides.snapvm.engine.RootfsSafeIo
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
@@ -3773,6 +3774,213 @@ class SnapVmProductionAuditTest {
                 tempRoot.deleteRecursively()
             }
         }
+
+    @Test
+    fun danglingAbsoluteSymlinks_replacedSafelyByThemeSuiteAndHardening() {
+        val tempRoot = Files.createTempDirectory("snapvm_dangling_symlink_test").toFile()
+        try {
+            // Recreate exact Debian 13 dangling symlink crash:
+            // /usr/share/icons/default/index.theme -> /etc/alternatives/x-cursor-theme
+            val defaultIconsDir = File(tempRoot, "usr/share/icons/default").apply { mkdirs() }
+            val cursorLink = File(defaultIconsDir, "index.theme").toPath()
+            Files.createSymbolicLink(cursorLink, File("/etc/alternatives/x-cursor-theme").toPath())
+            assertTrue(Files.isSymbolicLink(cursorLink))
+            assertFalse(Files.exists(cursorLink))
+
+            // Recreate dangling /etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf
+            val etcDir = File(tempRoot, "etc").apply { mkdirs() }
+            val resolvLink = File(etcDir, "resolv.conf").toPath()
+            Files.createSymbolicLink(resolvLink, File("/run/systemd/resolve/stub-resolv.conf").toPath())
+            assertTrue(Files.isSymbolicLink(resolvLink))
+            assertFalse(Files.exists(resolvLink))
+
+            val warnings = mutableListOf<String>()
+            SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
+                distroRoot = tempRoot,
+                theme = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN,
+                dpi = 144,
+                screenWidth = 2560,
+                screenHeight = 1080,
+                onWarn = { warnings.add(it) }
+            )
+            assertFalse("Dangling cursor index.theme symlink must be replaced with a real file", Files.isSymbolicLink(cursorLink))
+            assertTrue(File(defaultIconsDir, "index.theme").isFile)
+            assertTrue(File(defaultIconsDir, "index.theme").readText().contains("SnapOS-Cursor"))
+
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = tempRoot,
+                distroId = "debian_13"
+            )
+            assertFalse("Dangling resolv.conf symlink must be replaced with a real file", Files.isSymbolicLink(resolvLink))
+            assertTrue(File(etcDir, "resolv.conf").isFile)
+            assertTrue(File(etcDir, "resolv.conf").readText().contains("nameserver"))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun resolveInsideRootfs_jailsAbsoluteIntermediateSymlinkAndTraversal() {
+        val outerDir = Files.createTempDirectory("snapvm_jail_test").toFile()
+        try {
+            val rootfs = File(outerDir, "rootfs").apply { mkdirs() }
+            val varDir = File(rootfs, "var").apply { mkdirs() }
+            // Absolute intermediate symlink /var/run -> /run (must NEVER escape to host /run!)
+            Files.createSymbolicLink(File(varDir, "run").toPath(), File("/run").toPath())
+            val resolved = RootfsSafeIo.resolveInsideRootfs(rootfs, "var/run/dbus/system_bus_socket")
+            val normRoot = rootfs.toPath().toAbsolutePath().normalize()
+            val normResolved = resolved.toPath().toAbsolutePath().normalize()
+            assertTrue("Resolved path must stay strictly inside rootfs: $normResolved vs $normRoot", normResolved.startsWith(normRoot))
+
+            val written = RootfsSafeIo.safeWriteRootfsText(rootfs, "var/run/snap/test.flag", "ok")
+            assertTrue(written.isFile)
+            assertTrue(written.toPath().toAbsolutePath().normalize().startsWith(normRoot))
+            assertEquals("ok", written.readText().trim())
+
+            val escapedAttempt = RootfsSafeIo.safeWriteRootfsText(rootfs, "../../../../etc/snap_escape_test", "jailed")
+            assertTrue(escapedAttempt.toPath().toAbsolutePath().normalize().startsWith(normRoot))
+            assertTrue(escapedAttempt.isFile)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(outerDir)
+        }
+    }
+
+    @Test
+    fun rootfsSafeIo_measureAndDeleteHandleCircularAndDanglingSymlinks() {
+        val tempRoot = Files.createTempDirectory("snapvm_circular_symlink_test").toFile()
+        try {
+            val realFile = File(tempRoot, "usr/bin/hello").apply {
+                parentFile?.mkdirs()
+                writeText("1234567890")
+            }
+            val x11Dir = File(tempRoot, "usr/bin/X11").toPath()
+            // Circular symlink X11 -> .
+            Files.createSymbolicLink(x11Dir, File(".").toPath())
+            // Dangling symlink
+            val dangling = File(tempRoot, "usr/bin/broken").toPath()
+            Files.createSymbolicLink(dangling, File("/nonexistent/target/bin").toPath())
+
+            val (bytes, count) = RootfsSafeIo.measureDirectoryNoFollow(tempRoot, maxDepth = 16)
+            assertEquals(1, count)
+            assertEquals(realFile.length(), bytes)
+
+            val deleted = RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+            assertTrue("deleteDirectoryNoFollow must cleanly remove tree with circular/dangling symlinks", deleted)
+            assertFalse(tempRoot.exists())
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun containerConfigStore_atomicSaveAndBakRecoveryOnCorruption() {
+        val containerDir = Files.createTempDirectory("snapvm_config_bak_test").toFile()
+        try {
+            val config1 = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = containerDir.name,
+                name = "Debian Primary",
+                distroId = "debian_13",
+                screenWidth = 1920,
+                screenHeight = 1080,
+                dpi = 144
+            )
+            val config2 = config1.copy(name = "Debian Updated", screenWidth = 2560, screenHeight = 1080)
+
+            // First save writes config.json; second save backs up config1 into config.json.bak
+            SnapLinuxContainerConfigStore.saveConfig(containerDir, config1)
+            SnapLinuxContainerConfigStore.saveConfig(containerDir, config2)
+
+            val primaryFile = File(containerDir, "config.json")
+            val bakFile = File(containerDir, "config.json.bak")
+            assertTrue(primaryFile.isFile)
+            assertTrue("Second atomic save must create .bak backup", bakFile.isFile)
+
+            // Corrupt primary with truncated JSON -> must recover from .bak
+            primaryFile.writeText("{ \"name\": \"broken")
+            val recoveredFromTruncated = SnapLinuxContainerConfigStore.loadConfig(containerDir)
+            assertNotNull(recoveredFromTruncated)
+            assertEquals("Debian Primary", recoveredFromTruncated?.name)
+
+            // Corrupt primary with 0-byte file -> must still recover from .bak
+            primaryFile.writeText("")
+            val recoveredFromEmpty = SnapLinuxContainerConfigStore.loadConfig(containerDir)
+            assertNotNull(recoveredFromEmpty)
+            assertEquals("Debian Primary", recoveredFromEmpty?.name)
+
+            // Corrupt both primary and .bak -> must return null cleanly without throwing
+            primaryFile.writeText("NOT_JSON")
+            bakFile.writeText("")
+            assertNull(SnapLinuxContainerConfigStore.loadConfig(containerDir))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(containerDir)
+        }
+    }
+
+    @Test
+    fun prootEnvSanitization_runtimeBasics_andIoErrorFormatting() {
+        val tempRoot = Files.createTempDirectory("snapvm_proot_hardening_test").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+            val distroRoot = File(tempRoot, "rootfs").apply { mkdirs() }
+            val prootBin = File(tempRoot, "proot").apply { writeBytes(buildMinimalElfHeader(183)) }
+
+            val (_, hostEnv) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = distroRoot,
+                guestCommand = listOf("/bin/sh", "-c", "true")
+            )
+            val prootTmp = hostEnv["PROOT_TMP_DIR"].orEmpty()
+            assertTrue(
+                "PROOT_TMP_DIR must live under filesDir/proot_tmp, got: $prootTmp",
+                prootTmp == File(filesDir, SnapLinuxContainerEngine.PROOT_TMP_SUBDIR).absolutePath
+            )
+
+            // Hostile Android env vars must be stripped
+            val childEnv = mutableMapOf(
+                "LD_PRELOAD" to "/system/lib64/libsigchain.so",
+                "LD_LIBRARY_PATH" to "/system/lib64",
+                "CLASSPATH" to "/system/framework/core.jar",
+                "BOOTCLASSPATH" to "/apex/com.android.art/javalib/core-oj.jar",
+                "ANDROID_ROOT" to "/system",
+                "ANDROID_DATA" to "/data",
+                "KEEP_ME" to "yes"
+            )
+            SnapLinuxContainerEngine.applySanitizedProotEnv(childEnv, hostEnv)
+            listOf("LD_PRELOAD", "LD_LIBRARY_PATH", "CLASSPATH", "BOOTCLASSPATH", "ANDROID_ROOT", "ANDROID_DATA").forEach { key ->
+                assertFalse("$key must be stripped from child PRoot environment", childEnv.containsKey(key))
+            }
+            assertEquals("yes", childEnv["KEEP_ME"])
+            assertEquals(prootTmp, childEnv["PROOT_TMP_DIR"])
+
+            // prepareGuestRuntimeBasics creates /etc/hosts, /root, /tmp, /dev/shm & cleans stale locks
+            val staleXLock = File(distroRoot, "tmp/.X0-lock").apply { parentFile?.mkdirs(); writeText("1234") }
+            val staleXSock = File(distroRoot, "tmp/.X11-unix/X0").apply { parentFile?.mkdirs(); writeText("sock") }
+            val staleDbus = File(distroRoot, "tmp/dbus-abc123").apply { parentFile?.mkdirs(); writeText("bus") }
+            val stalePid = File(distroRoot, "tmp/session.pid").apply { parentFile?.mkdirs(); writeText("99") }
+
+            SnapLinuxContainerEngine.prepareGuestRuntimeBasics(distroRoot, cleanStaleSessionLocks = true)
+            val hostsText = File(distroRoot, "etc/hosts").readText()
+            assertTrue(hostsText.contains("127.0.0.1 localhost"))
+            assertTrue(hostsText.contains("::1 localhost"))
+            assertTrue(File(distroRoot, "root").isDirectory)
+            assertTrue(File(distroRoot, "tmp").isDirectory)
+            assertTrue(File(distroRoot, "dev/shm").isDirectory)
+            assertFalse(staleXLock.exists())
+            assertFalse(staleXSock.exists())
+            assertFalse(staleDbus.exists())
+            assertFalse(stalePid.exists())
+
+            // Error formatter highlights ENOSPC, EACCES, ENOENT cleanly
+            assertTrue(RootfsSafeIo.formatIoErrorSummary(java.io.IOException("write failed: ENOSPC (No space left on device)")).contains("ENOSPC"))
+            assertTrue(RootfsSafeIo.formatIoErrorSummary(java.io.IOException("open failed: EACCES (Permission denied)")).contains("EACCES"))
+            assertTrue(RootfsSafeIo.formatIoErrorSummary(java.io.FileNotFoundException("open failed: ENOENT (No such file or directory)")).contains("ENOENT"))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {
         val bytes = ByteArray(128)

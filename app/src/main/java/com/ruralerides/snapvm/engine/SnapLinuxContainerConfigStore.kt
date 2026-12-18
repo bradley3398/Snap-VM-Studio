@@ -193,34 +193,67 @@ object SnapLinuxContainerConfigStore {
     }
 
     /**
-     * Atomically writes [config] to `containerDir/config.json` using `.part` -> atomic move.
+     * Atomically writes [config] to `containerDir/config.json` with a `.bak` backup of the previous
+     * valid config using [RootfsSafeIo.safeWriteFileAtomic].
      */
     fun saveConfig(containerDir: File, config: SnapLinuxContainerConfig): File {
         containerDir.mkdirs()
         val dest = File(containerDir, CONFIG_FILE_NAME)
-        val part = File(containerDir, "$CONFIG_FILE_NAME.part")
-        part.writeText(serializeJson(config), Charsets.UTF_8)
-        val moved = runCatching {
-            Files.move(part.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            true
-        }.getOrDefault(false)
-        if (!moved) {
-            if (!part.renameTo(dest)) {
-                part.copyTo(dest, overwrite = true)
-                part.delete()
-            }
-        }
-        return dest
+        return RootfsSafeIo.safeWriteFileAtomic(
+            target = dest,
+            content = serializeJson(config),
+            backupBak = true,
+            executable = false
+        )
     }
 
     /**
-     * Reads `containerDir/config.json` (returning null if absent or unreadable).
+     * Reads `containerDir/config.json`. If the primary file is truncated, 0-byte, or corrupt JSON,
+     * automatically recovers from `config.json.bak` and logs a warning. Returns null only when
+     * neither primary nor backup contains a valid config.
      */
     fun loadConfig(containerDir: File): SnapLinuxContainerConfig? {
         val file = File(containerDir, CONFIG_FILE_NAME)
-        if (!file.isFile) return null
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return null
-        return deserializeJson(text, fallbackContainerId = containerDir.name)
+        val bakFile = File(containerDir, "$CONFIG_FILE_NAME.bak")
+
+        fun tryParse(candidate: File): SnapLinuxContainerConfig? {
+            if (!candidate.isFile || candidate.length() <= 2L) return null
+            val text = runCatching { candidate.readText(Charsets.UTF_8).trim() }.getOrNull() ?: return null
+            if (!text.startsWith("{") || !text.endsWith("}")) return null
+            return runCatching {
+                deserializeJson(text, fallbackContainerId = containerDir.name)
+            }.getOrNull()
+        }
+
+        if (file.isFile) {
+            tryParse(file)?.let { return it }
+            runCatching {
+                android.util.Log.w(
+                    "SnapLinuxConfig",
+                    "Corrupt or truncated ${file.name} in ${containerDir.name}; attempting .bak recovery"
+                )
+            }
+        }
+        if (bakFile.isFile) {
+            tryParse(bakFile)?.let { recovered ->
+                runCatching {
+                    RootfsSafeIo.safeWriteFileAtomic(
+                        target = file,
+                        content = serializeJson(recovered),
+                        backupBak = false,
+                        executable = false
+                    )
+                }
+                return recovered
+            }
+            runCatching {
+                android.util.Log.w(
+                    "SnapLinuxConfig",
+                    "Backup ${bakFile.name} in ${containerDir.name} is also unreadable; caller should fall back to defaults"
+                )
+            }
+        }
+        return null
     }
 
     fun serializeJson(c: SnapLinuxContainerConfig): String = buildString {

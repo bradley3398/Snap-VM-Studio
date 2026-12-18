@@ -426,6 +426,29 @@ class WinlatorXServer(
         }
     }
 
+    /**
+     * Bounded loopback readiness poll confirming TCP `127.0.0.1:(6000 + display)` is accepting
+     * connections before launching PRoot / XFCE / Wine clients.
+     */
+    fun waitForTcpReady(timeoutMs: Long = 1500L): Boolean {
+        val srv = tcpServerSocket ?: return false
+        val port = srv.localPort
+        if (port <= 0 || srv.isClosed) return false
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(100L)
+        while (System.currentTimeMillis() < deadline) {
+            if (!running.get() || srv.isClosed) return false
+            val ok = runCatching {
+                java.net.Socket().use { probe ->
+                    probe.connect(java.net.InetSocketAddress("127.0.0.1", port), 150)
+                    true
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+            runCatching { Thread.sleep(25L) }
+        }
+        return false
+    }
+
     fun start(): Boolean = synchronized(socketLifecycleLock) {
         if (!running.compareAndSet(false, true)) return true
         val x11ExceptionHandler = CoroutineExceptionHandler { _, throwable ->

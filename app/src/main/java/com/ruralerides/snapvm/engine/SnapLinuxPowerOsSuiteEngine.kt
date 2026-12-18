@@ -411,7 +411,8 @@ object SnapLinuxPowerOsSuiteEngine {
     fun writeXfce4KeyboardShortcutsXml(home: File): File {
         val xfconfDir = File(home, ".config/xfce4/xfconf/xfce-perchannel-xml").apply { mkdirs() }
         val file = File(xfconfDir, "xfce4-keyboard-shortcuts.xml")
-        file.writeText(
+        RootfsSafeIo.safeWriteFileAtomic(
+            file,
             """
             <?xml version="1.0" encoding="UTF-8"?>
             <channel name="xfce4-keyboard-shortcuts" version="1.0">
@@ -453,7 +454,8 @@ object SnapLinuxPowerOsSuiteEngine {
     fun writeThunarCustomActionsXml(home: File): File {
         val thunarDir = File(home, ".config/Thunar").apply { mkdirs() }
         val file = File(thunarDir, "uca.xml")
-        file.writeText(
+        RootfsSafeIo.safeWriteFileAtomic(
+            file,
             """
             <?xml version="1.0" encoding="UTF-8"?>
             <actions>
@@ -580,7 +582,8 @@ object SnapLinuxPowerOsSuiteEngine {
         theme: SnapOsThemeAndBrandingEngine.SnapOsThemeId = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN
     ) {
         val rofiDir = File(home, ".config/rofi").apply { mkdirs() }
-        File(rofiDir, "config.rasi").writeText(
+        RootfsSafeIo.safeWriteFileAtomic(
+            File(rofiDir, "config.rasi"),
             """
             configuration {
                 modi: "drun,window,run,filebrowser,calc,emoji";
@@ -597,7 +600,8 @@ object SnapLinuxPowerOsSuiteEngine {
             @theme "~/.config/rofi/snapos-obsidian.rasi"
             """.trimIndent() + "\n"
         )
-        File(rofiDir, "snapos-obsidian.rasi").writeText(
+        RootfsSafeIo.safeWriteFileAtomic(
+            File(rofiDir, "snapos-obsidian.rasi"),
             """
             * {
                 bg: ${theme.bgHex};
@@ -637,7 +641,8 @@ object SnapLinuxPowerOsSuiteEngine {
         )
 
         val conkyDir = File(home, ".config/conky").apply { mkdirs() }
-        File(conkyDir, "conky.conf").writeText(
+        RootfsSafeIo.safeWriteFileAtomic(
+            File(conkyDir, "conky.conf"),
             """
             conky.config = {
                 alignment = 'top_right',
@@ -690,7 +695,9 @@ object SnapLinuxPowerOsSuiteEngine {
         val tokenHeader = if (apiToken.isNotBlank()) "-H \"X-SnapAPI-Token: $apiToken\"" else ""
 
         // Quiet Rural Erides MOTD
-        File(etcDir, "motd").writeText(
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "etc/motd",
             "SnapVM Studio v2.0 • Keep It Rural Y'all — @bradleycallison\n"
         )
 
@@ -1128,15 +1135,10 @@ object SnapLinuxPowerOsSuiteEngine {
         )
 
         scripts.forEach { (name, body) ->
-            File(usrLocalBin, name).apply {
-                writeText(body + "\n")
-                setExecutable(true, false)
-            }
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/local/bin/$name", body + "\n", executable = true)
         }
 
         // Write SnapOS Settings + Mousepad + Steam `.desktop` files so pinned launchers always resolve
-        val appsDir = File(distroRoot, "usr/share/applications").apply { mkdirs() }
-        val desktopDir = File(home, "Desktop").apply { mkdirs() }
         val extraEntries = listOf(
             Triple("snapos-settings.desktop", "SnapOS Settings", "snapos-settings") to "preferences-system",
             Triple("mousepad.desktop", "Text Editor (Mousepad)", "sh -c 'mousepad || geany || xfce4-terminal -e nano'") to "accessories-text-editor",
@@ -1155,10 +1157,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 Categories=System;Utility;Game;
                 X-SnapVM-Trusted=true
             """.trimIndent() + "\n"
-            File(appsDir, fileName).apply {
-                writeText(body)
-                setExecutable(true, false)
-            }
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/applications/$fileName", body, executable = true)
         }
         // Pre-trusted Desktop shortcuts
         listOf(
@@ -1169,21 +1168,21 @@ object SnapLinuxPowerOsSuiteEngine {
             "SnapOS-Settings.desktop" to ("SnapOS Settings" to ("snapos-settings" to "preferences-system"))
         ).forEach { (fileName, spec) ->
             val (title, execIcon) = spec
-            File(desktopDir, fileName).apply {
-                writeText(
-                    """
-                    [Desktop Entry]
-                    Version=1.0
-                    Type=Application
-                    Name=$title
-                    Exec=${execIcon.first}
-                    Icon=${execIcon.second}
-                    Terminal=false
-                    X-SnapVM-Trusted=true
-                    """.trimIndent() + "\n"
-                )
-                setExecutable(true, false)
-            }
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/Desktop/$fileName",
+                """
+                [Desktop Entry]
+                Version=1.0
+                Type=Application
+                Name=$title
+                Exec=${execIcon.first}
+                Icon=${execIcon.second}
+                Terminal=false
+                X-SnapVM-Trusted=true
+                """.trimIndent() + "\n",
+                executable = true
+            )
         }
     }
 }
