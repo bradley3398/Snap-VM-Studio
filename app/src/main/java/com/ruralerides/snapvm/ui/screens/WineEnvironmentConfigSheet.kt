@@ -1133,6 +1133,32 @@ internal fun WineGeneralTab(
             }
         }
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Verbose X11/Process Debug Log",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Off by default (quiet err+all/-all for zero window-drag lag). Enable to trace +x11drv, +loaddll, and explorer startup.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = config.verboseX11DebugLog,
+                onCheckedChange = { onChange(config.copy(verboseX11DebugLog = it)) },
+                modifier = Modifier.testTag("wine_verbose_x11_debug_toggle")
+            )
+        }
+
         Text(
             text = "DirectInput Mouse Warp Mode (MouseWarpOverride)",
             style = MaterialTheme.typography.labelMedium,

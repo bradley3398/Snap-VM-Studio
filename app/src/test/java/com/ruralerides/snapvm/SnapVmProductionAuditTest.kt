@@ -29,7 +29,13 @@ import com.ruralerides.snapvm.engine.QemuCrashAnalyzer
 import com.ruralerides.snapvm.engine.QemuDiskCreator
 import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.QmpClient
+import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
+import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
+import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
+import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
+import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
 import com.ruralerides.snapvm.engine.SnapVmArchiveManager
 import com.ruralerides.snapvm.engine.SnapVmCrashShield
 import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner
@@ -74,6 +80,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1509,7 +1516,8 @@ class SnapVmProductionAuditTest {
                 isWinebootInit = false,
                 preferAbstractUnixDisplay = true,
                 tcpDisplayBound = true,
-                filesystemUnixDisplayBound = true
+                filesystemUnixDisplayBound = true,
+                verboseX11DebugLog = true
             )
             assertEquals("127.0.0.1:0", env["DISPLAY"])
             val wineDebug = env["WINEDEBUG"].orEmpty()
@@ -1703,7 +1711,8 @@ class SnapVmProductionAuditTest {
                 nativeLibraryDir = tempRoot.absolutePath,
                 prefixDir = prefixDir,
                 isWinebootInit = true,
-                disableWineVulkan = false
+                disableWineVulkan = false,
+                verboseX11DebugLog = true
             )
             assertTrue(
                 "LD_LIBRARY_PATH must retain Turnip directory on ARM64EC Proton: ${env["LD_LIBRARY_PATH"]}",
@@ -2998,6 +3007,275 @@ class SnapVmProductionAuditTest {
             assertEquals(binDir.absolutePath, hostEnv["LD_LIBRARY_PATH"])
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Quiet default WINEDEBUG eliminates x11drv spam while verboseX11DebugLog toggle enables trace channels`() {
+        val tempRoot = Files.createTempDirectory("snapvm_quiet_winedebug_audit").toFile()
+        try {
+            val protonRoot = File(tempRoot, "wine_rootfs/bionic_proton_x86_64").apply {
+                File(this, "bin").mkdirs()
+                File(this, "lib/wine/arm64ec-windows").mkdirs()
+                File(this, "lib/wine/aarch64-unix").mkdirs()
+                File(this, "bin/wine").writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64))
+            }
+            val prefixDir = File(tempRoot, "wine_prefix_quiet").apply {
+                File(this, "drive_c/windows/system32").mkdirs()
+            }
+
+            // Default launch (verboseX11DebugLog = false) must stay quiet without +x11drv / trace+x11drv drag spam
+            val quietEnv = WineLaunchSpecBuilder.buildWineProcessEnv(
+                baseEnv = mutableMapOf("WINEDEBUG" to "err+all"),
+                filesDir = tempRoot,
+                wineRootfs = protonRoot,
+                nativeLibraryDir = tempRoot.absolutePath,
+                prefixDir = prefixDir,
+                isWinebootInit = false
+            )
+            val quietDebug = quietEnv["WINEDEBUG"].orEmpty()
+            assertEquals("err+all,fixme-all,warn-all", quietDebug)
+            assertFalse("Default quiet WINEDEBUG must NOT include trace+x11drv: $quietDebug", quietDebug.contains("trace+x11drv"))
+            assertFalse("Default quiet WINEDEBUG must NOT include +x11drv: $quietDebug", quietDebug.contains("+x11drv"))
+
+            // Config toggle serialization round-trip
+            val cfg = WineContainerConfig(containerId = 101, verboseX11DebugLog = true)
+            assertTrue(cfg.resolveWineDebugChannels().contains("x11drv"))
+            val defaultCfg = WineContainerConfig(containerId = 102)
+            assertFalse(defaultCfg.verboseX11DebugLog)
+            assertEquals("err+all,fixme-all,warn-all", defaultCfg.resolveWineDebugChannels())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Multi-container SnapLinux config persistence, edit without wiping rootfs, clone, and rootfs cache work end-to-end`() = kotlinx.coroutines.runBlocking {
+        val tempRoot = Files.createTempDirectory("snapvm_multicontainer_audit").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+            val prootBin = File(SnapLinuxContainerEngine.snapLinuxBinDir(filesDir), "proot").apply {
+                writeBytes(buildMinimalElfHeader(SnapLinuxContainerEngine.ELF_MACHINE_AARCH64))
+                setExecutable(true, false)
+            }
+
+            // 1. Rootfs tarball cache hit check
+            val fakeTar = File(tempRoot, "debian.tar.xz").apply { writeBytes(ByteArray(128 * 1024) { 0x42 }) }
+            val cached = SnapLinuxContainerEngine.cacheRootfsTarball(filesDir, "debian_13", fakeTar, "tar.xz")
+            assertEquals(cached.absolutePath, SnapLinuxContainerEngine.findCachedRootfsTarball(filesDir, "debian_13")?.absolutePath)
+
+            // 2. Create two independent named containers with distinct config.json files
+            val id1 = SnapLinuxContainerEngine.generateUniqueContainerId(filesDir, "Debian Work", "debian_13")
+            val cDir1 = SnapLinuxContainerEngine.containerDir(filesDir, id1)
+            val rootfs1 = File(cDir1, "rootfs").apply {
+                File(this, "bin").mkdirs()
+                File(this, "bin/sh").writeText("#!/bin/sh\n")
+                File(this, "etc").mkdirs()
+                File(this, "etc/debian_version").writeText("13.0\n")
+                File(this, "root/user_notes.txt").apply {
+                    parentFile?.mkdirs()
+                    writeText("keep-my-data-intact")
+                }
+            }
+            val cfg1 = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = id1,
+                name = "Debian Work",
+                distroId = "debian_13",
+                desktopProfileId = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20.id,
+                resolutionPresetId = SnapLinuxContainerConfigStore.ResolutionPreset.FHD_1080P.id,
+                screenWidth = 1920,
+                screenHeight = 1080,
+                dpi = 144,
+                scalingMode = SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT,
+                vsyncEnabled = true,
+                autoFullscreenLandscape = true,
+                desktopLayout = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.MACOS_STYLE,
+                themeId = SnapOsThemeAndBrandingEngine.SnapOsThemeId.RURAL_BLUE_GREEN,
+                accentColorHex = "#22C55E",
+                enableConkyHud = true,
+                gpuBackend = SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK,
+                powerProfile = SnapLinuxContainerConfigStore.LinuxPowerProfile.PERFORMANCE_TURBO,
+                enableMangoHud = true,
+                prewireSteamBox64 = true,
+                safeModeForced = false,
+                pulseAudioEnabled = true,
+                micPassthroughEnabled = true,
+                mountSnapShared = true,
+                mountWineDrives = true,
+                extraBindMounts = listOf("/sdcard/Projects:/mnt/projects"),
+                customEnvVars = mapOf("MY_EDITOR" to "nvim", "RUST_LOG" to "info"),
+                onBootScript = "echo snapos-boot-ok"
+            )
+            SnapLinuxContainerConfigStore.saveConfig(cDir1, cfg1)
+            val reloaded = SnapLinuxContainerConfigStore.loadConfig(cDir1)
+            assertNotNull("Saved config.json must reload cleanly", reloaded)
+            assertEquals("Debian Work", reloaded?.name)
+            assertEquals(1920, reloaded?.screenWidth)
+            assertEquals(1080, reloaded?.screenHeight)
+            assertEquals(144, reloaded?.dpi)
+            assertEquals(SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT, reloaded?.scalingMode)
+            assertTrue(reloaded?.autoFullscreenLandscape == true)
+            assertEquals(SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.MACOS_STYLE, reloaded?.desktopLayout)
+            assertEquals("#22C55E", reloaded?.accentColorHex)
+            assertTrue(reloaded?.enableConkyHud == true)
+            assertTrue(reloaded?.enableMangoHud == true)
+            assertTrue(reloaded?.prewireSteamBox64 == true)
+            assertEquals(listOf("/sdcard/Projects:/mnt/projects"), reloaded?.extraBindMounts)
+            assertEquals("nvim", reloaded?.customEnvVars?.get("MY_EDITOR"))
+            assertEquals("echo snapos-boot-ok", reloaded?.onBootScript)
+
+            // 3. listInstalledDistros discovers multi-container + saveAndApplyContainerConfig updates config WITHOUT wiping user files
+            val listed = SnapLinuxContainerEngine.listInstalledDistros(filesDir)
+            assertEquals(1, listed.size)
+            val inst = listed.first()
+            assertEquals(id1, inst.containerId)
+
+            val updatedCfg = inst.config.copy(
+                screenWidth = 2560,
+                screenHeight = 1080,
+                dpi = 120,
+                desktopLayout = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.UBUNTU_LEFT_DOCK
+            )
+            val applied = SnapLinuxContainerEngine.saveAndApplyContainerConfig(filesDir, inst, updatedCfg, isAdrenoGpu = true).getOrThrow()
+            assertEquals(2560, applied.config.screenWidth)
+            assertEquals(1080, applied.config.screenHeight)
+            assertEquals("keep-my-data-intact", File(rootfs1, "root/user_notes.txt").readText())
+            assertTrue("on_boot.sh must be generated", File(rootfs1, "root/.config/snapos/on_boot.sh").isFile)
+            assertTrue("/etc/machine-id must be 32-hex", File(rootfs1, "etc/machine-id").readText().trim().length == 32)
+            assertEquals(
+                File(rootfs1, "etc/machine-id").readText().trim(),
+                File(rootfs1, "var/lib/dbus/machine-id").readText().trim()
+            )
+
+            // 4. Clone container creates independent copy
+            val cloned = SnapLinuxContainerEngine.cloneContainer(filesDir, applied, "Debian Gaming", isAdrenoGpu = false).getOrThrow()
+            assertNotEquals(applied.containerId, cloned.containerId)
+            assertEquals("Debian Gaming", cloned.displayTitle)
+            assertEquals("keep-my-data-intact", File(cloned.rootDir, "root/user_notes.txt").readText())
+            assertEquals(2, SnapLinuxContainerEngine.listInstalledDistros(filesDir).size)
+
+            // 5. buildProotCommand wires /dev/shm, /mnt/WineDrives, extraBindMounts, customEnvVars, MangoHud, and NEVER forces Turnip on non-Adreno!
+            val (nonAdrenoCmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = cloned.rootDir,
+                guestCommand = listOf("/bin/sh", "-c", "env"),
+                config = cloned.config,
+                isAdrenoGpu = false
+            )
+            assertTrue("PRoot must bind writable /dev/shm", nonAdrenoCmd.any { it.endsWith(":/dev/shm") })
+            assertTrue("PRoot must bind /mnt/WineDrives", nonAdrenoCmd.any { it.endsWith(":/mnt/WineDrives") })
+            assertTrue("PRoot must bind custom extra mount", nonAdrenoCmd.any { it == "/sdcard/Projects:/mnt/projects" })
+            assertTrue("PRoot must pass custom env var", nonAdrenoCmd.any { it == "MY_EDITOR=nvim" })
+            assertTrue("PRoot must pass MANGOHUD=1 when enabled", nonAdrenoCmd.any { it == "MANGOHUD=1" })
+            assertFalse("Non-Adreno GPU must NEVER receive freedreno/Turnip ICD", nonAdrenoCmd.any { it.contains("freedreno_icd") })
+
+            val (adrenoCmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = applied.rootDir,
+                guestCommand = listOf("/bin/sh", "-c", "env"),
+                config = applied.config,
+                isAdrenoGpu = true
+            )
+            assertTrue("Adreno GPU with TURNIP_ZINK must export zink", adrenoCmd.any { it == "MESA_LOADER_DRIVER_OVERRIDE=zink" })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Borderless XFCE4 startup order, 4-mode desktop layouts, Power-OS suite, Steam 64-bit and SnapStore commands verify cleanly`() {
+        val tempRoot = Files.createTempDirectory("snapvm_poweros_suite_audit").toFile()
+        try {
+            val rootfs = File(tempRoot, "debian_rootfs").apply {
+                File(this, "etc").mkdirs()
+                File(this, "etc/debian_version").writeText("13.0\n")
+            }
+
+            // 1. Borderless XFCE4 startup must launch xfwm4 --compositor=off --daemon BEFORE xfce4-panel & xfdesktop
+            val xfceCmd = SnapLinuxDesktopSessionManager.buildDesktopSessionShellCommand(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                enableConkyHud = true
+            )
+            val idxXfwm4 = xfceCmd.indexOf("xfwm4 --compositor=off --daemon")
+            val idxPanel = xfceCmd.indexOf("xfce4-panel")
+            val idxDesktop = xfceCmd.indexOf("xfdesktop --disable-wm-check")
+            assertTrue("XFCE4 session must launch xfwm4 --compositor=off --daemon", idxXfwm4 >= 0)
+            assertTrue("xfwm4 must launch BEFORE xfce4-panel", idxXfwm4 < idxPanel)
+            assertTrue("xfwm4 must launch BEFORE xfdesktop", idxXfwm4 < idxDesktop)
+            assertTrue("Conky must launch when enableConkyHud=true", xfceCmd.contains("conky -d"))
+
+            // 2. All 4 Desktop Layout modes generate distinct valid xfce4-panel.xml configs
+            val layouts = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.entries
+            assertEquals(4, layouts.size)
+            val panelXmls = layouts.map { SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(it) }
+            assertEquals(4, panelXmls.distinct().size)
+            assertTrue(panelXmls[0].contains("position-locked"))
+
+            // 3. Power-OS Suite injects borderless xfce4-desktop.xml, 12 Thunar uca.xml actions, snap-svc, rofi, conky, PRoot-safe firefox & snap-steam
+            SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
+                distroRoot = rootfs,
+                theme = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN,
+                dpi = 144,
+                desktopLayout = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
+                screenWidth = 1920,
+                screenHeight = 1080,
+                isAdrenoGpu = true,
+                enableMangoHud = true
+            )
+            val desktopXml = File(rootfs, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml").readText()
+            assertTrue("xfce4-desktop.xml must disable separate Desktop window frame via root wallpaper", desktopXml.contains("last-image"))
+            val ucaXml = File(rootfs, "root/.config/Thunar/uca.xml").readText()
+            assertTrue("Thunar uca.xml must contain SnapVM Proton 11 Wine action", ucaXml.contains("Open in SnapVM Proton 11") && ucaXml.contains("snap-wine"))
+            assertTrue("Thunar uca.xml must contain Run AppImage FUSE-less action", ucaXml.contains("snap-appimage"))
+            val snapSvc = File(rootfs, "usr/local/bin/snap-svc").readText()
+            assertTrue("snap-svc must bind SSH on PRoot-safe port 2222", snapSvc.contains("2222"))
+            assertTrue("snap-svc must support code-server and vnc", snapSvc.contains("code-server") && snapSvc.contains("vnc"))
+            assertTrue("PRoot-safe firefox wrapper must disable sandbox", File(rootfs, "usr/local/bin/firefox").readText().contains("MOZ_DISABLE_CONTENT_SANDBOX=1"))
+            assertTrue("conky.conf must exist", File(rootfs, "root/.config/conky/conky.conf").isFile)
+            assertTrue("rofi config.rasi must exist", File(rootfs, "root/.config/rofi/config.rasi").isFile)
+            assertTrue("snapos-settings must exist", File(rootfs, "usr/local/bin/snapos-settings").isFile)
+            assertTrue("snap-webapp must exist", File(rootfs, "usr/local/bin/snap-webapp").isFile)
+            assertTrue("snap-clean-cache must exist", File(rootfs, "usr/local/bin/snap-clean-cache").isFile)
+            assertTrue("snap-steam must include -no-cef-sandbox & box64", File(rootfs, "usr/local/bin/snap-steam").readText().contains("-no-cef-sandbox"))
+            assertTrue("MangoHud.conf must exist", File(rootfs, "root/.config/MangoHud/MangoHud.conf").isFile)
+
+            // 4. 64-bit Steam glibc vs musl (Alpine) compatibility check
+            val debianSpec = SnapLinuxContainerEngine.DISTRO_CATALOG.first { it.id == "debian_13" }
+            val alpineSpec = SnapLinuxContainerEngine.DISTRO_CATALOG.first { it.id == "alpine_3_21" }
+            val debianInst = SnapLinuxContainerEngine.InstalledSnapLinuxInstance(debianSpec, rootfs, SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20, 1.25f, 0L)
+            val alpineRoot = File(tempRoot, "alpine_rootfs").apply {
+                File(this, "etc").mkdirs()
+                File(this, "etc/alpine-release").writeText("3.21.3\n")
+            }
+            val alpineInst = SnapLinuxContainerEngine.InstalledSnapLinuxInstance(alpineSpec, alpineRoot, SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20, 1.25f, 0L)
+            assertTrue(
+                "Debian 13 glibc must support 64-bit Steam + Box64",
+                SnapLinuxSteamAndGamingEngine.checkDistroSteamCompatibility(debianInst.rootDir, debianInst.distro.pkgManager).supportedNatively
+            )
+            val alpineCompat = SnapLinuxSteamAndGamingEngine.checkDistroSteamCompatibility(alpineInst.rootDir, alpineInst.distro.pkgManager)
+            assertFalse("Alpine musl must be flagged incompatible for glibc Steam", alpineCompat.supportedNatively)
+            assertTrue("Alpine guidance must recommend Debian 13 or Proton 11", alpineCompat.reason.contains("Debian 13") || alpineCompat.offerDebianContainerSwitch)
+
+            // 5. Fullscreen & Scaling Mode state transitions
+            SnapLinuxDesktopSessionManager.setFullscreen(true)
+            assertTrue(SnapLinuxDesktopSessionManager.state.value.isFullscreen)
+            SnapLinuxDesktopSessionManager.setScalingMode(null, SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN)
+            assertEquals(SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN, SnapLinuxDesktopSessionManager.state.value.scalingMode)
+            SnapLinuxDesktopSessionManager.setFullscreen(false)
+            assertFalse(SnapLinuxDesktopSessionManager.state.value.isFullscreen)
+
+            // 6. SnapStore remove & update-all commands
+            assertTrue(SnapStoreAndAppHubEngine.buildRemoveCommand(SnapLinuxContainerEngine.PackageManagerKind.APT, listOf("gimp")).contains("apt-get remove -y gimp"))
+            assertTrue(SnapStoreAndAppHubEngine.buildUpdateAllCommand(SnapLinuxContainerEngine.PackageManagerKind.APK).contains("apk upgrade"))
+            assertTrue(SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.any { it.id == "retroarch" })
+            assertTrue(SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.any { it.id == "steam_box64" })
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 

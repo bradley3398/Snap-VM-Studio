@@ -383,7 +383,9 @@ object SnapStorageManager {
             "Wine & Proton Runtimes" to listOf(File(filesDir, "wine_rootfs")),
             "Wine Containers & Prefixes" to emptyList(),
             "QEMU Disks & OS ISOs" to listOf(File(filesDir, "isos")),
-            "SnapLinux Rootfs" to listOf(
+            "SnapLinux Containers & Cache" to listOf(
+                File(filesDir, SnapLinuxContainerEngine.CONTAINERS_DIR_NAME),
+                File(filesDir, SnapLinuxContainerEngine.ROOTFS_CACHE_DIR_NAME),
                 File(filesDir, SnapLinuxContainerEngine.ROOTFS_DIR_NAME),
                 File(filesDir, SnapLinuxContainerEngine.BIN_DIR_NAME),
                 File(filesDir, "snaplinux")

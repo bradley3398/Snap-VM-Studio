@@ -135,14 +135,34 @@ object SnapStoreAndAppHubEngine {
     )
 
     val CURATED_LINUX_APPS: List<CuratedLinuxApp> = listOf(
-        CuratedLinuxApp("firefox", "Firefox", "Browser", "Desktop web browser with full extension support.", "firefox-esr", "firefox", "firefox", "firefox"),
+        // Browsers & Productivity
+        CuratedLinuxApp("firefox", "Firefox", "Browser", "Desktop web browser with PRoot-safe sandbox wrapper & extensions.", "firefox-esr", "firefox", "firefox", "firefox"),
+        CuratedLinuxApp("chromium", "Chromium", "Browser", "Open-source Chromium browser for web apps & devtools.", "chromium", "chromium", "chromium", "chromium"),
         CuratedLinuxApp("libreoffice", "LibreOffice", "Productivity", "Complete desktop office suite (Writer, Calc, Impress).", "libreoffice", "libreoffice-still", "libreoffice", "libreoffice"),
+        CuratedLinuxApp("obsidian_notes", "Mousepad & Notes", "Productivity", "Fast distraction-free desktop text & markdown editor.", "mousepad", "mousepad", "mousepad", "mousepad"),
+        // Developer & Creative
         CuratedLinuxApp("vscode", "VS Code / Code-OSS", "Developer", "Full desktop code editor & integrated terminal.", "code-oss", "code", "code-oss", "code"),
-        CuratedLinuxApp("gimp", "GIMP", "Creative", "Open-source raster image & photo editor.", "gimp", "gimp", "gimp", "gimp"),
-        CuratedLinuxApp("vlc", "VLC Media Player", "Media", "Universal media player routed to PulseAudio 127.0.0.1:4713.", "vlc", "vlc", "vlc", "vlc"),
         CuratedLinuxApp("geany", "Geany IDE", "Developer", "Fast lightweight GTK code editor & IDE.", "geany", "geany", "geany", "geany"),
+        CuratedLinuxApp("gimp", "GIMP", "Creative", "Open-source raster image & photo editor.", "gimp", "gimp", "gimp", "gimp"),
+        CuratedLinuxApp("inkscape", "Inkscape", "Creative", "Professional SVG vector graphics editor.", "inkscape", "inkscape", "inkscape", "inkscape"),
+        CuratedLinuxApp("krita", "Krita", "Creative", "Digital painting and illustration studio.", "krita", "krita", "krita", "krita"),
+        CuratedLinuxApp("blender", "Blender 3D", "Creative", "3D modeling, animation, and rendering suite.", "blender", "blender", "blender", "blender"),
+        CuratedLinuxApp("audacity", "Audacity", "Creative", "Multi-track audio editor routed to PulseAudio.", "audacity", "audacity", "audacity", "audacity"),
+        CuratedLinuxApp("vlc", "VLC Media Player", "Media", "Universal media player routed to PulseAudio 127.0.0.1:4713.", "vlc", "vlc", "vlc", "vlc"),
+        // Gaming & Emulators
+        CuratedLinuxApp("steam_box64", "Steam (64-bit + Box64)", "Gaming", "64-bit Steam runtime with Box64/Box86 & MangoHud (glibc Debian/Ubuntu).", "box64", "box64", "mangohud", "mangohud"),
+        CuratedLinuxApp("mangohud", "MangoHud Overlay", "Gaming", "Live FPS, frametime & thermal HUD for OpenGL/Vulkan games.", "mangohud", "mangohud", "mangohud", "mangohud"),
+        CuratedLinuxApp("lutris", "Lutris Game Hub", "Gaming", "Unified Linux & Wine game library manager.", "lutris", "lutris", "lutris", "lutris"),
+        CuratedLinuxApp("retroarch", "RetroArch", "Gaming", "Multi-system retro emulator frontend with libretro cores.", "retroarch", "retroarch", "retroarch", "retroarch"),
+        CuratedLinuxApp("ppsspp", "PPSSPP (PSP)", "Gaming", "High-speed Sony PSP emulator for ARM64 Linux.", "ppsspp", "ppsspp", "ppsspp", "ppsspp"),
+        CuratedLinuxApp("dolphin_emu", "Dolphin (GC/Wii)", "Gaming", "Nintendo GameCube & Wii emulator.", "dolphin-emu", "dolphin-emu", "dolphin-emu", "dolphin-emu"),
+        CuratedLinuxApp("dosbox_x", "DOSBox-X", "Gaming", "Classic DOS & Windows 9x retro PC emulator.", "dosbox", "dosbox", "dosbox", "dosbox"),
+        CuratedLinuxApp("scummvm", "ScummVM", "Gaming", "Classic point-and-click adventure game engine.", "scummvm", "scummvm", "scummvm", "scummvm"),
+        // System & Terminal
         CuratedLinuxApp("htop", "htop Monitor", "System", "Interactive process & CPU cluster viewer.", "htop", "htop", "htop", "htop"),
-        CuratedLinuxApp("tmux", "tmux Multiplexer", "Terminal", "Persistent terminal sessions & splits.", "tmux", "tmux", "tmux", "tmux")
+        CuratedLinuxApp("tmux", "tmux Multiplexer", "Terminal", "Persistent terminal sessions & splits.", "tmux", "tmux", "tmux", "tmux"),
+        CuratedLinuxApp("rofi", "Rofi App Launcher", "System", "Keyboard-driven application & command palette.", "rofi", "rofi", "rofi", "rofi"),
+        CuratedLinuxApp("conky", "Conky Desktop HUD", "System", "Transparent desktop telemetry overlay.", "conky-std", "conky", "conky", "conky")
     )
 
     fun buildInstallCommand(
@@ -152,6 +172,35 @@ object SnapStoreAndAppHubEngine {
         val clean = packages.map { it.trim() }.filter { it.matches(Regex("[a-zA-Z0-9.+@_-]+")) }
         if (clean.isEmpty()) return pm.updateCmd
         return "${pm.updateCmd} && ${pm.installPrefix} ${clean.joinToString(" ")}"
+    }
+
+    fun buildRemoveCommand(
+        pm: SnapLinuxContainerEngine.PackageManagerKind,
+        packages: List<String>
+    ): String {
+        val clean = packages.map { it.trim() }.filter { it.matches(Regex("[a-zA-Z0-9.+@_-]+")) }
+        if (clean.isEmpty()) return "true"
+        return when (pm) {
+            SnapLinuxContainerEngine.PackageManagerKind.APT ->
+                "DEBIAN_FRONTEND=noninteractive apt-get remove -y ${clean.joinToString(" ")} && apt-get autoremove -y"
+            SnapLinuxContainerEngine.PackageManagerKind.APK ->
+                "apk del ${clean.joinToString(" ")}"
+            SnapLinuxContainerEngine.PackageManagerKind.PACMAN ->
+                "pacman -Rs --noconfirm ${clean.joinToString(" ")}"
+            SnapLinuxContainerEngine.PackageManagerKind.DNF ->
+                "dnf remove -y ${clean.joinToString(" ")}"
+        }
+    }
+
+    fun buildUpdateAllCommand(pm: SnapLinuxContainerEngine.PackageManagerKind): String = when (pm) {
+        SnapLinuxContainerEngine.PackageManagerKind.APT ->
+            "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"
+        SnapLinuxContainerEngine.PackageManagerKind.APK ->
+            "apk update && apk upgrade"
+        SnapLinuxContainerEngine.PackageManagerKind.PACMAN ->
+            "pacman -Syu --noconfirm"
+        SnapLinuxContainerEngine.PackageManagerKind.DNF ->
+            "dnf upgrade -y"
     }
 
     fun buildBrokenPackageRepairCommand(pm: SnapLinuxContainerEngine.PackageManagerKind): String =
@@ -170,7 +219,7 @@ object SnapStoreAndAppHubEngine {
     ): SnapLinuxContainerEngine.ProotCommandResult = withContext(Dispatchers.IO) {
         val pm = SnapLinuxContainerEngine.detectPackageManager(distro.rootDir, distro.distro.pkgManager)
         val cmd = buildInstallCommand(pm, packages)
-        onLogLine("[SnapStore] Installing '$itemTitle' in ${distro.distro.displayName} (${pm.binary})...")
+        onLogLine("[SnapStore] Installing '$itemTitle' in ${distro.displayTitle} (${pm.binary})...")
         onLogLine("[SnapStore] $ $cmd")
         val res = SnapLinuxContainerEngine.runProotCommandStreaming(
             context = context,
@@ -185,6 +234,62 @@ object SnapStoreAndAppHubEngine {
             onLogLine("[SnapStore ERROR] Install '$itemTitle' exited with code ${res.exitCode}.")
         }
         res
+    }
+
+    suspend fun removePackagesInDistro(
+        context: Context,
+        distro: SnapLinuxContainerEngine.InstalledSnapLinuxInstance,
+        packages: List<String>,
+        itemTitle: String,
+        onLogLine: (String) -> Unit
+    ): SnapLinuxContainerEngine.ProotCommandResult = withContext(Dispatchers.IO) {
+        val pm = SnapLinuxContainerEngine.detectPackageManager(distro.rootDir, distro.distro.pkgManager)
+        val cmd = buildRemoveCommand(pm, packages)
+        onLogLine("[SnapStore] Removing '$itemTitle' from ${distro.displayTitle} (${pm.binary})...")
+        onLogLine("[SnapStore] $ $cmd")
+        SnapLinuxContainerEngine.runProotCommandStreaming(
+            context = context,
+            distroRoot = distro.rootDir,
+            shellCommand = cmd,
+            processTag = "snapstore_remove_${itemTitle.take(16)}",
+            onLogLine = onLogLine
+        )
+    }
+
+    suspend fun updateAllPackagesInDistro(
+        context: Context,
+        distro: SnapLinuxContainerEngine.InstalledSnapLinuxInstance,
+        onLogLine: (String) -> Unit
+    ): SnapLinuxContainerEngine.ProotCommandResult = withContext(Dispatchers.IO) {
+        val pm = SnapLinuxContainerEngine.detectPackageManager(distro.rootDir, distro.distro.pkgManager)
+        val cmd = buildUpdateAllCommand(pm)
+        onLogLine("[SnapStore] Updating all packages in ${distro.displayTitle} (${pm.binary})...")
+        onLogLine("[SnapStore] $ $cmd")
+        SnapLinuxContainerEngine.runProotCommandStreaming(
+            context = context,
+            distroRoot = distro.rootDir,
+            shellCommand = cmd,
+            processTag = "snapstore_update_all",
+            onLogLine = onLogLine
+        )
+    }
+
+    suspend fun repairPackagesInDistro(
+        context: Context,
+        distro: SnapLinuxContainerEngine.InstalledSnapLinuxInstance,
+        onLogLine: (String) -> Unit
+    ): SnapLinuxContainerEngine.ProotCommandResult = withContext(Dispatchers.IO) {
+        val pm = SnapLinuxContainerEngine.detectPackageManager(distro.rootDir, distro.distro.pkgManager)
+        val cmd = buildBrokenPackageRepairCommand(pm)
+        onLogLine("[SnapStore] Running broken-package repair in ${distro.displayTitle} (${pm.binary})...")
+        onLogLine("[SnapStore] $ $cmd")
+        SnapLinuxContainerEngine.runProotCommandStreaming(
+            context = context,
+            distroRoot = distro.rootDir,
+            shellCommand = cmd,
+            processTag = "snapstore_repair",
+            onLogLine = onLogLine
+        )
     }
 
     /**
@@ -282,15 +387,25 @@ object SnapStoreAndAppHubEngine {
             sourcePath = "builtin://rural"
         )
 
-        val linuxRoot = SnapLinuxContainerEngine.snapLinuxRoot(filesDir)
-        linuxRoot.listFiles()?.filter { it.isDirectory }?.forEach { distroDir ->
+        val linuxRootsToScan = buildList {
+            SnapLinuxContainerEngine.snapLinuxContainersRoot(filesDir).listFiles()
+                ?.filter { it.isDirectory }
+                ?.forEach { cDir ->
+                    val rootfs = File(cDir, "rootfs")
+                    if (rootfs.isDirectory) add(cDir.name to rootfs)
+                }
+            SnapLinuxContainerEngine.snapLinuxRoot(filesDir).listFiles()
+                ?.filter { it.isDirectory }
+                ?.forEach { distroDir -> add(distroDir.name to distroDir) }
+        }
+        linuxRootsToScan.forEach { (label, distroDir) ->
             val appDirs = listOf(
                 File(distroDir, "usr/share/applications"),
                 File(distroDir, "root/Desktop")
             )
             appDirs.forEach { appDir ->
                 appDir.listFiles()?.filter { it.isFile && it.name.endsWith(".desktop") }?.forEach { desktopFile ->
-                    parseDesktopFile(desktopFile, distroDir.name)?.let { results += it }
+                    parseDesktopFile(desktopFile, label)?.let { results += it }
                 }
             }
         }

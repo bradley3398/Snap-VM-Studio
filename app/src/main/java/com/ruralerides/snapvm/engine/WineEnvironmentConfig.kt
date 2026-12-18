@@ -873,6 +873,7 @@ data class WineContainerConfig(
     // Extended Wine Environment Settings (Locale, Debug, Direct3D, Audio, Mouse, Memory, Box64 & DLLs)
     val wineLocale: String = "C.UTF-8",
     val wineDebugChannelPreset: String = "DEFAULT",
+    val verboseX11DebugLog: Boolean = false,
     val d3dRendererBackend: String = "auto", // auto, vulkan, gl, gdi
     val anisotropicFilteringLevel: Int = 0, // 0, 2, 4, 8, 16
     val multisamplingEnabled: Boolean = true,
@@ -980,7 +981,14 @@ data class WineContainerConfig(
         "D3D_VULKAN" -> "+d3d,+vulkan,err+all"
         "AUDIO" -> "+dsound,+alsa,+pulse,err+all"
         "VERBOSE" -> "+all"
-        else -> WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT
+        else -> if (verboseX11DebugLog) {
+            WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
+                rawDebug = WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT,
+                includeX11Warnings = true
+            )
+        } else {
+            WineLaunchSpecBuilder.WINE_DEBUG_DEFAULT
+        }
     }
 
     companion object {
@@ -1872,6 +1880,7 @@ data class WineContainerConfig(
 
         put("wineLocale", wineLocale)
         put("wineDebugChannelPreset", wineDebugChannelPreset)
+        put("verboseX11DebugLog", verboseX11DebugLog)
         put("d3dRendererBackend", d3dRendererBackend)
         put("anisotropicFilteringLevel", anisotropicFilteringLevel)
         put("multisamplingEnabled", multisamplingEnabled)
@@ -3964,6 +3973,7 @@ object WineContainerConfigStore {
             drives = drives,
             wineLocale = obj.optString("wineLocale", "C.UTF-8"),
             wineDebugChannelPreset = obj.optString("wineDebugChannelPreset", "DEFAULT"),
+            verboseX11DebugLog = obj.optBoolean("verboseX11DebugLog", false),
             d3dRendererBackend = obj.optString("d3dRendererBackend", "auto"),
             anisotropicFilteringLevel = obj.optInt("anisotropicFilteringLevel", 0),
             multisamplingEnabled = obj.optBoolean("multisamplingEnabled", true),

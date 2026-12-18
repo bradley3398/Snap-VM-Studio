@@ -130,7 +130,13 @@ object SnapOsThemeAndBrandingEngine {
         theme: SnapOsThemeId = SnapOsThemeId.CYBER_OBSIDIAN,
         dpi: Int = 120,
         apiPort: Int = SnapApiBridgeServer.DEFAULT_PORT,
-        apiToken: String = ""
+        apiToken: String = "",
+        desktopLayout: SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout =
+            SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
+        screenWidth: Int = 1280,
+        screenHeight: Int = 720,
+        isAdrenoGpu: Boolean = false,
+        enableMangoHud: Boolean = false
     ) {
         val clampedDpi = dpi.coerceIn(96, 240)
         val home = File(distroRoot, "root").apply { mkdirs() }
@@ -180,14 +186,26 @@ object SnapOsThemeAndBrandingEngine {
             }
         )
 
-        // 5. Pre-wired XFCE4 per-channel XMLs
-        writeXfce4PerChannelXmls(home, clampedDpi)
+        // 5. Pre-wired XFCE4 per-channel XMLs (borderless xfdesktop + 4-mode layout switcher + Aero shortcuts)
+        writeXfce4PerChannelXmls(home, clampedDpi, desktopLayout, screenWidth, screenHeight)
 
         // 6. Pinned Application `.desktop` entries + `/root/Desktop/RuralErides.desktop`
         writeSnapOsDesktopLaunchers(distroRoot, home)
 
         // 7. Executable super-commands in `/usr/local/bin/`
         writeGuestSuperCommandScripts(distroRoot, apiPort, apiToken)
+
+        // 8. Full Power-OS Suite: 12 Thunar uca.xml actions, rofi Spotlight, conky HUD, snap-svc,
+        //    snapos-settings, snap-webapp, snap-clean-cache, PRoot-safe firefox wrapper & snap-steam
+        SnapLinuxPowerOsSuiteEngine.writeXfce4KeyboardShortcutsXml(home)
+        SnapLinuxPowerOsSuiteEngine.writeThunarCustomActionsXml(home)
+        SnapLinuxPowerOsSuiteEngine.writeRofiAndConkyConfigs(home, theme)
+        SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(distroRoot, apiPort, apiToken)
+        SnapLinuxSteamAndGamingEngine.writeProotSafeSteamLauncher(
+            distroRoot = distroRoot,
+            isAdrenoGpu = isAdrenoGpu,
+            enableMangoHud = enableMangoHud
+        )
     }
 
     private fun buildObsidianGtkCss(theme: SnapOsThemeId): String = """
@@ -499,13 +517,32 @@ object SnapOsThemeAndBrandingEngine {
         File(appsDir, "rural-erides.svg").writeText(ruralSvg)
         File(appsDir, "snapvm-studio.svg").writeText(ruralSvg)
 
+        // Steam Gaming Icon
+        val steamSvg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="#0B0F14" stroke="#0EA5E9" stroke-width="3"/>
+              <circle cx="40" cy="24" r="9" fill="none" stroke="#10B981" stroke-width="3.5"/>
+              <circle cx="24" cy="40" r="6" fill="#0EA5E9"/>
+              <line x1="28" y1="36" x2="35" y2="29" stroke="#F1F5F9" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+        """.trimIndent()
+        File(appsDir, "steam.svg").writeText(steamSvg)
+
         // Mirror rural-erides into hicolor fallback as well
         val hicolorApps = File(distroRoot, "root/.local/share/icons/hicolor/scalable/apps").apply { mkdirs() }
         File(hicolorApps, "rural-erides.svg").writeText(ruralSvg)
         File(hicolorApps, "snapvm-studio.svg").writeText(ruralSvg)
+        File(hicolorApps, "steam.svg").writeText(steamSvg)
     }
 
-    private fun writeXfce4PerChannelXmls(home: File, dpi: Int) {
+    private fun writeXfce4PerChannelXmls(
+        home: File,
+        dpi: Int,
+        desktopLayout: SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout =
+            SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
+        screenWidth: Int = 1280,
+        screenHeight: Int = 720
+    ) {
         val xfconfDir = File(home, ".config/xfce4/xfconf/xfce-perchannel-xml").apply { mkdirs() }
 
         File(xfconfDir, "xsettings.xml").writeText(
@@ -541,114 +578,23 @@ object SnapOsThemeAndBrandingEngine {
                 <property name="workspace_count" type="int" value="2"/>
                 <property name="button_layout" type="string" value="O|HMC"/>
                 <property name="title_font" type="string" value="DejaVu Sans Bold 10"/>
+                <property name="tile_on_move" type="bool" value="true"/>
+                <property name="snap_to_border" type="bool" value="true"/>
               </property>
             </channel>
             """.trimIndent() + "\n"
         )
 
         File(xfconfDir, "xfce4-desktop.xml").writeText(
-            """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <channel name="xfce4-desktop" version="1.0">
-              <property name="backdrop" type="empty">
-                <property name="screen0" type="empty">
-                  <property name="monitor0" type="empty">
-                    <property name="workspace0" type="empty">
-                      <property name="color-style" type="int" value="0"/>
-                      <property name="image-style" type="int" value="5"/>
-                      <property name="last-image" type="string" value="$LINUX_WALLPAPER_GUEST_PATH"/>
-                    </property>
-                  </property>
-                  <property name="monitorVNC-0" type="empty">
-                    <property name="workspace0" type="empty">
-                      <property name="image-style" type="int" value="5"/>
-                      <property name="last-image" type="string" value="$LINUX_WALLPAPER_GUEST_PATH"/>
-                    </property>
-                  </property>
-                </property>
-              </property>
-            </channel>
-            """.trimIndent() + "\n"
+            SnapLinuxPowerOsSuiteEngine.generateBorderlessXfdesktopXml(LINUX_WALLPAPER_GUEST_PATH)
         )
 
-        // Bottom Obsidian Taskbar: Applications Menu + pinned SnapShell, Thunar, Firefox, SnapStore, SnapAI + Tasklist + Clock
-        // Deliberately excludes broken PRoot power-manager / pulseaudio-plugin applets
         File(xfconfDir, "xfce4-panel.xml").writeText(
-            """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <channel name="xfce4-panel" version="1.0">
-              <property name="configver" type="int" value="2"/>
-              <property name="panels" type="array">
-                <value type="int" value="1"/>
-                <property name="dark-mode" type="bool" value="true"/>
-                <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=8;x=640;y=700"/>
-                  <property name="length" type="uint" value="100"/>
-                  <property name="position-locked" type="bool" value="true"/>
-                  <property name="size" type="uint" value="40"/>
-                  <property name="background-style" type="uint" value="1"/>
-                  <property name="background-rgba" type="array">
-                    <value type="double" value="0.070588"/>
-                    <value type="double" value="0.094118"/>
-                    <value type="double" value="0.129412"/>
-                    <value type="double" value="0.96"/>
-                  </property>
-                  <property name="plugin-ids" type="array">
-                    <value type="int" value="1"/>
-                    <value type="int" value="2"/>
-                    <value type="int" value="3"/>
-                    <value type="int" value="4"/>
-                    <value type="int" value="5"/>
-                    <value type="int" value="6"/>
-                    <value type="int" value="7"/>
-                    <value type="int" value="8"/>
-                    <value type="int" value="9"/>
-                  </property>
-                </property>
-              </property>
-              <property name="plugins" type="empty">
-                <property name="plugin-1" type="string" value="applicationsmenu">
-                  <property name="button-title" type="string" value="SnapOS"/>
-                  <property name="button-icon" type="string" value="rural-erides"/>
-                </property>
-                <property name="plugin-2" type="string" value="launcher">
-                  <property name="items" type="array">
-                    <value type="string" value="snapshell.desktop"/>
-                  </property>
-                </property>
-                <property name="plugin-3" type="string" value="launcher">
-                  <property name="items" type="array">
-                    <value type="string" value="thunar.desktop"/>
-                  </property>
-                </property>
-                <property name="plugin-4" type="string" value="launcher">
-                  <property name="items" type="array">
-                    <value type="string" value="firefox.desktop"/>
-                  </property>
-                </property>
-                <property name="plugin-5" type="string" value="launcher">
-                  <property name="items" type="array">
-                    <value type="string" value="snapstore.desktop"/>
-                  </property>
-                </property>
-                <property name="plugin-6" type="string" value="launcher">
-                  <property name="items" type="array">
-                    <value type="string" value="snapai.desktop"/>
-                  </property>
-                </property>
-                <property name="plugin-7" type="string" value="tasklist">
-                  <property name="grouping" type="uint" value="1"/>
-                </property>
-                <property name="plugin-8" type="string" value="separator">
-                  <property name="expand" type="bool" value="true"/>
-                  <property name="style" type="uint" value="0"/>
-                </property>
-                <property name="plugin-9" type="string" value="clock">
-                  <property name="digital-format" type="string" value="%H:%M"/>
-                </property>
-              </property>
-            </channel>
-            """.trimIndent() + "\n"
+            SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(
+                layout = desktopLayout,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight
+            )
         )
     }
 

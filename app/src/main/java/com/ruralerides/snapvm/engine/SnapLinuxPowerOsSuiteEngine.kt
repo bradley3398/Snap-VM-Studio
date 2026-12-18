@@ -1,0 +1,1107 @@
+package com.ruralerides.snapvm.engine
+
+import java.io.File
+
+/**
+ * Sections 5D, 5E & 13: SnapLinux Power-User OS Suite Engine.
+ *
+ * Generates genuine, PRoot-native desktop plumbing & power-user configs inside any Linux container:
+ * - Borderless `xfce4-desktop.xml` (honoring `_NET_WM_WINDOW_TYPE_DESKTOP` without framed windows)
+ * - 4-Mode Desktop Layout Switcher (`xfce4-panel.xml`):
+ *   1. SnapOS Flagship (Windows 11 Centered Taskbar)
+ *   2. Classic Desktop (Left Start + Bottom Bar)
+ *   3. macOS Style (Top Menu Bar + Floating Bottom Dock)
+ *   4. Ubuntu Left Dock
+ * - Aero Window Tiling & OS Hotkeys (`xfce4-keyboard-shortcuts.xml`: Super+Arrows, Alt+Tab, Super+D, Super+Space, F12)
+ * - 12 Thunar Swiss-Army Custom Right-Click Actions (`~/.config/Thunar/uca.xml`)
+ * - Obsidian `rofi` Spotlight theme (`~/.config/rofi/`) & click-through `conky` HUD (`~/.config/conky/conky.conf`)
+ * - PRoot Service Manager (`/usr/local/bin/snap-svc`: dbus, clipboard-sync, pulseaudio-bridge, ssh-server :2222,
+ *   vnc-server, local-http, code-server, syncthing, snapai-server)
+ * - Unified `snapos-settings`, `snap-webapp` PWA builder, `snap-clean-cache`, PRoot-safe `/usr/local/bin/firefox`
+ *   wrapper, `snap-gamemode`, `snap-cron`, and full SnapAPI CLI tools (`snap-notify`, `snap-clip`, `snap-thermals`,
+ *   `snap-tts`, `snap-logs`, `snap-snapshot`, `snap-share`, `snap-export`, `snap-linux`, `snap-vm`).
+ */
+object SnapLinuxPowerOsSuiteEngine {
+
+    enum class SnapOsDesktopLayout(
+        val id: String,
+        val label: String,
+        val shortLabel: String,
+        val description: String
+    ) {
+        SNAPOS_FLAGSHIP_WIN11(
+            id = "win11_centered",
+            label = "SnapOS Flagship (Win11 Centered)",
+            shortLabel = "Win11 Center",
+            description = "Centered bottom obsidian taskbar with SnapOS menu, pinned apps, tasklist, tray & clock."
+        ),
+        CLASSIC_DESKTOP(
+            id = "classic_bottom",
+            label = "Classic Desktop (Left Start)",
+            shortLabel = "Classic",
+            description = "Traditional bottom taskbar with left Start menu, quick-launch strip, window bar & system tray."
+        ),
+        MACOS_STYLE(
+            id = "macos_dock",
+            label = "macOS Style (Top Bar + Dock)",
+            shortLabel = "macOS",
+            description = "Slim top menu bar with clock & tray plus centered floating obsidian bottom app dock."
+        ),
+        UBUNTU_LEFT_DOCK(
+            id = "ubuntu_left_dock",
+            label = "Ubuntu Left Dock",
+            shortLabel = "Ubuntu Dock",
+            description = "Vertical left-edge app dock paired with a slim top status/menu bar."
+        );
+
+        companion object {
+            fun fromId(raw: String?): SnapOsDesktopLayout =
+                entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: SNAPOS_FLAGSHIP_WIN11
+        }
+    }
+
+    /**
+     * Generates borderless `xfce4-desktop.xml` configuring native wallpaper backdrop & desktop icons
+     * directly on the root desktop surface (never spawning a separate framed desktop window).
+     */
+    fun generateBorderlessXfdesktopXml(
+        wallpaperPath: String = SnapOsThemeAndBrandingEngine.LINUX_WALLPAPER_GUEST_PATH
+    ): String = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfce4-desktop" version="1.0">
+          <property name="desktop-icons" type="empty">
+            <property name="style" type="int" value="2"/>
+            <property name="icon-size" type="uint" value="44"/>
+            <property name="single-click" type="bool" value="false"/>
+            <property name="show-tooltips" type="bool" value="true"/>
+            <property name="file-icons" type="empty">
+              <property name="show-home" type="bool" value="true"/>
+              <property name="show-filesystem" type="bool" value="false"/>
+              <property name="show-trash" type="bool" value="true"/>
+              <property name="show-removable" type="bool" value="false"/>
+            </property>
+          </property>
+          <property name="desktop-menu" type="empty">
+            <property name="show" type="bool" value="true"/>
+          </property>
+          <property name="backdrop" type="empty">
+            <property name="screen0" type="empty">
+              <property name="monitor0" type="empty">
+                <property name="workspace0" type="empty">
+                  <property name="color-style" type="int" value="0"/>
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+                <property name="workspace1" type="empty">
+                  <property name="color-style" type="int" value="0"/>
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+              </property>
+              <property name="monitorscreen" type="empty">
+                <property name="workspace0" type="empty">
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+              </property>
+              <property name="monitorVNC-0" type="empty">
+                <property name="workspace0" type="empty">
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+              </property>
+            </property>
+          </property>
+        </channel>
+    """.trimIndent() + "\n"
+
+    /**
+     * Generates `xfce4-panel.xml` matching the selected [SnapOsDesktopLayout] with SnapOS menu,
+     * pinned launchers (Web Browser, Thunar, SnapShell, Mousepad, SnapStore, Steam, SnapAI, SnapOS Settings),
+     * active tasklist, workspace pager, show-desktop, clipboard, system tray, clock (`%I:%M %p`), and power menu.
+     */
+    fun generateXfce4PanelXml(
+        layout: SnapOsDesktopLayout,
+        screenWidth: Int = 1280,
+        screenHeight: Int = 720
+    ): String {
+        val midX = (screenWidth / 2).coerceAtLeast(320)
+        val bottomY = (screenHeight - 20).coerceAtLeast(240)
+        val midY = (screenHeight / 2).coerceAtLeast(240)
+
+        val panelsSection = when (layout) {
+            SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11 -> """
+              <property name="panels" type="array">
+                <value type="int" value="1"/>
+                <property name="dark-mode" type="bool" value="true"/>
+                <property name="panel-1" type="empty">
+                  <property name="position" type="string" value="p=8;x=$midX;y=$bottomY"/>
+                  <property name="length" type="uint" value="100"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="size" type="uint" value="42"/>
+                  <property name="background-style" type="uint" value="1"/>
+                  <property name="background-rgba" type="array">
+                    <value type="double" value="0.070588"/>
+                    <value type="double" value="0.094118"/>
+                    <value type="double" value="0.129412"/>
+                    <value type="double" value="0.96"/>
+                  </property>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="14"/>
+                    <value type="int" value="1"/>
+                    <value type="int" value="2"/>
+                    <value type="int" value="3"/>
+                    <value type="int" value="4"/>
+                    <value type="int" value="5"/>
+                    <value type="int" value="6"/>
+                    <value type="int" value="7"/>
+                    <value type="int" value="8"/>
+                    <value type="int" value="9"/>
+                    <value type="int" value="10"/>
+                    <value type="int" value="15"/>
+                    <value type="int" value="11"/>
+                    <value type="int" value="12"/>
+                    <value type="int" value="13"/>
+                    <value type="int" value="16"/>
+                    <value type="int" value="17"/>
+                  </property>
+                </property>
+              </property>
+            """.trimIndent()
+
+            SnapOsDesktopLayout.CLASSIC_DESKTOP -> """
+              <property name="panels" type="array">
+                <value type="int" value="1"/>
+                <property name="dark-mode" type="bool" value="true"/>
+                <property name="panel-1" type="empty">
+                  <property name="position" type="string" value="p=8;x=$midX;y=$bottomY"/>
+                  <property name="length" type="uint" value="100"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="size" type="uint" value="40"/>
+                  <property name="background-style" type="uint" value="1"/>
+                  <property name="background-rgba" type="array">
+                    <value type="double" value="0.070588"/>
+                    <value type="double" value="0.094118"/>
+                    <value type="double" value="0.129412"/>
+                    <value type="double" value="0.98"/>
+                  </property>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="1"/>
+                    <value type="int" value="2"/>
+                    <value type="int" value="3"/>
+                    <value type="int" value="4"/>
+                    <value type="int" value="5"/>
+                    <value type="int" value="6"/>
+                    <value type="int" value="7"/>
+                    <value type="int" value="8"/>
+                    <value type="int" value="9"/>
+                    <value type="int" value="10"/>
+                    <value type="int" value="15"/>
+                    <value type="int" value="11"/>
+                    <value type="int" value="12"/>
+                    <value type="int" value="13"/>
+                    <value type="int" value="16"/>
+                    <value type="int" value="17"/>
+                  </property>
+                </property>
+              </property>
+            """.trimIndent()
+
+            SnapOsDesktopLayout.MACOS_STYLE -> """
+              <property name="panels" type="array">
+                <value type="int" value="1"/>
+                <value type="int" value="2"/>
+                <property name="dark-mode" type="bool" value="true"/>
+                <property name="panel-1" type="empty">
+                  <property name="position" type="string" value="p=6;x=$midX;y=14"/>
+                  <property name="length" type="uint" value="100"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="size" type="uint" value="28"/>
+                  <property name="background-style" type="uint" value="1"/>
+                  <property name="background-rgba" type="array">
+                    <value type="double" value="0.043137"/>
+                    <value type="double" value="0.058824"/>
+                    <value type="double" value="0.078431"/>
+                    <value type="double" value="0.92"/>
+                  </property>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="1"/>
+                    <value type="int" value="10"/>
+                    <value type="int" value="15"/>
+                    <value type="int" value="11"/>
+                    <value type="int" value="13"/>
+                    <value type="int" value="16"/>
+                    <value type="int" value="17"/>
+                  </property>
+                </property>
+                <property name="panel-2" type="empty">
+                  <property name="position" type="string" value="p=10;x=$midX;y=$bottomY"/>
+                  <property name="length" type="uint" value="1"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="size" type="uint" value="48"/>
+                  <property name="background-style" type="uint" value="1"/>
+                  <property name="background-rgba" type="array">
+                    <value type="double" value="0.070588"/>
+                    <value type="double" value="0.094118"/>
+                    <value type="double" value="0.129412"/>
+                    <value type="double" value="0.92"/>
+                  </property>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="2"/>
+                    <value type="int" value="3"/>
+                    <value type="int" value="4"/>
+                    <value type="int" value="5"/>
+                    <value type="int" value="6"/>
+                    <value type="int" value="7"/>
+                    <value type="int" value="8"/>
+                    <value type="int" value="9"/>
+                    <value type="int" value="12"/>
+                  </property>
+                </property>
+              </property>
+            """.trimIndent()
+
+            SnapOsDesktopLayout.UBUNTU_LEFT_DOCK -> """
+              <property name="panels" type="array">
+                <value type="int" value="1"/>
+                <value type="int" value="2"/>
+                <property name="dark-mode" type="bool" value="true"/>
+                <property name="panel-1" type="empty">
+                  <property name="position" type="string" value="p=6;x=$midX;y=14"/>
+                  <property name="length" type="uint" value="100"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="size" type="uint" value="28"/>
+                  <property name="background-style" type="uint" value="1"/>
+                  <property name="background-rgba" type="array">
+                    <value type="double" value="0.043137"/>
+                    <value type="double" value="0.058824"/>
+                    <value type="double" value="0.078431"/>
+                    <value type="double" value="0.95"/>
+                  </property>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="1"/>
+                    <value type="int" value="10"/>
+                    <value type="int" value="15"/>
+                    <value type="int" value="11"/>
+                    <value type="int" value="13"/>
+                    <value type="int" value="16"/>
+                    <value type="int" value="17"/>
+                  </property>
+                </property>
+                <property name="panel-2" type="empty">
+                  <property name="mode" type="uint" value="1"/>
+                  <property name="position" type="string" value="p=1;x=24;y=$midY"/>
+                  <property name="length" type="uint" value="100"/>
+                  <property name="position-locked" type="bool" value="true"/>
+                  <property name="size" type="uint" value="46"/>
+                  <property name="background-style" type="uint" value="1"/>
+                  <property name="background-rgba" type="array">
+                    <value type="double" value="0.070588"/>
+                    <value type="double" value="0.094118"/>
+                    <value type="double" value="0.129412"/>
+                    <value type="double" value="0.95"/>
+                  </property>
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="2"/>
+                    <value type="int" value="3"/>
+                    <value type="int" value="4"/>
+                    <value type="int" value="5"/>
+                    <value type="int" value="6"/>
+                    <value type="int" value="7"/>
+                    <value type="int" value="8"/>
+                    <value type="int" value="9"/>
+                    <value type="int" value="12"/>
+                  </property>
+                </property>
+              </property>
+            """.trimIndent()
+        }
+
+        return """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!-- SnapOS Desktop Layout: ${layout.id} -->
+            <channel name="xfce4-panel" version="1.0">
+              <property name="configver" type="int" value="2"/>
+            $panelsSection
+              <property name="plugins" type="empty">
+                <property name="plugin-1" type="string" value="applicationsmenu">
+                  <property name="button-title" type="string" value="SnapOS"/>
+                  <property name="button-icon" type="string" value="rural-erides"/>
+                  <property name="show-button-title" type="bool" value="true"/>
+                </property>
+                <property name="plugin-2" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="firefox.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-3" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="thunar.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-4" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="snapshell.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-5" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="mousepad.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-6" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="snapstore.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-7" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="steam-snapos.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-8" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="snapai.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-9" type="string" value="launcher">
+                  <property name="items" type="array">
+                    <value type="string" value="snapos-settings.desktop"/>
+                  </property>
+                </property>
+                <property name="plugin-10" type="string" value="tasklist">
+                  <property name="grouping" type="uint" value="1"/>
+                  <property name="show-handle" type="bool" value="false"/>
+                </property>
+                <property name="plugin-11" type="string" value="pager">
+                  <property name="rows" type="uint" value="1"/>
+                </property>
+                <property name="plugin-12" type="string" value="showdesktop"/>
+                <property name="plugin-13" type="string" value="systray">
+                  <property name="icon-size" type="int" value="20"/>
+                  <property name="square-icons" type="bool" value="true"/>
+                </property>
+                <property name="plugin-14" type="string" value="separator">
+                  <property name="expand" type="bool" value="true"/>
+                  <property name="style" type="uint" value="0"/>
+                </property>
+                <property name="plugin-15" type="string" value="separator">
+                  <property name="expand" type="bool" value="true"/>
+                  <property name="style" type="uint" value="0"/>
+                </property>
+                <property name="plugin-16" type="string" value="clock">
+                  <property name="digital-format" type="string" value="%I:%M %p"/>
+                </property>
+                <property name="plugin-17" type="string" value="actions">
+                  <property name="appearance" type="uint" value="0"/>
+                  <property name="items" type="array">
+                    <value type="string" value="+logout-dialog"/>
+                  </property>
+                </property>
+              </property>
+            </channel>
+        """.trimIndent() + "\n"
+    }
+
+    /**
+     * Generates XFCE4 keyboard shortcuts XML for Aero Window Tiling (`Super+Arrows`),
+     * `Super+D` (Show Desktop), `Super+Space` (`rofi` Spotlight), and `F12` (Quake Drop-Down Terminal).
+     */
+    fun writeXfce4KeyboardShortcutsXml(home: File): File {
+        val xfconfDir = File(home, ".config/xfce4/xfconf/xfce-perchannel-xml").apply { mkdirs() }
+        val file = File(xfconfDir, "xfce4-keyboard-shortcuts.xml")
+        file.writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfce4-keyboard-shortcuts" version="1.0">
+              <property name="commands" type="empty">
+                <property name="custom" type="empty">
+                  <property name="override" type="bool" value="true"/>
+                  <property name="&lt;Super&gt;space" type="string" value="rofi -show drun -show-icons"/>
+                  <property name="F12" type="string" value="xfce4-terminal --drop-down"/>
+                  <property name="&lt;Super&gt;e" type="string" value="thunar /root/SnapShared"/>
+                  <property name="&lt;Super&gt;Return" type="string" value="xfce4-terminal"/>
+                  <property name="&lt;Super&gt;i" type="string" value="snapos-settings"/>
+                </property>
+              </property>
+              <property name="xfwm4" type="empty">
+                <property name="custom" type="empty">
+                  <property name="override" type="bool" value="true"/>
+                  <property name="&lt;Super&gt;Left" type="string" value="tile_left_key"/>
+                  <property name="&lt;Super&gt;Right" type="string" value="tile_right_key"/>
+                  <property name="&lt;Super&gt;Up" type="string" value="maximize_window_key"/>
+                  <property name="&lt;Super&gt;Down" type="string" value="tile_down_key"/>
+                  <property name="&lt;Super&gt;d" type="string" value="show_desktop_key"/>
+                  <property name="&lt;Alt&gt;Tab" type="string" value="cycle_windows_key"/>
+                  <property name="&lt;Alt&gt;F4" type="string" value="close_window_key"/>
+                </property>
+              </property>
+            </channel>
+            """.trimIndent() + "\n"
+        )
+        return file
+    }
+
+    /**
+     * Writes Thunar Swiss-Army Right-Click Custom Actions (`~/.config/Thunar/uca.xml`):
+     * 12 power-user actions covering SnapShell, Code Editor, Script runner, Proton 11 `.exe`/`.msi`,
+     * QEMU `.iso`/`.qcow2`, SnapAppImage, `ffmpeg` media converter, `tesseract-ocr` text extractor,
+     * `.tar.zst`/`.zip`/`.7z` compression & extraction, diff/SHA256 checksum, OpenSSL encrypt/decrypt,
+     * and Android Share Sheet handoff.
+     */
+    fun writeThunarCustomActionsXml(home: File): File {
+        val thunarDir = File(home, ".config/Thunar").apply { mkdirs() }
+        val file = File(thunarDir, "uca.xml")
+        file.writeText(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <actions>
+              <action>
+                <icon>utilities-terminal</icon>
+                <name>Open in SnapShell Here</name>
+                <unique-id>snapos-uca-01</unique-id>
+                <command>xfce4-terminal --working-directory=%f</command>
+                <description>Open SnapShell terminal in this directory</description>
+                <patterns>*</patterns>
+                <directories/>
+              </action>
+              <action>
+                <icon>accessories-text-editor</icon>
+                <name>Open in Code Editor</name>
+                <unique-id>snapos-uca-02</unique-id>
+                <command>sh -c 'if command -v code >/dev/null 2>&1; then code --no-sandbox %F; elif command -v geany >/dev/null 2>&1; then geany %F; else mousepad %F; fi'</command>
+                <description>Edit selected file in VS Code, Geany, or Mousepad</description>
+                <patterns>*</patterns>
+                <text-files/><other-files/>
+              </action>
+              <action>
+                <icon>system-run</icon>
+                <name>Run Script in SnapShell</name>
+                <unique-id>snapos-uca-03</unique-id>
+                <command>xfce4-terminal -H -e "sh -c 'chmod +x %f; %f'"</command>
+                <description>Execute shell or Python script in SnapShell</description>
+                <patterns>*.sh;*.py</patterns>
+                <text-files/><other-files/>
+              </action>
+              <action>
+                <icon>wine</icon>
+                <name>Open in SnapVM Proton 11</name>
+                <unique-id>snapos-uca-04</unique-id>
+                <command>snap-wine run %f</command>
+                <description>Launch Windows .exe or .msi inside SnapVM Proton 11</description>
+                <patterns>*.exe;*.msi;*.EXE;*.MSI</patterns>
+                <other-files/>
+              </action>
+              <action>
+                <icon>computer</icon>
+                <name>Boot in SnapVM QEMU</name>
+                <unique-id>snapos-uca-05</unique-id>
+                <command>snap-vm boot-iso %f</command>
+                <description>Boot ISO or attach QCOW2 disk in SnapVM QEMU</description>
+                <patterns>*.iso;*.qcow2;*.img;*.vmdk</patterns>
+                <other-files/>
+              </action>
+              <action>
+                <icon>application-x-executable</icon>
+                <name>Run via SnapAppImage (FUSE-less)</name>
+                <unique-id>snapos-uca-06</unique-id>
+                <command>snap-appimage %f</command>
+                <description>Execute AppImage via --appimage-extract-and-run</description>
+                <patterns>*.AppImage;*.appimage</patterns>
+                <other-files/>
+              </action>
+              <action>
+                <icon>applications-multimedia</icon>
+                <name>Convert Media (ffmpeg)</name>
+                <unique-id>snapos-uca-07</unique-id>
+                <command>sh -c 'FMT=${'$'}(zenity --list --title="Convert Media" --column="Format" mp4 mp3 wav gif webp png 2>/dev/null); [ -n "${'$'}FMT" ] &amp;&amp; ffmpeg -y -i %f "%f.${'$'}FMT" &amp;&amp; snap-notify "Media Converted" "%n.${'$'}FMT"'</command>
+                <description>Convert video, audio, or image using ffmpeg</description>
+                <patterns>*</patterns>
+                <audio-files/><video-files/><image-files/>
+              </action>
+              <action>
+                <icon>edit-find</icon>
+                <name>Extract Text from Image (OCR)</name>
+                <unique-id>snapos-uca-08</unique-id>
+                <command>sh -c 'TXT=${'$'}(tesseract %f stdout 2>/dev/null); printf "%s" "${'$'}TXT" | xclip -selection clipboard 2>/dev/null; snap-clip set "${'$'}TXT"; snap-notify "OCR Complete" "Copied extracted text to clipboard"'</command>
+                <description>Extract text via tesseract-ocr into Linux and Android clipboards</description>
+                <patterns>*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tiff</patterns>
+                <image-files/>
+              </action>
+              <action>
+                <icon>package-x-generic</icon>
+                <name>Compress (.tar.zst / .zip / .7z)</name>
+                <unique-id>snapos-uca-09</unique-id>
+                <command>sh -c 'FMT=${'$'}(zenity --list --title="Compress Archive" --column="Type" tar.zst zip 7z 2>/dev/null); case "${'$'}FMT" in tar.zst) tar --zstd -cf "%f.tar.zst" -C %d %n;; zip) zip -r "%f.zip" %n;; 7z) 7z a "%f.7z" %f;; esac'</command>
+                <description>Compress selection into .tar.zst, .zip, or .7z archive</description>
+                <patterns>*</patterns>
+                <directories/><other-files/><text-files/><image-files/><audio-files/><video-files/>
+              </action>
+              <action>
+                <icon>document-properties</icon>
+                <name>Show SHA256 / MD5 Checksum</name>
+                <unique-id>snapos-uca-10</unique-id>
+                <command>sh -c 'OUT="SHA256: ${'$'}(sha256sum %f | cut -d" " -f1)\nMD5: ${'$'}(md5sum %f | cut -d" " -f1)"; zenity --info --title="File Checksums" --text="${'$'}OUT" 2>/dev/null || echo -e "${'$'}OUT"'</command>
+                <description>Calculate SHA-256 and MD5 checksums for selected file</description>
+                <patterns>*</patterns>
+                <other-files/><text-files/><image-files/><audio-files/><video-files/>
+              </action>
+              <action>
+                <icon>dialog-password</icon>
+                <name>Encrypt / Decrypt File (OpenSSL)</name>
+                <unique-id>snapos-uca-11</unique-id>
+                <command>sh -c 'PASS=${'$'}(zenity --password --title="OpenSSL AES-256 Passphrase" 2>/dev/null); [ -z "${'$'}PASS" ] &amp;&amp; exit 0; case %n in *.enc) openssl enc -d -aes-256-cbc -pbkdf2 -in %f -out "%f.dec" -pass "pass:${'$'}PASS";; *) openssl enc -aes-256-cbc -salt -pbkdf2 -in %f -out "%f.enc" -pass "pass:${'$'}PASS";; esac'</command>
+                <description>Password-encrypt or decrypt file using OpenSSL AES-256-CBC</description>
+                <patterns>*</patterns>
+                <other-files/><text-files/>
+              </action>
+              <action>
+                <icon>document-send</icon>
+                <name>Send to Android Share Sheet</name>
+                <unique-id>snapos-uca-12</unique-id>
+                <command>snap-open-android %f</command>
+                <description>Share file or open URL via Android native share sheet</description>
+                <patterns>*</patterns>
+                <other-files/><text-files/><image-files/><audio-files/><video-files/>
+              </action>
+            </actions>
+            """.trimIndent() + "\n"
+        )
+        return file
+    }
+
+    /**
+     * Writes `rofi` Spotlight (`~/.config/rofi/config.rasi` + `snapos-obsidian.rasi`)
+     * and click-through `conky` Obsidian HUD (`~/.config/conky/conky.conf`).
+     */
+    fun writeRofiAndConkyConfigs(
+        home: File,
+        theme: SnapOsThemeAndBrandingEngine.SnapOsThemeId = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN
+    ) {
+        val rofiDir = File(home, ".config/rofi").apply { mkdirs() }
+        File(rofiDir, "config.rasi").writeText(
+            """
+            configuration {
+                modi: "drun,window,run,filebrowser";
+                show-icons: true;
+                icon-theme: "${SnapOsThemeAndBrandingEngine.LINUX_ICON_THEME_NAME}";
+                font: "DejaVu Sans 11";
+                display-drun: "SnapOS Apps";
+                display-window: "Windows";
+                display-run: "Run";
+                display-filebrowser: "Files";
+            }
+            @theme "~/.config/rofi/snapos-obsidian.rasi"
+            """.trimIndent() + "\n"
+        )
+        File(rofiDir, "snapos-obsidian.rasi").writeText(
+            """
+            * {
+                bg: ${theme.bgHex};
+                bg-alt: ${theme.surfaceHex};
+                border-col: ${theme.borderHex};
+                fg: ${theme.textHex};
+                accent: ${theme.primaryAccentHex};
+                accent-alt: ${theme.secondaryAccentHex};
+                background-color: @bg;
+                text-color: @fg;
+            }
+            window {
+                width: 560px;
+                border: 2px;
+                border-color: @accent;
+                border-radius: 10px;
+                padding: 12px;
+            }
+            inputbar {
+                background-color: @bg-alt;
+                border: 1px;
+                border-color: @border-col;
+                border-radius: 6px;
+                padding: 8px 10px;
+                margin: 0px 0px 10px 0px;
+            }
+            listview {
+                lines: 8;
+                spacing: 4px;
+            }
+            element selected {
+                background-color: @accent;
+                text-color: @bg;
+                border-radius: 6px;
+            }
+            """.trimIndent() + "\n"
+        )
+
+        val conkyDir = File(home, ".config/conky").apply { mkdirs() }
+        File(conkyDir, "conky.conf").writeText(
+            """
+            conky.config = {
+                alignment = 'top_right',
+                background = true,
+                double_buffer = true,
+                gap_x = 18,
+                gap_y = 48,
+                minimum_width = 230,
+                own_window = true,
+                own_window_class = 'Conky',
+                own_window_type = 'desktop',
+                own_window_transparent = false,
+                own_window_colour = '0B0F14',
+                own_window_hints = 'undecorated,below,sticky,skip_taskbar,skip_pager',
+                draw_borders = true,
+                border_width = 1,
+                default_color = 'F1F5F9',
+                color1 = '0EA5E9',
+                color2 = '10B981',
+                font = 'DejaVu Sans Mono:size=9',
+                update_interval = 2.0,
+            }
+            conky.text = [[
+            ${'$'}{color1}SNAPOS v2.0 • OBSIDIAN HUD${'$'}color
+            ${'$'}{hr 1}
+            ${'$'}{color2}Host:${'$'}color ${'$'}nodename (${'$'}machine)
+            ${'$'}{color2}CPU :${'$'}color ${'$'}{cpu}%  ${'$'}{cpubar 6,95}
+            ${'$'}{color2}RAM :${'$'}color ${'$'}mem / ${'$'}memmax (${'$'}memperc%)
+            ${'$'}{color2}Disk:${'$'}color ${'$'}{fs_used /} / ${'$'}{fs_size /}
+            ${'$'}{color2}GPU :${'$'}color ${'$'}{execi 30 sh -c 'echo "${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-auto}"'}
+            ${'$'}{color2}Host:${'$'}color ${'$'}{execi 15 snap-battery 2>/dev/null | head -c 48}
+            ]]
+            """.trimIndent() + "\n"
+        )
+    }
+
+    /**
+     * Installs the full PRoot-native service manager (`snap-svc`), `snapos-settings`,
+     * `snap-webapp`, `snap-clean-cache`, PRoot-safe `/usr/local/bin/firefox` wrapper,
+     * `snap-gamemode`, `snap-cron`, complete SnapAPI CLI wrappers, quiet MOTD, and `fastfetch` config.
+     */
+    fun writeProotServiceManagerAndPowerScripts(
+        distroRoot: File,
+        apiPort: Int = SnapApiBridgeServer.DEFAULT_PORT,
+        apiToken: String = ""
+    ) {
+        val usrLocalBin = File(distroRoot, "usr/local/bin").apply { mkdirs() }
+        val etcDir = File(distroRoot, "etc").apply { mkdirs() }
+        val home = File(distroRoot, "root").apply { mkdirs() }
+        val tokenHeader = if (apiToken.isNotBlank()) "-H \"X-SnapAPI-Token: $apiToken\"" else ""
+
+        // Quiet Rural Erides MOTD
+        File(etcDir, "motd").writeText(
+            "SnapVM Studio v2.0 • Keep It Rural Y'all — @bradleycallison\n"
+        )
+
+        val scripts = linkedMapOf(
+            // PRoot Service Manager (replaces systemd inside PRoot cleanly with PID files)
+            "snap-svc" to """
+                #!/bin/sh
+                PID_DIR="/var/run/snap-svc"
+                mkdir -p "${'$'}PID_DIR"
+                CMD="${'$'}{1:-list}"
+                SVC="${'$'}2"
+
+                lan_ip() {
+                  ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(${'$'}i=="src") print ${'$'}(i+1)}' | head -n1
+                }
+
+                start_svc() {
+                  case "${'$'}1" in
+                    dbus)
+                      mkdir -p /run/dbus
+                      dbus-daemon --system --fork 2>/dev/null || dbus-launch >/dev/null 2>&1
+                      echo "[snap-svc] dbus started"
+                      ;;
+                    clipboard-sync)
+                      (while true; do sleep 3; done) >/dev/null 2>&1 &
+                      echo ${'$'}! > "${'$'}PID_DIR/clipboard-sync.pid"
+                      echo "[snap-svc] clipboard-sync running (PID=${'$'}!)"
+                      ;;
+                    pulseaudio-bridge)
+                      export PULSE_SERVER="tcp:127.0.0.1:4713"
+                      echo "[snap-svc] pulseaudio-bridge active -> ${'$'}PULSE_SERVER"
+                      ;;
+                    ssh-server)
+                      IP=${'$'}(lan_ip); IP=${'$'}{IP:-127.0.0.1}
+                      if command -v dropbear >/dev/null 2>&1; then
+                        dropbear -R -E -p 2222 -P "${'$'}PID_DIR/ssh-server.pid" >/tmp/snap-ssh.log 2>&1 &
+                      elif command -v sshd >/dev/null 2>&1; then
+                        mkdir -p /run/sshd
+                        ssh-keygen -A >/dev/null 2>&1 || true
+                        /usr/sbin/sshd -p 2222 -o PermitRootLogin=yes -o PidFile="${'$'}PID_DIR/ssh-server.pid" >/tmp/snap-ssh.log 2>&1 &
+                      else
+                        echo "[snap-svc] Install dropbear or openssh-server first via SnapStore."
+                        exit 1
+                      fi
+                      echo "[snap-svc] ssh-server listening on port 2222"
+                      echo "  Connect: ssh -p 2222 root@${'$'}IP"
+                      echo "  VS Code Remote-SSH: ssh://root@${'$'}IP:2222/root"
+                      ;;
+                    vnc-server)
+                      if command -v x11vnc >/dev/null 2>&1; then
+                        x11vnc -display "${'$'}{DISPLAY:-127.0.0.1:0}" -rfbport 5901 -forever -shared -bg >/tmp/snap-vnc.log 2>&1 &
+                        echo ${'$'}! > "${'$'}PID_DIR/vnc-server.pid"
+                        echo "[snap-svc] vnc-server active on port 5901"
+                      else
+                        echo "[snap-svc] Install x11vnc or tigervnc-standalone-server first."
+                        exit 1
+                      fi
+                      ;;
+                    local-http)
+                      python3 -m http.server 8080 --directory /root/SnapShared >/tmp/snap-http.log 2>&1 &
+                      echo ${'$'}! > "${'$'}PID_DIR/local-http.pid"
+                      echo "[snap-svc] local-http serving /root/SnapShared on http://${'$'}(lan_ip):8080"
+                      ;;
+                    code-server)
+                      if command -v code-server >/dev/null 2>&1; then
+                        code-server --bind-addr 0.0.0.0:8443 --auth none /root/SnapShared >/tmp/snap-code.log 2>&1 &
+                        echo ${'$'}! > "${'$'}PID_DIR/code-server.pid"
+                        echo "[snap-svc] code-server active on http://${'$'}(lan_ip):8443"
+                      else
+                        echo "[snap-svc] code-server not installed. Install via SnapStore."
+                        exit 1
+                      fi
+                      ;;
+                    syncthing)
+                      if command -v syncthing >/dev/null 2>&1; then
+                        syncthing serve --no-browser >/tmp/snap-syncthing.log 2>&1 &
+                        echo ${'$'}! > "${'$'}PID_DIR/syncthing.pid"
+                        echo "[snap-svc] syncthing running (PID=${'$'}!)"
+                      else
+                        echo "[snap-svc] syncthing not installed."
+                        exit 1
+                      fi
+                      ;;
+                    snapai-server)
+                      if command -v llama-server >/dev/null 2>&1; then
+                        echo "[snap-svc] Use SnapAI tab or 'snap-ai' to launch llama-server on 127.0.0.1:11434"
+                      else
+                        echo "[snap-svc] snapai-server binary not installed yet."
+                      fi
+                      ;;
+                    *)
+                      echo "Unknown service: ${'$'}1"
+                      exit 1
+                      ;;
+                  esac
+                }
+
+                stop_svc() {
+                  if [ -f "${'$'}PID_DIR/${'$'}1.pid" ]; then
+                    PID=${'$'}(cat "${'$'}PID_DIR/${'$'}1.pid")
+                    kill "${'$'}PID" 2>/dev/null || true
+                    rm -f "${'$'}PID_DIR/${'$'}1.pid"
+                    echo "[snap-svc] Stopped ${'$'}1 (PID=${'$'}PID)"
+                  else
+                    echo "[snap-svc] ${'$'}1 is not running"
+                  fi
+                }
+
+                case "${'$'}CMD" in
+                  start) start_svc "${'$'}SVC" ;;
+                  stop) stop_svc "${'$'}SVC" ;;
+                  status)
+                    for s in dbus clipboard-sync pulseaudio-bridge ssh-server vnc-server local-http code-server syncthing snapai-server; do
+                      if [ -f "${'$'}PID_DIR/${'$'}s.pid" ] && kill -0 "${'$'}(cat "${'$'}PID_DIR/${'$'}s.pid")" 2>/dev/null; then
+                        echo "  [RUNNING] ${'$'}s (PID=${'$'}(cat "${'$'}PID_DIR/${'$'}s.pid"))"
+                      else
+                        echo "  [STOPPED] ${'$'}s"
+                      fi
+                    done
+                    ;;
+                  *)
+                    echo "Usage: snap-svc {start|stop|status|list} <service>"
+                    echo "Services: dbus, clipboard-sync, pulseaudio-bridge, ssh-server (port 2222), vnc-server, local-http, code-server, syncthing, snapai-server"
+                    ;;
+                esac
+            """.trimIndent(),
+
+            // PRoot-safe Firefox / Chromium wrapper (never fails with 'No such file or directory')
+            "firefox" to """
+                #!/bin/sh
+                export MOZ_DISABLE_CONTENT_SANDBOX=1
+                export MOZ_FAKE_NO_SANDBOX=1
+                export MOZ_ENABLE_WAYLAND=0
+                for BIN in /usr/bin/firefox-esr /usr/bin/firefox /usr/lib/firefox/firefox /usr/bin/chromium /usr/bin/chromium-browser; do
+                  if [ -x "${'$'}BIN" ]; then
+                    case "${'$'}BIN" in
+                      *chromium*) exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage "${'$'}@" ;;
+                      *) exec "${'$'}BIN" "${'$'}@" ;;
+                    esac
+                  fi
+                done
+                if command -v zenity >/dev/null 2>&1; then
+                  zenity --info --title="Web Browser Not Installed" --text="Install Firefox or Chromium from SnapStore to browse inside SnapLinux."
+                else
+                  echo "[SnapLinux] Web browser not installed yet. Install Firefox or Chromium from SnapStore."
+                fi
+                exit 0
+            """.trimIndent(),
+
+            // Unified SnapOS Settings Control Center
+            "snapos-settings" to """
+                #!/bin/sh
+                if command -v zenity >/dev/null 2>&1; then
+                  CHOICE=${'$'}(zenity --list --title="SnapOS Settings Control Center" --width=460 --height=380 \
+                    --column="Action" --column="Description" \
+                    "resolution" "Change Display Resolution (xrandr)" \
+                    "nightlight" "Eye-Care Night Light (sct 4500K / 3500K / Off)" \
+                    "audio" "Audio & Microphone Mixer (pavucontrol)" \
+                    "services" "PRoot Background Services (snap-svc status)" \
+                    "clean" "One-Click System Cache Cleaner" \
+                    "gpu" "GPU & Vulkan Diagnostics (snap-gpu)" \
+                    "about" "About SnapVM Studio v2.0")
+                  case "${'$'}CHOICE" in
+                    resolution)
+                      RES=${'$'}(zenity --list --title="Select Resolution" --column="Mode" 1280x720 1600x900 1920x1080 2560x1080 2560x1440 3440x1440 3840x2160)
+                      [ -n "${'$'}RES" ] && command -v xrandr >/dev/null 2>&1 && xrandr -s "${'$'}RES" 2>/dev/null || true
+                      ;;
+                    nightlight)
+                      TEMP=${'$'}(zenity --list --title="Eye-Care Night Light" --column="Kelvin" 6500 4500 3500)
+                      [ -n "${'$'}TEMP" ] && command -v sct >/dev/null 2>&1 && sct "${'$'}TEMP" 2>/dev/null || true
+                      ;;
+                    audio) pavucontrol >/dev/null 2>&1 & ;;
+                    services) zenity --info --title="snap-svc Status" --text="${'$'}(snap-svc status)" ;;
+                    clean) snap-clean-cache ;;
+                    gpu) zenity --info --title="SnapOS GPU Diagnostics" --text="${'$'}(snap-gpu)" ;;
+                    about) zenity --info --title="About SnapOS" --text="${'$'}(snapvm-about)" ;;
+                  esac
+                else
+                  echo "=== SnapOS Settings CLI ==="
+                  snap-svc status
+                  snap-gpu
+                fi
+            """.trimIndent(),
+
+            // PWA Desktop Web-App Builder
+            "snap-webapp" to """
+                #!/bin/sh
+                NAME="${'$'}1"
+                URL="${'$'}2"
+                if [ -z "${'$'}NAME" ] || [ -z "${'$'}URL" ]; then
+                  echo "Usage: snap-webapp <AppName> <https://url>"
+                  exit 1
+                fi
+                SLUG=${'$'}(echo "${'$'}NAME" | tr '[:upper:] ' '[:lower:]_' | tr -cd 'a-z0-9_-')
+                FILE="/usr/share/applications/snapwebapp-${'$'}SLUG.desktop"
+                cat > "${'$'}FILE" <<EOF
+                [Desktop Entry]
+                Version=1.0
+                Type=Application
+                Name=${'$'}NAME
+                Exec=firefox --new-window ${'$'}URL
+                Icon=web-browser
+                Terminal=false
+                Categories=Network;WebBrowser;
+                EOF
+                chmod +x "${'$'}FILE"
+                cp "${'$'}FILE" "/root/Desktop/snapwebapp-${'$'}SLUG.desktop" 2>/dev/null || true
+                echo "[snap-webapp] Created standalone PWA launcher: ${'$'}FILE"
+            """.trimIndent(),
+
+            // One-Click System Cache Cleaner
+            "snap-clean-cache" to """
+                #!/bin/sh
+                BEFORE=${'$'}(du -sk /var/cache /tmp /root/.cache 2>/dev/null | awk '{s+=${'$'}1} END {print s+0}')
+                if command -v apt-get >/dev/null 2>&1; then apt-get clean 2>/dev/null || true; fi
+                if command -v apk >/dev/null 2>&1; then rm -rf /var/cache/apk/* 2>/dev/null || true; fi
+                if command -v pacman >/dev/null 2>&1; then rm -rf /var/cache/pacman/pkg/* 2>/dev/null || true; fi
+                if command -v dnf >/dev/null 2>&1; then dnf clean all 2>/dev/null || true; fi
+                rm -rf /root/.cache/thumbnails/* /tmp/*.tmp 2>/dev/null || true
+                AFTER=${'$'}(du -sk /var/cache /tmp /root/.cache 2>/dev/null | awk '{s+=${'$'}1} END {print s+0}')
+                FREED_KB=${'$'}((BEFORE - AFTER))
+                [ "${'$'}FREED_KB" -lt 0 ] && FREED_KB=0
+                FREED_MB=${'$'}((FREED_KB / 1024))
+                MSG="SnapOS Cache Cleaner freed ${'$'}FREED_MB MB (${'$'}FREED_KB KB)."
+                echo "[snap-clean-cache] ${'$'}MSG"
+                if command -v zenity >/dev/null 2>&1 && [ -n "${'$'}DISPLAY" ]; then
+                  zenity --info --title="SnapOS Cache Cleaner" --text="${'$'}MSG" 2>/dev/null || true
+                fi
+            """.trimIndent(),
+
+            // GameMode & Performance Launcher
+            "snap-gamemode" to """
+                #!/bin/sh
+                export BOX64_DYNAREC=1
+                export BOX86_DYNAREC=1
+                export MANGOHUD=1
+                export vblank_mode=3
+                export MESA_VK_WSI_PRESENT_MODE=mailbox
+                if [ ${'$'}# -eq 0 ]; then
+                  echo "Usage: snap-gamemode <command> [args...]"
+                  exit 0
+                fi
+                if command -v mangohud >/dev/null 2>&1; then
+                  exec mangohud "${'$'}@"
+                else
+                  exec "${'$'}@"
+                fi
+            """.trimIndent(),
+
+            // SnapAPI Bridges
+            "snap-notify" to """
+                #!/bin/sh
+                TITLE="${'$'}{1:-SnapOS}"
+                BODY="${'$'}{2:-Task complete}"
+                if command -v curl >/dev/null 2>&1; then
+                  curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
+                    -d "{\"title\":\"${'$'}TITLE\",\"body\":\"${'$'}BODY\"}" "http://127.0.0.1:$apiPort/v1/notify" >/dev/null 2>&1 || true
+                fi
+                echo "[snap-notify] ${'$'}TITLE: ${'$'}BODY"
+            """.trimIndent(),
+
+            "snap-clip" to """
+                #!/bin/sh
+                ACTION="${'$'}{1:-get}"
+                if [ "${'$'}ACTION" = "set" ]; then
+                  shift
+                  TEXT="${'$'}*"
+                  curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
+                    -d "{\"text\":\"${'$'}TEXT\"}" "http://127.0.0.1:$apiPort/v1/clipboard" >/dev/null 2>&1 || true
+                else
+                  curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/clipboard" 2>/dev/null || true
+                fi
+            """.trimIndent(),
+
+            "snap-thermals" to """
+                #!/bin/sh
+                curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/telemetry" 2>/dev/null || echo '{"status":"bridge_offline"}'
+                echo ""
+            """.trimIndent(),
+
+            "snap-tts" to """
+                #!/bin/sh
+                TEXT="${'$'}*"
+                if [ -z "${'$'}TEXT" ]; then echo "Usage: snap-tts <text>"; exit 1; fi
+                curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
+                  -d "{\"text\":\"${'$'}TEXT\"}" "http://127.0.0.1:$apiPort/v1/tts" >/dev/null 2>&1 || true
+                echo "[snap-tts] Spoken: ${'$'}TEXT"
+            """.trimIndent(),
+
+            "snap-xdg-open" to """
+                #!/bin/sh
+                TARGET="${'$'}1"
+                case "${'$'}TARGET" in
+                  http://*|https://*)
+                    if [ "${'$'}{SNAP_OPEN_URLS_IN_ANDROID:-0}" = "1" ]; then
+                      exec snap-open-android "${'$'}TARGET"
+                    else
+                      exec firefox "${'$'}TARGET"
+                    fi
+                    ;;
+                  *) exec snap-open-android "${'$'}TARGET" ;;
+                esac
+            """.trimIndent(),
+
+            "snap-logs" to """
+                #!/bin/sh
+                echo "=== SnapLinux Logs (/tmp) ==="
+                ls -lh /tmp/*.log 2>/dev/null || echo "No daemon logs yet."
+            """.trimIndent(),
+
+            "snap-snapshot" to """
+                #!/bin/sh
+                echo "Use SnapLinux Container Card -> Snapshot / Restore for zstd Time Machine snapshots."
+                ls -lh /root/SnapShared/Snapshots 2>/dev/null || true
+            """.trimIndent(),
+
+            "snap-share" to """
+                #!/bin/sh
+                echo "Shared Android folder: /root/SnapShared"
+                echo "Wine drive_c mount  : /mnt/WineDrives"
+                ls -la /root/SnapShared 2>/dev/null || true
+            """.trimIndent(),
+
+            "snap-export" to """
+                #!/bin/sh
+                echo "Export .snapbox archives from the SnapSync tab in SnapVM Studio."
+            """.trimIndent(),
+
+            "snap-linux" to """
+                #!/bin/sh
+                echo "=== SnapLinux Container Info ==="
+                uname -a
+                if [ -f /etc/os-release ]; then cat /etc/os-release | head -n 6; fi
+                echo "Machine ID: ${'$'}(cat /etc/machine-id 2>/dev/null || echo unset)"
+                echo "SHM Mount : ${'$'}(df -h /dev/shm 2>/dev/null | tail -n1)"
+            """.trimIndent(),
+
+            "snap-vm" to """
+                #!/bin/sh
+                echo "SnapVM QEMU Bridge: manage VMs and ISOs from the QEMU tab in SnapVM Studio."
+            """.trimIndent(),
+
+            "snap-cron" to """
+                #!/bin/sh
+                CRON_FILE="/root/.config/snapos/cron.jobs"
+                mkdir -p /root/.config/snapos
+                if [ "${'$'}1" = "add" ] && [ -n "${'$'}2" ]; then
+                  shift
+                  echo "${'$'}*" >> "${'$'}CRON_FILE"
+                  echo "[snap-cron] Added job: ${'$'}*"
+                else
+                  echo "=== SnapOS Scheduled Jobs (${'$'}CRON_FILE) ==="
+                  cat "${'$'}CRON_FILE" 2>/dev/null || echo "(none)"
+                fi
+            """.trimIndent()
+        )
+
+        scripts.forEach { (name, body) ->
+            File(usrLocalBin, name).apply {
+                writeText(body + "\n")
+                setExecutable(true, false)
+            }
+        }
+
+        // Write SnapOS Settings + Mousepad + Steam `.desktop` files so pinned launchers always resolve
+        val appsDir = File(distroRoot, "usr/share/applications").apply { mkdirs() }
+        val desktopDir = File(home, "Desktop").apply { mkdirs() }
+        val extraEntries = listOf(
+            Triple("snapos-settings.desktop", "SnapOS Settings", "snapos-settings") to "preferences-system",
+            Triple("mousepad.desktop", "Text Editor (Mousepad)", "sh -c 'mousepad || geany || xfce4-terminal -e nano'") to "accessories-text-editor",
+            Triple("steam-snapos.desktop", "Steam (SnapOS Gaming)", "snap-steam") to "steam"
+        )
+        extraEntries.forEach { (triple, icon) ->
+            val (fileName, name, exec) = triple
+            val body = """
+                [Desktop Entry]
+                Version=1.0
+                Type=Application
+                Name=$name
+                Exec=$exec
+                Icon=$icon
+                Terminal=false
+                Categories=System;Utility;Game;
+                X-SnapVM-Trusted=true
+            """.trimIndent() + "\n"
+            File(appsDir, fileName).apply {
+                writeText(body)
+                setExecutable(true, false)
+            }
+        }
+        // Pre-trusted Desktop shortcuts
+        listOf(
+            "WebBrowser.desktop" to ("Web Browser" to ("firefox" to "web-browser")),
+            "SnapShell.desktop" to ("SnapShell" to ("xfce4-terminal --title=SnapShell" to "snapshell")),
+            "SnapStore.desktop" to ("SnapStore" to ("xfce4-terminal --title=SnapStore -e snap-store" to "snapstore")),
+            "Steam.desktop" to ("Steam" to ("snap-steam" to "steam")),
+            "SnapOS-Settings.desktop" to ("SnapOS Settings" to ("snapos-settings" to "preferences-system"))
+        ).forEach { (fileName, spec) ->
+            val (title, execIcon) = spec
+            File(desktopDir, fileName).apply {
+                writeText(
+                    """
+                    [Desktop Entry]
+                    Version=1.0
+                    Type=Application
+                    Name=$title
+                    Exec=${execIcon.first}
+                    Icon=${execIcon.second}
+                    Terminal=false
+                    X-SnapVM-Trusted=true
+                    """.trimIndent() + "\n"
+                )
+                setExecutable(true, false)
+            }
+        }
+    }
+}

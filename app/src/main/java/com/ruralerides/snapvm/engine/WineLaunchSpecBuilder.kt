@@ -224,6 +224,42 @@ object WineLaunchSpecBuilder {
     const val WINE_DISPLAY = "127.0.0.1:0"
     const val WINE_DISPLAY_ABSTRACT_UNIX = ":0"
     const val WINE_DEBUG_DEFAULT = "err+all,fixme-all,warn-all"
+    const val WINE_DEBUG_QUIET_DEFAULT = "err+all,fixme-all,warn-all,-x11drv"
+
+    /**
+     * Resolves the effective `WINEDEBUG` string for normal vs verbose troubleshooting launches.
+     * Normal launches (`verboseX11DebugLog == false`) keep `WINEDEBUG` quiet (`-all` or `err+all`)
+     * so `+x11drv` drag trace spam never slows down window movement.
+     */
+    fun resolveEffectiveWineDebug(
+        rawDebug: String?,
+        verboseX11DebugLog: Boolean = false,
+        isArm64EcProton: Boolean = false
+    ): String {
+        val trimmed = rawDebug.orEmpty().trim()
+        if (!verboseX11DebugLog) {
+            if (trimmed.equals("-all", ignoreCase = true)) return "-all"
+            if (trimmed.isBlank() ||
+                trimmed.equals(WINE_DEBUG_DEFAULT, ignoreCase = true) ||
+                trimmed.equals(WINE_DEBUG_QUIET_DEFAULT, ignoreCase = true)
+            ) {
+                return WINE_DEBUG_DEFAULT
+            }
+            // Strip noisy trace+x11drv / +x11drv tokens on normal quiet launches
+            val cleaned = trimmed.split(',')
+                .map { it.trim() }
+                .filter { tok ->
+                    val low = tok.lowercase()
+                    tok.isNotEmpty() && low != "+x11drv" && low != "trace+x11drv" && low != "warn+x11drv"
+                }
+            return if (cleaned.isEmpty()) WINE_DEBUG_DEFAULT else cleaned.joinToString(",")
+        }
+        return ensureX11AndModuleDebugChannels(
+            rawDebug = trimmed.ifBlank { WINE_DEBUG_DEFAULT },
+            includeX11Warnings = true,
+            includeArm64EcTraces = isArm64EcProton
+        )
+    }
     const val BOX64_CPU_NAME = "SnapVM Virtual x86_64 CPU"
 
     fun isArm64EcRuntime(wineRootfs: File?): Boolean {
@@ -611,14 +647,15 @@ object WineLaunchSpecBuilder {
         locale: String = "C.UTF-8",
         preferAbstractUnixDisplay: Boolean = false,
         tcpDisplayBound: Boolean = true,
-        filesystemUnixDisplayBound: Boolean = false
+        filesystemUnixDisplayBound: Boolean = false,
+        verboseX11DebugLog: Boolean = false
     ): MutableMap<String, String> {
+        val effectiveVerboseDebug = verboseX11DebugLog || env["SNAPVM_VERBOSE_X11_DEBUG"] == "1"
         STRIPPED_ENV_KEYS.forEach { env.remove(it) }
 
         val wineLoaderAudit = wineRootfs?.let { WineEngineFutureGuard.auditWineLoader(it) }
         val isArm64Wine = wineLoaderAudit?.wineArch == "ARM64"
         val isArm64EcProton = isArm64EcRuntime(wineRootfs)
-        val wrapped = wineLoaderAudit?.wrappedWithBox64 ?: true
         env["DISPLAY"] = resolveWineDisplay(
             abstractUnixBound = preferAbstractUnixDisplay,
             isArm64EcRuntime = isArm64EcProton,
@@ -644,16 +681,12 @@ object WineLaunchSpecBuilder {
             env["PROTON_NO_FSYNC"] = "1"
             env["PROTON_NO_NTSYNC"] = "1"
         }
-        val baseWineDebug = wineDebug.ifBlank { WINE_DEBUG_DEFAULT }
-        env["WINEDEBUG"] = if (!wrapped || isArm64EcProton) {
-            ensureX11AndModuleDebugChannels(
-                baseWineDebug,
-                includeX11Warnings = true,
-                includeArm64EcTraces = isArm64EcProton
-            )
-        } else {
-            baseWineDebug
-        }
+        val baseWineDebug = wineDebug.ifBlank { WINE_DEBUG_QUIET_DEFAULT }
+        env["WINEDEBUG"] = resolveEffectiveWineDebug(
+            rawDebug = baseWineDebug,
+            verboseX11DebugLog = effectiveVerboseDebug,
+            isArm64EcProton = isArm64EcProton
+        )
         env["WINE_ENABLE_HID"] = "1"
         env.putIfAbsent("SDL_JOYSTICK_HIDAPI", "1")
 
@@ -941,7 +974,8 @@ object WineLaunchSpecBuilder {
         wineDebug: String = WINE_DEBUG_DEFAULT,
         preferAbstractUnixDisplay: Boolean = false,
         tcpDisplayBound: Boolean = true,
-        filesystemUnixDisplayBound: Boolean = false
+        filesystemUnixDisplayBound: Boolean = false,
+        verboseX11DebugLog: Boolean = false
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
         return applySharedWineBionicEnv(
@@ -955,7 +989,8 @@ object WineLaunchSpecBuilder {
             wineDebug = wineDebug,
             preferAbstractUnixDisplay = preferAbstractUnixDisplay,
             tcpDisplayBound = tcpDisplayBound,
-            filesystemUnixDisplayBound = filesystemUnixDisplayBound
+            filesystemUnixDisplayBound = filesystemUnixDisplayBound,
+            verboseX11DebugLog = verboseX11DebugLog
         )
     }
 

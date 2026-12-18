@@ -41,9 +41,12 @@ import java.util.zip.ZipInputStream
 object SnapLinuxContainerEngine {
 
     const val ROOTFS_DIR_NAME = "snaplinux_rootfs"
+    const val CONTAINERS_DIR_NAME = "snaplinux_containers"
+    const val ROOTFS_CACHE_DIR_NAME = "snaplinux_rootfs_cache"
     const val BIN_DIR_NAME = "snaplinux_bin"
     const val DOWNLOADS_SUBDIR = "snaplinux_downloads"
     const val PROOT_TMP_SUBDIR = "proot_tmp"
+    const val PROOT_SHM_SUBDIR = "proot_shm"
 
     const val PRIMARY_PROOT_RELEASE_API = "https://api.github.com/repos/ahmed-alnassif/proot/releases/latest"
     const val FALLBACK_PROOT_RELEASE_API = "https://api.github.com/repos/proot-me/proot/releases/latest"
@@ -100,18 +103,32 @@ object SnapLinuxContainerEngine {
             approxRamMb = 420,
             aptPackages = listOf(
                 "xfce4", "xfce4-goodies", "xfce4-terminal", "thunar", "dbus-x11",
-                "x11-xserver-utils", "fonts-dejavu", "adwaita-icon-theme", "curl", "ca-certificates"
+                "x11-xserver-utils", "fonts-dejavu", "adwaita-icon-theme", "curl", "ca-certificates",
+                "gvfs", "tumbler", "librsvg2-common", "xdg-desktop-portal-gtk",
+                "xfce4-notifyd", "xfce4-clipman", "xclip", "zenity",
+                "firefox-esr", "mousepad", "galculator", "ristretto", "rofi", "conky-std",
+                "pulseaudio-utils", "mesa-utils", "vulkan-tools"
             ),
             apkPackages = listOf(
                 "xfce4", "xfce4-terminal", "thunar", "dbus-x11", "font-dejavu",
-                "adwaita-icon-theme", "xrdb", "curl", "ca-certificates", "bash"
+                "adwaita-icon-theme", "xrdb", "xrandr", "curl", "ca-certificates", "bash",
+                "gvfs", "tumbler", "librsvg", "xfce4-notifyd", "xfce4-clipman-plugin",
+                "xclip", "zenity", "firefox", "mousepad", "galculator", "ristretto",
+                "rofi", "conky", "pulseaudio-utils", "mesa-demos", "vulkan-tools"
             ),
             pacmanPackages = listOf(
                 "xfce4", "xfce4-terminal", "thunar", "dbus", "ttf-dejavu",
-                "adwaita-icon-theme", "xorg-xrdb", "curl"
+                "adwaita-icon-theme", "xorg-xrdb", "xorg-xrandr", "curl",
+                "gvfs", "tumbler", "librsvg", "xdg-desktop-portal-gtk",
+                "xfce4-notifyd", "xfce4-clipman-plugin", "xclip", "zenity",
+                "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
+                "libpulse", "mesa-utils", "vulkan-tools"
             ),
             dnfPackages = listOf(
-                "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "dejavu-sans-fonts"
+                "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "dejavu-sans-fonts",
+                "gvfs", "tumbler", "librsvg2", "xdg-desktop-portal-gtk", "xfce4-notifyd",
+                "xclip", "zenity", "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
+                "pulseaudio-utils", "glx-utils", "vulkan-tools"
             )
         ),
         LXQT_2_4(
@@ -120,10 +137,10 @@ object SnapLinuxContainerEngine {
             startCommand = "startlxqt",
             binaryCheckName = "startlxqt",
             approxRamMb = 300,
-            aptPackages = listOf("lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu"),
-            apkPackages = listOf("lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu"),
-            pacmanPackages = listOf("lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu"),
-            dnfPackages = listOf("@lxqt-desktop-environment", "dbus-x11")
+            aptPackages = listOf("lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "x11-xserver-utils", "xclip"),
+            apkPackages = listOf("lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu", "xrdb", "xrandr", "xclip"),
+            pacmanPackages = listOf("lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr", "xclip"),
+            dnfPackages = listOf("@lxqt-desktop-environment", "dbus-x11", "xclip")
         ),
         MATE_1_28(
             id = "mate",
@@ -131,9 +148,9 @@ object SnapLinuxContainerEngine {
             startCommand = "mate-session",
             binaryCheckName = "mate-session",
             approxRamMb = 480,
-            aptPackages = listOf("mate-desktop-environment-core", "mate-terminal", "dbus-x11", "fonts-dejavu"),
-            apkPackages = listOf("mate-desktop-environment", "mate-terminal", "dbus-x11", "font-dejavu"),
-            pacmanPackages = listOf("mate", "mate-terminal", "dbus", "ttf-dejavu"),
+            aptPackages = listOf("mate-desktop-environment-core", "mate-terminal", "dbus-x11", "fonts-dejavu", "x11-xserver-utils"),
+            apkPackages = listOf("mate-desktop-environment", "mate-terminal", "dbus-x11", "font-dejavu", "xrdb", "xrandr"),
+            pacmanPackages = listOf("mate", "mate-terminal", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr"),
             dnfPackages = listOf("@mate-desktop-environment", "dbus-x11")
         ),
         KDE_PLASMA(
@@ -142,10 +159,21 @@ object SnapLinuxContainerEngine {
             startCommand = "startplasma-x11",
             binaryCheckName = "startplasma-x11",
             approxRamMb = 920,
-            aptPackages = listOf("kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu"),
-            apkPackages = listOf("plasma-desktop", "konsole", "dbus-x11", "font-dejavu"),
-            pacmanPackages = listOf("plasma-desktop", "konsole", "dbus", "ttf-dejavu"),
+            aptPackages = listOf("kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu", "x11-xserver-utils"),
+            apkPackages = listOf("plasma-desktop", "konsole", "dbus-x11", "font-dejavu", "xrdb", "xrandr"),
+            pacmanPackages = listOf("plasma-desktop", "konsole", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr"),
             dnfPackages = listOf("@kde-desktop-environment", "konsole")
+        ),
+        TILING_WM(
+            id = "tiling",
+            label = "i3 / Openbox Tiling WM",
+            startCommand = "openbox-session",
+            binaryCheckName = "openbox",
+            approxRamMb = 180,
+            aptPackages = listOf("openbox", "i3", "rofi", "xfce4-terminal", "dbus-x11", "fonts-dejavu", "x11-xserver-utils", "xclip"),
+            apkPackages = listOf("openbox", "i3wm", "rofi", "xfce4-terminal", "dbus-x11", "font-dejavu", "xrdb", "xrandr", "xclip"),
+            pacmanPackages = listOf("openbox", "i3-wm", "rofi", "xfce4-terminal", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr", "xclip"),
+            dnfPackages = listOf("openbox", "i3", "rofi", "xfce4-terminal", "dbus-x11", "dejavu-sans-fonts", "xclip")
         ),
         TERMINAL_ONLY(
             id = "cli",
@@ -186,8 +214,24 @@ object SnapLinuxContainerEngine {
         val hidpiScale: Float,
         val createdAtMs: Long,
         val diskBytes: Long = 0L,
-        val fileCount: Int = 0
-    )
+        val fileCount: Int = 0,
+        val containerId: String = distro.id,
+        val containerDir: File = rootDir,
+        val config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig =
+            SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = distro.id,
+                name = distro.displayName,
+                distroId = distro.id,
+                desktopProfileId = desktopProfile.id,
+                dpi = (hidpiScale * 96f).toInt().coerceIn(96, 240)
+            )
+    ) {
+        val displayTitle: String
+            get() = config.name.ifBlank { distro.displayName }
+
+        val isMultiContainer: Boolean
+            get() = containerDir != rootDir
+    }
 
     data class ProvisionStepUpdate(
         val stepIndex: Int,
@@ -267,6 +311,18 @@ object SnapLinuxContainerEngine {
             description = "Rolling-release ARM64 Linux with pacman and latest upstream toolchains."
         ),
         LinuxDistroSpec(
+            id = "fedora_41",
+            displayName = "Fedora 41 Workstation",
+            version = "41 (ARM64)",
+            pkgManager = PackageManagerKind.DNF,
+            rootfsUrlArm64 = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Container/aarch64/images/Fedora-Container-Base-Generic-41-1.4.aarch64.oci.tar.xz",
+            fallbackUrlsArm64 = listOf(
+                "https://dl.fedoraproject.org/pub/fedora/linux/releases/40/Container/aarch64/images/Fedora-Container-Base-Generic.aarch64-40-1.14.oci.tar.xz"
+            ),
+            approxSizeMb = 62,
+            description = "Modern Fedora ARM64 rootfs with DNF, developer toolchains, and XFCE4/LXQt support."
+        ),
+        LinuxDistroSpec(
             id = "kali_rolling",
             displayName = "Kali Linux ARM64",
             version = "Rolling",
@@ -288,10 +344,60 @@ object SnapLinuxContainerEngine {
 
     fun snapLinuxRoot(filesDir: File): File = File(filesDir, ROOTFS_DIR_NAME).apply { mkdirs() }
 
+    fun snapLinuxContainersRoot(filesDir: File): File = File(filesDir, CONTAINERS_DIR_NAME).apply { mkdirs() }
+
+    fun containerDir(filesDir: File, containerId: String): File =
+        File(snapLinuxContainersRoot(filesDir), sanitizeContainerId(containerId))
+
+    fun containerRootfsDir(filesDir: File, containerId: String): File =
+        File(containerDir(filesDir, containerId), "rootfs")
+
+    fun rootfsCacheDir(filesDir: File): File = File(filesDir, ROOTFS_CACHE_DIR_NAME).apply { mkdirs() }
+
     fun snapLinuxBinDir(filesDir: File): File = File(filesDir, BIN_DIR_NAME).apply { mkdirs() }
 
     fun distroRootDir(filesDir: File, distroId: String): File =
         File(snapLinuxRoot(filesDir), distroId)
+
+    fun sanitizeContainerId(raw: String): String {
+        val cleaned = raw.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_-]+"), "_")
+            .trim('_', '-')
+            .take(40)
+        return cleaned.ifBlank { "linux_container" }
+    }
+
+    fun generateUniqueContainerId(filesDir: File, baseName: String, distroId: String): String {
+        val base = sanitizeContainerId(baseName.ifBlank { distroId })
+        val root = snapLinuxContainersRoot(filesDir)
+        if (!File(root, base).exists()) return base
+        var idx = 2
+        while (File(root, "${base}_$idx").exists()) idx++
+        return "${base}_$idx"
+    }
+
+    fun findCachedRootfsTarball(filesDir: File, distroId: String): File? {
+        val dir = rootfsCacheDir(filesDir)
+        val candidates = listOf(
+            File(dir, "${distroId}_arm64.tar.xz"),
+            File(dir, "${distroId}_arm64.tar.gz"),
+            File(dir, "${distroId}_arm64.tar")
+        )
+        return candidates.firstOrNull { it.isFile && it.length() > 64 * 1024L }
+    }
+
+    fun cacheRootfsTarball(filesDir: File, distroId: String, sourceArchive: File, ext: String): File {
+        val cleanExt = when {
+            ext.endsWith("xz", ignoreCase = true) -> "tar.xz"
+            ext.endsWith("gz", ignoreCase = true) -> "tar.gz"
+            else -> "tar"
+        }
+        val dest = File(rootfsCacheDir(filesDir), "${distroId}_arm64.$cleanExt")
+        val part = File(rootfsCacheDir(filesDir), "${distroId}_arm64.$cleanExt.part")
+        sourceArchive.copyTo(part, overwrite = true)
+        atomicMoveFile(part, dest)
+        return dest
+    }
 
     /**
      * Locates a verified ARM64 (`EM_AARCH64`) `proot` binary in priority order (zero download):
@@ -915,19 +1021,58 @@ object SnapLinuxContainerEngine {
     }
 
     fun listInstalledDistros(filesDir: File): List<InstalledSnapLinuxInstance> {
-        val root = snapLinuxRoot(filesDir)
         val installed = mutableListOf<InstalledSnapLinuxInstance>()
-        root.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+
+        // 1. Multi-Container SnapLinux instances under filesDir/snaplinux_containers/<id>/rootfs + config.json
+        val containersRoot = snapLinuxContainersRoot(filesDir)
+        containersRoot.listFiles()?.filter { it.isDirectory }?.forEach { cDir ->
+            val rootfs = File(cDir, "rootfs")
+            val meta = File(rootfs, ".snaplinux_meta")
+            if (!rootfs.isDirectory || (!meta.isFile && !hasRealRootfsContent(rootfs))) return@forEach
+            val loadedCfg = SnapLinuxContainerConfigStore.loadConfig(cDir)
+            val props = readMetaProps(meta)
+            val distroId = loadedCfg?.distroId ?: props["distro"] ?: cDir.name
+            val matchedCatalog = DISTRO_CATALOG.firstOrNull { it.id == distroId }
+            val detectedPm = detectPackageManager(rootfs, matchedCatalog?.pkgManager ?: PackageManagerKind.APT)
+            val spec = matchedCatalog?.copy(pkgManager = detectedPm) ?: LinuxDistroSpec(
+                id = distroId,
+                displayName = props["displayName"] ?: loadedCfg?.name ?: cDir.name.replace('_', ' '),
+                version = props["version"] ?: "Container Rootfs",
+                pkgManager = detectedPm,
+                rootfsUrlArm64 = "",
+                approxSizeMb = 0,
+                description = "Independent SnapLinux ARM64 PRoot Container",
+                defaultShell = if (hasGuestBinary(rootfs, "bash")) "/bin/bash" else "/bin/sh"
+            )
+            val cfg = loadedCfg ?: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = cDir.name,
+                name = props["displayName"] ?: spec.displayName,
+                distroId = spec.id,
+                desktopProfileId = props["desktop"] ?: DesktopGuiProfile.XFCE_4_20.id,
+                dpi = ((props["hidpiScale"]?.toFloatOrNull() ?: 1.25f) * 96f).toInt().coerceIn(96, 240),
+                createdAtMs = props["createdAtMs"]?.toLongOrNull() ?: cDir.lastModified()
+            )
+            val (bytes, count) = measureRootfsQuick(rootfs)
+            installed += InstalledSnapLinuxInstance(
+                distro = spec,
+                rootDir = rootfs,
+                desktopProfile = cfg.desktopProfile,
+                hidpiScale = cfg.hidpiScale,
+                createdAtMs = cfg.createdAtMs,
+                diskBytes = bytes,
+                fileCount = count,
+                containerId = cfg.containerId,
+                containerDir = cDir,
+                config = cfg
+            )
+        }
+
+        // 2. Legacy single-instance SnapLinux directories under filesDir/snaplinux_rootfs/<distro_id>/
+        val legacyRoot = snapLinuxRoot(filesDir)
+        legacyRoot.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
             val meta = File(dir, ".snaplinux_meta")
             if (!meta.isFile && !hasRealRootfsContent(dir)) return@forEach
-            val props = runCatching {
-                if (meta.isFile) {
-                    meta.readLines().mapNotNull { line ->
-                        val idx = line.indexOf('=')
-                        if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
-                    }.toMap()
-                } else emptyMap()
-            }.getOrDefault(emptyMap())
+            val props = readMetaProps(meta)
             val matchedCatalog = DISTRO_CATALOG.firstOrNull { it.id == dir.name }
             val detectedPm = detectPackageManager(dir, matchedCatalog?.pkgManager ?: PackageManagerKind.APT)
             val spec = matchedCatalog?.copy(pkgManager = detectedPm) ?: LinuxDistroSpec(
@@ -940,10 +1085,19 @@ object SnapLinuxContainerEngine {
                 description = "Imported ARM64 Linux PRoot rootfs",
                 defaultShell = if (hasGuestBinary(dir, "bash")) "/bin/bash" else "/bin/sh"
             )
-            val profId = props["desktop"] ?: DesktopGuiProfile.XFCE_4_20.id
+            val loadedCfg = SnapLinuxContainerConfigStore.loadConfig(dir)
+            val profId = loadedCfg?.desktopProfileId ?: props["desktop"] ?: DesktopGuiProfile.XFCE_4_20.id
             val profile = DesktopGuiProfile.entries.firstOrNull { it.id == profId } ?: DesktopGuiProfile.XFCE_4_20
-            val scale = props["hidpiScale"]?.toFloatOrNull() ?: 1.25f
-            val ts = props["createdAtMs"]?.toLongOrNull() ?: dir.lastModified()
+            val scale = loadedCfg?.hidpiScale ?: props["hidpiScale"]?.toFloatOrNull() ?: 1.25f
+            val ts = loadedCfg?.createdAtMs ?: props["createdAtMs"]?.toLongOrNull() ?: dir.lastModified()
+            val cfg = loadedCfg ?: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = dir.name,
+                name = spec.displayName,
+                distroId = spec.id,
+                desktopProfileId = profile.id,
+                dpi = (scale * 96f).toInt().coerceIn(96, 240),
+                createdAtMs = ts
+            )
             val (bytes, count) = measureRootfsQuick(dir)
             installed += InstalledSnapLinuxInstance(
                 distro = spec,
@@ -952,11 +1106,23 @@ object SnapLinuxContainerEngine {
                 hidpiScale = scale,
                 createdAtMs = ts,
                 diskBytes = bytes,
-                fileCount = count
+                fileCount = count,
+                containerId = cfg.containerId,
+                containerDir = dir,
+                config = cfg
             )
         }
-        return installed.sortedBy { it.distro.displayName }
+        return installed.sortedWith(compareByDescending<InstalledSnapLinuxInstance> { it.isMultiContainer }.thenBy { it.displayTitle.lowercase(Locale.ROOT) })
     }
+
+    private fun readMetaProps(meta: File): Map<String, String> = runCatching {
+        if (meta.isFile) {
+            meta.readLines().mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) line.substring(0, idx) to line.substring(idx + 1) else null
+            }.toMap()
+        } else emptyMap()
+    }.getOrDefault(emptyMap())
 
     private fun measureRootfsQuick(dir: File): Pair<Long, Int> {
         var total = 0L
@@ -1021,8 +1187,9 @@ object SnapLinuxContainerEngine {
 
     /**
      * Builds the real PRoot invocation command targeting `DISPLAY=127.0.0.1:0` (SNAPVM-X11)
-     * and `PULSE_SERVER=tcp:127.0.0.1:4713` (PulseAudio), with `/dev`, `/proc`, `/sys`,
-     * and `<SnapShared>:/root/SnapShared` bind mounts.
+     * and `PULSE_SERVER=tcp:127.0.0.1:4713` (PulseAudio), with `/dev`, writable `/dev/shm`,
+     * `/proc`, `/sys`, `<SnapShared>:/root/SnapShared`, `/mnt/WineDrives`, optional extra bind
+     * mounts, and universal GPU/power/gaming environment variables.
      */
     fun buildProotCommand(
         prootBinary: File,
@@ -1031,12 +1198,27 @@ object SnapLinuxContainerEngine {
         distroRoot: File,
         guestCommand: List<String>,
         extraEnv: Map<String, String> = emptyMap(),
-        workDir: String = "/root"
+        workDir: String = "/root",
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
+        isAdrenoGpu: Boolean = false
     ): Pair<List<String>, Map<String, String>> {
         val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
         val prootTmp = File(cacheDir, PROOT_TMP_SUBDIR).apply { mkdirs() }
+        val shmKey = sanitizeContainerId(distroRoot.parentFile?.name?.takeIf { distroRoot.name == "rootfs" } ?: distroRoot.name)
+        val prootShm = File(cacheDir, "$PROOT_SHM_SUBDIR/$shmKey").apply { mkdirs() }
+        val wineDrivesHost = File(filesDir, "wine_drives_bridge").apply { mkdirs() }
+
         File(distroRoot, "root/SnapShared").mkdirs()
         File(distroRoot, "tmp").mkdirs()
+        File(distroRoot, "dev/shm").mkdirs()
+        File(distroRoot, "mnt/WineDrives").mkdirs()
+
+        val mountSnapShared = config?.mountSnapShared ?: true
+        val mountWineDrives = config?.mountWineDrives ?: true
+        val pulseEnabled = config?.pulseAudioEnabled ?: true
+        val vsyncEnabled = config?.vsyncEnabled ?: true
+        val safeMode = config?.safeModeForced ?: false
+        val gpuBackend = config?.gpuBackend ?: SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO
 
         val envPairs = linkedMapOf(
             "HOME" to "/root",
@@ -1046,13 +1228,70 @@ object SnapLinuxContainerEngine {
             "LANG" to "C.UTF-8",
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "DISPLAY" to "127.0.0.1:0",
-            "PULSE_SERVER" to "tcp:127.0.0.1:4713",
             "XDG_RUNTIME_DIR" to "/tmp",
             "DBUS_SESSION_BUS_ADDRESS" to "",
             "FREETYPE_PROPERTIES" to "truetype:interpreter-version=40 cff:no-stem-darkening=0",
             "SNAPAPI_URL" to "http://127.0.0.1:${SnapApiBridgeServer.activePort}",
-            "SNAPAPI_TOKEN" to SnapApiBridgeServer.sessionToken
+            "SNAPAPI_TOKEN" to SnapApiBridgeServer.sessionToken,
+            "vblank_mode" to if (vsyncEnabled) "1" else "0",
+            "SNAPVM_GPU_BACKEND" to gpuBackend.id,
+            "SNAPVM_POWER_PROFILE" to (config?.powerProfile?.id ?: "balanced")
         )
+        if (pulseEnabled) {
+            envPairs["PULSE_SERVER"] = "tcp:127.0.0.1:4713"
+        }
+        if (config?.micPassthroughEnabled == true) {
+            envPairs["SNAPVM_MIC_PASSTHROUGH"] = "1"
+        }
+
+        // Universal GPU acceleration routing (never forcing Turnip on non-Adreno GPUs!)
+        when {
+            safeMode || gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE -> {
+                envPairs["LIBGL_ALWAYS_SOFTWARE"] = "1"
+                envPairs["GALLIUM_DRIVER"] = "llvmpipe"
+            }
+            gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.TURNIP_ZINK ||
+                (gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO && isAdrenoGpu) -> {
+                if (isAdrenoGpu) {
+                    envPairs["MESA_LOADER_DRIVER_OVERRIDE"] = "zink"
+                    envPairs["GALLIUM_DRIVER"] = "zink"
+                    envPairs["TU_DEBUG"] = "noconform"
+                    envPairs["VK_ICD_FILENAMES"] = "/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+                } else {
+                    // Safety fallback: never force Adreno Turnip ICD on Mali/Xclipse/PowerVR
+                    envPairs["GALLIUM_DRIVER"] = "virpipe"
+                    envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+                }
+            }
+            gpuBackend == SnapLinuxContainerConfigStore.LinuxGpuBackend.FREEDRENO && isAdrenoGpu -> {
+                envPairs["GALLIUM_DRIVER"] = "freedreno"
+            }
+            else -> {
+                envPairs["GALLIUM_DRIVER"] = "virpipe"
+                envPairs["MESA_GL_VERSION_OVERRIDE"] = "4.5"
+            }
+        }
+
+        if (config?.enableMangoHud == true) {
+            envPairs["MANGOHUD"] = "1"
+            envPairs["MANGOHUD_CONFIGFILE"] = "/root/.config/MangoHud/MangoHud.conf"
+        }
+
+        // Power profile thread scaling hint
+        when (config?.powerProfile) {
+            SnapLinuxContainerConfigStore.LinuxPowerProfile.ECO_COOL -> {
+                envPairs["OMP_NUM_THREADS"] = "2"
+                envPairs["LP_NUM_THREADS"] = "2"
+            }
+            SnapLinuxContainerConfigStore.LinuxPowerProfile.PERFORMANCE_TURBO -> {
+                envPairs["OMP_NUM_THREADS"] = Runtime.getRuntime().availableProcessors().coerceAtLeast(4).toString()
+            }
+            else -> Unit
+        }
+
+        config?.customEnvVars?.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) envPairs[k.trim()] = v
+        }
         envPairs.putAll(extraEnv)
 
         val envBinary = when {
@@ -1070,11 +1309,44 @@ object SnapLinuxContainerEngine {
             add("-b")
             add("/dev")
             add("-b")
+            add("${prootShm.absolutePath}:/dev/shm")
+            add("-b")
             add("/proc")
             add("-b")
             add("/sys")
-            add("-b")
-            add("${sharedHost.absolutePath}:/root/SnapShared")
+            if (mountSnapShared) {
+                add("-b")
+                add("${sharedHost.absolutePath}:/root/SnapShared")
+            }
+            if (mountWineDrives) {
+                add("-b")
+                add("${wineDrivesHost.absolutePath}:/mnt/WineDrives")
+                // Bind any existing wine_prefix* drive_c folders cleanly under /mnt/WineDrives/<prefix>
+                filesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("wine_prefix") }?.forEach { wp ->
+                    val driveC = File(wp, "drive_c")
+                    if (driveC.isDirectory) {
+                        File(distroRoot, "mnt/WineDrives/${wp.name}").mkdirs()
+                        add("-b")
+                        add("${driveC.absolutePath}:/mnt/WineDrives/${wp.name}")
+                    }
+                }
+            }
+            config?.extraBindMounts?.forEachIndexed { idx, rawMount ->
+                val trimmed = rawMount.trim()
+                if (trimmed.isNotEmpty()) {
+                    val bindSpec = if (trimmed.contains(':')) {
+                        val guestPart = trimmed.substringAfter(':').trimStart('/')
+                        if (guestPart.isNotEmpty()) File(distroRoot, guestPart).mkdirs()
+                        trimmed
+                    } else {
+                        val guestRel = "mnt/extra_${idx + 1}"
+                        File(distroRoot, guestRel).mkdirs()
+                        "$trimmed:/$guestRel"
+                    }
+                    add("-b")
+                    add(bindSpec)
+                }
+            }
             add("-w")
             add(workDir)
             add(envBinary)
@@ -1377,9 +1649,11 @@ object SnapLinuxContainerEngine {
     }
 
     /**
-     * Generates unified HiDPI, Xft/FreeType LCD subpixel, PulseAudio `127.0.0.1:4713`,
-     * `DISPLAY=127.0.0.1:0`, `~/SnapShared`, `snap-appimage`, super-command scripts in
-     * `/usr/local/bin/`, and Section 4 `SnapOS-Obsidian-Rural` theme + `SnapOS-Icons` + XFCE4 XMLs.
+     * Generates persistent `/etc/machine-id` + `/var/lib/dbus/machine-id`, unified HiDPI,
+     * Xft/FreeType LCD subpixel, PulseAudio `127.0.0.1:4713`, `DISPLAY=127.0.0.1:0`, `~/SnapShared`,
+     * `/mnt/WineDrives`, `snap-appimage`, custom `onBoot` hook, Power-OS Suite (`uca.xml`, `snap-svc`,
+     * `rofi`, `conky`, PRoot-safe `firefox`, borderless `xfdesktop` + 4-mode layout), Steam/MangoHud
+     * shims, and Section 4 `SnapOS-Obsidian-Rural` theme + `SnapOS-Icons`.
      */
     fun writeSharpnessAndIntegrationConfigs(
         filesDir: File,
@@ -1387,13 +1661,34 @@ object SnapLinuxContainerEngine {
         desktopProfile: DesktopGuiProfile,
         dpi: Int = 120,
         scaleFactor: Float = 1.25f,
-        themeId: SnapOsThemeAndBrandingEngine.SnapOsThemeId = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN
+        themeId: SnapOsThemeAndBrandingEngine.SnapOsThemeId = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN,
+        desktopLayout: SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout =
+            SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
+        screenWidth: Int = 1280,
+        screenHeight: Int = 720,
+        isAdrenoGpu: Boolean = false,
+        enableMangoHud: Boolean = false,
+        onBootScript: String = ""
     ) {
         val etcDir = File(distroRoot, "etc").apply { mkdirs() }
         val profileD = File(etcDir, "profile.d").apply { mkdirs() }
         val homeDir = File(distroRoot, "root").apply { mkdirs() }
         val usrBin = File(distroRoot, "usr/local/bin").apply { mkdirs() }
+        val dbusDir = File(distroRoot, "var/lib/dbus").apply { mkdirs() }
+        File(distroRoot, "mnt/WineDrives").mkdirs()
+        File(distroRoot, "dev/shm").mkdirs()
         val sharedHost = SnapShellEngine.sharedDir(filesDir)
+
+        // 0. Persistent machine-id for D-Bus, Firefox, VS Code, Electron & Steam IPC inside PRoot
+        val etcMachineId = File(etcDir, "machine-id")
+        val dbusMachineId = File(dbusDir, "machine-id")
+        val machineIdHex = if (etcMachineId.isFile && etcMachineId.readText().trim().length == 32) {
+            etcMachineId.readText().trim()
+        } else {
+            java.util.UUID.randomUUID().toString().replace("-", "")
+        }
+        etcMachineId.writeText("$machineIdHex\n")
+        dbusMachineId.writeText("$machineIdHex\n")
 
         // 1. Android Host DNS Sync (/etc/resolv.conf)
         File(etcDir, "resolv.conf").writeText(
@@ -1468,13 +1763,29 @@ object SnapLinuxContainerEngine {
         )
         appImageScript.setExecutable(true, false)
 
-        // 5. Full Section 4 Custom SnapOS Theme, SVG Icon Pack, Wallpaper, XFCE4 XMLs, Super-Commands & RuralErides.desktop
+        // 4b. Optional user custom onBoot startup script
+        val snapConfigDir = File(homeDir, ".config/snapos").apply { mkdirs() }
+        val onBootFile = File(snapConfigDir, "on_boot.sh")
+        if (onBootScript.isNotBlank()) {
+            onBootFile.writeText("#!/bin/sh\n${onBootScript.trim()}\n")
+            onBootFile.setExecutable(true, false)
+        } else if (onBootFile.exists()) {
+            runCatching { onBootFile.delete() }
+        }
+
+        // 5. Full Section 4+5+6+12 Custom SnapOS Theme, SVG Icon Pack, Wallpaper, Borderless XFCE4 XMLs,
+        //    4-mode Layout, Thunar uca.xml, snap-svc, rofi/conky, PRoot-safe Firefox, Steam & MangoHud
         SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
             distroRoot = distroRoot,
             theme = themeId,
             dpi = clampedDpi,
             apiPort = SnapApiBridgeServer.activePort,
-            apiToken = SnapApiBridgeServer.sessionToken
+            apiToken = SnapApiBridgeServer.sessionToken,
+            desktopLayout = desktopLayout,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            isAdrenoGpu = isAdrenoGpu,
+            enableMangoHud = enableMangoHud
         )
     }
 
@@ -1778,6 +2089,16 @@ object SnapLinuxContainerEngine {
                 1.0f
             )
         )
+        val cfg = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+            containerId = finalDistro.id,
+            name = finalDistro.displayName,
+            distroId = finalDistro.id,
+            desktopProfileId = desktopProfile.id,
+            dpi = dpi,
+            themeId = themeId,
+            createdAtMs = createdAt
+        )
+        SnapLinuxContainerConfigStore.saveConfig(rootDir, cfg)
         return InstalledSnapLinuxInstance(
             distro = finalDistro,
             rootDir = rootDir,
@@ -1785,8 +2106,421 @@ object SnapLinuxContainerEngine {
             hidpiScale = scale,
             createdAtMs = createdAt,
             diskBytes = stats.totalBytes,
-            fileCount = stats.extractedFiles
+            fileCount = stats.extractedFiles,
+            containerId = cfg.containerId,
+            containerDir = rootDir,
+            config = cfg
         )
+    }
+
+    /**
+     * Multi-Container SnapLinux Provisioner (`filesDir/snaplinux_containers/<container_id>/rootfs/`
+     * + `config.json`) backed by the local `snaplinux_rootfs_cache/` so creating additional containers
+     * of the same distro extracts instantaneously without re-downloading!
+     */
+    suspend fun provisionMultiContainer(
+        context: Context,
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig,
+        distro: LinuxDistroSpec,
+        isAdrenoGpu: Boolean = false,
+        onStep: (ProvisionStepUpdate) -> Unit = {}
+    ): Result<InstalledSnapLinuxInstance> = withContext(Dispatchers.IO) {
+        if (distro.rootfsUrlArm64.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("Distro '${distro.displayName}' requires local .tar.xz / .tar.gz import.")
+            )
+        }
+        val totalSteps = 5
+        val filesDir = context.filesDir
+        val uniqueId = if (containerDir(filesDir, config.containerId).exists()) {
+            generateUniqueContainerId(filesDir, config.name, distro.id)
+        } else {
+            sanitizeContainerId(config.containerId)
+        }
+        val finalConfig = config.copy(
+            containerId = uniqueId,
+            distroId = distro.id,
+            createdAtMs = System.currentTimeMillis()
+        )
+        val cDir = containerDir(filesDir, uniqueId)
+        val rootfsDir = File(cDir, "rootfs")
+
+        onStep(ProvisionStepUpdate(1, totalSteps, "Storage Preflight", "Checking StatFs 3x headroom for '${finalConfig.name}' (${distro.displayName})...", 0.08f))
+        val preflight = SnapStorageManager.checkDownloadAndExtractPreflight(
+            targetDir = snapLinuxContainersRoot(filesDir),
+            compressedBytes = distro.approxSizeMb.toLong().coerceAtLeast(8L) * 1024L * 1024L,
+            unpackedEstimateBytes = (distro.approxSizeMb.toLong().coerceAtLeast(16L) * 3L) * 1024L * 1024L
+        )
+        if (!preflight.allowed) {
+            return@withContext Result.failure(IllegalStateException(preflight.message))
+        }
+
+        runCatching {
+            SnapStorageManager.withSingleFlightAssetLock("snaplinux_container_$uniqueId", null) {
+                onStep(ProvisionStepUpdate(2, totalSteps, "ARM64 PRoot Binary", "Verifying/downloading real ARM64 proot binary...", 0.18f))
+                ensureArm64ProotBinary(context) { line ->
+                    onStep(ProvisionStepUpdate(2, totalSteps, "ARM64 PRoot Binary", line, 0.22f))
+                }.getOrThrow()
+
+                // Reuse cached tarball if present, otherwise download & save into snaplinux_rootfs_cache/
+                var archiveToExtract = findCachedRootfsTarball(filesDir, distro.id)
+                var sourceHint = archiveToExtract?.name ?: distro.rootfsUrlArm64
+                if (archiveToExtract != null) {
+                    onStep(ProvisionStepUpdate(3, totalSteps, "Rootfs Cache Hit", "Reusing cached ${archiveToExtract.name} (${archiveToExtract.length() / (1024 * 1024)} MB) — zero re-download!", 0.58f))
+                } else {
+                    val dlDir = File(context.cacheDir, DOWNLOADS_SUBDIR).apply { mkdirs() }
+                    val ext = if (distro.rootfsUrlArm64.endsWith(".xz")) "tar.xz" else "tar.gz"
+                    val partFile = File(dlDir, "${distro.id}_rootfs_${System.nanoTime()}.$ext.part")
+                    val urls = listOf(distro.rootfsUrlArm64) + distro.fallbackUrlsArm64
+                    var downloadedUrl = ""
+                    var lastErr: Throwable? = null
+                    onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Fetching ${distro.displayName} into local cache...", 0.28f))
+                    for (url in urls) {
+                        val attempt = runCatching {
+                            downloadUrlToFile(url, partFile) { done, total ->
+                                val mbDone = String.format(Locale.US, "%.2f", done / (1024.0 * 1024.0))
+                                val mbTotal = if (total > 0L) String.format(Locale.US, "%.2f", total / (1024.0 * 1024.0)) else "?"
+                                val frac = if (total > 0L) 0.28f + 0.34f * (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.45f
+                                onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Downloaded $mbDone MB / $mbTotal MB", frac))
+                            }
+                        }
+                        if (attempt.isSuccess && partFile.length() > 64 * 1024L) {
+                            downloadedUrl = url
+                            break
+                        } else {
+                            lastErr = attempt.exceptionOrNull()
+                            runCatching { partFile.delete() }
+                            onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Mirror failed ($url): ${lastErr?.message}", 0.30f))
+                        }
+                    }
+                    if (downloadedUrl.isEmpty()) {
+                        throw IllegalStateException("Rootfs download failed: ${lastErr?.message ?: "no reachable mirrors"}")
+                    }
+                    archiveToExtract = cacheRootfsTarball(filesDir, distro.id, partFile, ext)
+                    sourceHint = downloadedUrl
+                    runCatching { partFile.delete() }
+                }
+
+                onStep(ProvisionStepUpdate(4, totalSteps, "Extracting Container", "Extracting into snaplinux_containers/$uniqueId/rootfs...", 0.65f))
+                if (cDir.exists()) cDir.deleteRecursively()
+                rootfsDir.mkdirs()
+                val stats = FileInputStream(archiveToExtract).use { fis ->
+                    extractRootfsTarArchive(fis, sourceHint, rootfsDir) { count, bytes ->
+                        val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                        onStep(ProvisionStepUpdate(4, totalSteps, "Extracting Container", "Extracted $count files ($mb MB)...", 0.82f))
+                    }
+                }
+
+                finalizeMultiContainer(
+                    filesDir = filesDir,
+                    cDir = cDir,
+                    rootfsDir = rootfsDir,
+                    distro = distro,
+                    config = finalConfig,
+                    stats = stats,
+                    isAdrenoGpu = isAdrenoGpu,
+                    onStep = onStep
+                )
+            }
+        }
+    }
+
+    /**
+     * Imports a local `.tar.xz`/`.tar.gz`/`.tar` rootfs archive via SAF directly into a new
+     * configured multi-container under `filesDir/snaplinux_containers/<container_id>/rootfs/`.
+     */
+    suspend fun importLocalRootfsUriToContainer(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig,
+        isAdrenoGpu: Boolean = false,
+        onStep: (ProvisionStepUpdate) -> Unit = {}
+    ): Result<InstalledSnapLinuxInstance> = withContext(Dispatchers.IO) {
+        val totalSteps = 5
+        val filesDir = context.filesDir
+        val inferredDistroId = inferDistroIdFromFilename(displayName)
+        val uniqueId = generateUniqueContainerId(filesDir, config.name.ifBlank { displayName.substringBefore('.') }, inferredDistroId)
+        val cDir = containerDir(filesDir, uniqueId)
+        val rootfsDir = File(cDir, "rootfs")
+
+        runCatching {
+            SnapStorageManager.withSingleFlightAssetLock("snaplinux_import_container_$uniqueId", null) {
+                onStep(ProvisionStepUpdate(1, totalSteps, "Local Import Preflight", "Preparing container '${config.name}' from $displayName...", 0.10f))
+                ensureArm64ProotBinary(context) { line ->
+                    onStep(ProvisionStepUpdate(2, totalSteps, "ARM64 PRoot Binary", line, 0.25f))
+                }
+                onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Archive", "Streaming $displayName into snaplinux_containers/$uniqueId/rootfs...", 0.42f))
+                if (cDir.exists()) cDir.deleteRecursively()
+                rootfsDir.mkdirs()
+
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Cannot open selected archive URI")
+                val stats = input.use { stream ->
+                    extractRootfsTarArchive(stream, displayName, rootfsDir) { count, bytes ->
+                        val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                        onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Archive", "Extracted $count files ($mb MB)...", 0.74f))
+                    }
+                }
+                val detectedPm = detectPackageManager(rootfsDir)
+                val baseSpec = DISTRO_CATALOG.firstOrNull { it.id == inferredDistroId }?.copy(pkgManager = detectedPm)
+                    ?: LinuxDistroSpec(
+                        id = inferredDistroId,
+                        displayName = displayName.substringBefore('.'),
+                        version = "Local Import",
+                        pkgManager = detectedPm,
+                        rootfsUrlArm64 = "",
+                        approxSizeMb = (stats.totalBytes / (1024L * 1024L)).toInt(),
+                        description = "Offline imported ARM64 Linux rootfs ($displayName)",
+                        defaultShell = if (hasGuestBinary(rootfsDir, "bash")) "/bin/bash" else "/bin/sh"
+                    )
+                val finalCfg = config.copy(
+                    containerId = uniqueId,
+                    distroId = baseSpec.id,
+                    createdAtMs = System.currentTimeMillis()
+                )
+                finalizeMultiContainer(
+                    filesDir = filesDir,
+                    cDir = cDir,
+                    rootfsDir = rootfsDir,
+                    distro = baseSpec,
+                    config = finalCfg,
+                    stats = stats,
+                    isAdrenoGpu = isAdrenoGpu,
+                    onStep = onStep
+                )
+            }
+        }
+    }
+
+    private fun finalizeMultiContainer(
+        filesDir: File,
+        cDir: File,
+        rootfsDir: File,
+        distro: LinuxDistroSpec,
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig,
+        stats: RootfsExtractionStats,
+        isAdrenoGpu: Boolean,
+        onStep: (ProvisionStepUpdate) -> Unit
+    ): InstalledSnapLinuxInstance {
+        val totalSteps = 5
+        onStep(ProvisionStepUpdate(5, totalSteps, "Configuring Container", "Writing config.json, borderless XFCE4 layout, Power-OS Suite & theme...", 0.92f))
+        val detectedPm = detectPackageManager(rootfsDir, distro.pkgManager)
+        val finalDistro = distro.copy(pkgManager = detectedPm)
+        val desktopProfile = config.desktopProfile
+
+        SnapLinuxContainerConfigStore.saveConfig(cDir, config)
+        writeSharpnessAndIntegrationConfigs(
+            filesDir = filesDir,
+            distroRoot = rootfsDir,
+            desktopProfile = desktopProfile,
+            dpi = config.dpi,
+            scaleFactor = config.hidpiScale,
+            themeId = config.themeId,
+            desktopLayout = config.desktopLayout,
+            screenWidth = config.screenWidth,
+            screenHeight = config.screenHeight,
+            isAdrenoGpu = isAdrenoGpu,
+            enableMangoHud = config.enableMangoHud,
+            onBootScript = config.onBootScript
+        )
+
+        val pkgs = desktopProfile.packagesFor(detectedPm)
+        val bootstrapScript = File(rootfsDir, "usr/local/bin/snap-bootstrap-desktop")
+        bootstrapScript.parentFile?.mkdirs()
+        bootstrapScript.writeText(
+            buildString {
+                appendLine("#!/bin/sh")
+                appendLine("set -e")
+                appendLine(detectedPm.updateCmd)
+                appendLine("${detectedPm.installPrefix} ${pkgs.joinToString(" ")}")
+                appendLine("if command -v gio >/dev/null 2>&1; then")
+                appendLine("  gio set \"\$HOME/Desktop/RuralErides.desktop\" metadata::trusted true 2>/dev/null || true")
+                appendLine("fi")
+                appendLine("echo \"[SnapLinux] ${config.name} (${desktopProfile.label}) ready.\"")
+            }
+        )
+        bootstrapScript.setExecutable(true, false)
+
+        File(rootfsDir, ".snaplinux_meta").writeText(
+            buildString {
+                appendLine("containerId=${config.containerId}")
+                appendLine("distro=${finalDistro.id}")
+                appendLine("displayName=${config.name}")
+                appendLine("version=${finalDistro.version}")
+                appendLine("desktop=${desktopProfile.id}")
+                appendLine("hidpiScale=${config.hidpiScale}")
+                appendLine("createdAtMs=${config.createdAtMs}")
+                appendLine("extractedFiles=${stats.extractedFiles}")
+                appendLine("extractedBytes=${stats.totalBytes}")
+            }
+        )
+
+        val mb = String.format(Locale.US, "%.1f", stats.totalBytes / (1024.0 * 1024.0))
+        onStep(
+            ProvisionStepUpdate(
+                5, totalSteps, "Ready",
+                "Container '${config.name}' ready (${stats.extractedFiles} files, $mb MB, ${config.resolutionLabel}).",
+                1.0f
+            )
+        )
+        return InstalledSnapLinuxInstance(
+            distro = finalDistro,
+            rootDir = rootfsDir,
+            desktopProfile = desktopProfile,
+            hidpiScale = config.hidpiScale,
+            createdAtMs = config.createdAtMs,
+            diskBytes = stats.totalBytes,
+            fileCount = stats.extractedFiles,
+            containerId = config.containerId,
+            containerDir = cDir,
+            config = config
+        )
+    }
+
+    /**
+     * Persists updated settings into an already-created container's `config.json` WITHOUT wiping or
+     * re-downloading its rootfs, and immediately regenerates XFCE4/layout/HiDPI/theme/onBoot scripts.
+     */
+    suspend fun saveAndApplyContainerConfig(
+        filesDir: File,
+        instance: InstalledSnapLinuxInstance,
+        updatedConfig: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig,
+        isAdrenoGpu: Boolean = false
+    ): Result<InstalledSnapLinuxInstance> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalized = updatedConfig.copy(
+                containerId = instance.containerId,
+                distroId = instance.distro.id
+            )
+            SnapLinuxContainerConfigStore.saveConfig(instance.containerDir, normalized)
+            writeSharpnessAndIntegrationConfigs(
+                filesDir = filesDir,
+                distroRoot = instance.rootDir,
+                desktopProfile = normalized.desktopProfile,
+                dpi = normalized.dpi,
+                scaleFactor = normalized.hidpiScale,
+                themeId = normalized.themeId,
+                desktopLayout = normalized.desktopLayout,
+                screenWidth = normalized.screenWidth,
+                screenHeight = normalized.screenHeight,
+                isAdrenoGpu = isAdrenoGpu,
+                enableMangoHud = normalized.enableMangoHud,
+                onBootScript = normalized.onBootScript
+            )
+            val metaFile = File(instance.rootDir, ".snaplinux_meta")
+            val existing = readMetaProps(metaFile).toMutableMap()
+            existing["containerId"] = normalized.containerId
+            existing["displayName"] = normalized.name
+            existing["desktop"] = normalized.desktopProfileId
+            existing["hidpiScale"] = normalized.hidpiScale.toString()
+            metaFile.writeText(existing.entries.joinToString("\n") { "${it.key}=${it.value}" } + "\n")
+
+            instance.copy(
+                desktopProfile = normalized.desktopProfile,
+                hidpiScale = normalized.hidpiScale,
+                config = normalized
+            )
+        }
+    }
+
+    /**
+     * Clones an existing SnapLinux container (rootfs + symlinks + permissions + config.json) into a
+     * brand-new independent multi-container strictly on `Dispatchers.IO`.
+     */
+    suspend fun cloneContainer(
+        filesDir: File,
+        source: InstalledSnapLinuxInstance,
+        newName: String = "${source.displayTitle} Copy",
+        isAdrenoGpu: Boolean = false
+    ): Result<InstalledSnapLinuxInstance> = withContext(Dispatchers.IO) {
+        runCatching {
+            val newId = generateUniqueContainerId(filesDir, newName, source.distro.id)
+            val destContainerDir = containerDir(filesDir, newId)
+            val destRootfs = File(destContainerDir, "rootfs").apply { mkdirs() }
+            copyRootfsPreservingSymlinks(source.rootDir, destRootfs)
+
+            val newCfg = source.config.copy(
+                containerId = newId,
+                name = newName,
+                createdAtMs = System.currentTimeMillis()
+            )
+            SnapLinuxContainerConfigStore.saveConfig(destContainerDir, newCfg)
+            writeSharpnessAndIntegrationConfigs(
+                filesDir = filesDir,
+                distroRoot = destRootfs,
+                desktopProfile = newCfg.desktopProfile,
+                dpi = newCfg.dpi,
+                scaleFactor = newCfg.hidpiScale,
+                themeId = newCfg.themeId,
+                desktopLayout = newCfg.desktopLayout,
+                screenWidth = newCfg.screenWidth,
+                screenHeight = newCfg.screenHeight,
+                isAdrenoGpu = isAdrenoGpu,
+                enableMangoHud = newCfg.enableMangoHud,
+                onBootScript = newCfg.onBootScript
+            )
+            val (bytes, count) = measureRootfsQuick(destRootfs)
+            InstalledSnapLinuxInstance(
+                distro = source.distro,
+                rootDir = destRootfs,
+                desktopProfile = newCfg.desktopProfile,
+                hidpiScale = newCfg.hidpiScale,
+                createdAtMs = newCfg.createdAtMs,
+                diskBytes = bytes,
+                fileCount = count,
+                containerId = newId,
+                containerDir = destContainerDir,
+                config = newCfg
+            )
+        }
+    }
+
+    private fun copyRootfsPreservingSymlinks(srcRoot: File, dstRoot: File) {
+        val srcPath = srcRoot.toPath()
+        val dstPath = dstRoot.toPath()
+        srcRoot.walkTopDown().forEach { item ->
+            val rel = srcPath.relativize(item.toPath())
+            if (rel.toString().isEmpty()) return@forEach
+            val target = dstPath.resolve(rel)
+            val targetFile = target.toFile()
+            val isSymlink = runCatching { Files.isSymbolicLink(item.toPath()) }.getOrDefault(false)
+            when {
+                isSymlink -> {
+                    targetFile.parentFile?.mkdirs()
+                    deleteQuietlyIncludingBrokenSymlink(targetFile)
+                    runCatching {
+                        val linkTarget = Files.readSymbolicLink(item.toPath()).toString()
+                        createSymlinkSafe(linkTarget, targetFile)
+                    }
+                }
+                item.isDirectory -> targetFile.mkdirs()
+                item.isFile -> {
+                    targetFile.parentFile?.mkdirs()
+                    deleteQuietlyIncludingBrokenSymlink(targetFile)
+                    runCatching {
+                        item.copyTo(targetFile, overwrite = true)
+                        if (item.canExecute()) targetFile.setExecutable(true, false)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Permanently deletes a SnapLinux container directory on `Dispatchers.IO`.
+     */
+    suspend fun deleteContainer(
+        filesDir: File,
+        instance: InstalledSnapLinuxInstance
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = if (instance.isMultiContainer) instance.containerDir else instance.rootDir
+            val ok = target.deleteRecursively()
+            val shmDir = File(filesDir.parentFile?.let { File(it, "cache") } ?: filesDir, "$PROOT_SHM_SUBDIR/${sanitizeContainerId(instance.containerId)}")
+            if (shmDir.exists()) runCatching { shmDir.deleteRecursively() }
+            ok
+        }
     }
 
     /**
@@ -1796,9 +2530,10 @@ object SnapLinuxContainerEngine {
         filesDir: File,
         distroId: String
     ): Result<File> = withContext(Dispatchers.IO) {
-        val root = distroRootDir(filesDir, distroId)
+        val multiRoot = containerRootfsDir(filesDir, distroId)
+        val root = if (multiRoot.isDirectory) multiRoot else distroRootDir(filesDir, distroId)
         if (!root.isDirectory) {
-            return@withContext Result.failure(IllegalStateException("Distro '$distroId' is not installed"))
+            return@withContext Result.failure(IllegalStateException("Container '$distroId' is not installed"))
         }
         runCatching {
             val outDir = File(SnapShellEngine.sharedDir(filesDir), AppBrandConfig.SNAPSHOTS_SUBDIR).apply { mkdirs() }
@@ -1806,7 +2541,7 @@ object SnapLinuxContainerEngine {
             GZIPOutputStream(FileOutputStream(outFile)).use { gz ->
                 val manifest = buildString {
                     appendLine("# SnapVM Studio Time Machine Snapshot Manifest")
-                    appendLine("distro=$distroId")
+                    appendLine("container=$distroId")
                     appendLine("timestampMs=${System.currentTimeMillis()}")
                     root.walkTopDown().maxDepth(6).filter { it.isFile }.forEach { f ->
                         appendLine("${f.relativeTo(root).path}\t${f.length()}")

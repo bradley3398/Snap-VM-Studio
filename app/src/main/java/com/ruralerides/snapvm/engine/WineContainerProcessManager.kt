@@ -1329,10 +1329,10 @@ class WineContainerProcessManager(
         }
 
         val isArm64EcLaunch = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
-        env["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
-            env["WINEDEBUG"],
-            includeX11Warnings = true,
-            includeArm64EcTraces = isArm64EcLaunch
+        env["WINEDEBUG"] = WineLaunchSpecBuilder.resolveEffectiveWineDebug(
+            rawDebug = wineCfg.resolveWineDebugChannels(),
+            verboseX11DebugLog = wineCfg.verboseX11DebugLog,
+            isArm64EcProton = isArm64EcLaunch
         )
         appendLog("CMD", "WINEDEBUG=${env["WINEDEBUG"]} | WINEDLLOVERRIDES=${env["WINEDLLOVERRIDES"]}")
         env["BOX64_CPUNAME"] = WineLaunchSpecBuilder.BOX64_CPU_NAME
@@ -2421,10 +2421,10 @@ class WineContainerProcessManager(
                 tcpDisplayBound = activeXServer?.isTcpListening() != false,
                 filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
             )
-            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
-                wineCfg.resolveWineDebugChannels(),
-                includeX11Warnings = true,
-                includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
+            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.resolveEffectiveWineDebug(
+                rawDebug = wineCfg.resolveWineDebugChannels(),
+                verboseX11DebugLog = wineCfg.verboseX11DebugLog,
+                isArm64EcProton = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
             )
             val resolvedLocale = wineCfg.wineLocale.trim().ifBlank { "C.UTF-8" }
             builtEnv["LC_ALL"] = resolvedLocale
@@ -2584,10 +2584,10 @@ class WineContainerProcessManager(
                 )
                 appendLog("SYSTEM", preExecDisplayDiag.logLine)
             }
-            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.ensureX11AndModuleDebugChannels(
-                builtEnv["WINEDEBUG"],
-                includeX11Warnings = true,
-                includeArm64EcTraces = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
+            builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.resolveEffectiveWineDebug(
+                rawDebug = builtEnv["WINEDEBUG"],
+                verboseX11DebugLog = wineCfg.verboseX11DebugLog,
+                isArm64EcProton = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
             )
             val execDtAudit = auditWinex11DtNeededAgainstLdPath(readyWineRootfs, builtEnv)
             if (execDtAudit.missingLibs.isNotEmpty()) {
