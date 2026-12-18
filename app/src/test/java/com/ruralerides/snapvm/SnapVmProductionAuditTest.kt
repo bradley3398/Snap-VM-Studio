@@ -31,15 +31,33 @@ import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.QmpClient
 import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
 import com.ruralerides.snapvm.engine.RootfsSafeIo
+import com.ruralerides.snapvm.engine.SnapDisplayPortPool
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
+import com.ruralerides.snapvm.engine.SnapLinuxProcessAndSecurityEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
+import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
+import com.ruralerides.snapvm.engine.SnapCheckpoint2ExtrasEngine
+import com.ruralerides.snapvm.engine.SnapDeckAndSiliconEngine
+import com.ruralerides.snapvm.engine.SnapGpuDriverManager
+import com.ruralerides.snapvm.engine.SnapInputAndDisplayShaderEngine
+import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
+import com.ruralerides.snapvm.engine.SnapPlayLibraryEngine
+import com.ruralerides.snapvm.engine.SnapPowerAndStorageSuiteEngine
 import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
+import com.ruralerides.snapvm.engine.SnapViewerNavigationRouter
+import com.ruralerides.snapvm.engine.SnapWorkstationEcosystemEngine
+import com.ruralerides.snapvm.viewmodel.AppTab
+import com.ruralerides.snapvm.viewmodel.SnapVmWorkspaceMode
+import com.ruralerides.snapvm.viewmodel.WineWorkspaceTab
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import com.ruralerides.snapvm.engine.WineAudioBridgeServer
 import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.SnapVmArchiveManager
@@ -3977,6 +3995,1155 @@ class SnapVmProductionAuditTest {
             assertTrue(RootfsSafeIo.formatIoErrorSummary(java.io.IOException("write failed: ENOSPC (No space left on device)")).contains("ENOSPC"))
             assertTrue(RootfsSafeIo.formatIoErrorSummary(java.io.IOException("open failed: EACCES (Permission denied)")).contains("EACCES"))
             assertTrue(RootfsSafeIo.formatIoErrorSummary(java.io.FileNotFoundException("open failed: ENOENT (No such file or directory)")).contains("ENOENT"))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun displayPortPool_disjointWineLinuxQemuPools_andConcurrentX11Binding() {
+        val tempRoot = Files.createTempDirectory("snapvm_port_pool_test").toFile()
+        var wineServer: WinlatorXServer? = null
+        var linuxServer: WinlatorXServer? = null
+        try {
+            SnapDisplayPortPool.resetAllForTests()
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+
+            val wineLease = SnapDisplayPortPool.acquireWineDisplay(cacheDir, "prefix_1")
+            val linuxLease = SnapDisplayPortPool.acquireLinuxDisplay(cacheDir, "debian_13_main")
+            val qemuLease = SnapDisplayPortPool.acquireQemuVncPort("vm_win11")
+
+            assertNotNull(wineLease)
+            assertNotNull(linuxLease)
+            assertNotNull(qemuLease)
+            assertTrue("Wine display must be in 1..9, got ${wineLease!!.displayNumber}", wineLease.displayNumber in 1..9)
+            assertTrue("Wine TCP port must be in 6001..6009", wineLease.tcpPort in 6001..6009)
+            assertTrue("SnapLinux display must be in 10..19, got ${linuxLease!!.displayNumber}", linuxLease.displayNumber in 10..19)
+            assertTrue("SnapLinux TCP port must be in 6010..6019", linuxLease.tcpPort in 6010..6019)
+            assertTrue("QEMU VNC port must be in 5900..5909, got ${qemuLease!!.tcpPort}", qemuLease.tcpPort in 5900..5909)
+            assertNotEquals(wineLease.tcpPort, linuxLease.tcpPort)
+            assertNotEquals(wineLease.displayNumber, 0)
+            assertNotEquals(linuxLease.displayNumber, 0)
+
+            // Real concurrent WinlatorXServer bind on Wine pool + SnapLinux pool simultaneously
+            wineServer = WinlatorXServer(
+                screenWidth = 640,
+                screenHeight = 480,
+                displayNumber = wineLease.displayNumber,
+                containerName = "Wine Test",
+                filesystemUnixTmpDir = wineLease.privateSocketTmpDir
+            )
+            linuxServer = WinlatorXServer(
+                screenWidth = 800,
+                screenHeight = 600,
+                displayNumber = linuxLease.displayNumber,
+                containerName = "Linux Test",
+                filesystemUnixTmpDir = linuxLease.privateSocketTmpDir
+            )
+            assertTrue("Wine X11 server must bind ${wineLease.tcpPort}", wineServer.start())
+            assertTrue("SnapLinux X11 server must bind ${linuxLease.tcpPort} concurrently", linuxServer.start())
+            assertTrue(wineServer.isTcpListening())
+            assertTrue(linuxServer.isTcpListening())
+
+            SnapDisplayPortPool.registerActiveSession(SnapDisplayPortPool.EngineKind.WINE, "prefix_1", "Proton 11", wineLease.badgeLabel)
+            SnapDisplayPortPool.registerActiveSession(SnapDisplayPortPool.EngineKind.LINUX, "debian_13_main", "Debian 13", linuxLease.badgeLabel)
+            SnapDisplayPortPool.registerActiveSession(SnapDisplayPortPool.EngineKind.QEMU, "vm_win11", "Windows 11", qemuLease.badgeLabel)
+            assertEquals(3, SnapDisplayPortPool.activeSessions.value.size)
+
+            // Isolated teardown: stopping Wine leaves SnapLinux alive & listening
+            wineServer.stop()
+            wineServer = null
+            SnapDisplayPortPool.releaseWineDisplay("prefix_1")
+            assertTrue("SnapLinux X11 server must stay listening after Wine stops", linuxServer.isTcpListening())
+            assertEquals(2, SnapDisplayPortPool.activeSessions.value.size)
+
+            // Dynamic DISPLAY passed into WineLaunchSpecBuilder & SnapLinux desktop script
+            val wineEnv = WineLaunchSpecBuilder.applySharedWineBionicEnv(
+                env = mutableMapOf(),
+                filesDir = tempRoot,
+                displayNumber = wineLease.displayNumber
+            )
+            assertEquals("127.0.0.1:${wineLease.displayNumber}", wineEnv["DISPLAY"])
+
+            val linuxScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                displayNumber = linuxLease.displayNumber
+            )
+            assertTrue(linuxScript.contains("export DISPLAY=\"127.0.0.1:${linuxLease.displayNumber}\""))
+        } finally {
+            wineServer?.stop()
+            linuxServer?.stop()
+            SnapDisplayPortPool.resetAllForTests()
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun advancedLogStore_categorizedWrites_errorExtraction_rotation_andAutoDiagnoses() {
+        val tempRoot = Files.createTempDirectory("snapvm_adv_logs_test").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cid = "deb13_diag"
+            SnapLinuxContainerLogStore.clearLogs(filesDir, SnapLinuxContainerLogStore.TargetScope.LINUX, cid)
+
+            SnapLinuxContainerLogStore.appendLinuxAuto(filesDir, cid, "E: Package 'firefox-esr' has no installation candidate (exit=100)")
+            SnapLinuxContainerLogStore.appendLinuxAuto(filesDir, cid, "ERROR: open failed: ENOENT /usr/share/icons/default/index.theme")
+            SnapLinuxContainerLogStore.appendLinuxAuto(filesDir, cid, "FATAL: SIGSYS bad system call under seccomp")
+            SnapLinuxContainerLogStore.appendLinuxAuto(filesDir, cid, "ERROR: write failed: ENOSPC No space left on device")
+            SnapLinuxContainerLogStore.appendLinuxAuto(filesDir, cid, "ERROR: failed to bind 127.0.0.1:6010: Address already in use")
+            SnapLinuxContainerLogStore.appendLinuxAuto(filesDir, cid, "WARN: PulseAudio bridge retrying connection")
+
+            // Wine & QEMU parity writes
+            SnapLinuxContainerLogStore.appendWineAuto(filesDir, "7", "[DXVK] Vulkan 1.3 ready")
+            SnapLinuxContainerLogStore.appendQemu(filesDir, "vm1", "QEMU started on VNC 5900")
+            assertTrue(File(SnapLinuxContainerLogStore.logsDir(filesDir, SnapLinuxContainerLogStore.TargetScope.WINE, "7"), "dxvk_vkd3d.log").isFile)
+            assertTrue(File(SnapLinuxContainerLogStore.logsDir(filesDir, SnapLinuxContainerLogStore.TargetScope.QEMU, "vm1"), "qemu.log").isFile)
+
+            val summary = SnapLinuxContainerLogStore.refreshHealthSummary(filesDir, SnapLinuxContainerLogStore.TargetScope.LINUX, cid)
+            assertTrue("Expected >= 5 errors, got ${summary.errorCount}", summary.errorCount >= 5)
+            assertTrue("Expected >= 1 warning, got ${summary.warningCount}", summary.warningCount >= 1)
+            assertEquals(100, summary.lastExitCode)
+
+            val codes = summary.diagnoses.map { it.code }.toSet()
+            assertTrue("Must detect EXIT_100, got $codes", "EXIT_100" in codes)
+            assertTrue("Must detect ENOENT, got $codes", "ENOENT" in codes)
+            assertTrue("Must detect SIGSYS, got $codes", "SIGSYS" in codes)
+            assertTrue("Must detect ENOSPC, got $codes", "ENOSPC" in codes)
+            assertTrue("Must detect PORT_BUSY, got $codes", "PORT_BUSY" in codes)
+
+            // Verify ring-buffer rotation caps file growth cleanly
+            val rotCid = "rot_test"
+            val chunk = "INFO: " + "X".repeat(240)
+            repeat(50) {
+                SnapLinuxContainerLogStore.appendLine(
+                    filesDir = filesDir,
+                    scope = SnapLinuxContainerLogStore.TargetScope.LINUX,
+                    ownerId = rotCid,
+                    channel = SnapLinuxContainerLogStore.LogChannel.DESKTOP,
+                    message = chunk,
+                    maxBytes = 4096L
+                )
+            }
+            val rotFile = File(SnapLinuxContainerLogStore.logsDir(filesDir, SnapLinuxContainerLogStore.TargetScope.LINUX, rotCid), "desktop.log")
+            assertTrue("Rotated log must remain bounded (size=${rotFile.length()})", rotFile.length() <= 4096L + 512L)
+
+            // Verify anonymized TXT & ZIP exports redact private paths & emails
+            SnapLinuxContainerLogStore.appendLinuxAuto(filesDir, cid, "user=alice@example.com path=/data/user/0/com.test.app/files")
+            val txtBundle = SnapLinuxContainerLogStore.exportAnonymizedBundleTxt(
+                filesDir, SnapLinuxContainerLogStore.TargetScope.LINUX, cid, File(tempRoot, "bundle.txt")
+            )
+            val txtContent = txtBundle.readText()
+            assertFalse(txtContent.contains("alice@example.com"))
+            assertFalse(txtContent.contains("/data/user/0/com.test.app"))
+            assertTrue(txtContent.contains("[EMAIL_REDACTED]"))
+
+            val zipBundle = SnapLinuxContainerLogStore.exportAnonymizedBundleZip(
+                filesDir, SnapLinuxContainerLogStore.TargetScope.LINUX, cid, File(tempRoot, "bundle.zip")
+            )
+            assertTrue(zipBundle.isFile && zipBundle.length() > 100L)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun audioBridgeMixer_independentPerEngineVolumeAndMute() {
+        WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.LINUX, 0.7f)
+        WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.WINE, 1.2f)
+        WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.QEMU, 0.5f)
+        WineAudioBridgeServer.setEngineMuted(SnapDisplayPortPool.EngineKind.WINE, true)
+        WineAudioBridgeServer.setMicPassthrough(true)
+
+        val state = WineAudioBridgeServer.mixerState.value
+        assertEquals(0.7f, state.effectiveGain(SnapDisplayPortPool.EngineKind.LINUX), 0.01f)
+        assertEquals(0.0f, state.effectiveGain(SnapDisplayPortPool.EngineKind.WINE), 0.01f)
+        assertEquals(0.5f, state.effectiveGain(SnapDisplayPortPool.EngineKind.QEMU), 0.01f)
+        assertTrue(state.micPassthroughEnabled)
+        assertTrue(WineAudioBridgeServer.micPassthroughEnabled)
+
+        // Reset clean defaults
+        WineAudioBridgeServer.setEngineMuted(SnapDisplayPortPool.EngineKind.WINE, false)
+        WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.LINUX, 1.0f)
+        WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.WINE, 1.0f)
+        WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.QEMU, 1.0f)
+        WineAudioBridgeServer.setMicPassthrough(false)
+    }
+
+    @Test
+    fun ociEngine_refParsing_arm64Manifest_bearerChallenge_whiteoutAndTraversalRejection() {
+        val ref1 = SnapOciAndPackageEngine.parseOciReference("debian:trixie")
+        assertEquals("registry-1.docker.io", ref1.registryHost)
+        assertEquals("library/debian", ref1.repository)
+        assertEquals("trixie", ref1.tag)
+
+        val ref2 = SnapOciAndPackageEngine.parseOciReference("kalilinux/kali-rolling")
+        assertEquals("registry-1.docker.io", ref2.registryHost)
+        assertEquals("kalilinux/kali-rolling", ref2.repository)
+        assertEquals("latest", ref2.tag)
+
+        val ref3 = SnapOciAndPackageEngine.parseOciReference("ghcr.io/owner/app:v2")
+        assertEquals("ghcr.io", ref3.registryHost)
+        assertEquals("owner/app", ref3.repository)
+        assertEquals("v2", ref3.tag)
+
+        val manifestListJson = """
+            {
+              "manifests": [
+                {"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:amd64digest","platform":{"os":"linux","architecture":"amd64"}},
+                {"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:arm64v8digest","platform":{"os":"linux","architecture":"arm64","variant":"v8"}}
+              ]
+            }
+        """.trimIndent()
+        val chosen = SnapOciAndPackageEngine.selectArm64ManifestDigest(manifestListJson)
+        assertNotNull(chosen)
+        assertEquals("sha256:arm64v8digest", chosen?.digest)
+
+        val bearer = SnapOciAndPackageEngine.parseBearerChallenge(
+            """Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:library/debian:pull""""
+        )
+        assertEquals("https://auth.docker.io/token", bearer["realm"])
+        assertEquals("registry.docker.io", bearer["service"])
+        assertEquals("repository:library/debian:pull", bearer["scope"])
+
+        val tempRoot = Files.createTempDirectory("snap_oci_test_").toFile()
+        try {
+            // Seed files to test .wh.<file> and .wh..wh..opq whiteouts
+            val rootfs = File(tempRoot, "rootfs").apply { mkdirs() }
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "etc/remove_me.conf", "old")
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "opt/dir/stale.txt", "stale")
+            assertTrue(File(rootfs, "etc/remove_me.conf").isFile)
+            assertTrue(File(rootfs, "opt/dir/stale.txt").isFile)
+
+            val tarBytes = ByteArrayOutputStream().use { bos ->
+                TarArchiveOutputStream(bos).use { tos ->
+                    tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+                    fun addEntry(name: String, body: ByteArray) {
+                        val e = TarArchiveEntry(name)
+                        e.size = body.size.toLong()
+                        tos.putArchiveEntry(e)
+                        if (body.isNotEmpty()) tos.write(body)
+                        tos.closeArchiveEntry()
+                    }
+                    addEntry("etc/.wh.remove_me.conf", ByteArray(0))
+                    addEntry("opt/dir/.wh..wh..opq", ByteArray(0))
+                    addEntry("opt/dir/fresh.txt", "fresh\n".toByteArray())
+                }
+                bos.toByteArray()
+            }
+            SnapOciAndPackageEngine.extractOciTarLayerStream(ByteArrayInputStream(tarBytes), rootfs)
+            assertFalse(File(rootfs, "etc/remove_me.conf").exists())
+            assertFalse(File(rootfs, "opt/dir/stale.txt").exists())
+            assertEquals("fresh\n", File(rootfs, "opt/dir/fresh.txt").readText())
+
+            // Verify ../ path traversal is strictly rejected
+            val badTar = ByteArrayOutputStream().use { bos ->
+                TarArchiveOutputStream(bos).use { tos ->
+                    val e = TarArchiveEntry("../escape.txt")
+                    val body = "evil".toByteArray()
+                    e.size = body.size.toLong()
+                    tos.putArchiveEntry(e)
+                    tos.write(body)
+                    tos.closeArchiveEntry()
+                }
+                bos.toByteArray()
+            }
+            var threwSecurity = false
+            try {
+                SnapOciAndPackageEngine.extractOciTarLayerStream(ByteArrayInputStream(badTar), rootfs)
+            } catch (_: SecurityException) {
+                threwSecurity = true
+            }
+            assertTrue("Expected SecurityException for ../ traversal entry", threwSecurity)
+            assertFalse(File(tempRoot, "escape.txt").exists())
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun nonRootUser_advancedProotFlags_andAtomicConfigPersistence() {
+        val tempRoot = Files.createTempDirectory("snap_nonroot_test_").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+            val containerDir = File(filesDir, "snaplinux_containers/dev_box").apply { mkdirs() }
+            val rootfs = File(containerDir, "rootfs").apply { mkdirs() }
+            val fakeProot = File(tempRoot, "proot").apply { writeBytes(byteArrayOf(0x7F, 'E'.code.toByte())) }
+
+            val createdUser = SnapLinuxProcessAndSecurityEngine.provisionNonRootUser(rootfs, "Alex_Dev!")
+            assertEquals("alex_dev", createdUser)
+            assertTrue(File(rootfs, "home/alex_dev/Desktop").isDirectory)
+            assertTrue(File(rootfs, "etc/sudoers.d/99-alex_dev").readText().contains("NOPASSWD: ALL"))
+            assertTrue(File(rootfs, "etc/passwd").readText().contains("alex_dev:x:1000:1000:"))
+            assertTrue(File(rootfs, "etc/group").readText().contains("sudo:x:27:alex_dev"))
+
+            val wrapped = SnapLinuxProcessAndSecurityEngine.wrapCommandForUser("alex_dev", "whoami")
+            assertTrue(wrapped.contains("su -s /bin/sh -l 'alex_dev'"))
+
+            val cfg = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                containerId = "dev_box",
+                name = "Dev Box",
+                distroId = "debian_13",
+                linuxUserName = "alex_dev",
+                hostname = "workstation",
+                kernelReleaseSpoof = "6.12.0-custom",
+                link2SymlinkEnabled = false,
+                customDnsServers = listOf("9.9.9.9", "1.1.1.1"),
+                biometricLockEnabled = true,
+                ephemeralSandboxMode = true,
+                cpuAffinityTier = "turbo",
+                thermalGuardEnabled = true,
+                mesaShaderCacheMaxSize = "1G"
+            )
+            SnapLinuxContainerConfigStore.saveConfig(containerDir, cfg)
+            val loaded = SnapLinuxContainerConfigStore.loadConfig(containerDir)
+            assertNotNull(loaded)
+            assertEquals("alex_dev", loaded!!.linuxUserName)
+            assertEquals("workstation", loaded.hostname)
+            assertEquals("6.12.0-custom", loaded.kernelReleaseSpoof)
+            assertFalse(loaded.link2SymlinkEnabled)
+            assertEquals(listOf("9.9.9.9", "1.1.1.1"), loaded.customDnsServers)
+            assertTrue(loaded.biometricLockEnabled)
+            assertTrue(loaded.ephemeralSandboxMode)
+            assertEquals("turbo", loaded.cpuAffinityTier)
+            assertTrue(loaded.thermalGuardEnabled)
+            assertEquals("1G", loaded.mesaShaderCacheMaxSize)
+
+            val (cmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = fakeProot,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh", "-c", "id"),
+                config = loaded,
+                displayNumber = 12
+            )
+            assertTrue("Expected -k flag with spoofed kernel", cmd.contains("-k") && cmd.contains("6.12.0-custom"))
+            assertFalse("Expected --link2symlink omitted when disabled", cmd.contains("--link2symlink"))
+            assertTrue(cmd.any { it == "USER=alex_dev" })
+            assertTrue(cmd.any { it == "HOME=/home/alex_dev" })
+            assertTrue(cmd.any { it == "HOSTNAME=workstation" })
+            assertTrue(cmd.any { it == "MESA_SHADER_CACHE_MAX_SIZE=1G" })
+            assertTrue(cmd.any { it == "DISPLAY=127.0.0.1:12" })
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun workstationTools_desktopApps_jailedFiles_snapPorts_gitSsh_snapshots_plugins_andShaderBench() {
+        val tempRoot = Files.createTempDirectory("snap_tools_test_").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val containerDir = File(filesDir, "snaplinux_containers/c1").apply { mkdirs() }
+            val rootfs = File(containerDir, "rootfs").apply { mkdirs() }
+
+            // 1. Desktop scanner + --no-sandbox
+            RootfsSafeIo.safeWriteRootfsText(
+                rootfs,
+                "usr/share/applications/code.desktop",
+                "[Desktop Entry]\nName=VS Code\nExec=/usr/bin/code %F\nCategories=Development;\nTerminal=false\n"
+            )
+            val apps = SnapLinuxWorkstationToolsEngine.scanDesktopApps(rootfs)
+            assertEquals(1, apps.size)
+            val launchCmd = apps[0].buildLaunchCommand(noSandbox = true, displayEnv = "127.0.0.1:11")
+            assertTrue(launchCmd.contains("--no-sandbox"))
+            assertFalse(launchCmd.contains("%F"))
+            assertTrue(launchCmd.contains("DISPLAY=\"127.0.0.1:11\""))
+
+            // 2. Jailed files + LF normalization
+            SnapLinuxWorkstationToolsEngine.writeTextFileUnixLfSafe(rootfs, "root/hello.sh", "#!/bin/sh\r\necho hi\r\n", executable = true)
+            val savedText = File(rootfs, "root/hello.sh").readText()
+            assertFalse(savedText.contains('\r'))
+            val nodes = SnapLinuxWorkstationToolsEngine.listRootfsDirectory(rootfs, "root")
+            assertTrue(nodes.any { it.name == "hello.sh" && !it.isDirectory })
+            assertEquals(64, SnapLinuxWorkstationToolsEngine.computeFileSha256(File(rootfs, "root/hello.sh")).length)
+
+            // 3. SnapPorts /proc/net/tcp hex parser
+            val procNetTcp = """
+                  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+                   0: 0100007F:1435 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1234
+                   1: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 5678
+                   2: 0100007F:0050 0100007F:C350 01 00000000:00000000 00:00000000 00000000     0        0 9999
+            """.trimIndent()
+            val listeners = SnapLinuxWorkstationToolsEngine.parseProcNetTcpListeners(procNetTcp)
+            assertEquals(listOf(5173, 8080), listeners.map { it.port })
+            assertEquals("Vite Dev Server", listeners[0].label)
+            assertEquals("http://192.168.1.25:8080", SnapLinuxWorkstationToolsEngine.formatLanUrl("192.168.1.25", 8080))
+
+            // 4. Git & Ed25519 SSH
+            val gitCfg = SnapLinuxWorkstationToolsEngine.configureGitUser(rootfs, "Snap User", "snap@example.com")
+            assertTrue(gitCfg.readText().contains("name = Snap User"))
+            assertTrue(gitCfg.readText().contains("defaultBranch = main"))
+            assertTrue(SnapLinuxWorkstationToolsEngine.buildEd25519KeygenScript().contains("ssh-keygen -t ed25519"))
+
+            // 5. Named snapshots, rollback, and fork
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "root/state.txt", "v1\n")
+            val snap = SnapLinuxWorkstationToolsEngine.createNamedSnapshot(containerDir, "Clean V1")
+            assertEquals(1, SnapLinuxWorkstationToolsEngine.listNamedSnapshots(containerDir).size)
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "root/state.txt", "v2_broken\n")
+            assertTrue(SnapLinuxWorkstationToolsEngine.rollbackSnapshot(containerDir, snap))
+            assertEquals("v1\n", File(rootfs, "root/state.txt").readText())
+
+            val baseCfg = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig("c1", "Base", "debian_13")
+            val forked = SnapLinuxWorkstationToolsEngine.forkSnapshotToNewContainer(filesDir, snap, "c1_fork", "Forked", baseCfg)
+            assertEquals("v1\n", File(forked, "rootfs/root/state.txt").readText())
+            assertEquals("Forked", SnapLinuxContainerConfigStore.loadConfig(forked)?.name)
+
+            // 6. Dynamic XFCE4 panel XML
+            val xml = SnapLinuxWorkstationToolsEngine.buildDynamicXfcePanelXml(
+                setOf("xfce4-whiskermenu-plugin", "xfce4-docklike-plugin", "xfce4-cpugraph-plugin")
+            )
+            assertTrue(xml.contains("whiskermenu"))
+            assertTrue(xml.contains("docklike"))
+            assertTrue(xml.contains("cpugraph"))
+            assertFalse(xml.contains("genmon"))
+
+            // 7. Shader cache manager & benchmark scorecards
+            RootfsSafeIo.safeWriteRootfsBytes(rootfs, "root/.cache/mesa_shader_cache/blob0", ByteArray(2048) { 1 })
+            assertEquals(2048L, SnapLinuxWorkstationToolsEngine.measureShaderCacheBytes(rootfs))
+            assertTrue(SnapLinuxWorkstationToolsEngine.clearShaderCaches(rootfs) >= 1)
+            assertEquals(0L, SnapLinuxWorkstationToolsEngine.measureShaderCacheBytes(rootfs))
+
+            SnapLinuxWorkstationToolsEngine.saveBenchmarkScore(
+                containerDir,
+                SnapLinuxWorkstationToolsEngine.BenchmarkScoreEntry("TURNIP", "glxgears", 142.5f, 1000L)
+            )
+            val scores = SnapLinuxWorkstationToolsEngine.loadBenchmarkScorecards(containerDir)
+            assertEquals(1, scores.size)
+            assertEquals(142.5f, scores[0].scoreFps, 0.01f)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun processAndThermalGuard_psParsing_killValidation_andBatteryRules() {
+        val samplePs = """
+            101 root 12.5 51200 xfce4-session /usr/bin/xfce4-session
+            205 alex 2.1 102400 firefox-esr /usr/lib/firefox/firefox
+        """.trimIndent()
+        val parsed = SnapLinuxProcessAndSecurityEngine.parsePsOutput(samplePs)
+        assertEquals(2, parsed.size)
+        assertEquals(205, parsed[0].pid) // sorted descending by RSS
+        assertEquals(100.0f, parsed[0].memMb, 0.1f)
+        assertEquals("kill -15 205", SnapLinuxProcessAndSecurityEngine.buildKillCommand(205, false))
+        assertEquals("kill -9 205", SnapLinuxProcessAndSecurityEngine.buildKillCommand(205, true))
+
+        var rejectedPid1 = false
+        try {
+            SnapLinuxProcessAndSecurityEngine.buildKillCommand(1, true)
+        } catch (_: IllegalArgumentException) {
+            rejectedPid1 = true
+        }
+        assertTrue(rejectedPid1)
+
+        val hot = SnapLinuxProcessAndSecurityEngine.evaluateThermalAndBatteryGuard(46.0f, 80, false, true)
+        assertTrue(hot.thermalAlert && hot.pauseBackgroundDaemons)
+        val lowBat = SnapLinuxProcessAndSecurityEngine.evaluateThermalAndBatteryGuard(32.0f, 10, false, true)
+        assertTrue(!lowBat.thermalAlert && lowBat.pauseBackgroundDaemons)
+        val charging = SnapLinuxProcessAndSecurityEngine.evaluateThermalAndBatteryGuard(32.0f, 10, true, true)
+        assertFalse(charging.pauseBackgroundDaemons)
+    }
+
+    @Test
+    fun viewerNavigationRouter_strictlyDisjointTopLevelRoutes() {
+        // SnapLinux Pure Fullscreen
+        assertEquals(
+            SnapViewerNavigationRouter.TopLevelViewer.SNAPLINUX_X11_VIEWER,
+            SnapViewerNavigationRouter.resolveTopLevelViewer(
+                showSnapOsV2Hub = true,
+                snapLinuxViewerOpen = true,
+                snapLinuxFullscreen = true,
+                workspaceMode = SnapVmWorkspaceMode.VIRTUAL_MACHINES,
+                selectedVmTab = AppTab.MACHINES,
+                wineTab = WineWorkspaceTab.CONTAINERS,
+                isImmersiveFullscreen = false
+            )
+        )
+        // QEMU Pure Fullscreen
+        assertEquals(
+            SnapViewerNavigationRouter.TopLevelViewer.QEMU_VM_VIEWER,
+            SnapViewerNavigationRouter.resolveTopLevelViewer(
+                showSnapOsV2Hub = false,
+                snapLinuxViewerOpen = false,
+                snapLinuxFullscreen = false,
+                workspaceMode = SnapVmWorkspaceMode.VIRTUAL_MACHINES,
+                selectedVmTab = AppTab.DISPLAY_CONSOLE,
+                wineTab = WineWorkspaceTab.CONTAINERS,
+                isImmersiveFullscreen = true
+            )
+        )
+        // Wine Pure Fullscreen
+        assertEquals(
+            SnapViewerNavigationRouter.TopLevelViewer.WINE_DESKTOP_VIEWER,
+            SnapViewerNavigationRouter.resolveTopLevelViewer(
+                showSnapOsV2Hub = false,
+                snapLinuxViewerOpen = false,
+                snapLinuxFullscreen = false,
+                workspaceMode = SnapVmWorkspaceMode.WINE_CONTAINERS,
+                selectedVmTab = AppTab.MACHINES,
+                wineTab = WineWorkspaceTab.VIEWER,
+                isImmersiveFullscreen = true
+            )
+        )
+        // Non-fullscreen stays inside outer workspace Scaffold
+        assertEquals(
+            SnapViewerNavigationRouter.TopLevelViewer.NONE,
+            SnapViewerNavigationRouter.resolveTopLevelViewer(
+                showSnapOsV2Hub = false,
+                snapLinuxViewerOpen = false,
+                snapLinuxFullscreen = false,
+                workspaceMode = SnapVmWorkspaceMode.WINE_CONTAINERS,
+                selectedVmTab = AppTab.MACHINES,
+                wineTab = WineWorkspaceTab.VIEWER,
+                isImmersiveFullscreen = false
+            )
+        )
+    }
+
+    @Test
+    fun safeFactoryReset_preservesBackupAndSnapShared_andWipesRootfs() {
+        val tempRoot = Files.createTempDirectory("snap_reset_test_").toFile()
+        try {
+            val cDir = File(tempRoot, "c_reset").apply { mkdirs() }
+            val rootfs = File(cDir, "rootfs").apply { mkdirs() }
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "etc/broken.conf", "bad")
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "mnt/backup/important.tar", "keep_backup")
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "root/SnapShared/notes.txt", "keep_root_shared")
+            RootfsSafeIo.safeWriteRootfsText(rootfs, "home/snapuser/SnapShared/doc.md", "keep_user_shared")
+            RootfsSafeIo.safeWriteFileAtomic(File(cDir, "config.json"), """{"name":"Test"}""")
+
+            val rep = SnapCheckpoint2ExtrasEngine.safeFactoryResetRootfs(cDir)
+            assertTrue(rep.success)
+            assertTrue(rep.wipedEntryCount >= 1)
+            assertFalse(File(rootfs, "etc/broken.conf").exists())
+            assertEquals("keep_backup", File(rootfs, "mnt/backup/important.tar").readText())
+            assertEquals("keep_root_shared", File(rootfs, "root/SnapShared/notes.txt").readText())
+            assertEquals("keep_user_shared", File(rootfs, "home/snapuser/SnapShared/doc.md").readText())
+            assertTrue(File(cDir, "config.json").isFile)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun snapPortsFirewall_perPortPersistence_andLanPanicKillAll() {
+        val tempRoot = Files.createTempDirectory("snap_fw_test_").toFile()
+        try {
+            val cDir = File(tempRoot, "c_fw").apply { mkdirs() }
+            SnapCheckpoint2ExtrasEngine.setPortFirewallRule(cDir, 5173, SnapCheckpoint2ExtrasEngine.PortFirewallMode.ALLOW_LAN, "Vite")
+            SnapCheckpoint2ExtrasEngine.setPortFirewallRule(cDir, 8080, SnapCheckpoint2ExtrasEngine.PortFirewallMode.LOCALHOST_ONLY, "Internal")
+            assertTrue(SnapCheckpoint2ExtrasEngine.isLanAllowedForPort(cDir, 5173))
+            assertFalse(SnapCheckpoint2ExtrasEngine.isLanAllowedForPort(cDir, 8080))
+            assertFalse(SnapCheckpoint2ExtrasEngine.isLanAllowedForPort(cDir, 3000))
+
+            val downgraded = SnapCheckpoint2ExtrasEngine.enforceLocalhostOnlyPanicAll(cDir)
+            assertEquals(1, downgraded)
+            assertFalse(SnapCheckpoint2ExtrasEngine.isLanAllowedForPort(cDir, 5173))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun gboardImeBridge_asciiUnicodeEmojiAndControlSequences() {
+        val events = SnapCheckpoint2ExtrasEngine.translateImeCommitToX11Events("Hi\r\n\té🚀")
+        // H, i, Return, Tab, é (U+00E9), 🚀 (U+1F680)
+        assertEquals(6, events.size)
+        assertEquals(SnapCheckpoint2ExtrasEngine.X11ImeEvent.KeySym('H'.code, "H"), events[0])
+        assertEquals(SnapCheckpoint2ExtrasEngine.X11ImeEvent.KeySym('i'.code, "i"), events[1])
+        assertEquals(SnapCheckpoint2ExtrasEngine.X11ImeEvent.KeySym(SnapCheckpoint2ExtrasEngine.XK_RETURN, "Return"), events[2])
+        assertEquals(SnapCheckpoint2ExtrasEngine.X11ImeEvent.KeySym(SnapCheckpoint2ExtrasEngine.XK_TAB, "Tab"), events[3])
+        assertEquals(SnapCheckpoint2ExtrasEngine.X11ImeEvent.UnicodeCodePoint(0x00E9, 0x010000E9), events[4])
+        assertEquals(SnapCheckpoint2ExtrasEngine.X11ImeEvent.UnicodeCodePoint(0x1F680, 0x0101F680), events[5])
+    }
+
+    @Test
+    fun snapPlayLibrary_autoScanner_junkFilter_manifestParsing_playtimeAndSaveVault() {
+        val tempRoot = Files.createTempDirectory("snapplay_lib_test_").toFile()
+        try {
+            // Installer junk filter
+            assertTrue(SnapPlayLibraryEngine.isInstallerJunkExecutable("unins000.exe"))
+            assertTrue(SnapPlayLibraryEngine.isInstallerJunkExecutable("Uninstall_Game.EXE"))
+            assertTrue(SnapPlayLibraryEngine.isInstallerJunkExecutable("vc_redist.x64.exe"))
+            assertTrue(SnapPlayLibraryEngine.isInstallerJunkExecutable("vcredist_x86.exe"))
+            assertTrue(SnapPlayLibraryEngine.isInstallerJunkExecutable("DXSETUP.exe"))
+            assertTrue(SnapPlayLibraryEngine.isInstallerJunkExecutable("UnityCrashHandler64.exe"))
+            assertFalse(SnapPlayLibraryEngine.isInstallerJunkExecutable("Hades.exe"))
+            assertFalse(SnapPlayLibraryEngine.isInstallerJunkExecutable("readme.txt"))
+
+            // Manifest parsers
+            val steam = SnapPlayLibraryEngine.parseSteamAppManifestAcf(
+                """"AppState" { "appid" "1145360" "name" "Hades" }""",
+                "/games/steamapps/appmanifest_1145360.acf"
+            )
+            assertNotNull(steam)
+            assertEquals("steam_1145360", steam!!.id)
+            assertEquals("Hades", steam.title)
+            assertEquals(SnapPlayLibraryEngine.LibraryItemKind.STEAM_MANIFEST, steam.kind)
+
+            val gog = SnapPlayLibraryEngine.parseGogInfoJson(
+                """{"gameId":"1423049311","name":"Hollow Knight"}""",
+                "/games/goggame-1423049311.info"
+            )
+            assertNotNull(gog)
+            assertEquals("gog_1423049311", gog!!.id)
+            assertEquals("Hollow Knight", gog.title)
+
+            val epic = SnapPlayLibraryEngine.parseEpicItemManifestJson(
+                """{"DisplayName":"Celeste","AppName":"celeste_epic"}""",
+                "/games/Celeste.item"
+            )
+            assertNotNull(epic)
+            assertEquals("epic_celeste_epic", epic!!.id)
+            assertEquals("Celeste", epic.title)
+
+            // Playtime persistence & formatting
+            assertEquals("Unplayed", SnapPlayLibraryEngine.formatPlaytime(0L))
+            assertEquals("45s", SnapPlayLibraryEngine.formatPlaytime(45L))
+            assertEquals("12m", SnapPlayLibraryEngine.formatPlaytime(720L))
+            assertEquals("2h 5m", SnapPlayLibraryEngine.formatPlaytime(7500L))
+
+            SnapPlayLibraryEngine.recordSessionPlaytime(tempRoot, "steam_1145360", 1800L, coverArtPath = "/covers/hades.png", nowMs = 1000L)
+            SnapPlayLibraryEngine.recordSessionPlaytime(tempRoot, "steam_1145360", 2400L, nowMs = 2000L)
+            val meta = SnapPlayLibraryEngine.loadPlaytimeMeta(tempRoot)["steam_1145360"]
+            assertNotNull(meta)
+            assertEquals(4200L, meta!!.playtimeSeconds)
+            assertEquals(2000L, meta.lastPlayedMs)
+            assertEquals("/covers/hades.png", meta.coverArtPath)
+
+            // Offline library scanner (filters junk exe, picks up real exe + manifests + qcow2)
+            val gamesDir = File(tempRoot, "SnapShared/Games/Indie").apply { mkdirs() }
+            File(gamesDir, "Hades.exe").writeBytes(byteArrayOf(0x4D, 0x5A))
+            File(gamesDir, "unins000.exe").writeBytes(byteArrayOf(0x4D, 0x5A))
+            File(gamesDir, "vcredist_x64.exe").writeBytes(byteArrayOf(0x4D, 0x5A))
+            File(gamesDir, "appmanifest_1145360.acf").writeText(""""AppState" { "appid" "1145360" "name" "Hades" }""")
+            val vmDisks = File(tempRoot, "vm_disks").apply { mkdirs() }
+            File(vmDisks, "debian_workstation.qcow2").writeBytes(byteArrayOf(0x51, 0x46, 0x49))
+
+            val scanned = SnapPlayLibraryEngine.scanOfflineLibrary(tempRoot)
+            assertTrue(scanned.any { it.id == "steam_1145360" && it.playtimeSeconds == 4200L })
+            assertTrue(scanned.any { it.title == "Hades" && it.kind == SnapPlayLibraryEngine.LibraryItemKind.WINDOWS_EXE })
+            assertFalse(scanned.any { it.title.contains("unins", true) || it.title.contains("vcredist", true) })
+            assertTrue(scanned.any { it.kind == SnapPlayLibraryEngine.LibraryItemKind.QEMU_VM && it.title == "debian workstation" })
+
+            // Tag filtering
+            assertEquals(1, SnapPlayLibraryEngine.filterByTag(scanned, "VMs").size)
+            assertEquals(scanned.size, SnapPlayLibraryEngine.filterByTag(scanned, "All").size)
+
+            // Versioned Save Vault snapshot, retention cap & restore
+            val saveDir = File(tempRoot, "game_saves").apply { mkdirs() }
+            File(saveDir, "slot1.sav").writeText("progress_v1")
+            val snap1 = SnapPlayLibraryEngine.snapshotGameSaves(tempRoot, "steam_1145360", saveDir, keepLastCount = 2)
+            assertTrue(snap1.sizeBytes > 0L)
+            Thread.sleep(5)
+            File(saveDir, "slot1.sav").writeText("progress_v2")
+            SnapPlayLibraryEngine.snapshotGameSaves(tempRoot, "steam_1145360", saveDir, keepLastCount = 2)
+            Thread.sleep(5)
+            File(saveDir, "slot1.sav").writeText("progress_v3")
+            SnapPlayLibraryEngine.snapshotGameSaves(tempRoot, "steam_1145360", saveDir, keepLastCount = 2)
+            val snaps = SnapPlayLibraryEngine.listSaveSnapshots(tempRoot, "steam_1145360")
+            assertEquals(2, snaps.size)
+            assertTrue(snaps.first().createdAtMs >= snaps.last().createdAtMs)
+
+            // Corrupt active save, then restore oldest kept snapshot (v2)
+            File(saveDir, "slot1.sav").writeText("CORRUPT")
+            assertTrue(SnapPlayLibraryEngine.restoreSaveSnapshot(snaps.last(), saveDir))
+            assertEquals("progress_v2", File(saveDir, "slot1.sav").readText())
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun gpuDriverManager_elfArm64ZipValidation_traversalReject_siliconAdvisor_nativeBcn_fexAndWinComponents() {
+        val tempRoot = Files.createTempDirectory("snap_gpu_test_").toFile()
+        try {
+            fun makeZip(entries: List<Pair<String, ByteArray>>): ByteArray {
+                val baos = ByteArrayOutputStream()
+                ZipOutputStream(baos).use { zos ->
+                    entries.forEach { (name, data) ->
+                        zos.putNextEntry(ZipEntry(name))
+                        zos.write(data)
+                        zos.closeEntry()
+                    }
+                }
+                return baos.toByteArray()
+            }
+
+            // Valid ELF64 ARM64 (e_machine=183) Mesa Turnip zip
+            val validZip = makeZip(
+                listOf(
+                    "meta.json" to """{"name":"Turnip v25.1","driverVersion":"25.1.0","libraryName":"libvulkan_freedreno.so"}""".toByteArray(),
+                    "libvulkan_freedreno.so" to buildMinimalElfHeader(183)
+                )
+            )
+            val imported = SnapGpuDriverManager.importDriverZip(tempRoot, ByteArrayInputStream(validZip), "turnip_fb")
+            assertTrue(imported.isSuccess)
+            val drv = imported.getOrThrow()
+            assertEquals(SnapGpuDriverManager.OpenSourceDriverFamily.MESA_TURNIP, drv.family)
+            assertTrue(drv.supportsNativeBcn)
+            assertTrue(File(drv.driverDir, "snap_icd.json").isFile)
+            assertEquals(1, SnapGpuDriverManager.listInstalledDrivers(tempRoot).size)
+
+            // Reject x86_64 .so (e_machine=62)
+            val x86Zip = makeZip(listOf("libvulkan_bad.so" to buildMinimalElfHeader(62)))
+            val badArchRes = SnapGpuDriverManager.importDriverZip(tempRoot, ByteArrayInputStream(x86Zip), "bad_x86")
+            assertTrue(badArchRes.isFailure)
+
+            // Reject path traversal ../evil.so
+            val evilZip = makeZip(listOf("../evil.so" to buildMinimalElfHeader(183)))
+            val evilRes = SnapGpuDriverManager.importDriverZip(tempRoot, ByteArrayInputStream(evilZip), "evil")
+            assertTrue(evilRes.isFailure)
+            assertTrue(evilRes.exceptionOrNull() is SecurityException)
+
+            // Silicon-aware driver advisor
+            assertEquals(SnapGpuDriverManager.OpenSourceDriverFamily.MESA_TURNIP, SnapGpuDriverManager.adviseForGpuRenderer("Adreno (TM) 750").recommendedFamily)
+            assertEquals(SnapGpuDriverManager.OpenSourceDriverFamily.MESA_RADV, SnapGpuDriverManager.adviseForGpuRenderer("Samsung Xclipse 940").recommendedFamily)
+            assertEquals(SnapGpuDriverManager.OpenSourceDriverFamily.MESA_PANVK, SnapGpuDriverManager.adviseForGpuRenderer("Mali-G720 Immortalis").recommendedFamily)
+            assertEquals(SnapGpuDriverManager.OpenSourceDriverFamily.STOCK_VENDOR, SnapGpuDriverManager.adviseForGpuRenderer("Generic Software").recommendedFamily)
+
+            // Native BCn env toggle
+            val envOn = SnapGpuDriverManager.buildVulkanBypassEnv(drv, nativeBcnEnabled = true)
+            assertEquals("1", envOn["SNAPVM_NATIVE_BCN"])
+            assertEquals("0", envOn["SNAPVM_SW_BCN_EMULATION"])
+            assertEquals("noconform", envOn["TU_DEBUG"])
+            assertTrue(envOn["VK_ICD_FILENAMES"]!!.endsWith("snap_icd.json"))
+
+            val envOff = SnapGpuDriverManager.buildVulkanBypassEnv(null, nativeBcnEnabled = false)
+            assertEquals("0", envOff["SNAPVM_NATIVE_BCN"])
+            assertEquals("1", envOff["SNAPVM_SW_BCN_EMULATION"])
+
+            // Stale FEX socket cleanup
+            val tmpDir = File(tempRoot, "tmp").apply { mkdirs() }
+            File(tmpDir, "FEXServer.sock").writeText("stale")
+            File(tmpDir, "game.fex.sock").writeText("stale")
+            File(tmpDir, "keep.txt").writeText("keep")
+            assertEquals(2, SnapGpuDriverManager.cleanupStaleFexSockets(tmpDir))
+            assertTrue(File(tmpDir, "keep.txt").isFile)
+
+            // Translator env + WinComponents matrix
+            val fexEnv = SnapGpuDriverManager.buildTranslatorEnv(
+                SnapGpuDriverManager.TranslatorBackend.FEXCORE_ARM64EC,
+                SnapGpuDriverManager.TranslatorPreset.MAX_FPS
+            )
+            assertEquals("1", fexEnv["FEX_MULTIBLOCK"])
+            assertEquals("0", fexEnv["FEX_TSOENABLED"])
+
+            val boxEnv = SnapGpuDriverManager.buildTranslatorEnv(
+                SnapGpuDriverManager.TranslatorBackend.BOX64_X86_64,
+                SnapGpuDriverManager.TranslatorPreset.ANTI_CRASH_SAFE
+            )
+            assertEquals("2", boxEnv["BOX64_DYNAREC_STRONGMEM"])
+            assertEquals("0", boxEnv["BOX64_DYNAREC_BIGBLOCK"])
+
+            val overrides = SnapGpuDriverManager.WinComponentsMatrix(
+                cncDdraw = true,
+                xaudioNative = true,
+                wmfMode = "builtin"
+            ).toDllOverridesString()
+            assertTrue(overrides.contains("ddraw=n,b"))
+            assertTrue(overrides.contains("xaudio2_7=n,b"))
+            assertTrue(overrides.contains("mfplat=b;winegstreamer=d"))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun snapRecipe_jsonRoundTrip_andExportImport() {
+        val original = SnapGpuDriverManager.SnapRecipe(
+            id = "hades_profile",
+            title = "Hades 2560x1080",
+            resolutionWidth = 2560,
+            resolutionHeight = 1080,
+            gpuDriverId = "turnip_v25_1",
+            nativeBcn = true,
+            dxWrapper = "DXVK-Async",
+            translatorBackend = SnapGpuDriverManager.TranslatorBackend.BOX64_X86_64,
+            translatorPreset = SnapGpuDriverManager.TranslatorPreset.MODDED_STABILITY,
+            winComponents = SnapGpuDriverManager.WinComponentsMatrix(
+                cncDdraw = false,
+                xaudioNative = true,
+                wmfMode = "native",
+                openglZink = true,
+                alsaConfigFix = true,
+                wineBrowserBridge = false
+            ),
+            fpsCap = 90,
+            upscalerMode = SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT,
+            cpuAffinityTier = "performance",
+            gyroEnabled = true,
+            envVars = mapOf("DXVK_HUD" to "fps,temp", "MANGOHUD" to "1")
+        )
+        val json = original.toJsonString()
+        assertTrue(json.contains("snaprecipe.v1"))
+        val decoded = SnapGpuDriverManager.SnapRecipe.fromJsonString(json)
+        assertEquals(original, decoded)
+    }
+
+    @Test
+    fun inputAndShaderEngine_gyroDeadzone_radialWheel_upscalingShaders_andQemuParamNotebook() {
+        val tempRoot = Files.createTempDirectory("snap_input_test_").toFile()
+        try {
+            val cfg = SnapInputAndDisplayShaderEngine.GyroAimConfig(
+                enabled = true,
+                sensitivity = 2.0f,
+                deadzoneRadPerSec = 0.05f,
+                invertY = false,
+                holdToActivateTrigger = true
+            )
+            // Trigger not held -> zero delta
+            assertEquals(SnapInputAndDisplayShaderEngine.AimDelta(0f, 0f), SnapInputAndDisplayShaderEngine.computeGyroAimDelta(1f, 1f, cfg, triggerHeld = false))
+            // Inside deadzone -> zero delta
+            assertEquals(SnapInputAndDisplayShaderEngine.AimDelta(0f, 0f), SnapInputAndDisplayShaderEngine.computeGyroAimDelta(0.02f, -0.03f, cfg, triggerHeld = true))
+            // Outside deadzone -> expected sign and scale
+            val dNormal = SnapInputAndDisplayShaderEngine.computeGyroAimDelta(0.5f, 0.25f, cfg, triggerHeld = true)
+            assertEquals(-5.0f, dNormal.dx, 0.001f)
+            assertEquals(-10.0f, dNormal.dy, 0.001f)
+            // Invert Y flips dy
+            val dInv = SnapInputAndDisplayShaderEngine.computeGyroAimDelta(0.5f, 0.25f, cfg.copy(invertY = true), triggerHeld = true)
+            assertEquals(10.0f, dInv.dy, 0.001f)
+
+            // 8-slot radial wheel
+            assertEquals(8, SnapInputAndDisplayShaderEngine.DEFAULT_RADIAL_WHEEL.size)
+
+            // 2-player controller routing caps at 2
+            val players = SnapInputAndDisplayShaderEngine.assignControllersToPlayers(
+                listOf(10 to "DualSense", 20 to "Xbox Pad", 30 to "Third Pad")
+            )
+            assertEquals(2, players.size)
+            assertEquals(1, players[0].playerSlot)
+            assertEquals(2, players[1].playerSlot)
+
+            // Upscaler modes & FPS presets present
+            assertEquals(4, SnapInputAndDisplayShaderEngine.UpscalerMode.entries.size)
+            assertTrue(SnapInputAndDisplayShaderEngine.FPS_CAP_PRESETS.any { it.first == 0 && it.second == "Uncapped" })
+
+            // QEMU Param Notebook save/load round-trip
+            val nb = SnapInputAndDisplayShaderEngine.QemuParamNotebook(
+                vmId = "win11_pro",
+                rawExtraArgs = "-rtc base=localtime -cpu max",
+                lastFloppyPath = "/mnt/floppy.img",
+                lastCdromPath = "/mnt/virtio.iso",
+                recentIsoHistory = listOf("/mnt/a.iso", "/mnt/b.iso", "/mnt/a.iso")
+            )
+            assertEquals(listOf("-rtc", "base=localtime", "-cpu", "max"), nb.tokenizedExtraArgs())
+            SnapInputAndDisplayShaderEngine.saveQemuParamNotebook(tempRoot, nb)
+            val loaded = SnapInputAndDisplayShaderEngine.loadQemuParamNotebook(tempRoot, "win11_pro")
+            assertEquals("-rtc base=localtime -cpu max", loaded.rawExtraArgs)
+            assertEquals("/mnt/floppy.img", loaded.lastFloppyPath)
+            assertEquals(listOf("/mnt/a.iso", "/mnt/b.iso"), loaded.recentIsoHistory)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun snapDeck_monitorProfiles_pcBridge_siliconAudit_signal9Doctor_andPrivacyShield() {
+        val tempRoot = Files.createTempDirectory("snapdeck_test_").toFile()
+        try {
+            // Best preset selection
+            assertEquals(SnapDeckAndSiliconEngine.DisplayPreset.ULTRAWIDE_120, SnapDeckAndSiliconEngine.selectBestPresetForResolution(2560, 1080, 120f))
+            assertEquals(SnapDeckAndSiliconEngine.DisplayPreset.UHD_60, SnapDeckAndSiliconEngine.selectBestPresetForResolution(3840, 2160, 60f))
+            assertEquals(SnapDeckAndSiliconEngine.DisplayPreset.QHD_60, SnapDeckAndSiliconEngine.selectBestPresetForResolution(2560, 1440, 60f))
+            assertEquals(SnapDeckAndSiliconEngine.DisplayPreset.FHD_60, SnapDeckAndSiliconEngine.selectBestPresetForResolution(1920, 1080, 60f))
+            assertEquals(SnapDeckAndSiliconEngine.DisplayPreset.HANDHELD_720, SnapDeckAndSiliconEngine.selectBestPresetForResolution(1280, 720, 60f))
+
+            // Monitor profile persistence
+            SnapDeckAndSiliconEngine.saveMonitorProfile(
+                tempRoot,
+                SnapDeckAndSiliconEngine.MonitorProfileBinding("hdmi_1", "Dell U34", SnapDeckAndSiliconEngine.DisplayPreset.ULTRAWIDE_120.id)
+            )
+            val saved = SnapDeckAndSiliconEngine.loadMonitorProfiles(tempRoot)
+            assertEquals(1, saved.size)
+            assertEquals(SnapDeckAndSiliconEngine.DisplayPreset.ULTRAWIDE_120.id, saved[0].presetId)
+
+            // Private subnet validation + bridge descriptor
+            assertTrue(SnapDeckAndSiliconEngine.isPrivateIpv4("192.168.1.42"))
+            assertTrue(SnapDeckAndSiliconEngine.isPrivateIpv4("10.0.0.5"))
+            assertTrue(SnapDeckAndSiliconEngine.isPrivateIpv4("172.16.0.9"))
+            assertTrue(SnapDeckAndSiliconEngine.isPrivateIpv4("127.0.0.1"))
+            assertFalse(SnapDeckAndSiliconEngine.isPrivateIpv4("8.8.8.8"))
+            val br = SnapDeckAndSiliconEngine.buildPcBridgeDescriptor(lanIp = "192.168.1.42", vncPort = 5902)
+            assertTrue(br.isLocalPrivateSubnet)
+            assertEquals("vnc://192.168.1.42:5902", br.vncUri)
+            assertTrue(br.browserUrl.contains("#token="))
+            assertTrue(br.sessionToken.length >= 24)
+
+            // Silicon auditor
+            val audit = SnapDeckAndSiliconEngine.auditSiliconCapabilities(
+                abi = "arm64-v8a",
+                cpuCores = 8,
+                totalRamGb = 12.0,
+                pageSizeBytes = 16384,
+                gpuRenderer = "Adreno (TM) 750",
+                kvmNodeExists = true
+            )
+            assertTrue(audit.tierScore >= 85)
+            assertTrue(audit.fexCoreSupported)
+            assertEquals(SnapGpuDriverManager.OpenSourceDriverFamily.MESA_TURNIP, audit.recommendedDriverFamily)
+
+            // Signal 9 doctor
+            val safeOld = SnapDeckAndSiliconEngine.diagnosePhantomProcessRisk(sdkInt = 30)
+            assertEquals(SnapDeckAndSiliconEngine.Signal9RiskLevel.SAFE, safeOld.riskLevel)
+            val elevated = SnapDeckAndSiliconEngine.diagnosePhantomProcessRisk(sdkInt = 34, maxPhantomSettingValue = "32")
+            assertEquals(SnapDeckAndSiliconEngine.Signal9RiskLevel.ELEVATED, elevated.riskLevel)
+            assertEquals(3, elevated.adbFixCommands.size)
+            val disabled = SnapDeckAndSiliconEngine.diagnosePhantomProcessRisk(sdkInt = 35, childProcessRestrictionsDisabled = true)
+            assertEquals(SnapDeckAndSiliconEngine.Signal9RiskLevel.SAFE, disabled.riskLevel)
+
+            // Privacy shield audit
+            val clean = SnapDeckAndSiliconEngine.runPrivacyShieldAudit(setOf("android.permission.INTERNET"))
+            assertEquals(100, clean.scorePercent)
+            val dirty = SnapDeckAndSiliconEngine.runPrivacyShieldAudit(
+                setOf("android.permission.ACCESS_FINE_LOCATION", "android.permission.MANAGE_EXTERNAL_STORAGE"),
+                loadedClassNames = setOf("com.google.android.gms.ads.MobileAds")
+            )
+            assertTrue(dirty.scorePercent < 60)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun snapPowerAndStorage_watts_cruiseControl_treemap_qcow2Header_andSha256Copy() {
+        val tempRoot = Files.createTempDirectory("snappower_storage_test_").toFile()
+        try {
+            // Watts calculation
+            val w = SnapPowerAndStorageSuiteEngine.computeWattsFromMvAndMa(voltageMv = 4000, currentMa = -1500)
+            assertNotNull(w)
+            assertEquals(6.0f, w!!, 0.001f)
+            assertNull(SnapPowerAndStorageSuiteEngine.computeWattsFromMvAndMa(voltageMv = null, currentMa = 1000))
+
+            // Cruise control thresholds
+            assertEquals(SnapPowerAndStorageSuiteEngine.CruiseControlAction.NORMAL, SnapPowerAndStorageSuiteEngine.evaluateCruiseControl(80, false, 35f).second)
+            assertEquals(SnapPowerAndStorageSuiteEngine.CruiseControlAction.PAUSE_BG_DOWNLOADS, SnapPowerAndStorageSuiteEngine.evaluateCruiseControl(20, false, 35f).second)
+            assertEquals(SnapPowerAndStorageSuiteEngine.CruiseControlAction.CAP_FPS_40, SnapPowerAndStorageSuiteEngine.evaluateCruiseControl(80, false, 42f).second)
+            assertEquals(SnapPowerAndStorageSuiteEngine.CruiseControlAction.CAP_FPS_30_DIM, SnapPowerAndStorageSuiteEngine.evaluateCruiseControl(80, false, 44.5f).second)
+            assertEquals(SnapPowerAndStorageSuiteEngine.CruiseControlAction.EMERGENCY_THROTTLE, SnapPowerAndStorageSuiteEngine.evaluateCruiseControl(80, true, 47f).second)
+
+            // Symlink-safe treemap scanner
+            File(tempRoot, "snaplinux_containers/deb/rootfs").mkdirs()
+            File(tempRoot, "snaplinux_containers/deb/rootfs/init").writeBytes(ByteArray(1000))
+            File(tempRoot, "vm_disks").mkdirs()
+            File(tempRoot, "vm_disks/win11.qcow2").writeBytes(ByteArray(2000))
+            File(tempRoot, "custom_gpu_drivers/turnip").mkdirs()
+            File(tempRoot, "custom_gpu_drivers/turnip/lib.so").writeBytes(ByteArray(500))
+
+            val treemap = SnapPowerAndStorageSuiteEngine.scanStorageTreemap(tempRoot)
+            assertEquals(3500L, treemap.totalBytes)
+            assertEquals(3L, treemap.totalFiles)
+            assertEquals(SnapPowerAndStorageSuiteEngine.StorageCategory.VM_DISKS, treemap.buckets.first().category)
+
+            // Synthetic valid QCOW2 v3 header inspection
+            val qcow = File(tempRoot, "vm_disks/valid.qcow2")
+            val hdr = ByteBuffer.allocate(72).order(ByteOrder.BIG_ENDIAN).apply {
+                putInt(0x514649FB) // magic
+                putInt(3) // version
+                putLong(0L) // backing offset
+                putInt(0) // backing size
+                putInt(16) // cluster_bits (64KB)
+                putLong(10L * 1024L * 1024L * 1024L) // 10 GiB virtual size
+            }.array()
+            qcow.writeBytes(hdr)
+            val info = SnapPowerAndStorageSuiteEngine.inspectQcow2Header(qcow)
+            assertTrue(info.isValidQcow2)
+            assertEquals(3, info.version)
+            assertEquals(16, info.clusterBits)
+            assertEquals(10L * 1024L * 1024L * 1024L, info.virtualSizeBytes)
+            assertFalse(info.hasBackingFile)
+
+            // Invalid QCOW2 header rejected
+            val badQcow = File(tempRoot, "vm_disks/bad.qcow2").apply { writeBytes(ByteArray(80)) }
+            assertFalse(SnapPowerAndStorageSuiteEngine.inspectQcow2Header(badQcow).isValidQcow2)
+
+            // SHA-256 verified file copy + optional source delete
+            val src = File(tempRoot, "src_asset.bin").apply { writeText("snapvm_verified_payload") }
+            val dst = File(tempRoot, "otg/dst_asset.bin")
+            val copyRes = SnapPowerAndStorageSuiteEngine.copyFileWithSha256Verify(src, dst, deleteSourceAfterVerify = true)
+            assertTrue(copyRes.verifiedMatch)
+            assertTrue(dst.isFile)
+            assertFalse(src.exists())
+            assertEquals(64, copyRes.sha256Hex.length)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun ecosystemSuite_onboarding_commandPalette_remoteProfiles_snapFlow_andSnapVerify() {
+        val tempRoot = Files.createTempDirectory("snap_eco_test_").toFile()
+        try {
+            // Onboarding round-trip
+            assertFalse(SnapWorkstationEcosystemEngine.loadOnboardingState(tempRoot).completed)
+            SnapWorkstationEcosystemEngine.saveOnboardingState(
+                tempRoot,
+                SnapWorkstationEcosystemEngine.OnboardingState(
+                    completed = true,
+                    selectedTrack = SnapWorkstationEcosystemEngine.StarterTrack.DEV_BOX,
+                    completedAtMs = 12345L
+                )
+            )
+            val ob = SnapWorkstationEcosystemEngine.loadOnboardingState(tempRoot)
+            assertTrue(ob.completed)
+            assertEquals(SnapWorkstationEcosystemEngine.StarterTrack.DEV_BOX, ob.selectedTrack)
+
+            // Fuzzy command palette
+            val cmds = listOf(
+                SnapWorkstationEcosystemEngine.PaletteCommand("1", "SnapPlay Console", "Games", "Console"),
+                SnapWorkstationEcosystemEngine.PaletteCommand("2", "Signal 9 Doctor", "ADB fix", "Doctor"),
+                SnapWorkstationEcosystemEngine.PaletteCommand("3", "SnapStorage Treemap", "Disk cleanup", "Suite")
+            )
+            val hits = SnapWorkstationEcosystemEngine.searchPalette(cmds, "s9d")
+            assertEquals("2", hits.firstOrNull()?.id)
+            assertEquals("1", SnapWorkstationEcosystemEngine.searchPalette(cmds, "snapplay").firstOrNull()?.id)
+
+            // Remote client validation & persistence (no passwords)
+            val good = SnapWorkstationEcosystemEngine.RemoteEndpointProfile(
+                id = "r1",
+                label = "Lab Box",
+                protocol = SnapWorkstationEcosystemEngine.RemoteProtocol.SSH,
+                host = "192.168.1.50",
+                port = 2222,
+                username = "dev"
+            )
+            assertNull(SnapWorkstationEcosystemEngine.validateRemoteProfile(good))
+            assertEquals("ssh://dev@192.168.1.50:2222", good.buildUri())
+            assertNotNull(SnapWorkstationEcosystemEngine.validateRemoteProfile(good.copy(host = "bad;host")))
+            SnapWorkstationEcosystemEngine.saveRemoteProfiles(tempRoot, listOf(good))
+            val loadedRem = SnapWorkstationEcosystemEngine.loadRemoteProfiles(tempRoot)
+            assertEquals(1, loadedRem.size)
+            assertEquals(2222, loadedRem[0].port)
+
+            // SnapFlow automation persistence & trigger evaluation
+            val defaults = SnapWorkstationEcosystemEngine.loadSnapFlowRules(tempRoot)
+            assertTrue(defaults.isNotEmpty())
+            val triggered = SnapWorkstationEcosystemEngine.evaluateFlowTrigger(defaults, SnapWorkstationEcosystemEngine.FlowTrigger.ON_THERMAL_HIGH)
+            assertEquals(listOf(SnapWorkstationEcosystemEngine.FlowAction.CAP_FPS_30), triggered)
+
+            // SnapVerify JSON report generation
+            val reportJson = SnapWorkstationEcosystemEngine.buildSnapVerifyReportJson(
+                silicon = SnapDeckAndSiliconEngine.auditSiliconCapabilities(abi = "arm64-v8a", cpuCores = 8, totalRamGb = 12.0, gpuRenderer = "Adreno 750"),
+                signal9 = SnapDeckAndSiliconEngine.diagnosePhantomProcessRisk(sdkInt = 34),
+                privacy = SnapDeckAndSiliconEngine.runPrivacyShieldAudit(emptySet()),
+                storageTotalBytes = 2_147_483_648L,
+                activeSessionsCount = 2
+            )
+            assertTrue(reportJson.contains("snapverify.v1"))
+            assertTrue(reportJson.contains("\"privacyShieldScore\": 100"))
+            assertTrue(reportJson.contains("\"activeSessions\": 2"))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun audit_allCheckpointsClosure_offlinePkg_weston_driverScores_hwBridgePrefs_webBridgeServer() {
+        val tempRoot = Files.createTempDirectory("snapvm_closure_audit").toFile()
+        try {
+            // 1. Offline package staging & distro command builder (Checkpoint 2)
+            val rootfs = File(tempRoot, "rootfs").apply { mkdirs() }
+            val staged = SnapOciAndPackageEngine.stageOfflinePackageIntoRootfs(
+                rootfsDir = rootfs,
+                sourceFileName = "../../evil;test.deb",
+                inputStream = "DEB_PAYLOAD".byteInputStream()
+            )
+            assertTrue(staged.isFile)
+            assertTrue(staged.canonicalPath.startsWith(rootfs.canonicalPath))
+            assertEquals("DEB_PAYLOAD", staged.readText())
+            assertTrue(SnapOciAndPackageEngine.buildOfflinePackageInstallCommand("/tmp/snap_offline_pkg/app.deb", "debian").contains("dpkg -i"))
+            assertTrue(SnapOciAndPackageEngine.buildOfflinePackageInstallCommand("/tmp/snap_offline_pkg/app.apk", "alpine").contains("apk add --allow-untrusted"))
+            assertTrue(SnapOciAndPackageEngine.buildOfflinePackageInstallCommand("/tmp/snap_offline_pkg/app.pkg.tar.zst", "arch").contains("pacman -U"))
+            assertTrue(SnapOciAndPackageEngine.buildOfflinePackageInstallCommand("/tmp/snap_offline_pkg/app.rpm", "fedora").contains("rpm -Uvh"))
+
+            // 2. Nested Wayland (weston) command builder (Checkpoint 2)
+            val westonCmd = SnapLinuxWorkstationToolsEngine.buildNestedWaylandWestonCommand(
+                displayEnv = "127.0.0.1:12",
+                width = 100, // clamped to 640
+                height = 5000, // clamped to 2160
+                appCommand = "foot"
+            )
+            assertTrue(westonCmd.contains("DISPLAY=127.0.0.1:12"))
+            assertTrue(westonCmd.contains("--width=640 --height=2160"))
+            assertTrue(westonCmd.contains("WAYLAND_DISPLAY=wayland-1 foot"))
+
+            // 3. GPU driver comparison scorecard persistence (Checkpoint 3)
+            SnapGpuDriverManager.saveDriverComparisonScore(
+                tempRoot,
+                SnapGpuDriverManager.DriverComparisonScore("Stock Vendor", false, 41.5f, 1000L)
+            )
+            SnapGpuDriverManager.saveDriverComparisonScore(
+                tempRoot,
+                SnapGpuDriverManager.DriverComparisonScore("Turnip 25.x", true, 63.2f, 2000L)
+            )
+            val scores = SnapGpuDriverManager.loadDriverComparisonScores(tempRoot)
+            assertEquals(2, scores.size)
+            assertEquals("Turnip 25.x", scores[0].driverLabel)
+            assertTrue(scores[0].isOpenSource)
+            assertEquals(63.2f, scores[0].avgFps, 0.01f)
+
+            // 4. Hardware Bridge prefs persistence (Checkpoint 4)
+            val hwDefault = SnapWorkstationEcosystemEngine.loadHardwareBridgePrefs(tempRoot)
+            assertTrue(hwDefault.clipboardBridgeEnabled)
+            assertFalse(hwDefault.notificationMirrorEnabled)
+            SnapWorkstationEcosystemEngine.saveHardwareBridgePrefs(
+                tempRoot,
+                SnapWorkstationEcosystemEngine.HardwareBridgePrefs(
+                    clipboardBridgeEnabled = false,
+                    notificationMirrorEnabled = true
+                )
+            )
+            val hwLoaded = SnapWorkstationEcosystemEngine.loadHardwareBridgePrefs(tempRoot)
+            assertFalse(hwLoaded.clipboardBridgeEnabled)
+            assertTrue(hwLoaded.notificationMirrorEnabled)
+
+            // 5. SnapDeckWebBridgeServer live loopback bind + token gate (Checkpoint 4)
+            val server = SnapDeckAndSiliconEngine.SnapDeckWebBridgeServer
+            val startRes = server.start(
+                vncPort = 5902,
+                webBridgePort = 0,
+                bindHost = "127.0.0.1",
+                displayLanIp = "127.0.0.1"
+            )
+            assertTrue("Server should bind loopback port 0", startRes.isSuccess)
+            val desc = startRes.getOrThrow()
+            try {
+                assertTrue(server.isRunning)
+                assertTrue(server.isTokenValid(desc.sessionToken, desc.sessionToken))
+                assertFalse(server.isTokenValid(desc.sessionToken, "wrong_token"))
+                assertEquals(
+                    "abc123",
+                    server.extractTokenFromHttpRequest("GET /?token=abc123 HTTP/1.1", emptyMap())
+                )
+                assertEquals(
+                    "hdr999",
+                    server.extractTokenFromHttpRequest("GET / HTTP/1.1", mapOf("X-SnapDeck-Token" to "hdr999"))
+                )
+
+                // Unauthorized request -> 401
+                val unauthResp = java.net.Socket("127.0.0.1", desc.webBridgePort).use { sock ->
+                    sock.soTimeout = 2000
+                    sock.getOutputStream().write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
+                    sock.getOutputStream().flush()
+                    sock.getInputStream().bufferedReader().readText()
+                }
+                assertTrue("Expected 401 Unauthorized, got: $unauthResp", unauthResp.startsWith("HTTP/1.1 401"))
+
+                // Authorized request via ?token= -> 200 OK with vnc:// link
+                val authResp = java.net.Socket("127.0.0.1", desc.webBridgePort).use { sock ->
+                    sock.soTimeout = 2000
+                    sock.getOutputStream().write("GET /?token=${desc.sessionToken} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray())
+                    sock.getOutputStream().flush()
+                    sock.getInputStream().bufferedReader().readText()
+                }
+                assertTrue("Expected 200 OK, got: $authResp", authResp.startsWith("HTTP/1.1 200"))
+                assertTrue(authResp.contains("vnc://127.0.0.1:5902"))
+            } finally {
+                server.stop()
+                assertFalse(server.isRunning)
+            }
         } finally {
             RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
         }

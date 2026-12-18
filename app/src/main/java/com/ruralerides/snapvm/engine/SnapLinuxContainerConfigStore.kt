@@ -133,6 +133,17 @@ object SnapLinuxContainerConfigStore {
         val extraBindMounts: List<String> = emptyList(),
         val customEnvVars: Map<String, String> = emptyMap(),
         val onBootScript: String = "",
+        // Section 4, 7 & 8: Non-root user, Advanced PRoot Controls, Security, Sandbox & Shader Cache
+        val linuxUserName: String = "root",
+        val hostname: String = "snapos-linux",
+        val kernelReleaseSpoof: String = "6.6.0-snapos",
+        val link2SymlinkEnabled: Boolean = true,
+        val customDnsServers: List<String> = emptyList(),
+        val biometricLockEnabled: Boolean = false,
+        val ephemeralSandboxMode: Boolean = false,
+        val cpuAffinityTier: String = "balanced",
+        val thermalGuardEnabled: Boolean = true,
+        val mesaShaderCacheMaxSize: String = "512M",
         val createdAtMs: Long = System.currentTimeMillis()
     ) {
         val desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile
@@ -290,6 +301,16 @@ object SnapLinuxContainerConfigStore {
         val envJoined = c.customEnvVars.entries.joinToString(", ") { (k, v) -> "\"${esc(k)}=${esc(v)}\"" }
         appendLine("  \"customEnvVars\": [$envJoined],")
         appendLine("  \"onBootScript\": \"${esc(c.onBootScript)}\",")
+        appendLine("  \"linuxUserName\": \"${esc(c.linuxUserName)}\",")
+        appendLine("  \"hostname\": \"${esc(c.hostname)}\",")
+        appendLine("  \"kernelReleaseSpoof\": \"${esc(c.kernelReleaseSpoof)}\",")
+        appendLine("  \"link2SymlinkEnabled\": ${c.link2SymlinkEnabled},")
+        appendLine("  \"customDnsServers\": [${c.customDnsServers.joinToString(", ") { "\"${esc(it)}\"" }}],")
+        appendLine("  \"biometricLockEnabled\": ${c.biometricLockEnabled},")
+        appendLine("  \"ephemeralSandboxMode\": ${c.ephemeralSandboxMode},")
+        appendLine("  \"cpuAffinityTier\": \"${esc(c.cpuAffinityTier)}\",")
+        appendLine("  \"thermalGuardEnabled\": ${c.thermalGuardEnabled},")
+        appendLine("  \"mesaShaderCacheMaxSize\": \"${esc(c.mesaShaderCacheMaxSize)}\",")
         appendLine("  \"createdAtMs\": ${c.createdAtMs}")
         appendLine("}")
     }
@@ -342,6 +363,16 @@ object SnapLinuxContainerConfigStore {
             extraBindMounts = strList("extraBindMounts"),
             customEnvVars = envMap,
             onBootScript = str("onBootScript", ""),
+            linuxUserName = str("linuxUserName", "root"),
+            hostname = str("hostname", "snapos-linux"),
+            kernelReleaseSpoof = str("kernelReleaseSpoof", "6.6.0-snapos"),
+            link2SymlinkEnabled = boolVal("link2SymlinkEnabled", true),
+            customDnsServers = strList("customDnsServers"),
+            biometricLockEnabled = boolVal("biometricLockEnabled", false),
+            ephemeralSandboxMode = boolVal("ephemeralSandboxMode", false),
+            cpuAffinityTier = str("cpuAffinityTier", "balanced"),
+            thermalGuardEnabled = boolVal("thermalGuardEnabled", true),
+            mesaShaderCacheMaxSize = str("mesaShaderCacheMaxSize", "512M"),
             createdAtMs = longVal("createdAtMs", System.currentTimeMillis())
         )
     }

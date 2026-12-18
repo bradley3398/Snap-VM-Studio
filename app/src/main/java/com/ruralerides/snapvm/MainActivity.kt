@@ -127,7 +127,10 @@ import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmExternalDisplayPresentation
 import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.SnapAcpiPowerAction
+import com.ruralerides.snapvm.engine.SnapDisplayPortPool
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
+import com.ruralerides.snapvm.engine.SnapViewerNavigationRouter
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.ui.screens.DisksAndSnapshotsScreen
 import com.ruralerides.snapvm.ui.screens.IsolatedVmDisplayCanvas
@@ -144,6 +147,8 @@ import com.ruralerides.snapvm.ui.screens.WineContainerViewerScreen
 import com.ruralerides.snapvm.ui.screens.WineWorkspaceScreen
 import com.ruralerides.snapvm.ui.screens.SnapLinuxX11DesktopViewer
 import com.ruralerides.snapvm.ui.screens.SnapOsUnifiedWorkspaceScreen
+import com.ruralerides.snapvm.ui.screens.SnapQemuVmViewer
+import com.ruralerides.snapvm.ui.screens.SnapWineDesktopViewer
 import com.ruralerides.snapvm.ui.screens.snapcore.SnapUefiStudioSheet
 import com.ruralerides.snapvm.ui.components.AiVmAdvisorDialog
 import com.ruralerides.snapvm.ui.components.SnapOsHudPillOverlay
@@ -232,15 +237,45 @@ class MainActivity : FragmentActivity() {
             runCatching {
                 val staged = com.ruralerides.snapvm.engine.CrossOsSmartBridge.stageContentUri(appCtx, uri)
                 val file = staged.stagedFile ?: return@runCatching
+                // Always deliver shared files to every installed SnapLinux container's ~/SnapShared/Inbox/
+                val linuxContainers = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.listInstalledDistros(appCtx.filesDir)
+                var linuxCount = 0
+                linuxContainers.forEach { inst ->
+                    val rootfs = java.io.File(inst.containerDir, "rootfs")
+                    if (rootfs.isDirectory) {
+                        val safeName = staged.originalName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "shared_file" }
+                        val relPath = if (inst.config.linuxUserName.equals("root", true)) {
+                            "root/SnapShared/Inbox/$safeName"
+                        } else {
+                            "home/${inst.config.linuxUserName}/SnapShared/Inbox/$safeName"
+                        }
+                        runCatching {
+                            val dst = com.ruralerides.snapvm.engine.RootfsSafeIo.resolveInsideRootfs(rootfs, relPath)
+                            com.ruralerides.snapvm.engine.RootfsSafeIo.prepareFileForOverwrite(dst)
+                            dst.parentFile?.mkdirs()
+                            file.inputStream().use { inp -> dst.outputStream().use { out -> inp.copyTo(out) } }
+                            linuxCount++
+                        }
+                    }
+                }
                 val container = vmViewModel.virtualMachines.value.firstOrNull {
                     it.engineType == VirtualizationEngineType.FEX_WINE_DXVK
-                } ?: return@runCatching
-                val prefixDir = java.io.File(appCtx.filesDir, "wine_prefix_vm_${container.id}").apply { mkdirs() }
-                val plan = com.ruralerides.snapvm.engine.CrossOsSmartBridge.prepareFileDispatch(file, prefixDir)
+                }
+                val wineMessage = if (container != null) {
+                    val prefixDir = java.io.File(appCtx.filesDir, "wine_prefix_vm_${container.id}").apply { mkdirs() }
+                    com.ruralerides.snapvm.engine.CrossOsSmartBridge.prepareFileDispatch(file, prefixDir).message
+                } else {
+                    "Staged for SnapVM"
+                }
+                val summary = if (linuxCount > 0) {
+                    "$wineMessage • Delivered to $linuxCount SnapLinux Inbox(es) (~/SnapShared/Inbox)."
+                } else {
+                    wineMessage
+                }
                 com.ruralerides.snapvm.engine.CrossOsSmartBridge.notifyWindowsEvent(
                     context = appCtx,
-                    title = "SnapVM File Bridge: ${staged.originalName}",
-                    message = plan.message,
+                    title = "SnapVM Share Bridge: ${staged.originalName}",
+                    message = summary,
                     notificationId = 7100
                 )
             }
@@ -1109,41 +1144,231 @@ fun SnapVmStudioApp(
     val snapLinuxSessionState by SnapLinuxDesktopSessionManager.state.collectAsStateWithLifecycle()
     val snapLinuxScope = rememberCoroutineScope()
     val isSnapLinuxViewerActive = showSnapOsV2Hub && snapLinuxSessionState.isViewerOpen
-    val isSnapLinuxPureFullscreen = isSnapLinuxViewerActive && snapLinuxSessionState.isFullscreen
+    val topLevelViewer = SnapViewerNavigationRouter.resolveTopLevelViewer(
+        showSnapOsV2Hub = showSnapOsV2Hub,
+        snapLinuxViewerOpen = snapLinuxSessionState.isViewerOpen,
+        snapLinuxFullscreen = snapLinuxSessionState.isFullscreen,
+        workspaceMode = workspaceMode,
+        selectedVmTab = selectedTab,
+        wineTab = wineTab,
+        isImmersiveFullscreen = isImmersiveFullscreen
+    )
 
-    // TRUE "LINUX DESKTOP ONLY" PURE FULLSCREEN MODE:
-    // Bypass the outer Scaffold, SnapVM Studio header, VMs/Wine/SnapOS v2 tabs, status banners,
-    // bottom navigation, and all safeDrawing/systemBar insets completely.
-    if (isSnapLinuxPureFullscreen) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .testTag("snaplinux_pure_fullscreen_root")
-        ) {
-            SnapLinuxX11DesktopViewer(
-                activeThemeId = snapOsThemeId,
-                activePowerProfile = snapOsPowerProfile,
-                showHudPill = false,
-                onOpenSpotlight = { showSnapOsSpotlight = true },
-                onCyclePowerProfile = {
-                    val entries = com.ruralerides.snapvm.engine.SnapPerfPowerEngine.PowerProfile.entries
-                    snapOsPowerProfile = entries[(entries.indexOf(snapOsPowerProfile) + 1) % entries.size]
-                },
-                onOpenShell = {
+    val switchToSession: (SnapDisplayPortPool.ActiveSessionEntry) -> Unit = { entry ->
+        when (entry.engine) {
+            SnapDisplayPortPool.EngineKind.LINUX -> {
+                vmViewModel.setImmersiveFullscreen(false)
+                showSnapOsV2Hub = true
+                SnapLinuxDesktopSessionManager.openViewer()
+            }
+            SnapDisplayPortPool.EngineKind.WINE -> {
+                if (snapLinuxSessionState.isViewerOpen) {
                     SnapLinuxDesktopSessionManager.minimizeViewer()
-                },
-                onMinimize = {
-                    SnapLinuxDesktopSessionManager.minimizeViewer()
-                },
-                onStopAndClose = {
-                    snapLinuxScope.launch {
-                        SnapLinuxDesktopSessionManager.stopDesktop()
-                    }
                 }
-            )
+                showSnapOsV2Hub = false
+                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.WINE_CONTAINERS)
+                vmViewModel.selectWineTab(WineWorkspaceTab.VIEWER)
+                vmViewModel.setImmersiveFullscreen(true)
+            }
+            SnapDisplayPortPool.EngineKind.QEMU -> {
+                if (snapLinuxSessionState.isViewerOpen) {
+                    SnapLinuxDesktopSessionManager.minimizeViewer()
+                }
+                showSnapOsV2Hub = false
+                vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                vmViewModel.selectTab(AppTab.DISPLAY_CONSOLE)
+                vmViewModel.setImmersiveFullscreen(true)
+            }
         }
-        return
+    }
+
+    // TRUE DEDICATED PURE FULLSCREEN VIEWERS (ZERO SHARED SURFACE OR CHROME):
+    when (topLevelViewer) {
+        SnapViewerNavigationRouter.TopLevelViewer.SNAPLINUX_X11_VIEWER -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .testTag("snaplinux_pure_fullscreen_root")
+            ) {
+                SnapLinuxX11DesktopViewer(
+                    activeThemeId = snapOsThemeId,
+                    activePowerProfile = snapOsPowerProfile,
+                    showHudPill = false,
+                    onOpenSpotlight = { showSnapOsSpotlight = true },
+                    onCyclePowerProfile = {
+                        val entries = com.ruralerides.snapvm.engine.SnapPerfPowerEngine.PowerProfile.entries
+                        snapOsPowerProfile = entries[(entries.indexOf(snapOsPowerProfile) + 1) % entries.size]
+                    },
+                    onOpenShell = { SnapLinuxDesktopSessionManager.minimizeViewer() },
+                    onMinimize = { SnapLinuxDesktopSessionManager.minimizeViewer() },
+                    onEnterPipMode = onEnterPipMode,
+                    onStopAndClose = {
+                        snapLinuxScope.launch { SnapLinuxDesktopSessionManager.stopDesktop() }
+                    }
+                )
+            }
+            return
+        }
+
+        SnapViewerNavigationRouter.TopLevelViewer.QEMU_VM_VIEWER -> {
+            val qemuVm = activeVm
+            val qemuIdStr = qemuVm?.id?.toString() ?: "default"
+            val qemuPort = SnapDisplayPortPool.currentQemuLease(qemuIdStr)?.tcpPort
+                ?: SnapDisplayPortPool.QEMU_VNC_PORT_MIN
+            SnapQemuVmViewer(
+                vmId = qemuIdStr,
+                vmName = qemuVm?.name ?: "QEMU Virtual Machine",
+                vncPort = qemuPort,
+                onSendCtrlAltDel = { vmViewModel.sendVncCtrlAltDel() },
+                onSendAltTab = { vmViewModel.sendVncKeyWithModifiers(0xFF09, false, true, false, false) },
+                onHotSwapIso = {
+                    vmViewModel.setImmersiveFullscreen(false)
+                    mountTargetVm = qemuVm
+                    currentSafTarget = SafPickerTarget.MOUNT_VM_ISO
+                    safPickerLauncher.launch(arrayOf("*/*"))
+                },
+                onSnapshotQcow2 = {
+                    qemuVm?.let {
+                        vmViewModel.createSnapshot(it.id, "quick_${System.currentTimeMillis() % 10000}", "Live viewer checkpoint")
+                    }
+                },
+                onRestoreSnapshot = {
+                    val latest = snapshots.firstOrNull { it.vmId == qemuVm?.id }
+                    if (latest != null) vmViewModel.restoreSnapshot(latest)
+                },
+                onOpenQmpMonitor = { vmViewModel.setImmersiveFullscreen(false) },
+                onAcpiShutdown = { vmViewModel.sendGuestAcpiPower(SnapAcpiPowerAction.GRACEFUL_SHUTDOWN) },
+                onResetVm = { vmViewModel.resetActiveVmViaQmp() },
+                onForceOff = {
+                    vmViewModel.stopActiveVm(force = true)
+                    vmViewModel.setImmersiveFullscreen(false)
+                },
+                onAskSnapAi = { _ ->
+                    vmViewModel.setImmersiveFullscreen(false)
+                    vmViewModel.selectTab(AppTab.ASSISTANT)
+                },
+                onSelectSession = switchToSession,
+                onBack = { vmViewModel.setImmersiveFullscreen(false) }
+            ) {
+                SnapVmDisplayTabHost(
+                    vmViewModel = vmViewModel,
+                    activeVm = qemuVm,
+                    onEnterPipMode = onEnterPipMode,
+                    onHotSwapIsoClick = {
+                        vmViewModel.setImmersiveFullscreen(false)
+                        mountTargetVm = qemuVm
+                        currentSafTarget = SafPickerTarget.MOUNT_VM_ISO
+                        safPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onMountDriversIsoClick = {
+                        vmViewModel.setImmersiveFullscreen(false)
+                        qemuVm?.let { driversSheetVmId = it.id }
+                    },
+                    onOpenSoftwareCatalogClick = {
+                        vmViewModel.setImmersiveFullscreen(false)
+                        qemuVm?.let { softwareSheetVmId = it.id }
+                    },
+                    onMountDiskClick = {
+                        vmViewModel.setImmersiveFullscreen(false)
+                        mountTargetVm = qemuVm
+                        currentSafTarget = SafPickerTarget.MOUNT_VM_DISK
+                        safPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onOpenDeepInspector = { vm ->
+                        vmViewModel.setImmersiveFullscreen(false)
+                        deepInspectorTargetVm = vm
+                    }
+                )
+            }
+            return
+        }
+
+        SnapViewerNavigationRouter.TopLevelViewer.WINE_DESKTOP_VIEWER -> {
+            val focusedWine = wineContainers.firstOrNull { it.id == selectedWineVmId }
+                ?: wineContainers.firstOrNull { it.id == activeVmId }
+                ?: wineContainers.firstOrNull()
+            val wineIdStr = focusedWine?.id?.toString() ?: "default"
+            val wineDisplayNum = SnapDisplayPortPool.currentWineLease(wineIdStr)?.displayNumber
+                ?: SnapDisplayPortPool.WINE_DISPLAY_MIN
+            SnapWineDesktopViewer(
+                prefixId = wineIdStr,
+                prefixName = focusedWine?.name ?: "Wine / Proton Prefix",
+                displayNumber = wineDisplayNum,
+                onOpenStartMenu = {
+                    vmViewModel.sendVncKeyWithModifiers(0xFFEB, false, false, false, true)
+                },
+                onRunExe = {
+                    vmViewModel.setImmersiveFullscreen(false)
+                    focusedWine?.let { softwareSheetVmId = it.id }
+                },
+                onRestartExplorer = {
+                    focusedWine?.let { vmViewModel.restartWineExplorerDesktop(it) }
+                },
+                onToggleGamepad = { vmViewModel.toggleCursorMode() },
+                onToggleKeyboard = { vmViewModel.setImmersiveFullscreen(false) },
+                onToggleFpsHud = { vmViewModel.cycleVncTargetFps() },
+                onOpenConfigure = {
+                    vmViewModel.setImmersiveFullscreen(false)
+                    vmViewModel.selectWineTab(WineWorkspaceTab.CONTAINERS)
+                },
+                onCleanShutdown = {
+                    vmViewModel.stopActiveWineContainer(force = false)
+                    vmViewModel.setImmersiveFullscreen(false)
+                },
+                onAskSnapAi = { _ ->
+                    vmViewModel.setImmersiveFullscreen(false)
+                    vmViewModel.setWorkspaceMode(SnapVmWorkspaceMode.VIRTUAL_MACHINES)
+                    vmViewModel.selectTab(AppTab.ASSISTANT)
+                },
+                onSelectSession = switchToSession,
+                onMinimize = { vmViewModel.setImmersiveFullscreen(false) }
+            ) {
+                WineWorkspaceHost(
+                    vmViewModel = vmViewModel,
+                    wineTab = WineWorkspaceTab.VIEWER,
+                    wineContainers = wineContainers,
+                    nativeLibraryDir = preFlightStatus.nativeLibraryDir,
+                    hostSpecs = hostSpecs,
+                    isImmersiveFullscreen = true,
+                    isAdvancedMode = isAdvancedMode,
+                    isLandscapeWidescreen = isLandscapeWidescreen,
+                    onToggleOrientation = {
+                        val next = !isLandscapeWidescreen
+                        isLandscapeWidescreen = next
+                        hostActivity?.requestedOrientation = if (next) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    },
+                    onEnterPipMode = onEnterPipMode,
+                    onOpenSoftwareCatalog = { target ->
+                        vmViewModel.setImmersiveFullscreen(false)
+                        softwareSheetVmId = target.id
+                    },
+                    onImportTranslatorBinary = { engineId ->
+                        pendingWineTranslatorEngineId = engineId
+                        wineTranslatorBinaryLauncher.launch(arrayOf("*/*"))
+                    },
+                    onImportLocalWineWcp = { opt ->
+                        pendingWineWcpRuntime = opt
+                        wineWcpArchiveLauncher.launch(arrayOf("*/*"))
+                    },
+                    onImportCustomTurnip = { customTurnipPickerLauncher.launch(arrayOf("*/*")) },
+                    onImportCustomDll = { targetVm ->
+                        pendingCustomDllTargetVm = targetVm
+                        customDllPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onOpenAiAdvisor = {
+                        vmViewModel.setImmersiveFullscreen(false)
+                        showAiAdvisorDialog = true
+                    },
+                    onCaptureWineScreenshot = { bmp, label ->
+                        vmViewModel.captureAndSavePngScreenshot(bmp, label)
+                    }
+                )
+            }
+            return
+        }
+
+        SnapViewerNavigationRouter.TopLevelViewer.NONE -> Unit
     }
 
     BoxWithConstraints(

@@ -1190,7 +1190,8 @@ object SnapLinuxContainerEngine {
         workDir: String = "/root",
         config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
         isAdrenoGpu: Boolean = false,
-        overrideForceNoSeccomp: Boolean = false
+        overrideForceNoSeccomp: Boolean = false,
+        displayNumber: Int = 0
     ): Pair<List<String>, Map<String, String>> {
         val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
         // Place PROOT_TMP_DIR under filesDir/proot_tmp (durable writable app-private storage) with 0777/0755 perms
@@ -1221,14 +1222,20 @@ object SnapLinuxContainerEngine {
         val safeMode = config?.safeModeForced ?: false
         val gpuBackend = config?.gpuBackend ?: SnapLinuxContainerConfigStore.LinuxGpuBackend.AUTO
 
+        val activeUser = config?.linuxUserName?.trim()?.takeIf { it.isNotBlank() && it != "root" }
+            ?.let { SnapLinuxProcessAndSecurityEngine.sanitizeLinuxUsername(it) } ?: "root"
+        val activeHome = if (activeUser == "root") "/root" else "/home/$activeUser"
         val envPairs = linkedMapOf(
-            "HOME" to "/root",
-            "USER" to "root",
+            "HOME" to activeHome,
+            "USER" to activeUser,
+            "LOGNAME" to activeUser,
+            "HOSTNAME" to (config?.hostname?.ifBlank { "snapos-linux" } ?: "snapos-linux"),
+            "MESA_SHADER_CACHE_MAX_SIZE" to (config?.mesaShaderCacheMaxSize?.ifBlank { "512M" } ?: "512M"),
             "TERM" to "xterm-256color",
             "COLORTERM" to "truecolor",
             "LANG" to "C.UTF-8",
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "DISPLAY" to "127.0.0.1:0",
+            "DISPLAY" to "127.0.0.1:$displayNumber",
             "XDG_RUNTIME_DIR" to "/tmp",
             "DBUS_SESSION_BUS_ADDRESS" to "",
             "QT_X11_NO_MITSHM" to "1",
@@ -1309,11 +1316,16 @@ object SnapLinuxContainerEngine {
         val cmd = buildList {
             add(prootBinary.absolutePath)
             add("-0")
-            if (caps.supportsLink2Symlink) {
+            if (caps.supportsLink2Symlink && (config?.link2SymlinkEnabled != false)) {
                 add("--link2symlink")
             }
             if (caps.supportsKillOnExit) {
                 add("--kill-on-exit")
+            }
+            val kernelSpoof = config?.kernelReleaseSpoof?.trim().orEmpty()
+            if (kernelSpoof.isNotEmpty()) {
+                add("-k")
+                add(kernelSpoof)
             }
             add("-r")
             add(distroRoot.absolutePath)

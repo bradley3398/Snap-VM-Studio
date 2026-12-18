@@ -120,6 +120,8 @@ class WineContainerProcessManager(
 
     private var currentProcess: Process? = null
     private var activeXServer: WinlatorXServer? = null
+    @Volatile
+    private var activeWineDisplayLease: SnapDisplayPortPool.DisplayLease? = null
     private var activeWineServerProcess: Process? = null
     private var wineMappedWindowObserverJob: Job? = null
     private var monitorJob: Job? = null
@@ -273,6 +275,11 @@ class WineContainerProcessManager(
             if (curId != null && (stream == "STDERR" || stream == "ERROR") && !isBenignWineDiagnosticLine(text)) {
                 val prev = _wineContainerErrors.value[curId].orEmpty()
                 _wineContainerErrors.value = _wineContainerErrors.value + (curId to (prev + entry).takeLast(150))
+            }
+            if (curId != null) {
+                runCatching {
+                    SnapLinuxContainerLogStore.appendWineAuto(context.filesDir, curId.toString(), "[$stream] $text")
+                }
             }
         }
     }
@@ -836,84 +843,119 @@ class WineContainerProcessManager(
             appendLog("SYSTEM", "[WINE-PROBE] $notes")
         }
 
-        // Start [SNAPVM-X11] display server exclusively for Wine
+        // Start dedicated [SNAPVM-X11] display server exclusively for Wine from disjoint pool (:1..:9, TCP 6001..6009)
         val recentExplorerX11Lines = java.util.Collections.synchronizedList(mutableListOf<String>())
         activeXServer?.stop()
+        activeWineDisplayLease?.let { SnapDisplayPortPool.releaseWineDisplay(it.ownerId) }
+        activeWineDisplayLease = null
+        val wineOwnerKey = "prefix_${vm.id}"
         val effectiveWineRes = wineCfg.screenSize.ifBlank { vm.displayResolution.ifBlank { "1280x720" } }
         val (winW, winH) = QemuCommandBuilder.parseResolution(effectiveWineRes)
         val wallpaperBmp = File(prefixDir, "drive_c/windows/web/wallpaper/snapvm_cyber_wallpaper.bmp")
             .takeIf { it.exists() && it.length() > 54L }
         val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-        val xServer = WinlatorXServer(
-            screenWidth = winW,
-            screenHeight = winH,
-            displayNumber = 0,
-            containerName = vm.name,
-            wallpaperBmpFile = wallpaperBmp,
-            ownerName = wineCfg.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" },
-            onLog = { stream, msg -> appendLog(stream, msg) },
-            onClientConnected = { clientId ->
-                if (currentProcess != null && _wineRuntimeState.value == QemuProcessState.STARTING) {
-                    _wineRuntimeState.value = QemuProcessState.RUNNING
-                    appendLog(
-                        "SYSTEM",
-                        "[SNAPVM-X11] Client #$clientId connected — Wine desktop status switched to RUNNING"
-                    )
-                }
-            },
-            onZeroMappedWindowsWarning = { clientId, elapsedSec ->
-                val diagSnap = synchronized(recentExplorerX11Lines) { recentExplorerX11Lines.takeLast(25) }
-                if (diagSnap.isNotEmpty()) {
-                    appendLog(
-                        "STDERR",
-                        "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] Last ${diagSnap.size} explorer/x11drv trace(s):\n" + diagSnap.joinToString("\n")
-                    )
-                } else {
-                    appendLog(
-                        "STDERR",
-                        "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] No explorer/x11drv trace lines captured before stall."
-                    )
-                }
-            },
-            clipboardTextProvider = {
-                if (!SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled)) null
-                else runCatching {
-                    clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
-                        ?.getItemAt(0)?.coerceToText(context)?.toString()
-                }.getOrNull()
-            },
-            onClipboardTextCopied = { text ->
-                if (SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled) && text.isNotEmpty()) {
-                    runCatching {
-                        clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("SnapVM Wine", text))
+
+        var xServer: WinlatorXServer? = null
+        var wineLease: SnapDisplayPortPool.DisplayLease? = null
+        var lastBindError = ""
+        for (attempt in 1..4) {
+            val candidateLease = if (attempt == 1) {
+                SnapDisplayPortPool.acquireWineDisplay(context.cacheDir, wineOwnerKey)
+            } else {
+                SnapDisplayPortPool.advanceWineDisplay(context.cacheDir, wineOwnerKey)
+            } ?: run {
+                lastBindError = "No free Wine X11 display slot in :1–:9 (TCP 6001–6009)."
+                break
+            }
+            val privateTmpDir = candidateLease.privateSocketTmpDir
+                ?: SnapDisplayPortPool.wineSocketDir(context.cacheDir, wineOwnerKey)
+            val candidateServer = WinlatorXServer(
+                screenWidth = winW,
+                screenHeight = winH,
+                displayNumber = candidateLease.displayNumber,
+                containerName = vm.name,
+                wallpaperBmpFile = wallpaperBmp,
+                ownerName = wineCfg.wallpaperOwnerName.ifBlank { "Lord Bradley Callison" },
+                onLog = { stream, msg -> appendLog(stream, msg) },
+                onClientConnected = { clientId ->
+                    if (currentProcess != null && _wineRuntimeState.value == QemuProcessState.STARTING) {
+                        _wineRuntimeState.value = QemuProcessState.RUNNING
+                        appendLog(
+                            "SYSTEM",
+                            "[SNAPVM-X11] Client #$clientId connected on ${candidateLease.displayEnvTcp} — Wine desktop status switched to RUNNING"
+                        )
+                    }
+                },
+                onZeroMappedWindowsWarning = { clientId, elapsedSec ->
+                    val diagSnap = synchronized(recentExplorerX11Lines) { recentExplorerX11Lines.takeLast(25) }
+                    if (diagSnap.isNotEmpty()) {
+                        appendLog(
+                            "STDERR",
+                            "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] Last ${diagSnap.size} explorer/x11drv trace(s):\n" + diagSnap.joinToString("\n")
+                        )
+                    } else {
+                        appendLog(
+                            "STDERR",
+                            "[WINE-EXPLORER-DIAG @${elapsedSec}s client=#$clientId] No explorer/x11drv trace lines captured before stall."
+                        )
+                    }
+                },
+                clipboardTextProvider = {
+                    if (!SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled)) null
+                    else runCatching {
+                        clipboardManager?.primaryClip?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)?.coerceToText(context)?.toString()
+                    }.getOrNull()
+                },
+                onClipboardTextCopied = { text ->
+                    if (SandboxContainerManager.shouldAllowClipboardSync(wineCfg.clipboardSyncEnabled) && text.isNotEmpty()) {
+                        runCatching {
+                            clipboardManager?.setPrimaryClip(android.content.ClipData.newPlainText("SnapVM Wine", text))
+                        }
+                    }
+                },
+                tmpDirsForSocketCleanup = listOf(
+                    privateTmpDir,
+                    WineLaunchSpecBuilder.shortTmpDir(context.filesDir),
+                    File(context.filesDir, "tmp"),
+                    File(context.filesDir, "bionic_arm64_sysroot/tmp")
+                ),
+                filesystemUnixTmpDir = privateTmpDir
+            )
+            candidateServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
+            candidateServer.addFrameListener { bmp, _, _ ->
+                runCatching {
+                    if (!bmp.isRecycled) {
+                        _wineX11Framebuffer.value = bmp.asImageBitmap()
                     }
                 }
-            },
-            tmpDirsForSocketCleanup = listOf(
-                WineLaunchSpecBuilder.shortTmpDir(context.filesDir),
-                File(context.filesDir, "tmp"),
-                File(context.filesDir, "bionic_arm64_sysroot/tmp")
-            ),
-            filesystemUnixTmpDir = WineLaunchSpecBuilder.shortTmpDir(context.filesDir)
-        )
-        xServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
-        xServer.addFrameListener { bmp, _, _ ->
-            runCatching {
-                if (!bmp.isRecycled) {
-                    _wineX11Framebuffer.value = bmp.asImageBitmap()
-                }
+            }
+            val xStarted = runCatching { candidateServer.start() }.getOrDefault(false)
+            if (xStarted && candidateServer.isTcpListening()) {
+                xServer = candidateServer
+                wineLease = candidateLease
+                break
+            } else {
+                lastBindError = "SnapVM X11 Server failed to bind loopback TCP 127.0.0.1:${candidateServer.tcpPort} (DISPLAY=${candidateServer.displayEnvValue})."
+                appendLog("SYSTEM", "[SNAPVM-X11] $lastBindError — retrying next free Wine display slot...")
+                runCatching { candidateServer.stop() }
             }
         }
-        val xStarted = runCatching { xServer.start() }.getOrDefault(false)
-        if (!xStarted || !xServer.isTcpListening()) {
-            val err = "SnapVM X11 Server failed to bind loopback TCP 127.0.0.1:${xServer.tcpPort} (DISPLAY=127.0.0.1:${xServer.displayNumber})."
+        if (xServer == null || wineLease == null) {
+            val err = lastBindError.ifBlank { "SnapVM X11 Server failed to bind any slot in Wine pool :1–:9 (TCP 6001–6009)." }
             appendLog("STDERR", "[SNAPVM-X11] $err")
-            runCatching { xServer.stop() }
             _wineErrorBanner.value = err
             _wineRuntimeState.value = QemuProcessState.ERROR
             return
         }
         activeXServer = xServer
+        activeWineDisplayLease = wineLease
+        SnapDisplayPortPool.registerActiveSession(
+            engine = SnapDisplayPortPool.EngineKind.WINE,
+            ownerId = wineOwnerKey,
+            title = vm.name,
+            endpointLabel = wineLease.badgeLabel
+        )
         _wineMappedWindowCount.value = xServer.mappedWindowCount()
         _wineMappedWindows.value = xServer.mappedWindows.value
         wineMappedWindowObserverJob?.cancel()
@@ -984,7 +1026,8 @@ class WineContainerProcessManager(
             isWinebootInit = false,
             preferAbstractUnixDisplay = abstractUnixListening,
             tcpDisplayBound = tcpListening,
-            filesystemUnixDisplayBound = fsUnixListening
+            filesystemUnixDisplayBound = fsUnixListening,
+            displayNumber = wineLease.displayNumber
         )
 
         val detectedRtKind = ProtonRuntimeAuditor.detectRuntimeKind(readyWineRootfs)
@@ -2840,7 +2883,14 @@ class WineContainerProcessManager(
             activeXServer = null
             runCatching { xServer.stop() }
         }
-        runCatching { WineAudioBridgeServer.stop() }
+        activeWineDisplayLease?.let { lease ->
+            activeWineDisplayLease = null
+            SnapDisplayPortPool.releaseWineDisplay(lease.ownerId)
+        }
+        // Keep shared multi-client PulseAudio alive if SnapLinux or QEMU still has an active session
+        if (SnapDisplayPortPool.activeSessions.value.none { it.engine != SnapDisplayPortPool.EngineKind.WINE }) {
+            runCatching { WineAudioBridgeServer.stop() }
+        }
         _wineMappedWindowCount.value = 0
         _wineMappedWindows.value = emptyList()
         _wineLivePerfMetrics.value = WineLivePerfMetrics()

@@ -114,22 +114,39 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import com.ruralerides.snapvm.engine.KeySymMap
 import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
 import com.ruralerides.snapvm.engine.SnapApiBridgeServer
+import com.ruralerides.snapvm.engine.SnapCheckpoint2ExtrasEngine
+import com.ruralerides.snapvm.engine.SnapInputAndDisplayShaderEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapPerfPowerEngine
 import com.ruralerides.snapvm.engine.SnapShellEngine
+import com.ruralerides.snapvm.engine.TactileHapticsEngine
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsBadgeButton
+import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsSheet
 import com.ruralerides.snapvm.ui.components.SnapLinuxBootSplashOverlay
 import com.ruralerides.snapvm.ui.components.SnapLinuxContainerConfigSheet
 import com.ruralerides.snapvm.ui.components.SnapLinuxEarlyCrashRecoveryOverlay
 import com.ruralerides.snapvm.ui.components.SnapLinuxVirtualGamepadOverlay
+import com.ruralerides.snapvm.ui.components.SnapMultiSessionSwitcherStrip
 import com.ruralerides.snapvm.ui.components.SnapOsHudPillOverlay
+import com.ruralerides.snapvm.ui.components.SnapPerEngineAudioMixerCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -218,6 +235,7 @@ fun SnapLinuxX11DesktopViewer(
     onCyclePowerProfile: () -> Unit,
     onOpenShell: () -> Unit,
     onMinimize: () -> Unit,
+    onEnterPipMode: () -> Unit = {},
     onStopAndClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -250,8 +268,48 @@ fun SnapLinuxX11DesktopViewer(
         mutableStateOf(PureFullscreenGestureEngine.loadSelectedGamepadProfile(activeContainerDir))
     }
     var showKeyboardBar by remember { mutableStateOf(false) }
+    var showRadialWheel by remember { mutableStateOf(false) }
+    var gyroEnabled by remember { mutableStateOf(false) }
+    var upscalerMode by remember { mutableStateOf(SnapInputAndDisplayShaderEngine.UpscalerMode.NATIVE_1_1) }
     var showOptionsDrawer by remember { mutableStateOf(false) }
     var showFullConfigSheet by remember { mutableStateOf(false) }
+    var showAdvancedLogsSheet by remember { mutableStateOf(false) }
+    val haptics = remember(context) { TactileHapticsEngine(context) }
+
+    DisposableEffect(gyroEnabled, session.screenWidth, session.screenHeight) {
+        if (!gyroEnabled) return@DisposableEffect onDispose {}
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val gyro = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent?) {
+                if (event == null || event.values.size < 2) return
+                val delta = SnapInputAndDisplayShaderEngine.computeGyroAimDelta(
+                    gyroXRadPerSec = event.values[0],
+                    gyroYRadPerSec = event.values[1],
+                    config = SnapInputAndDisplayShaderEngine.GyroAimConfig(
+                        enabled = true,
+                        sensitivity = 1.4f,
+                        deadzoneRadPerSec = 0.04f,
+                        holdToActivateTrigger = false
+                    ),
+                    triggerHeld = true
+                )
+                if (delta.dx != 0f || delta.dy != 0f) {
+                    val srv = SnapLinuxDesktopSessionManager.activeXServer ?: return
+                    trackpadCursorX = (trackpadCursorX + delta.dx).coerceIn(0f, (session.screenWidth - 1).coerceAtLeast(1).toFloat())
+                    trackpadCursorY = (trackpadCursorY + delta.dy).coerceIn(0f, (session.screenHeight - 1).coerceAtLeast(1).toFloat())
+                    srv.injectPointerEvent(trackpadCursorX.roundToInt(), trackpadCursorY.roundToInt(), 0)
+                }
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        if (gyro != null) {
+            sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME)
+        }
+        onDispose {
+            sm?.unregisterListener(listener)
+        }
+    }
     var showLogsDrawer by remember {
         mutableStateOf(
             session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.INSTALLING_DESKTOP ||
@@ -388,15 +446,20 @@ fun SnapLinuxX11DesktopViewer(
 
     fun sendTypedTextToX11(text: String, sendEnter: Boolean) {
         val srv = SnapLinuxDesktopSessionManager.activeXServer ?: return
-        text.forEach { ch ->
-            val sym = KeySymMap.unicodeToKeysym(ch.code)
+        val events = SnapCheckpoint2ExtrasEngine.translateImeCommitToX11Events(text)
+        events.forEach { ev ->
+            val sym = when (ev) {
+                is SnapCheckpoint2ExtrasEngine.X11ImeEvent.KeySym -> ev.symbol
+                is SnapCheckpoint2ExtrasEngine.X11ImeEvent.UnicodeCodePoint -> ev.x11KeySym
+            }
             srv.injectKeyEvent(sym, true)
             srv.injectKeyEvent(sym, false)
         }
         if (sendEnter) {
-            srv.injectKeyEvent(0xFF0D, true)
-            srv.injectKeyEvent(0xFF0D, false)
+            srv.injectKeyEvent(SnapCheckpoint2ExtrasEngine.XK_RETURN, true)
+            srv.injectKeyEvent(SnapCheckpoint2ExtrasEngine.XK_RETURN, false)
         }
+        haptics.performKeyClick()
     }
 
     fun captureScreenshot() {
@@ -787,6 +850,25 @@ fun SnapLinuxX11DesktopViewer(
                 ) {
                     if (bmp != null) {
                         val imgBmp = remember(bmp, frameTick) { bmp.asImageBitmap() }
+                        val liveFilterQuality = if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT) {
+                            FilterQuality.None
+                        } else {
+                            FilterQuality.High
+                        }
+                        val liveColorFilter = remember(upscalerMode) {
+                            if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP) {
+                                ColorFilter.colorMatrix(
+                                    ColorMatrix(
+                                        floatArrayOf(
+                                            1.08f, 0f, 0f, 0f, -6f,
+                                            0f, 1.08f, 0f, 0f, -6f,
+                                            0f, 0f, 1.08f, 0f, -6f,
+                                            0f, 0f, 0f, 1f, 0f
+                                        )
+                                    )
+                                )
+                            } else null
+                        }
                         Image(
                             bitmap = imgBmp,
                             contentDescription = "Live SnapLinux X11 Desktop",
@@ -795,8 +877,24 @@ fun SnapLinuxX11DesktopViewer(
                                 SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT -> ContentScale.Fit
                                 SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ContentScale.FillBounds
                             },
+                            filterQuality = liveFilterQuality,
+                            colorFilter = liveColorFilter,
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.RETRO_CRT_SCANLINES) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                var y = 0f
+                                while (y < size.height) {
+                                    drawLine(
+                                        color = Color(0x33000000),
+                                        start = Offset(0f, y),
+                                        end = Offset(size.width, y),
+                                        strokeWidth = 1.5f
+                                    )
+                                    y += 4f
+                                }
+                            }
+                        }
                     } else {
                         Column(
                             modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -976,6 +1074,57 @@ fun SnapLinuxX11DesktopViewer(
                                         Spacer(Modifier.width(6.dp))
                                         Text("Screenshot", fontSize = 12.sp)
                                     }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            onEnterPipMode()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_pip_btn")
+                                    ) {
+                                        Text("PiP Window", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            gyroEnabled = !gyroEnabled
+                                            haptics.performGamepadTrigger(heavy = false)
+                                            viewerToast = "Gyro Aim: ${if (gyroEnabled) "ON" else "OFF"}"
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_gyro_btn")
+                                    ) {
+                                        Text(if (gyroEnabled) "Gyro: ON" else "Gyro Aim", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            showRadialWheel = !showRadialWheel
+                                            haptics.performKeyClick()
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_radial_btn")
+                                    ) {
+                                        Text("Radial Wheel", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val modes = SnapInputAndDisplayShaderEngine.UpscalerMode.entries
+                                            upscalerMode = modes[(modes.indexOf(upscalerMode) + 1) % modes.size]
+                                            haptics.performKeyClick()
+                                            viewerToast = "Shader: ${upscalerMode.label}"
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_upscaler_btn")
+                                    ) {
+                                        Text(upscalerMode.label, fontSize = 12.sp)
+                                    }
+                                    session.activeContainerId?.let { cid ->
+                                        SnapAdvancedLogsBadgeButton(
+                                            scope = SnapLinuxContainerLogStore.TargetScope.LINUX,
+                                            ownerId = cid,
+                                            onClick = {
+                                                SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                                showAdvancedLogsSheet = true
+                                            }
+                                        )
+                                    }
                                     Button(
                                         onClick = {
                                             SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
@@ -989,9 +1138,110 @@ fun SnapLinuxX11DesktopViewer(
                                         Text("Stop Session", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     }
                                 }
+                                Spacer(Modifier.height(6.dp))
+                                SnapMultiSessionSwitcherStrip(
+                                    currentSessionKey = session.activeContainerId?.let { "LINUX:$it" },
+                                    onSelectSession = {
+                                        SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                    }
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                SnapPerEngineAudioMixerCard()
                             }
                         }
                     }
+                }
+
+                if (showRadialWheel) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0x66000000))
+                            .pointerInput(Unit) { detectTapGestures { showRadialWheel = false } }
+                            .testTag("snap_radial_wheel_overlay"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = Color(0xEC0B1220),
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, accent)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Quick Radial Wheel (8-Slot)", color = accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Spacer(Modifier.height(8.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SnapInputAndDisplayShaderEngine.DEFAULT_RADIAL_WHEEL.forEach { slot ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptics.performGamepadTrigger(heavy = false)
+                                                showRadialWheel = false
+                                                val srv = SnapLinuxDesktopSessionManager.activeXServer
+                                                when (slot.commandOrKey) {
+                                                    "F5" -> { srv?.injectKeyEvent(0xFFC2, true); srv?.injectKeyEvent(0xFFC2, false) }
+                                                    "F9" -> { srv?.injectKeyEvent(0xFFC6, true); srv?.injectKeyEvent(0xFFC6, false) }
+                                                    "IME_TOGGLE" -> showKeyboardBar = !showKeyboardBar
+                                                    "UPSCALER_CAS" -> {
+                                                        upscalerMode = if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP) {
+                                                            SnapInputAndDisplayShaderEngine.UpscalerMode.NATIVE_1_1
+                                                        } else {
+                                                            SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP
+                                                        }
+                                                        viewerToast = "Shader: ${upscalerMode.label}"
+                                                    }
+                                                    "ALT_TAB" -> {
+                                                        srv?.injectKeyEvent(0xFFE9, true)
+                                                        srv?.injectKeyEvent(0xFF09, true)
+                                                        srv?.injectKeyEvent(0xFF09, false)
+                                                        srv?.injectKeyEvent(0xFFE9, false)
+                                                    }
+                                                    "SCREENSHOT" -> captureScreenshot()
+                                                    else -> viewerToast = "${slot.label} triggered"
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("radial_slot_${slot.index}")
+                                        ) {
+                                            Text(slot.label, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showAdvancedLogsSheet && session.activeContainerId != null) {
+                    SnapAdvancedLogsSheet(
+                        scope = SnapLinuxContainerLogStore.TargetScope.LINUX,
+                        ownerId = session.activeContainerId.orEmpty(),
+                        displayTitle = session.activeDistroName.ifBlank { "SnapLinux" },
+                        onDismiss = { showAdvancedLogsSheet = false },
+                        onExecuteAutoFix = { action ->
+                            when (action) {
+                                SnapLinuxContainerLogStore.AutoFixActionId.BOOT_SAFE_MODE -> {
+                                    showAdvancedLogsSheet = false
+                                    SnapLinuxDesktopSessionManager.toggleSafeMode(context)
+                                }
+                                SnapLinuxContainerLogStore.AutoFixActionId.REPAIR_CONTAINER -> {
+                                    showAdvancedLogsSheet = false
+                                    SnapLinuxDesktopSessionManager.repairAptAndRetry(context)
+                                }
+                                SnapLinuxContainerLogStore.AutoFixActionId.ADVANCE_X11_DISPLAY -> {
+                                    showAdvancedLogsSheet = false
+                                    SnapLinuxDesktopSessionManager.restartActiveSession(context)
+                                }
+                                else -> {
+                                    viewerToast = "Action '${action.label}' queued from container settings."
+                                }
+                            }
+                        },
+                        onAskSnapAi = {
+                            showAdvancedLogsSheet = false
+                            SnapLinuxDesktopSessionManager.requestSnapAiCrashDiagnosis(context)
+                        }
+                    )
                 }
 
                 // Ephemeral viewer status toast

@@ -648,7 +648,8 @@ object WineLaunchSpecBuilder {
         preferAbstractUnixDisplay: Boolean = false,
         tcpDisplayBound: Boolean = true,
         filesystemUnixDisplayBound: Boolean = false,
-        verboseX11DebugLog: Boolean = false
+        verboseX11DebugLog: Boolean = false,
+        displayNumber: Int = 0
     ): MutableMap<String, String> {
         val effectiveVerboseDebug = verboseX11DebugLog || env["SNAPVM_VERBOSE_X11_DEBUG"] == "1"
         STRIPPED_ENV_KEYS.forEach { env.remove(it) }
@@ -658,6 +659,7 @@ object WineLaunchSpecBuilder {
         val isArm64EcProton = isArm64EcRuntime(wineRootfs)
         env["DISPLAY"] = resolveWineDisplay(
             abstractUnixBound = preferAbstractUnixDisplay,
+            displayNumber = displayNumber,
             isArm64EcRuntime = isArm64EcProton,
             tcpBound = tcpDisplayBound,
             filesystemUnixBound = filesystemUnixDisplayBound

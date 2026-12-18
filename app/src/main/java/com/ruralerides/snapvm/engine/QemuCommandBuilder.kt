@@ -2058,12 +2058,23 @@ object QemuCommandBuilder {
         val nativeLibraryDir = context.applicationInfo?.nativeLibraryDir ?: "/data/app/lib/arm64"
         val kvmAccessible = File("/dev/kvm").canRead() && File("/dev/kvm").canWrite()
         val primaryPath = if (vm.primaryImageUri.isNotBlank()) vm.primaryImageUri else "/data/local/tmp/disk.qcow2"
-        return buildCommand(
+        val base = buildCommand(
             vm = vm,
             nativeLibraryDir = nativeLibraryDir,
             kvmAccessible = kvmAccessible && vm.useKvmIfAvailable,
             primaryImagePath = primaryPath
-        )
+        ).toMutableList()
+        val notebook = runCatching {
+            SnapInputAndDisplayShaderEngine.loadQemuParamNotebook(context.filesDir, vm.id.toString())
+        }.getOrNull()
+        if (notebook != null) {
+            if (notebook.lastFloppyPath.isNotBlank() && File(notebook.lastFloppyPath).isFile) {
+                base.add("-fda")
+                base.add(notebook.lastFloppyPath)
+            }
+            base.addAll(notebook.tokenizedExtraArgs())
+        }
+        return base
     }
 
     fun buildCommand(

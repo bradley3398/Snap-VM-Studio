@@ -90,6 +90,49 @@ object WineAudioBridgeServer {
     @Volatile
     var micPassthroughEnabled: Boolean = false
 
+    data class EngineAudioMixerState(
+        val linuxVolume: Float = 1.0f,
+        val linuxMuted: Boolean = false,
+        val wineVolume: Float = 1.0f,
+        val wineMuted: Boolean = false,
+        val qemuVolume: Float = 1.0f,
+        val qemuMuted: Boolean = false,
+        val micPassthroughEnabled: Boolean = false
+    ) {
+        fun effectiveGain(engine: SnapDisplayPortPool.EngineKind): Float = when (engine) {
+            SnapDisplayPortPool.EngineKind.LINUX -> if (linuxMuted) 0f else linuxVolume.coerceIn(0f, 1.5f)
+            SnapDisplayPortPool.EngineKind.WINE -> if (wineMuted) 0f else wineVolume.coerceIn(0f, 1.5f)
+            SnapDisplayPortPool.EngineKind.QEMU -> if (qemuMuted) 0f else qemuVolume.coerceIn(0f, 1.5f)
+        }
+    }
+
+    private val _mixerState = kotlinx.coroutines.flow.MutableStateFlow(EngineAudioMixerState())
+    val mixerState: kotlinx.coroutines.flow.StateFlow<EngineAudioMixerState> = _mixerState
+
+    fun setEngineVolume(engine: SnapDisplayPortPool.EngineKind, volume: Float) {
+        val clamped = volume.coerceIn(0f, 1.5f)
+        val cur = _mixerState.value
+        _mixerState.value = when (engine) {
+            SnapDisplayPortPool.EngineKind.LINUX -> cur.copy(linuxVolume = clamped)
+            SnapDisplayPortPool.EngineKind.WINE -> cur.copy(wineVolume = clamped).also { volumeGain = clamped }
+            SnapDisplayPortPool.EngineKind.QEMU -> cur.copy(qemuVolume = clamped)
+        }
+    }
+
+    fun setEngineMuted(engine: SnapDisplayPortPool.EngineKind, muted: Boolean) {
+        val cur = _mixerState.value
+        _mixerState.value = when (engine) {
+            SnapDisplayPortPool.EngineKind.LINUX -> cur.copy(linuxMuted = muted)
+            SnapDisplayPortPool.EngineKind.WINE -> cur.copy(wineMuted = muted).also { isMuted = muted }
+            SnapDisplayPortPool.EngineKind.QEMU -> cur.copy(qemuMuted = muted)
+        }
+    }
+
+    fun setMicPassthrough(enabled: Boolean) {
+        micPassthroughEnabled = enabled
+        _mixerState.value = _mixerState.value.copy(micPassthroughEnabled = enabled)
+    }
+
     private val persistentUnderrunCount = AtomicInteger(0)
     private val lastBridgeLogRef = AtomicReference<String>("")
 

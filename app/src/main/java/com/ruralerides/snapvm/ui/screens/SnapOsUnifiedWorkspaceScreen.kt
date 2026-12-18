@@ -1,9 +1,22 @@
 package com.ruralerides.snapvm.ui.screens
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.display.DisplayManager
+import android.hardware.input.InputManager
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
+import android.view.InputDevice
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -65,6 +78,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -96,23 +110,43 @@ import com.ruralerides.snapvm.engine.SessionProcessWatchdog
 import com.ruralerides.snapvm.engine.SnapAiLocalEngine
 import com.ruralerides.snapvm.engine.SnapApiBridgeServer
 import com.ruralerides.snapvm.engine.SnapCaptureAndMacrosEngine
+import com.ruralerides.snapvm.engine.SnapDisplayPortPool
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore
+import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsBadgeButton
+import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsSheet
+import com.ruralerides.snapvm.ui.components.SnapContainerToolsSheet
+import com.ruralerides.snapvm.ui.components.SnapMultiSessionSwitcherStrip
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapPerfPowerEngine
+import com.ruralerides.snapvm.engine.SnapPlayLibraryEngine
 import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.SnapShellEngine
 import com.ruralerides.snapvm.engine.SnapStorageManager
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
 import com.ruralerides.snapvm.engine.SnapSyncAndSnapboxEngine
+import com.ruralerides.snapvm.engine.SnapWorkstationEcosystemEngine
 import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
 import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
+import com.ruralerides.snapvm.ui.components.SnapCommandPaletteDialog
 import com.ruralerides.snapvm.ui.components.SnapLinuxContainerConfigSheet
+import com.ruralerides.snapvm.ui.components.SnapOnboardingWizardDialog
 import com.ruralerides.snapvm.ui.components.SnapShellTerminalPanel
+import com.ruralerides.snapvm.ui.components.SnapSuiteDashboardSheet
+import com.ruralerides.snapvm.ui.components.SnapSuiteTab
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -190,6 +224,129 @@ fun SnapOsUnifiedWorkspaceScreen(
     }
     var editingContainerInstance by remember {
         mutableStateOf<SnapLinuxContainerEngine.InstalledSnapLinuxInstance?>(null)
+    }
+    var logsTargetInstance by remember {
+        mutableStateOf<SnapLinuxContainerEngine.InstalledSnapLinuxInstance?>(null)
+    }
+    var toolsTargetInstance by remember {
+        mutableStateOf<SnapLinuxContainerEngine.InstalledSnapLinuxInstance?>(null)
+    }
+    var showSnapPlayConsole by remember { mutableStateOf(false) }
+    var showSuiteSheet by remember { mutableStateOf(false) }
+    var suiteInitialTab by remember { mutableStateOf(SnapSuiteTab.SNAPDECK) }
+    var showCommandPalette by remember { mutableStateOf(false) }
+    var showOnboardingWizard by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val ob = withContext(Dispatchers.IO) { SnapWorkstationEcosystemEngine.loadOnboardingState(context.filesDir) }
+        if (!ob.completed) {
+            showOnboardingWizard = true
+        }
+    }
+
+    val executeSnapFlowAction: (SnapWorkstationEcosystemEngine.FlowAction) -> Unit = { action ->
+        when (action) {
+            SnapWorkstationEcosystemEngine.FlowAction.OPEN_SNAPPLAY -> {
+                showSuiteSheet = false
+                showSnapPlayConsole = true
+            }
+            SnapWorkstationEcosystemEngine.FlowAction.ENABLE_POWER_SAVER -> {
+                onSelectPowerProfile(SnapPerfPowerEngine.PowerProfile.ECO_COOL)
+            }
+            SnapWorkstationEcosystemEngine.FlowAction.CAP_FPS_30 -> {
+                com.ruralerides.snapvm.engine.SnapVmFramePacer.saveMode(
+                    context,
+                    com.ruralerides.snapvm.engine.SnapVmFramePacer.PacerMode.BATTERY_30
+                )
+                statusNotice = "SnapFlow capped frame pacer to 30 FPS."
+            }
+            SnapWorkstationEcosystemEngine.FlowAction.CAP_FPS_60 -> {
+                com.ruralerides.snapvm.engine.SnapVmFramePacer.saveMode(
+                    context,
+                    com.ruralerides.snapvm.engine.SnapVmFramePacer.PacerMode.SMOOTH_60
+                )
+                statusNotice = "SnapFlow set frame pacer to 60 FPS."
+            }
+            SnapWorkstationEcosystemEngine.FlowAction.ENFORCE_LAN_LOCK -> {
+                scope.launch {
+                    val total = withContext(Dispatchers.IO) {
+                        installedLinux.sumOf {
+                            com.ruralerides.snapvm.engine.SnapCheckpoint2ExtrasEngine.enforceLocalhostOnlyPanicAll(it.containerDir)
+                        }
+                    }
+                    statusNotice = "Locked $total LAN port(s) to localhost-only."
+                }
+            }
+            SnapWorkstationEcosystemEngine.FlowAction.APPLY_SNAPDECK_PROFILE -> {
+                suiteInitialTab = SnapSuiteTab.SNAPDECK
+                showSuiteSheet = true
+                statusNotice = "SnapFlow opened SnapDeck external display profile."
+            }
+        }
+    }
+
+    DisposableEffect(context) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        fun dispatchTrigger(trigger: SnapWorkstationEcosystemEngine.FlowTrigger) {
+            scope.launch {
+                val actions = withContext(Dispatchers.IO) {
+                    val rules = SnapWorkstationEcosystemEngine.loadSnapFlowRules(context.filesDir)
+                    SnapWorkstationEcosystemEngine.evaluateFlowTrigger(rules, trigger)
+                }
+                actions.forEach { act ->
+                    executeSnapFlowAction(act)
+                }
+            }
+        }
+
+        val powerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_POWER_CONNECTED -> dispatchTrigger(SnapWorkstationEcosystemEngine.FlowTrigger.ON_CHARGER_PLUGGED)
+                    Intent.ACTION_BATTERY_LOW -> dispatchTrigger(SnapWorkstationEcosystemEngine.FlowTrigger.ON_LOW_BATTERY)
+                }
+            }
+        }
+        val powerFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_BATTERY_LOW)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, powerReceiver, powerFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val displayListener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {
+                if (displayId != android.view.Display.DEFAULT_DISPLAY) {
+                    dispatchTrigger(SnapWorkstationEcosystemEngine.FlowTrigger.ON_MONITOR_CONNECT)
+                }
+            }
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) = Unit
+        }
+        runCatching { displayManager?.registerDisplayListener(displayListener, mainHandler) }
+
+        val inputManager = context.getSystemService(Context.INPUT_SERVICE) as? InputManager
+        val inputListener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) {
+                val dev = InputDevice.getDevice(deviceId) ?: return
+                val isGamepad = (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                    (dev.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                if (isGamepad) {
+                    dispatchTrigger(SnapWorkstationEcosystemEngine.FlowTrigger.ON_GAMEPAD_CONNECTED)
+                }
+            }
+            override fun onInputDeviceRemoved(deviceId: Int) = Unit
+            override fun onInputDeviceChanged(deviceId: Int) = Unit
+        }
+        runCatching { inputManager?.registerInputDeviceListener(inputListener, mainHandler) }
+
+        onDispose {
+            runCatching { context.unregisterReceiver(powerReceiver) }
+            runCatching { displayManager?.unregisterDisplayListener(displayListener) }
+            runCatching { inputManager?.unregisterInputDeviceListener(inputListener) }
+        }
     }
 
     // SnapLinux Provisioner & XoDos-style Local Archive Import state
@@ -396,6 +553,14 @@ fun SnapOsUnifiedWorkspaceScreen(
                 pendingLocalArchiveConfig = cfg
                 localRootfsPicker.launch(arrayOf("*/*"))
             },
+            onOciContainerCreated = { msg ->
+                statusNotice = msg
+                scope.launch {
+                    installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                    storageSummary = SnapStorageManager.auditAppStorage(context)
+                    unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                }
+            },
             onSave = { cfg, _ ->
                 showNewContainerSheet = false
                 val spec = SnapLinuxContainerEngine.DISTRO_CATALOG.firstOrNull { it.id == cfg.distroId }
@@ -464,6 +629,247 @@ fun SnapOsUnifiedWorkspaceScreen(
         )
     }
 
+    // Modal: Universal Per-Container Advanced Logs & Smart Auto-Fix Console
+    logsTargetInstance?.let { targetInst ->
+        SnapAdvancedLogsSheet(
+            scope = SnapLinuxContainerLogStore.TargetScope.LINUX,
+            ownerId = targetInst.containerId,
+            displayTitle = targetInst.displayTitle,
+            onDismiss = { logsTargetInstance = null },
+            onExecuteAutoFix = { action ->
+                val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+                when (action) {
+                    SnapLinuxContainerLogStore.AutoFixActionId.REPAIR_CONTAINER -> {
+                        logsTargetInstance = null
+                        scope.launch {
+                            statusNotice = "Repairing '${targetInst.displayTitle}'..."
+                            val rep = SnapLinuxHardeningAndProvisionEngine.repairContainer(
+                                context = context,
+                                instance = targetInst,
+                                isAdrenoGpu = isAdreno,
+                                onLogLine = { line ->
+                                    SnapLinuxContainerLogStore.appendLinuxAuto(context.filesDir, targetInst.containerId, line)
+                                }
+                            )
+                            statusNotice = rep.fold(
+                                onSuccess = { "Repaired '${targetInst.displayTitle}' (exit=${it.exitCode})." },
+                                onFailure = { "Repair failed: ${it.message}" }
+                            )
+                            installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                        }
+                    }
+                    SnapLinuxContainerLogStore.AutoFixActionId.BOOT_SAFE_MODE -> {
+                        logsTargetInstance = null
+                        scope.launch {
+                            val updated = SnapLinuxContainerEngine.saveAndApplyContainerConfig(
+                                filesDir = context.filesDir,
+                                instance = targetInst,
+                                updatedConfig = targetInst.config.copy(safeModeForced = true),
+                                isAdrenoGpu = isAdreno
+                            )
+                            updated.onSuccess { inst ->
+                                SnapLinuxDesktopSessionManager.deployDesktop(context = context, distro = inst)
+                            }
+                        }
+                    }
+                    SnapLinuxContainerLogStore.AutoFixActionId.TOGGLE_NO_SECCOMP -> {
+                        scope.launch {
+                            val nextFlag = !targetInst.config.forceNoSeccomp
+                            val updated = SnapLinuxContainerEngine.saveAndApplyContainerConfig(
+                                filesDir = context.filesDir,
+                                instance = targetInst,
+                                updatedConfig = targetInst.config.copy(forceNoSeccomp = nextFlag),
+                                isAdrenoGpu = isAdreno
+                            )
+                            updated.onSuccess {
+                                logsTargetInstance = it
+                                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                statusNotice = "Set PROOT_NO_SECCOMP=${if (nextFlag) "1" else "0"} for '${it.displayTitle}'."
+                            }
+                        }
+                    }
+                    SnapLinuxContainerLogStore.AutoFixActionId.ADVANCE_X11_DISPLAY -> {
+                        val nextLease = SnapDisplayPortPool.advanceLinuxDisplay(context.cacheDir, targetInst.containerId)
+                        statusNotice = if (nextLease != null) {
+                            "Advanced '${targetInst.displayTitle}' to ${nextLease.badgeLabel}."
+                        } else {
+                            "All SnapLinux X11 display slots (:10–:19) are currently occupied."
+                        }
+                    }
+                    SnapLinuxContainerLogStore.AutoFixActionId.CLEAN_CACHE -> {
+                        scope.launch {
+                            SnapLinuxHardeningAndProvisionEngine.scrubStartupOrphans(context.filesDir, context.cacheDir)
+                            statusNotice = "Cleaned orphaned downloads & temporary caches."
+                            storageSummary = SnapStorageManager.auditAppStorage(context)
+                        }
+                    }
+                }
+            },
+            onAskSnapAi = { errContext ->
+                logsTargetInstance = null
+                selectedSection = SnapOsHubSection.SNAPAI
+                statusNotice = "Loaded ${targetInst.displayTitle} error tail into SnapAI diagnostics."
+                SnapLinuxContainerLogStore.appendLinuxAuto(context.filesDir, targetInst.containerId, "[SnapAI] Queued diagnosis context (${errContext.length} chars)")
+            }
+        )
+    }
+
+    // Modal: Per-Container Workstation Tools (Apps, Files, Packages/OCI, Ports, Processes, Dev/SSH, Snapshots, GPU Bench)
+    toolsTargetInstance?.let { targetInst ->
+        SnapContainerToolsSheet(
+            instance = targetInst,
+            isAdrenoGpu = deviceProfile?.gpuVendorFamily?.supportsTurnip == true,
+            onDismiss = { toolsTargetInstance = null },
+            onContainersChanged = {
+                snapshotRefreshTick++
+                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                scope.launch {
+                    storageSummary = SnapStorageManager.auditAppStorage(context)
+                }
+            },
+            onStatusMessage = { msg -> statusNotice = msg }
+        )
+    }
+
+    if (showSnapPlayConsole) {
+        SnapPlayConsoleScreen(
+            gpuRendererName = deviceProfile?.gpuRendererRaw ?: "Auto",
+            onLaunchItem = { item, recipe ->
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        SnapPlayLibraryEngine.recordSessionPlaytime(
+                            filesDir = context.filesDir,
+                            gameId = item.id,
+                            addedSeconds = 0L,
+                            coverArtPath = item.coverArtPath
+                        )
+                    }
+                    when (item.kind) {
+                        SnapPlayLibraryEngine.LibraryItemKind.LINUX_APP -> {
+                            val containerId = item.targetPath.substringBefore(':')
+                            val inst = installedLinux.firstOrNull { it.containerId == containerId }
+                            if (inst != null) {
+                                showSnapPlayConsole = false
+                                SnapLinuxDesktopSessionManager.deployDesktop(context = context, distro = inst)
+                                statusNotice = "Launched '${item.title}' in ${inst.displayTitle} (${recipe.upscalerMode.label})."
+                            } else {
+                                statusNotice = "Linux container '$containerId' not found for '${item.title}'."
+                            }
+                        }
+                        SnapPlayLibraryEngine.LibraryItemKind.QEMU_VM -> {
+                            showSnapPlayConsole = false
+                            selectedSection = SnapOsHubSection.QEMU_ISOS
+                            statusNotice = "Loaded VM '${item.title}' recipe (${recipe.upscalerMode.label}, ${if (recipe.fpsCap == 0) "Uncapped" else "${recipe.fpsCap} FPS"}). Launch it from the VMs tab."
+                        }
+                        SnapPlayLibraryEngine.LibraryItemKind.WINDOWS_EXE,
+                        SnapPlayLibraryEngine.LibraryItemKind.STEAM_MANIFEST,
+                        SnapPlayLibraryEngine.LibraryItemKind.GOG_EPIC -> {
+                            showSnapPlayConsole = false
+                            statusNotice = "Prepared '${item.title}' with ${recipe.translatorBackend.label} / ${recipe.translatorPreset.label} (${recipe.upscalerMode.label}). Launch from Wine tab."
+                        }
+                    }
+                }
+            },
+            onExitToStudio = { showSnapPlayConsole = false }
+        )
+        return
+    }
+
+    if (showSuiteSheet) {
+        SnapSuiteDashboardSheet(
+            deviceProfile = deviceProfile,
+            initialTab = suiteInitialTab,
+            onDismiss = { showSuiteSheet = false },
+            onExecuteFlowAction = executeSnapFlowAction,
+            onStatusMessage = { msg -> statusNotice = msg }
+        )
+    }
+
+    if (showCommandPalette) {
+        val paletteCommands = remember(installedLinux) {
+            buildList {
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("open_snapplay", "SnapPlay Console", "Big-Picture offline gaming & app carousel", "Console", "games play deck"))
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("suite_snapdeck", "SnapDeck Unlimited", "External displays, PC bridge & Silicon Audit", "Suite", "hdmi dex monitor"))
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("suite_power", "SnapPower Telemetry", "Live watts, temp & thermal cruise control", "Suite", "battery watts heat"))
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("suite_storage", "SnapStorage Treemap", "Disk breakdown, QCOW2 inspector & cache scrub", "Suite", "disk cleanup space"))
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("suite_doctor", "Signal 9 Doctor & Privacy", "Phantom process killer fix & zero-tracker audit", "Doctor", "signal9 adb privacy"))
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("suite_remote", "Remote Client & HW Bridge", "SSH/SFTP/VNC bookmarks & USB/Camera status", "Remote", "ssh sftp vnc usb"))
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("suite_flow", "SnapFlow & SnapVerify", "Local automations & compatibility report", "Auto", "rules verify report"))
+                add(SnapWorkstationEcosystemEngine.PaletteCommand("spotlight", "Spotlight Search", "Search apps, VMs & containers", "Nav", "find"))
+                SnapOsHubSection.entries.forEach { sec ->
+                    add(SnapWorkstationEcosystemEngine.PaletteCommand("sec_${sec.name}", "Go to ${sec.label}", "Switch workspace tab", "Tab", sec.name))
+                }
+                installedLinux.forEach { inst ->
+                    add(SnapWorkstationEcosystemEngine.PaletteCommand("linux_${inst.containerId}", "Launch ${inst.displayTitle}", "Open SnapLinux desktop session", "Linux", inst.config.distroId))
+                }
+            }
+        }
+        SnapCommandPaletteDialog(
+            commands = paletteCommands,
+            onSelectCommand = { cmd ->
+                showCommandPalette = false
+                when {
+                    cmd.id == "open_snapplay" -> showSnapPlayConsole = true
+                    cmd.id == "suite_snapdeck" -> { suiteInitialTab = SnapSuiteTab.SNAPDECK; showSuiteSheet = true }
+                    cmd.id == "suite_power" -> { suiteInitialTab = SnapSuiteTab.POWER; showSuiteSheet = true }
+                    cmd.id == "suite_storage" -> { suiteInitialTab = SnapSuiteTab.STORAGE; showSuiteSheet = true }
+                    cmd.id == "suite_doctor" -> { suiteInitialTab = SnapSuiteTab.DOCTOR; showSuiteSheet = true }
+                    cmd.id == "suite_remote" -> { suiteInitialTab = SnapSuiteTab.REMOTE; showSuiteSheet = true }
+                    cmd.id == "suite_flow" -> { suiteInitialTab = SnapSuiteTab.SNAPFLOW; showSuiteSheet = true }
+                    cmd.id == "spotlight" -> onOpenSpotlight()
+                    cmd.id.startsWith("sec_") -> {
+                        SnapOsHubSection.entries.firstOrNull { "sec_${it.name}" == cmd.id }?.let { selectedSection = it }
+                    }
+                    cmd.id.startsWith("linux_") -> {
+                        val cid = cmd.id.removePrefix("linux_")
+                        installedLinux.firstOrNull { it.containerId == cid }?.let { inst ->
+                            SnapLinuxDesktopSessionManager.deployDesktop(context = context, distro = inst)
+                        }
+                    }
+                }
+            },
+            onDismiss = { showCommandPalette = false }
+        )
+    }
+
+    if (showOnboardingWizard) {
+        SnapOnboardingWizardDialog(
+            onComplete = { track ->
+                showOnboardingWizard = false
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        SnapWorkstationEcosystemEngine.saveOnboardingState(
+                            context.filesDir,
+                            SnapWorkstationEcosystemEngine.OnboardingState(
+                                completed = true,
+                                selectedTrack = track,
+                                completedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    when (track) {
+                        SnapWorkstationEcosystemEngine.StarterTrack.GAMING_CONSOLE -> showSnapPlayConsole = true
+                        SnapWorkstationEcosystemEngine.StarterTrack.LINUX_WORKSTATION -> selectedSection = SnapOsHubSection.SNAPLINUX
+                        SnapWorkstationEcosystemEngine.StarterTrack.WINDOWS_VM_LAB -> selectedSection = SnapOsHubSection.QEMU_ISOS
+                        SnapWorkstationEcosystemEngine.StarterTrack.DEV_BOX -> { suiteInitialTab = SnapSuiteTab.REMOTE; showSuiteSheet = true }
+                    }
+                    statusNotice = "Workspace ready for ${track.label}."
+                }
+            },
+            onSkip = {
+                showOnboardingWizard = false
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        SnapWorkstationEcosystemEngine.saveOnboardingState(
+                            context.filesDir,
+                            SnapWorkstationEcosystemEngine.OnboardingState(completed = true, completedAtMs = System.currentTimeMillis())
+                        )
+                    }
+                }
+            }
+        )
+    }
+
     val bg = activeThemeId.bgColor()
     val cardBg = activeThemeId.surfaceColor()
     val border = activeThemeId.borderColor()
@@ -474,6 +880,12 @@ fun SnapOsUnifiedWorkspaceScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(bg)
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.isCtrlPressed && ev.key == Key.K) {
+                    showCommandPalette = true
+                    true
+                } else false
+            }
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("snapos_v2_root")
     ) {
@@ -508,7 +920,44 @@ fun SnapOsUnifiedWorkspaceScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showSnapPlayConsole = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_snapplay_console_btn"),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.7f))
+                    ) {
+                        Icon(Icons.Default.SportsEsports, contentDescription = "Open SnapPlay Console", tint = Color(0xFF22C55E), modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("SnapPlay", color = Color(0xFF22C55E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { suiteInitialTab = SnapSuiteTab.SNAPDECK; showSuiteSheet = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_suite_sheet_btn"),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.7f))
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = "Open Suite Controls", tint = accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Suite", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { showCommandPalette = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_command_palette_btn"),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        border = BorderStroke(1.dp, border)
+                    ) {
+                        Text("Ctrl+K", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
                     OutlinedButton(
                         onClick = onOpenSpotlight,
                         modifier = Modifier
@@ -928,10 +1377,43 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = {
-                                            SnapLinuxDesktopSessionManager.deployDesktop(
-                                                context = context,
-                                                distro = inst
-                                            )
+                                            if (cfg.biometricLockEnabled) {
+                                                val act = context as? FragmentActivity
+                                                val bm = BiometricManager.from(context)
+                                                val canAuth = bm.canAuthenticate(
+                                                    BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                                ) == BiometricManager.BIOMETRIC_SUCCESS
+                                                if (act != null && canAuth) {
+                                                    val prompt = BiometricPrompt(
+                                                        act,
+                                                        ContextCompat.getMainExecutor(context),
+                                                        object : BiometricPrompt.AuthenticationCallback() {
+                                                            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                                                                SnapLinuxDesktopSessionManager.deployDesktop(context = context, distro = inst)
+                                                            }
+                                                            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                                                statusNotice = "Unlock cancelled: $errString"
+                                                            }
+                                                        }
+                                                    )
+                                                    val info = BiometricPrompt.PromptInfo.Builder()
+                                                        .setTitle("Unlock ${inst.displayTitle}")
+                                                        .setSubtitle("Biometric lock enabled for this container")
+                                                        .setAllowedAuthenticators(
+                                                            BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                                        )
+                                                        .build()
+                                                    prompt.authenticate(info)
+                                                } else {
+                                                    statusNotice = "Biometric/screen lock unavailable on this device — opening unlocked."
+                                                    SnapLinuxDesktopSessionManager.deployDesktop(context = context, distro = inst)
+                                                }
+                                            } else {
+                                                SnapLinuxDesktopSessionManager.deployDesktop(
+                                                    context = context,
+                                                    distro = inst
+                                                )
+                                            }
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("deploy_desktop_${inst.containerId}"),
                                         colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
@@ -948,6 +1430,20 @@ fun SnapOsUnifiedWorkspaceScreen(
                                         Icon(Icons.Default.Settings, contentDescription = "Configure Container", tint = accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Configure", color = accent, fontWeight = FontWeight.Bold)
+                                    }
+                                    SnapAdvancedLogsBadgeButton(
+                                        scope = SnapLinuxContainerLogStore.TargetScope.LINUX,
+                                        ownerId = inst.containerId,
+                                        onClick = { logsTargetInstance = inst }
+                                    )
+                                    OutlinedButton(
+                                        onClick = { toolsTargetInstance = inst },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("tools_linux_container_${inst.containerId}"),
+                                        border = BorderStroke(1.dp, secondary.copy(alpha = 0.75f))
+                                    ) {
+                                        Icon(Icons.Default.Build, contentDescription = "Container Tools", tint = secondary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Tools", color = secondary, fontWeight = FontWeight.Bold)
                                     }
                                     OutlinedButton(
                                         onClick = {

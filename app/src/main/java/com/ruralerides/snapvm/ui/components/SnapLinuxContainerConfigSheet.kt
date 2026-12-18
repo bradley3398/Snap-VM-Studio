@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -37,6 +38,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -44,9 +46,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,9 +67,16 @@ import androidx.compose.ui.window.DialogProperties
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
+import com.ruralerides.snapvm.engine.SnapLinuxProcessAndSecurityEngine
+import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.WineAudioBridgeServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 
 /**
  * Full-featured, reusable SnapLinux Container Configuration Sheet.
@@ -84,9 +95,11 @@ fun SnapLinuxContainerConfigSheet(
     activeThemeId: SnapOsThemeAndBrandingEngine.SnapOsThemeId,
     onDismiss: () -> Unit,
     onSave: (SnapLinuxContainerConfigStore.SnapLinuxContainerConfig, Boolean /* restartSession */) -> Unit,
-    onRequestLocalArchiveCreate: ((SnapLinuxContainerConfigStore.SnapLinuxContainerConfig) -> Unit)? = null
+    onRequestLocalArchiveCreate: ((SnapLinuxContainerConfigStore.SnapLinuxContainerConfig) -> Unit)? = null,
+    onOciContainerCreated: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val sheetScope = rememberCoroutineScope()
     val dm = context.resources.displayMetrics
     val nativeLandscapeW = maxOf(dm.widthPixels, dm.heightPixels).coerceIn(1280, 3840)
     val nativeLandscapeH = minOf(dm.widthPixels, dm.heightPixels).coerceIn(720, 2160)
@@ -133,6 +146,26 @@ fun SnapLinuxContainerConfigSheet(
         )
     }
     var onBootScript by remember { mutableStateOf(initialConfig.onBootScript) }
+
+    // Creation Source Mode (Standard Templates vs Rootless Docker Hub / OCI Registry Pull)
+    var useOciSourceTab by remember { mutableStateOf(false) }
+    var ociRefInput by remember { mutableStateOf("docker.io/library/debian:trixie") }
+    var isOciPulling by remember { mutableStateOf(false) }
+    var ociPullProgress by remember { mutableFloatStateOf(0f) }
+    var ociPullStage by remember { mutableStateOf("") }
+    val ociPullLogs = remember { mutableStateListOf<String>() }
+
+    // Non-root Linux User & Advanced PRoot Controls
+    var linuxUserName by remember { mutableStateOf(initialConfig.linuxUserName) }
+    var hostname by remember { mutableStateOf(initialConfig.hostname) }
+    var kernelReleaseSpoof by remember { mutableStateOf(initialConfig.kernelReleaseSpoof) }
+    var link2SymlinkEnabled by remember { mutableStateOf(initialConfig.link2SymlinkEnabled) }
+    var customDnsText by remember { mutableStateOf(initialConfig.customDnsServers.joinToString(", ")) }
+    var biometricLockEnabled by remember { mutableStateOf(initialConfig.biometricLockEnabled) }
+    var ephemeralSandboxMode by remember { mutableStateOf(initialConfig.ephemeralSandboxMode) }
+    var cpuAffinityTier by remember { mutableStateOf(initialConfig.cpuAffinityTier) }
+    var thermalGuardEnabled by remember { mutableStateOf(initialConfig.thermalGuardEnabled) }
+    var mesaShaderCacheMaxSize by remember { mutableStateOf(initialConfig.mesaShaderCacheMaxSize) }
 
     val safFolderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -202,7 +235,21 @@ fun SnapLinuxContainerConfigSheet(
             mountWineDrives = mountWineDrives,
             extraBindMounts = extraBindMounts.toList(),
             customEnvVars = envMap,
-            onBootScript = onBootScript.trim()
+            onBootScript = onBootScript.trim(),
+            linuxUserName = if (linuxUserName.trim().equals("root", true) || linuxUserName.isBlank()) {
+                "root"
+            } else {
+                SnapLinuxProcessAndSecurityEngine.sanitizeLinuxUsername(linuxUserName)
+            },
+            hostname = hostname.trim().ifBlank { "snapos-linux" },
+            kernelReleaseSpoof = kernelReleaseSpoof.trim().ifBlank { "6.6.0-snapos" },
+            link2SymlinkEnabled = link2SymlinkEnabled,
+            customDnsServers = customDnsText.split(',', ' ', ';').map { it.trim() }.filter { it.isNotEmpty() },
+            biometricLockEnabled = biometricLockEnabled,
+            ephemeralSandboxMode = ephemeralSandboxMode,
+            cpuAffinityTier = cpuAffinityTier,
+            thermalGuardEnabled = thermalGuardEnabled,
+            mesaShaderCacheMaxSize = mesaShaderCacheMaxSize.trim().ifBlank { "512M" }
         )
     }
 
@@ -263,6 +310,44 @@ fun SnapLinuxContainerConfigSheet(
                     }
                 }
 
+                // Source Tab Selector for New Container Wizard
+                if (!isEditingExisting) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !useOciSourceTab,
+                            onClick = { useOciSourceTab = false },
+                            label = { Text("Standard Templates", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("new_container_tab_standard"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent.copy(alpha = 0.22f),
+                                selectedLabelColor = accent
+                            )
+                        )
+                        FilterChip(
+                            selected = useOciSourceTab,
+                            onClick = { useOciSourceTab = true },
+                            leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Docker Hub / OCI Pull", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("new_container_tab_oci"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = secondary.copy(alpha = 0.22f),
+                                selectedLabelColor = secondary
+                            )
+                        )
+                    }
+                }
+
                 // Scrollable Settings Sections
                 LazyColumn(
                     modifier = Modifier
@@ -271,8 +356,97 @@ fun SnapLinuxContainerConfigSheet(
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (!isEditingExisting && useOciSourceTab) {
+                        item {
+                            ConfigSectionBlock("Import from Docker Hub / OCI Registry (ARM64)", secondary, cardBg, border) {
+                                Text(
+                                    "Pure Kotlin OCI v2 client • Anonymous bearer auth • linux/arm64 manifest • .wh.* whiteout jail",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = name,
+                                    onValueChange = { name = it },
+                                    label = { Text("Container Name") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("oci_container_name_input")
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = ociRefInput,
+                                    onValueChange = { ociRefInput = it },
+                                    label = { Text("OCI Image Reference (docker.io / ghcr.io)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("oci_image_ref_input")
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text("Curated ARM64 Presets", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(4.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SnapOciAndPackageEngine.CURATED_ARM64_IMAGES.forEach { preset ->
+                                        val selected = ociRefInput.equals(preset.reference, ignoreCase = true)
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                ociRefInput = preset.reference
+                                                name = preset.displayName
+                                                distroId = when (preset.distroFamily) {
+                                                    "alpine" -> "alpine"
+                                                    "ubuntu" -> "ubuntu_24_04"
+                                                    else -> "debian_13"
+                                                }
+                                            },
+                                            label = { Text(preset.displayName, fontSize = 11.sp) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("oci_preset_${preset.id}"),
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = secondary.copy(alpha = 0.24f),
+                                                selectedLabelColor = secondary
+                                            )
+                                        )
+                                    }
+                                }
+                                if (isOciPulling || ociPullStage.isNotBlank()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    LinearProgressIndicator(
+                                        progress = { ociPullProgress },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = secondary
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = ociPullStage,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = secondary
+                                    )
+                                }
+                                if (ociPullLogs.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Surface(
+                                        color = Color(0xFF06090D),
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, border),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            ociPullLogs.takeLast(8).forEach { ln ->
+                                                Text(ln, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Color(0xFF94A3B8))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 0. One-Tap Linux Prefix Templates (New Container Wizard)
-                    if (!isEditingExisting) {
+                    if (!isEditingExisting && !useOciSourceTab) {
                         item {
                             ConfigSectionBlock("0. Quick Linux Prefix Templates (1-Tap Presets)", secondary, cardBg, border) {
                                 Text(
@@ -726,6 +900,93 @@ fun SnapLinuxContainerConfigSheet(
                             )
                         }
                     }
+
+                    // 7. Non-Root Linux User & Advanced PRoot Controls
+                    item {
+                        ConfigSectionBlock("Advanced PRoot, User Account & Security", secondary, cardBg, border) {
+                            OutlinedTextField(
+                                value = linuxUserName,
+                                onValueChange = { linuxUserName = it },
+                                label = { Text("Linux User (root or non-root e.g. snapuser)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("linux_config_user_input")
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = hostname,
+                                    onValueChange = { hostname = it },
+                                    label = { Text("Hostname") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("linux_config_hostname_input")
+                                )
+                                OutlinedTextField(
+                                    value = kernelReleaseSpoof,
+                                    onValueChange = { kernelReleaseSpoof = it },
+                                    label = { Text("Kernel (-k)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("linux_config_kernel_input")
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = customDnsText,
+                                    onValueChange = { customDnsText = it },
+                                    label = { Text("Custom DNS (comma-separated)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("linux_config_dns_input")
+                                )
+                                OutlinedTextField(
+                                    value = mesaShaderCacheMaxSize,
+                                    onValueChange = { mesaShaderCacheMaxSize = it },
+                                    label = { Text("Shader Cap") },
+                                    singleLine = true,
+                                    modifier = Modifier.width(110.dp).testTag("linux_config_shader_cap_input")
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("CPU Affinity Tier", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("eco" to "Eco", "balanced" to "Balanced", "turbo" to "Turbo").forEach { (id, lbl) ->
+                                    FilterChip(
+                                        selected = cpuAffinityTier == id,
+                                        onClick = { cpuAffinityTier = id },
+                                        label = { Text(lbl, fontSize = 11.sp) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
+                                }
+                            }
+                            ConfigToggleRow(
+                                title = "Enable --link2symlink",
+                                subtitle = "Required for APT/dpkg hardlinks on Android storage",
+                                checked = link2SymlinkEnabled,
+                                onCheckedChange = { link2SymlinkEnabled = it },
+                                testTagName = "linux_config_link2symlink_switch"
+                            )
+                            ConfigToggleRow(
+                                title = "Thermal & Battery Guard",
+                                subtitle = "Warn >44°C and pause background daemons below 15%",
+                                checked = thermalGuardEnabled,
+                                onCheckedChange = { thermalGuardEnabled = it },
+                                testTagName = "linux_config_thermal_guard_switch"
+                            )
+                            ConfigToggleRow(
+                                title = "Ephemeral Sandbox Mode",
+                                subtitle = "Auto-rollback container changes on exit",
+                                checked = ephemeralSandboxMode,
+                                onCheckedChange = { ephemeralSandboxMode = it },
+                                testTagName = "linux_config_ephemeral_switch"
+                            )
+                            ConfigToggleRow(
+                                title = "Biometric / PIN Container Lock",
+                                subtitle = "Require device unlock before opening this container",
+                                checked = biometricLockEnabled,
+                                onCheckedChange = { biometricLockEnabled = it },
+                                testTagName = "linux_config_biometric_switch"
+                            )
+                        }
+                    }
                 }
 
                 // Sticky Footer Actions
@@ -744,7 +1005,57 @@ fun SnapLinuxContainerConfigSheet(
                         ) {
                             Text("Cancel")
                         }
-                        if (!isEditingExisting && distroId == "custom_local" && onRequestLocalArchiveCreate != null) {
+                        if (!isEditingExisting && useOciSourceTab) {
+                            Button(
+                                enabled = !isOciPulling && ociRefInput.isNotBlank(),
+                                onClick = {
+                                    sheetScope.launch {
+                                        isOciPulling = true
+                                        ociPullProgress = 0.05f
+                                        ociPullStage = "Resolving linux/arm64 manifest..."
+                                        ociPullLogs.clear()
+                                        val cfg = buildUpdatedConfig()
+                                        val slug = ociRefInput.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)
+                                        val newCid = SnapLinuxContainerEngine.generateUniqueContainerId(context.filesDir, "oci_$slug", cfg.distroId)
+                                        val cDir = File(context.filesDir, "snaplinux_containers/$newCid").apply { mkdirs() }
+                                        val rootfsDir = File(cDir, "rootfs")
+                                        val res = SnapOciAndPackageEngine.pullAndExtractOciImage(
+                                            imageRef = ociRefInput,
+                                            rootfsDir = rootfsDir,
+                                            cacheDir = context.cacheDir,
+                                            onProgress = { p ->
+                                                ociPullProgress = if (p.totalBytes > 0) (p.downloadedBytes.toFloat() / p.totalBytes).coerceIn(0f, 1f) else 0.5f
+                                                ociPullStage = "${p.stage} • ${String.format(Locale.US, "%.1f MB/s", p.speedMbPerSec)}"
+                                            },
+                                            onLog = { ln -> ociPullLogs.add(ln) }
+                                        )
+                                        isOciPulling = false
+                                        res.onSuccess {
+                                            val finalCfg = cfg.copy(containerId = newCid, createdAtMs = System.currentTimeMillis())
+                                            if (!finalCfg.linuxUserName.equals("root", true)) {
+                                                withContext(Dispatchers.IO) {
+                                                    SnapLinuxProcessAndSecurityEngine.provisionNonRootUser(rootfsDir, finalCfg.linuxUserName)
+                                                }
+                                            }
+                                            SnapLinuxContainerConfigStore.saveConfig(cDir, finalCfg)
+                                            onOciContainerCreated?.invoke("Pulled OCI image '${finalCfg.name}' ($newCid).")
+                                            onDismiss()
+                                        }.onFailure { err ->
+                                            ociPullStage = "Pull failed: ${err.message}"
+                                            ociPullLogs.add("[ERROR] ${err.message}")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("oci_pull_create_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = secondary, contentColor = Color(0xFF0B0F14))
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isOciPulling) "Pulling..." else "Pull & Create Container", fontWeight = FontWeight.Bold)
+                            }
+                        } else if (!isEditingExisting && distroId == "custom_local" && onRequestLocalArchiveCreate != null) {
                             Button(
                                 onClick = { onRequestLocalArchiveCreate(buildUpdatedConfig()) },
                                 modifier = Modifier
