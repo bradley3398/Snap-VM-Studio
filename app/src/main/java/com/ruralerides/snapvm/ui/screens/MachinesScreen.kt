@@ -101,6 +101,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.LinearProgressIndicator
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.CvbiImportProgress
@@ -1282,40 +1283,42 @@ private fun PreFlightBanner(
                     onClick = onCreateVmClick,
                     colors = snapVmPrimaryButtonColors(tokens),
                     shape = tokens.buttonShape(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.95f)
                         .heightIn(min = 48.dp)
                         .testTag("create_vm_button")
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Create VM", modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Default.Add, contentDescription = "Create VM", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Create VM",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Clip
                     )
                 }
                 FilledTonalButton(
                     onClick = onOpenVmCatalogClick,
                     colors = snapVmTonalButtonColors(tokens),
                     shape = tokens.buttonShape(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.08f)
                         .heightIn(min = 48.dp)
                         .testTag("download_vms_catalog_button")
                 ) {
-                    Icon(Icons.Default.CloudDownload, contentDescription = "VM Catalog", modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(Icons.Default.CloudDownload, contentDescription = "VM Catalog", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "VM Catalog",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Clip
                     )
                 }
                 Box {
@@ -1402,20 +1405,30 @@ private fun PreFlightBanner(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Terminal,
                             contentDescription = "ADB Bridge Tool",
                             modifier = Modifier.size(18.dp)
                         )
-                        Text(
-                            text = "Wireless ADB Bridge • AVF",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column {
+                            Text(
+                                text = "Wireless ADB Bridge",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (avfPermissionStatus.isFullyEnabled) "AVF / pKVM ready" else "AVF & Wireless Debugging",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -1430,12 +1443,14 @@ private fun PreFlightBanner(
                                 else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
                                 RoundedCornerShape(6.dp)
                             )
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
                             text = if (avfPermissionStatus.isFullyEnabled) "AVF ACTIVE" else "OPEN ADB",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             color = if (avfPermissionStatus.isFullyEnabled) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
                         )
                     }

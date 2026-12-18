@@ -3801,14 +3801,14 @@ class SnapVmProductionAuditTest {
             // /usr/share/icons/default/index.theme -> /etc/alternatives/x-cursor-theme
             val defaultIconsDir = File(tempRoot, "usr/share/icons/default").apply { mkdirs() }
             val cursorLink = File(defaultIconsDir, "index.theme").toPath()
-            Files.createSymbolicLink(cursorLink, File("/etc/alternatives/x-cursor-theme").toPath())
+            Files.createSymbolicLink(cursorLink, File("/nonexistent/path/x-cursor-theme").toPath())
             assertTrue(Files.isSymbolicLink(cursorLink))
             assertFalse(Files.exists(cursorLink))
 
             // Recreate dangling /etc/resolv.conf -> /run/systemd/resolve/stub-resolv.conf
             val etcDir = File(tempRoot, "etc").apply { mkdirs() }
             val resolvLink = File(etcDir, "resolv.conf").toPath()
-            Files.createSymbolicLink(resolvLink, File("/run/systemd/resolve/stub-resolv.conf").toPath())
+            Files.createSymbolicLink(resolvLink, File("/nonexistent/path/stub-resolv.conf").toPath())
             assertTrue(Files.isSymbolicLink(resolvLink))
             assertFalse(Files.exists(resolvLink))
 
@@ -5147,6 +5147,101 @@ class SnapVmProductionAuditTest {
         } finally {
             RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
         }
+    }
+
+    // =========================================================================
+    // SYSTEM READINESS, NOTIFICATION GRANT ROUTING, SELF-CHECK & BUNDLES TESTS
+    // =========================================================================
+
+    @Test
+    fun notificationGrantStep_routesTargetSdk28SilentDenyToSettings() {
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.ALREADY_GRANTED,
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(31, permissionGranted = false, notificationsEnabled = true, hasAttemptedRuntimePrompt = false, shouldShowRationale = false)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.OPEN_APP_NOTIFICATION_SETTINGS,
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(31, permissionGranted = false, notificationsEnabled = false, hasAttemptedRuntimePrompt = false, shouldShowRationale = false)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.ALREADY_GRANTED,
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(36, permissionGranted = true, notificationsEnabled = true, hasAttemptedRuntimePrompt = false, shouldShowRationale = false)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.REQUEST_RUNTIME_PERMISSION,
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(36, permissionGranted = false, notificationsEnabled = false, hasAttemptedRuntimePrompt = false, shouldShowRationale = false)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.OPEN_APP_NOTIFICATION_SETTINGS,
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(36, permissionGranted = false, notificationsEnabled = false, hasAttemptedRuntimePrompt = true, shouldShowRationale = false)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.REQUEST_RUNTIME_PERMISSION,
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(36, permissionGranted = false, notificationsEnabled = false, hasAttemptedRuntimePrompt = true, shouldShowRationale = true)
+        )
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.OPEN_APP_NOTIFICATION_SETTINGS,
+            com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(36, permissionGranted = true, notificationsEnabled = false, hasAttemptedRuntimePrompt = false, shouldShowRationale = false)
+        )
+    }
+
+    @Test
+    fun displayPoolDisjointness_andSelfCheckReportAggregates() {
+        assertTrue(com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.evaluateDisplayPoolDisjointness())
+
+        val passReport = com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.SystemSelfCheckReport(
+            checkedAtMs = 1L,
+            items = listOf(
+                com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.SelfCheckItem("a", "A", com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.PASS, "ok"),
+                com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.SelfCheckItem("b", "B", com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.PASS, "ok")
+            )
+        )
+        assertEquals(2, passReport.passCount)
+        assertEquals(0, passReport.warnCount)
+        assertEquals(0, passReport.failCount)
+        assertEquals(com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.PASS, passReport.overallSeverity)
+
+        val warnReport = passReport.copy(
+            items = passReport.items + com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.SelfCheckItem("c", "C", com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.WARN, "warn")
+        )
+        assertEquals(1, warnReport.warnCount)
+        assertEquals(com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.WARN, warnReport.overallSeverity)
+
+        val failReport = warnReport.copy(
+            items = warnReport.items + com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.SelfCheckItem("d", "D", com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.FAIL, "fail")
+        )
+        assertEquals(1, failReport.failCount)
+        assertEquals(com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.FAIL, failReport.overallSeverity)
+    }
+
+    @Test
+    fun essentialBundles_spaceChecksAndCommandBuilder() {
+        val eng = com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine
+        val ids = setOf("gimp", "vlc")
+        val reqMb = eng.calculateRequiredBundleMb(ids)
+        assertEquals(500L, reqMb)
+        assertTrue(eng.hasEnoughDiskSpaceForBundles((500L + 512L) * 1024L * 1024L, ids))
+        assertFalse(eng.hasEnoughDiskSpaceForBundles(900L * 1024L * 1024L, ids))
+
+        val cmd = eng.buildEssentialBundleInstallCommand(setOf("gimp", "vlc", "vscode"))
+        assertTrue(cmd.contains("apt-get install -y --no-install-recommends"))
+        assertTrue(cmd.contains("gimp"))
+        assertTrue(cmd.contains("vlc"))
+        assertTrue(cmd.contains("VSCodium"))
+        assertEquals("echo 'No bundles selected.'", eng.buildEssentialBundleInstallCommand(emptySet()))
+    }
+
+    @Test
+    fun linuxDesktopBackupAndRestore_sanitizeContainerIdAndEscapeQuotes() {
+        val eng = com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine
+        val backupCmd = eng.buildLinuxDesktopBackupCommand("deb; rm -rf /")
+        assertTrue(backupCmd.contains("snaplinux_deb__rm_-rf__"))
+        assertFalse(backupCmd.contains("deb; rm"))
+        assertTrue(backupCmd.contains("/root/SnapShared/Backups"))
+
+        val restoreCmd = eng.buildLinuxDesktopRestoreCommand("/root/SnapShared/Backups/my'bak.tar.gz")
+        assertTrue(restoreCmd.contains("my'\"'\"'bak.tar.gz"))
+        assertTrue(restoreCmd.contains("tar -xzf"))
     }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {

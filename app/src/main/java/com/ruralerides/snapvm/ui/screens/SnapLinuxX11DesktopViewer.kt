@@ -993,6 +993,44 @@ fun SnapLinuxX11DesktopViewer(
                                     }
                                 }
 
+                                // Live System Monitor Bar (RAM / Battery Temp / Active Display Port)
+                                val quickTelemetry = remember(session.isPureFullscreenQuickMenuOpen) {
+                                    com.ruralerides.snapvm.engine.SnapPowerAndStorageSuiteEngine.readLivePowerTelemetry(context)
+                                }
+                                Surface(
+                                    color = Color(0xFF0A0F16),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF1F2937)),
+                                    modifier = Modifier.fillMaxWidth().testTag("pure_fs_monitor_bar")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "BAT ${quickTelemetry.batteryPercent}% • ${quickTelemetry.batteryTempC?.let { "%.1f°C".format(java.util.Locale.US, it) } ?: "—"}",
+                                            color = if ((quickTelemetry.batteryTempC ?: 0f) >= 43f) Color(0xFFF59E0B) else Color(0xFF22C55E),
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "DISP :${session.displayNumber} • TCP ${6000 + session.displayNumber}",
+                                            color = accent,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "${quickTelemetry.powerWatts?.let { "%.1fW".format(java.util.Locale.US, it) } ?: "—"}",
+                                            color = Color(0xFFCBD5E1),
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)

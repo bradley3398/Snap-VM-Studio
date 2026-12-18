@@ -1,10 +1,13 @@
 package com.ruralerides.snapvm.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
@@ -68,9 +71,17 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.layout.heightIn
 import androidx.core.content.ContextCompat
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
+import com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine
 
 @Composable
 fun WelcomeScreen(
@@ -86,28 +97,21 @@ fun WelcomeScreen(
     var visible by remember { mutableStateOf(false) }
 
     val requiresNotifPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    var notificationGranted by remember {
-        mutableStateOf(
-            if (requiresNotifPermission) {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            }
-        )
+    val requiresBtPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var readiness by remember {
+        mutableStateOf(SnapSystemReadinessAndSelfCheckEngine.readPermissionReadinessState(context))
+    }
+    var hasAttemptedNotifPrompt by remember { mutableStateOf(false) }
+    var permissionNotice by remember { mutableStateOf<String?>(null) }
+
+    fun refreshReadiness() {
+        readiness = SnapSystemReadinessAndSelfCheckEngine.readPermissionReadinessState(context)
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                if (requiresNotifPermission) {
-                    notificationGranted = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
-                }
+                refreshReadiness()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -119,7 +123,47 @@ fun WelcomeScreen(
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        notificationGranted = granted
+        refreshReadiness()
+        if (granted && readiness.notificationsReady) {
+            permissionNotice = "Notifications enabled — live VM controls active."
+        } else {
+            // Because targetSdk=28 on Android 13–17 can silently suppress the runtime prompt,
+            // open the app's Notification Settings screen directly when not granted.
+            SnapSystemReadinessAndSelfCheckEngine.openNotificationSettingsSafely(context)
+            permissionNotice = "Opened Android Notification Settings — enable notifications and return."
+        }
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshReadiness()
+        permissionNotice = if (granted) "Microphone passthrough enabled." else "Microphone denied (optional)."
+    }
+
+    val btLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshReadiness()
+        permissionNotice = if (granted) "Bluetooth controller/audio access enabled." else "Bluetooth access denied (optional)."
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refreshReadiness()
+        permissionNotice = if (granted) "Hardware Bridge camera access enabled." else "Camera denied (optional)."
+    }
+
+    val safTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            refreshReadiness()
+            permissionNotice = "Persisted SAF folder added (${readiness.persistedSafTreeCount} total)."
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -326,38 +370,131 @@ fun WelcomeScreen(
                                 )
                             }
 
+                            permissionNotice?.let { note ->
+                                Text(
+                                    text = note,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = secondaryColor,
+                                    modifier = Modifier.padding(horizontal = 2.dp)
+                                )
+                            }
+
                             WelcomePermissionRow(
                                 icon = Icons.Default.NotificationsActive,
                                 title = "Foreground VM Notifications",
-                                detail = if (notificationGranted) {
+                                detail = if (readiness.notificationsReady) {
                                     "Granted — keeps background VM status & quick Pause/Stop controls active."
                                 } else {
                                     "Recommended on Android 13+ so active VMs show live controls."
                                 },
-                                granted = notificationGranted,
-                                actionLabel = if (!notificationGranted && requiresNotifPermission) "Grant" else null,
+                                granted = readiness.notificationsReady,
+                                actionLabel = if (!readiness.notificationsReady) "Grant" else null,
+                                actionTestTag = "welcome_grant_notif_button",
                                 onActionClick = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    val act = context as? Activity
+                                    val shouldShowRationale = if (act != null && requiresNotifPermission) {
+                                        ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        false
                                     }
+                                    val permGranted = if (requiresNotifPermission) {
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                                    } else {
+                                        true
+                                    }
+                                    when (
+                                        SnapSystemReadinessAndSelfCheckEngine.resolveNotificationGrantStep(
+                                            sdkInt = Build.VERSION.SDK_INT,
+                                            permissionGranted = permGranted,
+                                            notificationsEnabled = readiness.notificationsReady,
+                                            hasAttemptedRuntimePrompt = hasAttemptedNotifPrompt,
+                                            shouldShowRationale = shouldShowRationale
+                                        )
+                                    ) {
+                                        SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.ALREADY_GRANTED -> {
+                                            refreshReadiness()
+                                        }
+                                        SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.REQUEST_RUNTIME_PERMISSION -> {
+                                            hasAttemptedNotifPrompt = true
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        SnapSystemReadinessAndSelfCheckEngine.NotificationGrantStep.OPEN_APP_NOTIFICATION_SETTINGS -> {
+                                            SnapSystemReadinessAndSelfCheckEngine.openNotificationSettingsSafely(context)
+                                            permissionNotice = "Opened Android Notification Settings — enable notifications and return."
+                                        }
+                                    }
+                                }
+                            )
+
+                            WelcomePermissionRow(
+                                icon = Icons.Default.BatteryChargingFull,
+                                title = "Unrestricted Battery",
+                                detail = if (readiness.batteryUnrestricted) {
+                                    "Unrestricted — prevents Doze kills during APT installs, Steam & QEMU sessions."
+                                } else {
+                                    "Optional — exempt SnapVM Studio from battery optimization for long sessions."
+                                },
+                                granted = readiness.batteryUnrestricted,
+                                actionLabel = if (!readiness.batteryUnrestricted) "Open" else null,
+                                actionTestTag = "welcome_battery_settings_button",
+                                onActionClick = {
+                                    SnapSystemReadinessAndSelfCheckEngine.openBatterySettingsSafely(context)
+                                    permissionNotice = "Set SnapVM Studio battery mode to Unrestricted."
                                 }
                             )
 
                             WelcomePermissionRow(
                                 icon = Icons.Default.FolderOpen,
                                 title = "Storage Access Framework (SAF)",
-                                detail = "Ready — pick ISOs, QCOW2 disks & shared folders securely with zero broad storage permissions.",
+                                detail = "${readiness.persistedSafTreeCount} persisted folder(s) • Zero broad storage permissions.",
                                 granted = true,
-                                actionLabel = null,
-                                onActionClick = {}
+                                actionLabel = "Add Folder",
+                                actionTestTag = "welcome_add_saf_folder_button",
+                                onActionClick = {
+                                    runCatching { safTreeLauncher.launch(null) }
+                                        .onFailure { permissionNotice = "Could not open folder picker: ${it.message}" }
+                                }
                             )
 
                             WelcomePermissionRow(
-                                icon = Icons.Default.Verified,
-                                title = "WakeLock, Audio Routing & Network",
-                                detail = "Active — low-latency 44.1kHz stereo speakers, SLIRP guest internet & WakeLock configured.",
-                                granted = true,
+                                icon = Icons.Default.Mic,
+                                title = "Microphone Passthrough (Opt-In)",
+                                detail = if (readiness.microphoneGranted) "Granted for PulseAudio/Wine/Linux mic input." else "Optional — enable only if you want guest mic input.",
+                                granted = readiness.microphoneGranted,
+                                actionLabel = if (!readiness.microphoneGranted) "Allow" else null,
+                                actionTestTag = "welcome_grant_mic_button",
+                                onActionClick = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                            )
+
+                            if (requiresBtPermission) {
+                                WelcomePermissionRow(
+                                    icon = Icons.Default.Bluetooth,
+                                    title = "Bluetooth Gamepads & Audio",
+                                    detail = if (readiness.bluetoothConnectGranted) "Granted for BT controllers & low-latency audio." else "Optional — enable for Bluetooth gamepad/headset routing.",
+                                    granted = readiness.bluetoothConnectGranted,
+                                    actionLabel = if (!readiness.bluetoothConnectGranted) "Allow" else null,
+                                    actionTestTag = "welcome_grant_bt_button",
+                                    onActionClick = { btLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+                                )
+                            }
+
+                            WelcomePermissionRow(
+                                icon = Icons.Default.CameraAlt,
+                                title = "Camera Bridge (Opt-In)",
+                                detail = if (readiness.cameraGranted) "Granted for Android Hardware Bridge camera stream." else "Optional — enable only if using guest camera streaming.",
+                                granted = readiness.cameraGranted,
+                                actionLabel = if (!readiness.cameraGranted) "Allow" else null,
+                                actionTestTag = "welcome_grant_camera_button",
+                                onActionClick = { cameraLauncher.launch(Manifest.permission.CAMERA) }
+                            )
+
+                            WelcomePermissionRow(
+                                icon = if (readiness.signal9Safe) Icons.Default.Verified else Icons.Default.Warning,
+                                title = "System Readiness",
+                                detail = "Signal 9: ${readiness.signal9Label} • Page: ${readiness.pageSizeBytes}B • PRoot: ${if (readiness.arm64ProotAvailable) "Ready" else "Missing"}",
+                                granted = readiness.signal9Safe && readiness.arm64ProotAvailable,
                                 actionLabel = null,
+                                actionTestTag = "welcome_system_readiness_row",
                                 onActionClick = {}
                             )
                         }
@@ -484,8 +621,11 @@ fun WelcomeScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Open Tools, Settings & QEMU Files",
-                            fontWeight = FontWeight.SemiBold
+                            text = "Open Tools & Settings",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -525,6 +665,7 @@ private fun WelcomePermissionRow(
     detail: String,
     granted: Boolean,
     actionLabel: String?,
+    actionTestTag: String = "welcome_grant_notif_button",
     onActionClick: () -> Unit
 ) {
     Row(
@@ -570,9 +711,10 @@ private fun WelcomePermissionRow(
             Button(
                 onClick = onActionClick,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.testTag("welcome_grant_notif_button")
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag(actionTestTag)
             ) {
-                Text(actionLabel, maxLines = 1, softWrap = false)
+                Text(actionLabel, maxLines = 1, softWrap = false, fontSize = 12.sp)
             }
         }
     }

@@ -3264,14 +3264,14 @@ private fun SnapVmBottomNavigation(
             NavigationBarItem(
                 selected = selectedTab == AppTab.MACHINES,
                 onClick = { onSelectTab(AppTab.MACHINES) },
-                icon = { Icon(Icons.Default.Computer, contentDescription = "Machines") },
+                icon = { Icon(Icons.Default.Computer, contentDescription = "VMs / Machines") },
                 label = {
                     Text(
-                        "Machines",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
+                        "VMs",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = (-0.2).sp),
                         maxLines = 1,
                         softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Clip
                     )
                 },
                 colors = itemColors,

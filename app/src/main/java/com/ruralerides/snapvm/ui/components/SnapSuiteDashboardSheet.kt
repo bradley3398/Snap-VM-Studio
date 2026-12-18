@@ -96,6 +96,7 @@ import com.ruralerides.snapvm.engine.SnapDeckAndSiliconEngine
 import com.ruralerides.snapvm.engine.SnapDisplayPortPool
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapPowerAndStorageSuiteEngine
+import com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine
 import com.ruralerides.snapvm.engine.SnapVmFramePacer
 import com.ruralerides.snapvm.engine.SnapWorkstationEcosystemEngine
 import com.ruralerides.snapvm.engine.TactileHapticsEngine
@@ -165,6 +166,8 @@ fun SnapSuiteDashboardSheet(
     var compactingDiskPath by remember { mutableStateOf<String?>(null) }
     var pendingOffloadSourceFile by remember { mutableStateOf<File?>(null) }
     var refreshTick by remember { mutableStateOf(0) }
+    var selfCheckReport by remember { mutableStateOf<SnapSystemReadinessAndSelfCheckEngine.SystemSelfCheckReport?>(null) }
+    var runningSelfCheck by remember { mutableStateOf(false) }
     val haptics = remember(context) { TactileHapticsEngine(context) }
 
     val offloadCreateDocLauncher = rememberLauncherForActivityResult(
@@ -726,6 +729,56 @@ fun SnapSuiteDashboardSheet(
                     }
 
                     SnapSuiteTab.DOCTOR -> {
+                        item {
+                            SuiteSectionCard("Full System Self-Check (PRoot, Pools, IO, Permissions)", Icons.Default.CheckCircle) {
+                                Button(
+                                    enabled = !runningSelfCheck,
+                                    onClick = {
+                                        runningSelfCheck = true
+                                        scope.launch {
+                                            val rep = withContext(Dispatchers.IO) {
+                                                SnapSystemReadinessAndSelfCheckEngine.runFullSystemSelfCheck(context)
+                                            }
+                                            selfCheckReport = rep
+                                            runningSelfCheck = false
+                                            statusText = "Self-check complete: ${rep.passCount} PASS, ${rep.warnCount} WARN, ${rep.failCount} FAIL"
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("suite_run_self_check_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = SuiteAccent, contentColor = Color(0xFF04121C))
+                                ) {
+                                    Text(if (runningSelfCheck) "Running Self-Check…" else "Run Full System Self-Check", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                                selfCheckReport?.let { rep ->
+                                    Spacer(Modifier.height(6.dp))
+                                    val summaryColor = when (rep.overallSeverity) {
+                                        SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.PASS -> SuiteGreen
+                                        SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.WARN -> SuiteAmber
+                                        SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.FAIL -> SuiteRed
+                                    }
+                                    Text(
+                                        "Overall: ${rep.overallSeverity.label} (${rep.passCount} PASS • ${rep.warnCount} WARN • ${rep.failCount} FAIL)",
+                                        color = summaryColor,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                    rep.items.forEach { item ->
+                                        val c = when (item.severity) {
+                                            SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.PASS -> SuiteGreen
+                                            SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.WARN -> SuiteAmber
+                                            SnapSystemReadinessAndSelfCheckEngine.CheckSeverity.FAIL -> SuiteRed
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                                            Text(item.severity.label, color = c, fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, modifier = Modifier.width(38.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(item.title, color = Color(0xFFE2E8F0), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(item.detail, color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         item {
                             signal9Report?.let { s9 ->
                                 val riskColor = when (s9.riskLevel) {

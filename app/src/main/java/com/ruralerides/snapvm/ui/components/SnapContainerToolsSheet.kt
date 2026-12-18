@@ -772,6 +772,70 @@ private fun PackagesAndOciTabContent(
             }
         }
         item {
+            var selectedBundles by remember { mutableStateOf(setOf("vlc", "dev_stack")) }
+            val reqMb = remember(selectedBundles) {
+                com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.calculateRequiredBundleMb(selectedBundles)
+            }
+            val freeBytes = remember {
+                runCatching { android.os.StatFs(context.filesDir.absolutePath).availableBytes }.getOrDefault(0L)
+            }
+            val enoughSpace = com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.hasEnoughDiskSpaceForBundles(
+                freeBytes = freeBytes,
+                selectedIds = selectedBundles
+            )
+            Card(colors = CardDefaults.cardColors(containerColor = ToolsCardBg), border = BorderStroke(1.dp, ToolsBorder)) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Install Essential Linux Apps Bundle", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ToolsAccent)
+                    Text(
+                        "Est. ${reqMb} MB • Free: ${freeBytes / (1024L * 1024L)} MB" + if (!enoughSpace) " (Low Space!)" else "",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (enoughSpace) Color(0xFF94A3B8) else ToolsDanger
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.ESSENTIAL_LINUX_BUNDLES.forEach { b ->
+                            val picked = b.id in selectedBundles
+                            FilterChip(
+                                selected = picked,
+                                onClick = {
+                                    selectedBundles = if (picked) selectedBundles - b.id else selectedBundles + b.id
+                                },
+                                label = { Text("${b.label} (~${b.approxSizeMb}M)", fontSize = 10.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                    Button(
+                        enabled = !busy && selectedBundles.isNotEmpty() && enoughSpace,
+                        onClick = {
+                            scope.launch {
+                                onSetBusy(true)
+                                val cmd = com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.buildEssentialBundleInstallCommand(selectedBundles)
+                                val res = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val r = SnapLinuxContainerEngine.runProotCommandStreaming(
+                                            context = context,
+                                            distroRoot = rootfsDir,
+                                            shellCommand = cmd,
+                                            processTag = "snap_essential_bundle",
+                                            extraEnv = emptyMap()
+                                        )
+                                        r.exitCode to (r.stdout.ifBlank { r.stderr })
+                                    }.getOrElse { -1 to "Bundle install error: ${it.message}" }
+                                }
+                                onSetBusy(false)
+                                onBanner("Essential bundle exit ${res.first}: ${res.second.takeLast(140)}")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("tools_install_bundles_btn"),
+                        colors = ButtonDefaults.buttonColors(containerColor = ToolsAccent, contentColor = Color(0xFF04121C))
+                    ) {
+                        Text("Install Selected Apps (${selectedBundles.size})", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        item {
             Card(colors = CardDefaults.cardColors(containerColor = ToolsCardBg), border = BorderStroke(1.dp, ToolsBorder)) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     Text("Rootless OCI / Docker Hub Image Puller (ARM64)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ToolsAccent)
@@ -1455,6 +1519,77 @@ private fun SnapshotsTabContent(
             Icon(Icons.Default.Restore, contentDescription = "Safe Factory Reset", tint = ToolsDanger, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Safe Factory Reset Rootfs (Keeps /mnt/backup & ~/SnapShared)", color = ToolsDanger, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+        ) {
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    scope.launch {
+                        onSetBusy(true)
+                        val cmd = com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.buildLinuxDesktopBackupCommand(instance.containerId)
+                        val rootfs = File(containerDir, "rootfs")
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val r = SnapLinuxContainerEngine.runProotCommandStreaming(
+                                    context = context,
+                                    distroRoot = rootfs,
+                                    shellCommand = cmd,
+                                    processTag = "snap_desktop_backup",
+                                    extraEnv = emptyMap()
+                                )
+                                r.exitCode to (r.stdout.ifBlank { r.stderr })
+                            }.getOrElse { -1 to "Backup failed: ${it.message}" }
+                        }
+                        onSetBusy(false)
+                        onBanner("Desktop backup (exit ${res.first}) saved to ~/SnapShared/Backups/")
+                    }
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tools_desktop_backup_btn")
+            ) {
+                Text("Backup Desktop", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    scope.launch {
+                        onSetBusy(true)
+                        val rootfs = File(containerDir, "rootfs")
+                        val newest = withContext(Dispatchers.IO) {
+                            File(rootfs, "root/SnapShared/Backups").listFiles()
+                                ?.filter { it.isFile && it.name.endsWith(".tar.gz") }
+                                ?.maxByOrNull { it.lastModified() }
+                        }
+                        if (newest == null) {
+                            onSetBusy(false)
+                            onBanner("No desktop backup .tar.gz found in ~/SnapShared/Backups/")
+                        } else {
+                            val cmd = com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine.buildLinuxDesktopRestoreCommand(
+                                "/root/SnapShared/Backups/${newest.name}"
+                            )
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val r = SnapLinuxContainerEngine.runProotCommandStreaming(
+                                        context = context,
+                                        distroRoot = rootfs,
+                                        shellCommand = cmd,
+                                        processTag = "snap_desktop_restore",
+                                        extraEnv = emptyMap()
+                                    )
+                                    r.exitCode to (r.stdout.ifBlank { r.stderr })
+                                }.getOrElse { -1 to "Restore failed: ${it.message}" }
+                            }
+                            onSetBusy(false)
+                            onBanner("Restored ${newest.name} (exit ${res.first})")
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tools_desktop_restore_btn")
+            ) {
+                Text("Restore Latest", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
