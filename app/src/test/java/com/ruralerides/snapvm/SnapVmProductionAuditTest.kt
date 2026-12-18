@@ -5496,7 +5496,270 @@ class SnapVmProductionAuditTest {
         bytes[19] = ((eMachine ushr 8) and 0xFF).toByte()
         return bytes
     }
+
+    @Test
+    fun testThunarCustomActionsXmlEscapingAndWellFormed() {
+        val escaped = SnapLinuxPowerOsSuiteEngine.escapeXmlText("a & b < c > d \"e\" 'f'")
+        assertEquals("a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;", escaped)
+
+        val xml = SnapLinuxPowerOsSuiteEngine.buildThunarCustomActionsXml()
+        assertTrue("Generated uca.xml must be well-formed XML", SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed(xml))
+        assertFalse("Generated uca.xml must not contain unescaped 2>&1", xml.contains("2>&1"))
+        assertTrue("Generated uca.xml should contain escaped 2&gt;&amp;1", xml.contains("2&gt;&amp;1"))
+    }
+
+    @Test
+    fun testThunarCustomActionsXmlSelfHealsMalformedLine16() {
+        val tempHome = kotlin.io.path.createTempDirectory("snap_uca_heal_").toFile()
+        try {
+            val thunarDir = java.io.File(tempHome, ".config/Thunar").apply { mkdirs() }
+            val ucaFile = java.io.File(thunarDir, "uca.xml")
+            val malformed = buildString {
+                appendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                repeat(13) { idx -> appendLine("<!-- filler line ${idx + 2} -->") }
+                appendLine("<actions><action>")
+                appendLine("<command>xfce4-terminal >/dev/null 2>&1</command>")
+                appendLine("</action></actions>")
+            }
+            ucaFile.writeText(malformed, Charsets.UTF_8)
+            assertFalse(
+                "Malformed uca.xml with bare &1 must fail validation",
+                SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed(ucaFile.readText(Charsets.UTF_8))
+            )
+
+            val healedFirst = SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(tempHome)
+            assertTrue("ensureValidThunarCustomActionsXml must rewrite malformed uca.xml", healedFirst)
+            assertTrue(
+                "Rewritten uca.xml must be well-formed XML",
+                SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed(ucaFile.readText(Charsets.UTF_8))
+            )
+
+            val healedSecond = SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(tempHome)
+            assertFalse("Second pass on valid uca.xml must be a no-op", healedSecond)
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempHome)
+        }
+    }
+
+    @Test
+    fun testX11Xi2AndRandr15CapabilitiesAndZenityFallback() {
+        assertTrue(
+            "Default X11 extensions must advertise XInputExtension",
+            WinlatorXServer.hasXInput2Support()
+        )
+        assertFalse(
+            "Extensions without XInputExtension must report XI2 unavailable",
+            WinlatorXServer.hasXInput2Support(listOf("RANDR", "XFIXES", "SYNC"))
+        )
+        assertTrue(WinlatorXServer.isRandrVersionAtLeast(1, 5))
+        assertTrue(WinlatorXServer.isRandrVersionAtLeast(2, 0))
+        assertFalse(WinlatorXServer.isRandrVersionAtLeast(1, 4))
+
+        assertEquals("zenity", WinlatorXServer.chooseDialogUiBackend(xi2Available = true, hasZenity = true))
+        assertEquals("cli", WinlatorXServer.chooseDialogUiBackend(xi2Available = false, hasZenity = true))
+        assertEquals("cli", WinlatorXServer.chooseDialogUiBackend(xi2Available = true, hasZenity = false))
+    }
+
+    @Test
+    fun testDesktopSessionIntentionalStreamInterruptAndPortalEnvExports() {
+        val interruptErr = java.io.InterruptedIOException("read interrupted by close() on another thread")
+        assertTrue(
+            "Interrupt during IDLE phase must be treated as intentional",
+            SnapLinuxDesktopSessionManager.isIntentionalStreamInterrupt(
+                interruptErr,
+                SnapLinuxDesktopSessionManager.DesktopPhase.IDLE,
+                stopWasRequested = false
+            )
+        )
+        assertTrue(
+            "Interrupt after explicit stop request must be treated as intentional",
+            SnapLinuxDesktopSessionManager.isIntentionalStreamInterrupt(
+                interruptErr,
+                SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING,
+                stopWasRequested = true
+            )
+        )
+        assertFalse(
+            "Unexpected interrupt while RUNNING with no stop request must remain an error",
+            SnapLinuxDesktopSessionManager.isIntentionalStreamInterrupt(
+                interruptErr,
+                SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING,
+                stopWasRequested = false
+            )
+        )
+        assertTrue(
+            SnapLinuxDesktopSessionManager.isBenignDbusRlimitWarning(
+                "dbus-daemon[123]: Unable to raise rlimit: Operation not permitted"
+            )
+        )
+        assertFalse(
+            SnapLinuxDesktopSessionManager.isBenignDbusRlimitWarning(
+                "xfwm4: Fatal IO error on X server"
+            )
+        )
+
+        val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            displayNumber = 10
+        )
+        assertTrue(script.contains("export GTK_USE_PORTAL=\"0\""))
+        assertTrue(script.contains("export GVFS_DISABLE_FUSE=\"1\""))
+        assertTrue(script.contains("export GIO_USE_VOLUME_MONITOR=\"unix\""))
+        assertTrue(script.contains("export DBUS_FATAL_WARNINGS=\"0\""))
+        assertTrue(script.contains("SNAP_X11_PORT=\$((6000 + 10))"))
+        assertTrue(script.contains("export DISPLAY=\"127.0.0.1:10\""))
+    }
+
+    @Test
+    fun testEwmhDesktopDockSplashMotifAndStrutHandling() {
+        val xServer = WinlatorXServer(screenWidth = 1280, screenHeight = 720, displayNumber = 14)
+        try {
+            val root = xServer.rootWindowForTest() ?: error("Root window must exist")
+            val supportedAtom = xServer.atomIdForName("_NET_SUPPORTED")!!
+            val supportedProp = root.properties[supportedAtom]
+            assertNotNull("Root must publish _NET_SUPPORTED", supportedProp)
+            val supBb = java.nio.ByteBuffer.wrap(supportedProp!!.data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val supportedIds = mutableSetOf<Int>()
+            while (supBb.remaining() >= 4) supportedIds.add(supBb.int)
+
+            listOf(
+                "_NET_WORKAREA",
+                "_NET_SUPPORTING_WM_CHECK",
+                "_NET_WM_WINDOW_TYPE",
+                "_NET_WM_WINDOW_TYPE_DESKTOP",
+                "_NET_WM_WINDOW_TYPE_DOCK",
+                "_NET_WM_WINDOW_TYPE_SPLASH",
+                "_NET_WM_WINDOW_TYPE_DIALOG",
+                "_NET_WM_STRUT",
+                "_NET_WM_STRUT_PARTIAL",
+                "_MOTIF_WM_HINTS"
+            ).forEach { name ->
+                val id = xServer.atomIdForName(name)
+                assertNotNull("Atom $name must be pre-interned", id)
+                assertTrue("_NET_SUPPORTED must advertise $name", supportedIds.contains(id))
+            }
+
+            val typeAtom = xServer.atomIdForName("_NET_WM_WINDOW_TYPE")!!
+            val desktopType = xServer.atomIdForName("_NET_WM_WINDOW_TYPE_DESKTOP")!!
+            val dockType = xServer.atomIdForName("_NET_WM_WINDOW_TYPE_DOCK")!!
+            val splashType = xServer.atomIdForName("_NET_WM_WINDOW_TYPE_SPLASH")!!
+            val strutPartialAtom = xServer.atomIdForName("_NET_WM_STRUT_PARTIAL")!!
+            val motifAtom = xServer.atomIdForName("_MOTIF_WM_HINTS")!!
+            val atomType = xServer.atomIdForName("ATOM")!!
+            val cardinalType = xServer.atomIdForName("CARDINAL")!!
+
+            fun intBytes(vararg vals: Int): ByteArray {
+                val b = java.nio.ByteBuffer.allocate(vals.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                vals.forEach { b.putInt(it) }
+                return b.array()
+            }
+
+            // 1. Desktop window: pinned (0,0) full resolution, layer 0, frameless
+            val desktopWin = WinlatorXServer.XWindow(
+                id = 0x20001, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 40, y = 60, width = 800, height = 500, mapped = true, title = "Desktop"
+            )
+            xServer.applyWindowProperty(desktopWin, typeAtom, atomType, 32, intBytes(desktopType))
+            assertTrue(desktopWin.isDesktopWindow)
+            assertEquals(0, desktopWin.x)
+            assertEquals(0, desktopWin.y)
+            assertEquals(1280, desktopWin.width)
+            assertEquals(720, desktopWin.height)
+            assertEquals(0, WinlatorXServer.resolveWindowLayer(desktopWin))
+            assertFalse("Desktop window must never get a SnapVM titlebar", xServer.shouldDrawSnapVmTitlebar(desktopWin))
+            assertTrue(WinlatorXServer.isFramelessOrShellWindow(desktopWin))
+
+            // 2. Dock window + bottom 42px strut: pinned flush to y=678, layer 2, frameless, updates _NET_WORKAREA
+            val dockWin = WinlatorXServer.XWindow(
+                id = 0x20002, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 500, width = 1280, height = 42, mapped = true, title = "xfce4-panel"
+            )
+            xServer.applyWindowProperty(dockWin, typeAtom, atomType, 32, intBytes(dockType))
+            xServer.applyWindowProperty(dockWin, strutPartialAtom, cardinalType, 32, intBytes(0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0, 1279))
+            assertTrue(dockWin.isDockWindow)
+            assertEquals(678, dockWin.y)
+            assertEquals(2, WinlatorXServer.resolveWindowLayer(dockWin))
+            assertFalse("Dock window must never get a SnapVM titlebar", xServer.shouldDrawSnapVmTitlebar(dockWin))
+            val wa = WinlatorXServer.computeWorkArea(1280, 720, listOf(intArrayOf(0, 0, 0, 42)))
+            assertEquals(WinlatorXServer.Companion.WorkAreaRect(0, 0, 1280, 678), wa)
+
+            // Deleting strut clears strut offsets cleanly
+            xServer.clearWindowProperty(dockWin, strutPartialAtom)
+            assertEquals(0, dockWin.strutBottom)
+
+            // 3. Splash window: frameless
+            val splashWin = WinlatorXServer.XWindow(
+                id = 0x20003, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 300, y = 200, width = 400, height = 240, mapped = true
+            )
+            xServer.applyWindowProperty(splashWin, typeAtom, atomType, 32, intBytes(splashType))
+            assertTrue(splashWin.isSplashWindow)
+            assertFalse("Splash window must never get a SnapVM titlebar", xServer.shouldDrawSnapVmTitlebar(splashWin))
+
+            // 4. Motif frameless hint: suppresses titlebar, DeleteProperty restores it
+            val appWin = WinlatorXServer.XWindow(
+                id = 0x20004, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 100, y = 100, width = 640, height = 400, mapped = true, title = "App"
+            )
+            assertTrue("Normal app window should get a titlebar", xServer.shouldDrawSnapVmTitlebar(appWin))
+            assertEquals(1, WinlatorXServer.resolveWindowLayer(appWin))
+            xServer.applyWindowProperty(appWin, motifAtom, motifAtom, 32, intBytes(0x2, 0, 0, 0, 0))
+            assertTrue(appWin.hasMotifNoDecorations)
+            assertFalse("Motif decorations=0 window must be frameless", xServer.shouldDrawSnapVmTitlebar(appWin))
+            xServer.clearWindowProperty(appWin, motifAtom)
+            assertFalse(appWin.hasMotifNoDecorations)
+            assertTrue(xServer.shouldDrawSnapVmTitlebar(appWin))
+
+            // 5. parseStrutQuad rejects truncated buffers and handles 16-byte & 48-byte payloads
+            assertNull(WinlatorXServer.parseStrutQuad(ByteArray(8)))
+            org.junit.Assert.assertArrayEquals(intArrayOf(10, 0, 24, 42), WinlatorXServer.parseStrutQuad(intBytes(10, 0, 24, 42)))
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    @Test
+    fun testCompositorPanelGuardsAndLeaseSocketHygiene() {
+        val tempRoot = kotlin.io.path.createTempDirectory("snap_compositor_guards_").toFile()
+        val tempCache = kotlin.io.path.createTempDirectory("snap_lease_hygiene_").toFile()
+        try {
+            SnapOsThemeAndBrandingEngine.writeCompositorAndPanelGuards(tempRoot)
+            val openboxRc = java.io.File(tempRoot, "root/.config/openbox/rc.xml").readText()
+            assertTrue("Openbox rc.xml must be well-formed XML", SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed(openboxRc))
+            assertTrue(openboxRc.contains("type=\"desktop\""))
+            assertTrue(openboxRc.contains("type=\"dock\""))
+            assertTrue(openboxRc.contains("<decor>no</decor>"))
+
+            val lxqtPanel = java.io.File(tempRoot, "root/.config/lxqt/panel.conf").readText()
+            assertTrue(lxqtPanel.contains("position=Bottom"))
+            assertTrue(lxqtPanel.contains("reserve-space=true"))
+            assertTrue(lxqtPanel.contains("lockPanel=true"))
+
+            val lxqtScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4,
+                displayNumber = 10
+            )
+            assertTrue(lxqtScript.contains("pkill -x picom"))
+            assertTrue(lxqtScript.contains("export XDG_CONFIG_HOME=\"/root/.config\""))
+
+            val mateScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28,
+                displayNumber = 10
+            )
+            assertTrue(mateScript.contains("compositing-manager false"))
+
+            // Stale .X10-lock and .X11-unix/X10 inside private lease dir are reaped on acquisition
+            SnapDisplayPortPool.resetAllForTests()
+            val ownerId = "hygiene_box"
+            val sockDir = SnapDisplayPortPool.linuxSocketDir(tempCache, ownerId)
+            val staleLock = java.io.File(sockDir, ".X10-lock").apply { writeText("99999\n") }
+            val staleSock = java.io.File(sockDir, ".X11-unix/X10").apply { writeText("stale") }
+            val lease = SnapDisplayPortPool.acquireLinuxDisplay(tempCache, ownerId, preferredDisplay = 10, probePorts = false)
+            assertNotNull(lease)
+            assertEquals(10, lease!!.displayNumber)
+            assertFalse("Stale .X10-lock must be reaped before bind", staleLock.exists())
+            assertFalse("Stale .X11-unix/X10 socket must be reaped before bind", staleSock.exists())
+        } finally {
+            SnapDisplayPortPool.resetAllForTests()
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+            RootfsSafeIo.deleteDirectoryNoFollow(tempCache)
+        }
+    }
 }
-
-
 

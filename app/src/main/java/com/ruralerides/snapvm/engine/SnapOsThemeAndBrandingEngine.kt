@@ -211,6 +211,9 @@ object SnapOsThemeAndBrandingEngine {
         safeStep("xfce4_xmls") {
             writeXfce4PerChannelXmls(distroRoot, clampedDpi, desktopLayout, screenWidth, screenHeight)
         }
+        safeStep("compositor_panel_guards") {
+            writeCompositorAndPanelGuards(distroRoot)
+        }
 
         // 6. Pinned Application `.desktop` entries + `/root/Desktop/RuralErides.desktop`
         safeStep("desktop_launchers") { writeSnapOsDesktopLaunchers(distroRoot) }
@@ -664,6 +667,9 @@ object SnapOsThemeAndBrandingEngine {
               <property name="general" type="empty">
                 <property name="theme" type="string" value="$LINUX_THEME_NAME"/>
                 <property name="use_compositing" type="bool" value="false"/>
+                <property name="borderless_maximize" type="bool" value="true"/>
+                <property name="frame_opacity" type="int" value="100"/>
+                <property name="shadow_opacity" type="int" value="0"/>
                 <property name="workspace_count" type="int" value="2"/>
                 <property name="button_layout" type="string" value="O|HMC"/>
                 <property name="title_font" type="string" value="DejaVu Sans Bold 10"/>
@@ -689,6 +695,68 @@ object SnapOsThemeAndBrandingEngine {
                 screenHeight = screenHeight
             )
         )
+    }
+
+    /**
+     * Writes borderless desktop/dock rules for Openbox and edge-pinned LXQt panel guards so
+     * desktop surfaces and docks never render inside floating framed windows on any DE.
+     */
+    internal fun writeCompositorAndPanelGuards(distroRoot: File) {
+        val openboxRc = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <openbox_config xmlns="http://openbox.org/3.4/rc">
+              <applications>
+                <application type="desktop">
+                  <decor>no</decor>
+                  <layer>below</layer>
+                  <skip_taskbar>yes</skip_taskbar>
+                  <skip_pager>yes</skip_pager>
+                  <focus>no</focus>
+                  <position force="yes"><x>0</x><y>0</y></position>
+                </application>
+                <application type="dock">
+                  <decor>no</decor>
+                  <layer>above</layer>
+                  <skip_taskbar>yes</skip_taskbar>
+                  <skip_pager>yes</skip_pager>
+                  <focus>no</focus>
+                </application>
+                <application type="splash">
+                  <decor>no</decor>
+                  <skip_taskbar>yes</skip_taskbar>
+                  <skip_pager>yes</skip_pager>
+                </application>
+              </applications>
+            </openbox_config>
+        """.trimIndent() + "\n"
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/openbox/rc.xml", openboxRc)
+
+        val lxqtPanelConf = """
+            [General]
+            __userfile__=true
+            panels=panel1
+
+            [panel1]
+            alignment=0
+            background-color=@Variant(\0\0\0\x43\x1\xff\xff\x12\x12\x18\x18\x21\x21\0\0)
+            background-image=
+            desktop=0
+            font-color=@Variant(\0\0\0\x43\x1\xff\xff\xe2\xe2\xe8\xe8\xf0\xf0\0\0)
+            hidable=false
+            hide-on-overlap=false
+            iconSize=22
+            lineCount=1
+            lockPanel=true
+            opacity=96
+            panelSize=36
+            position=Bottom
+            reserve-space=true
+            show-delay=0
+            visible-margin=false
+            width=100
+            width-percent=true
+        """.trimIndent() + "\n"
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/lxqt/panel.conf", lxqtPanelConf)
     }
 
     private fun writeSnapOsDesktopLaunchers(distroRoot: File) {
@@ -793,7 +861,12 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent(),
             "snap-store" to """
                 #!/bin/sh
-                echo "=== SnapStore Package Hub ==="
+                echo "=== SnapStore Package Hub (Safe CLI Mode) ==="
+                if [ -n "${'$'}DISPLAY" ] && command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo 2>/dev/null | grep -qi "XInputExtension"; then
+                  echo "Display XI2: ready"
+                else
+                  echo "Display XI2: unavailable — using non-Zenity CLI fallback"
+                fi
                 if command -v apk >/dev/null 2>&1; then echo "Package manager: apk (Alpine)"; apk info | head -n 20
                 elif command -v apt-get >/dev/null 2>&1; then echo "Package manager: apt-get (Debian/Ubuntu)"; dpkg -l | head -n 25
                 elif command -v pacman >/dev/null 2>&1; then echo "Package manager: pacman (Arch)"; pacman -Q | head -n 25

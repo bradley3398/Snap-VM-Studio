@@ -315,8 +315,17 @@ class WinlatorXServer(
         var overrideRedirect: Boolean = false,
         var transientFor: Int = 0,
         var isDialogWindow: Boolean = false,
+        var isDesktopWindow: Boolean = false,
+        var isDockWindow: Boolean = false,
+        var isSplashWindow: Boolean = false,
+        var isBelowLayer: Boolean = false,
         var isFullscreen: Boolean = false,
         var isPopupOrMenu: Boolean = false,
+        var hasMotifNoDecorations: Boolean = false,
+        var strutLeft: Int = 0,
+        var strutRight: Int = 0,
+        var strutTop: Int = 0,
+        var strutBottom: Int = 0,
         var isMaximized: Boolean = false,
         var alwaysOnTop: Boolean = false,
         var savedX: Int = 0,
@@ -1238,14 +1247,23 @@ class WinlatorXServer(
         val parent = windows[win.parentId]
         if (parent != null) {
             parent.children.remove(windowId)
-            if (win.alwaysOnTop) {
-                parent.children.add(windowId)
-            } else {
-                val firstPinnedIdx = parent.children.indexOfFirst { cid -> windows[cid]?.alwaysOnTop == true }
-                if (firstPinnedIdx >= 0) {
-                    parent.children.add(firstPinnedIdx, windowId)
-                } else {
+            when {
+                win.isDesktopWindow || win.isBelowLayer -> {
+                    parent.children.add(0, windowId)
+                }
+                win.alwaysOnTop || win.isDockWindow -> {
                     parent.children.add(windowId)
+                }
+                else -> {
+                    val firstTopIdx = parent.children.indexOfFirst { cid ->
+                        val cw = windows[cid]
+                        cw != null && (cw.alwaysOnTop || cw.isDockWindow)
+                    }
+                    if (firstTopIdx >= 0) {
+                        parent.children.add(firstTopIdx, windowId)
+                    } else {
+                        parent.children.add(windowId)
+                    }
                 }
             }
         }
@@ -1307,27 +1325,29 @@ class WinlatorXServer(
 
     private fun snapWindowLeftInternal(windowId: Int) {
         val win = windows[windowId] ?: return
-        if (win.isDialogWindow || win.overrideRedirect) return
+        if (win.isDialogWindow || isFramelessOrShellWindow(win)) return
+        val wa = currentWorkArea()
         val tbH = getTitlebarHeight()
         savePreSnapBoundsIfNeeded(win)
-        win.x = 0
-        win.y = tbH
-        win.width = (framebuffer.width / 2).coerceAtLeast(220)
-        win.height = (framebuffer.height - tbH).coerceAtLeast(120)
+        win.x = wa.x
+        win.y = wa.y + tbH
+        win.width = (wa.width / 2).coerceAtLeast(220)
+        win.height = (wa.height - tbH).coerceAtLeast(120)
         win.isMaximized = false
         applyFocusAndRaise(windowId)
     }
 
     private fun snapWindowRightInternal(windowId: Int) {
         val win = windows[windowId] ?: return
-        if (win.isDialogWindow || win.overrideRedirect) return
+        if (win.isDialogWindow || isFramelessOrShellWindow(win)) return
+        val wa = currentWorkArea()
         val tbH = getTitlebarHeight()
         savePreSnapBoundsIfNeeded(win)
-        val halfW = framebuffer.width / 2
-        win.x = halfW
-        win.y = tbH
-        win.width = (framebuffer.width - halfW).coerceAtLeast(220)
-        win.height = (framebuffer.height - tbH).coerceAtLeast(120)
+        val halfW = wa.width / 2
+        win.x = wa.x + halfW
+        win.y = wa.y + tbH
+        win.width = (wa.width - halfW).coerceAtLeast(220)
+        win.height = (wa.height - tbH).coerceAtLeast(120)
         win.isMaximized = false
         applyFocusAndRaise(windowId)
     }
@@ -1440,23 +1460,24 @@ class WinlatorXServer(
 
     private fun toggleMaximizeWindowInternal(windowId: Int) {
         val win = windows[windowId] ?: return
-        if (win.isDialogWindow || win.overrideRedirect) return
+        if (win.isDialogWindow || isFramelessOrShellWindow(win)) return
+        val wa = currentWorkArea()
         val barH = getTitlebarHeight()
         if (!win.isMaximized) {
             win.savedX = win.x
             win.savedY = win.y
             win.savedWidth = win.width
             win.savedHeight = win.height
-            win.x = 0
-            win.y = barH
-            win.width = framebuffer.width
-            win.height = (framebuffer.height - barH).coerceAtLeast(120)
+            win.x = wa.x
+            win.y = wa.y + barH
+            win.width = wa.width
+            win.height = (wa.height - barH).coerceAtLeast(120)
             win.isMaximized = true
         } else {
-            win.x = win.savedX.coerceIn(8, (framebuffer.width - 120).coerceAtLeast(8))
-            win.y = win.savedY.coerceIn(barH + 4, (framebuffer.height - 80).coerceAtLeast(barH + 4))
-            win.width = win.savedWidth.coerceIn(220, framebuffer.width)
-            win.height = win.savedHeight.coerceIn(120, (framebuffer.height - barH).coerceAtLeast(120))
+            win.x = win.savedX.coerceIn(wa.x + 8, (wa.x + wa.width - 120).coerceAtLeast(wa.x + 8))
+            win.y = win.savedY.coerceIn(wa.y + barH + 4, (wa.y + wa.height - 80).coerceAtLeast(wa.y + barH + 4))
+            win.width = win.savedWidth.coerceIn(220, wa.width)
+            win.height = win.savedHeight.coerceIn(120, (wa.height - barH).coerceAtLeast(120))
             win.isMaximized = false
         }
         applyFocusAndRaise(windowId)
@@ -1466,10 +1487,11 @@ class WinlatorXServer(
         if (win.id == ROOT_WINDOW_ID) return false
         val parent = windows[win.parentId]
         val isTopLevel = win.parentId == ROOT_WINDOW_ID ||
-            (parent != null && (isDesktopShellWindowTitle(parent.title) || (parent.width >= framebuffer.width - 2 && parent.height >= framebuffer.height - 2)))
+            (parent != null && (isDesktopShellWindowTitle(parent.title) || parent.isDesktopWindow || (parent.width >= framebuffer.width - 2 && parent.height >= framebuffer.height - 2)))
         if (!isTopLevel) return false
         if (!win.mapped || win.minimized || win.inputOnly || win.overrideRedirect) return false
-        if (win.isFullscreen || win.isPopupOrMenu) return false
+        if (win.isFullscreen || win.isPopupOrMenu || win.isDesktopWindow || win.isDockWindow || win.isSplashWindow) return false
+        if (win.hasMotifNoDecorations) return false
         if (win.width < 100 || win.height < 40) return false
         if (isDesktopShellWindowTitle(win.title)) return false
         return true
@@ -1549,6 +1571,7 @@ class WinlatorXServer(
                 val nextFocus = windows.values.firstOrNull {
                     it.id != ROOT_WINDOW_ID && it.id != win.id &&
                         it.mapped && !it.minimized && !it.inputOnly && !it.overrideRedirect &&
+                        !it.isDesktopWindow && !it.isDockWindow && !it.isSplashWindow &&
                         !isDesktopShellWindowTitle(it.title)
                 }?.id ?: ROOT_WINDOW_ID
                 focusedWindowId = nextFocus
@@ -1600,6 +1623,9 @@ class WinlatorXServer(
                 val win = windows[childId] ?: continue
                 val eligible = !win.inputOnly &&
                     !win.overrideRedirect &&
+                    !win.isDesktopWindow &&
+                    !win.isDockWindow &&
+                    !win.isSplashWindow &&
                     (win.mapped || win.minimized) &&
                     win.width >= 80 &&
                     win.height >= 40
@@ -1907,9 +1933,9 @@ class WinlatorXServer(
     private fun compositeWindowTree(parentId: Int, parentAbsX: Int, parentAbsY: Int) {
         val parent = windows[parentId] ?: return
         val orderedChildren = if (parentId == ROOT_WINDOW_ID) {
-            val regular = parent.children.filter { cid -> windows[cid]?.alwaysOnTop != true }
-            val pinned = parent.children.filter { cid -> windows[cid]?.alwaysOnTop == true }
-            regular + pinned
+            parent.children.sortedBy { cid ->
+                windows[cid]?.let { resolveWindowLayer(it) } ?: 1
+            }
         } else {
             parent.children.toList()
         }
@@ -2807,6 +2833,9 @@ class WinlatorXServer(
                     val removed = windows.remove(wid)
                     removed?.backingBitmap?.recycle()
                     windows[removed?.parentId ?: ROOT_WINDOW_ID]?.children?.remove(wid)
+                    if (removed != null && (removed.isDockWindow || removed.strutLeft > 0 || removed.strutRight > 0 || removed.strutTop > 0 || removed.strutBottom > 0)) {
+                        recomputeRootWorkArea()
+                    }
                     recompositeVisibleWindows()
                     publishMappedWindowsSnapshot()
                 }
@@ -2836,31 +2865,47 @@ class WinlatorXServer(
                 val win = windows[wid] ?: return
                 win.mapped = true
                 win.minimized = false
+                enforceShellWindowGeometryAndStacking(win)
                 cascadeWindowPositionIfNeeded(win)
                 if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
                     val parent = windows[win.parentId]
                     if (parent != null) {
                         parent.children.remove(wid)
-                        parent.children.add(wid)
-                    }
-                    val prevFocus = focusedWindowId
-                    if (prevFocus != ROOT_WINDOW_ID && prevFocus != wid) {
-                        windows[prevFocus]?.let { prevWin ->
-                            sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+                        when {
+                            win.isDesktopWindow || win.isBelowLayer -> parent.children.add(0, wid)
+                            win.alwaysOnTop || win.isDockWindow -> parent.children.add(wid)
+                            else -> {
+                                val firstTopIdx = parent.children.indexOfFirst { cid ->
+                                    val cw = windows[cid]
+                                    cw != null && (cw.alwaysOnTop || cw.isDockWindow)
+                                }
+                                if (firstTopIdx >= 0) parent.children.add(firstTopIdx, wid) else parent.children.add(wid)
+                            }
                         }
                     }
-                    focusedWindowId = wid
-                    updateRootActiveWindowProperty(wid)
+                    if (!win.isDesktopWindow && !win.isDockWindow && !win.isSplashWindow) {
+                        val prevFocus = focusedWindowId
+                        if (prevFocus != ROOT_WINDOW_ID && prevFocus != wid) {
+                            windows[prevFocus]?.let { prevWin ->
+                                sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
+                            }
+                        }
+                        focusedWindowId = wid
+                        updateRootActiveWindowProperty(wid)
+                    }
+                    if (win.isDockWindow || win.strutLeft > 0 || win.strutRight > 0 || win.strutTop > 0 || win.strutBottom > 0) {
+                        recomputeRootWorkArea()
+                    }
                     val mappedCount = windowsMappedLogged.incrementAndGet()
                     _mappedWindowCount.value = mappedCount
                     if (mappedCount <= 5) {
-                        onLog("SYSTEM", "[SNAPVM-X11] Wine mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y})")
+                        onLog("SYSTEM", "[SNAPVM-X11] Mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y}, desktop=${win.isDesktopWindow}, dock=${win.isDockWindow})")
                     }
                 }
-                // Send ConfigureNotify (22), MapNotify (19), FocusIn (9), and Expose (12) so Wine immediately activates & paints!
+                // Send ConfigureNotify (22), MapNotify (19), FocusIn (9), and Expose (12)
                 sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
                 sendEventToWindow(win, buildMapNotifyEvent(win.id, win.id, win.overrideRedirect))
-                if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
+                if (wid != ROOT_WINDOW_ID && !win.inputOnly && !win.isDesktopWindow && !win.isDockWindow) {
                     sendEventToWindow(win, buildFocusInEvent(win.id))
                 }
                 sendEventToWindow(win, buildExposeEvent(win.id, 0, 0, win.width, win.height))
@@ -2891,6 +2936,9 @@ class WinlatorXServer(
                 windows[wid]?.let { win ->
                     win.mapped = false
                     win.minimized = false
+                    if (win.isDockWindow || win.strutLeft > 0 || win.strutRight > 0 || win.strutTop > 0 || win.strutBottom > 0) {
+                        recomputeRootWorkArea()
+                    }
                     sendEventToWindow(win, buildUnmapNotifyEvent(win.id, win.id))
                 }
                 recompositeVisibleWindows()
@@ -2936,12 +2984,16 @@ class WinlatorXServer(
                         }
                     }
                 }
+                enforceShellWindowGeometryAndStacking(win)
                 if (win.mapped && dragWindowId != wid && !win.isMaximized && !win.isFullscreen && shouldDrawSnapVmTitlebar(win)) {
                     if (win.x < 8) win.x = 8
                     if (win.y < getTitlebarHeight() + 4) win.y = getTitlebarHeight() + 4
                 }
-                sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height))
+                sendEventToWindow(win, buildConfigureNotifyEvent(win.id, win.id, 0, win.x, win.y, win.width, win.height, win.overrideRedirect))
                 if (win.mapped) {
+                    if (win.isDockWindow || win.strutLeft > 0 || win.strutRight > 0 || win.strutTop > 0 || win.strutBottom > 0) {
+                        recomputeRootWorkArea()
+                    }
                     recompositeVisibleWindows()
                     publishMappedWindowsSnapshot()
                 }
@@ -3043,71 +3095,18 @@ class WinlatorXServer(
                         2 -> if (existing != null) existing.data + data else data // Append
                         else -> data // Replace
                     }
-                    win.properties[propertyAtom] = XProperty(typeAtom, format, finalData)
-                    val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
-                    val netWmTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE"] ?: -1
-                    val netWmStateAtom = atomsByName["_NET_WM_STATE"] ?: -1
-                    val fullscreenStateAtom = atomsByName["_NET_WM_STATE_FULLSCREEN"] ?: -1
-                    val dialogTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_DIALOG"] ?: -1
-                    val utilityTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_UTILITY"] ?: -1
-                    val popupTypeAtoms = listOfNotNull(
-                        atomsByName["_NET_WM_WINDOW_TYPE_POPUP_MENU"],
-                        atomsByName["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"],
-                        atomsByName["_NET_WM_WINDOW_TYPE_TOOLTIP"],
-                        atomsByName["_NET_WM_WINDOW_TYPE_COMBO"],
-                        atomsByName["_NET_WM_WINDOW_TYPE_MENU"],
-                        atomsByName["_NET_WM_WINDOW_TYPE_SPLASH"]
+                    val needsRecomposite = applyWindowProperty(
+                        win = win,
+                        propertyAtom = propertyAtom,
+                        typeAtom = typeAtom,
+                        format = format,
+                        finalData = finalData,
+                        byteOrder = client.byteOrder
                     )
-                    var needsRecomposite = false
-                    if (propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom)) {
-                        val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
-                        val decodedTitle = String(finalData, charset).trimEnd('\u0000').trim()
-                        if (propertyAtom == netWmNameAtom) {
-                            win.netWmName = decodedTitle
-                        } else {
-                            win.wmName = decodedTitle
-                        }
-                        win.title = win.netWmName.ifBlank { win.wmName }
-                        needsRecomposite = true
-                        publishMappedWindowsSnapshot()
-                    } else if (propertyAtom == 68 && finalData.size >= 4) { // WM_TRANSIENT_FOR
-                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
-                        win.transientFor = tbb.int
-                        win.isDialogWindow = win.transientFor != 0
-                        needsRecomposite = true
-                    } else if (netWmStateAtom > 0 && propertyAtom == netWmStateAtom && finalData.size >= 4) {
-                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
-                        var fs = false
-                        while (tbb.remaining() >= 4) {
-                            if (fullscreenStateAtom > 0 && tbb.int == fullscreenStateAtom) {
-                                fs = true
-                                break
-                            }
-                        }
-                        win.isFullscreen = fs
-                        needsRecomposite = true
-                    } else if (netWmTypeAtom > 0 && propertyAtom == netWmTypeAtom && finalData.size >= 4) {
-                        val tbb = ByteBuffer.wrap(finalData).order(client.byteOrder)
-                        var isDlg = false
-                        var isPopup = false
-                        while (tbb.remaining() >= 4) {
-                            val a = tbb.int
-                            if ((dialogTypeAtom > 0 && a == dialogTypeAtom) ||
-                                (utilityTypeAtom > 0 && a == utilityTypeAtom)
-                            ) {
-                                isDlg = true
-                            }
-                            if (popupTypeAtoms.contains(a)) {
-                                isPopup = true
-                            }
-                        }
-                        win.isDialogWindow = isDlg || win.transientFor != 0
-                        win.isPopupOrMenu = isPopup
-                        needsRecomposite = true
-                    }
-                    // Forward Wine clipboard writes back to Android ClipboardManager when a Wine client owns CLIPBOARD
+                    // Forward clipboard writes back to Android ClipboardManager when a client owns CLIPBOARD
                     val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
                     val utf8Atom = atomsByName["UTF8_STRING"] ?: -1
+                    val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
                     if ((typeAtom == utf8Atom || typeAtom == 31) &&
                         finalData.isNotEmpty() &&
                         clipboardAtom > 0 &&
@@ -3123,6 +3122,7 @@ class WinlatorXServer(
                         }
                     }
                     if (needsRecomposite && win.mapped) {
+                        enforceShellWindowGeometryAndStacking(win)
                         cascadeWindowPositionIfNeeded(win)
                         recompositeVisibleWindows()
                     }
@@ -3137,19 +3137,14 @@ class WinlatorXServer(
                 val wid = bb.int
                 val prop = bb.int
                 windows[wid]?.let { win ->
-                    val removedProp = win.properties.remove(prop)
-                    val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
-                    if (prop == 39) {
-                        win.wmName = ""
-                        win.title = win.netWmName
-                        publishMappedWindowsSnapshot()
-                    } else if (netWmNameAtom > 0 && prop == netWmNameAtom) {
-                        win.netWmName = ""
-                        win.title = win.wmName
-                        publishMappedWindowsSnapshot()
-                    }
-                    if (removedProp != null && (win.eventMask and (1 shl 22)) != 0) {
-                        sendEventToWindow(win, buildPropertyNotifyEvent(win.id, prop, deleted = true))
+                    val removedProp = clearWindowProperty(win, prop)
+                    if (removedProp != null) {
+                        if (win.mapped) {
+                            recompositeVisibleWindows()
+                        }
+                        if ((win.eventMask and (1 shl 22)) != 0) {
+                            sendEventToWindow(win, buildPropertyNotifyEvent(win.id, prop, deleted = true))
+                        }
                     }
                 }
             }
@@ -3819,6 +3814,12 @@ class WinlatorXServer(
                         reply.put(10, SYNC_EVENT_BASE.toByte())
                         reply.put(11, SYNC_ERROR_BASE.toByte())
                     }
+                    "XInputExtension" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XI_OPCODE.toByte())
+                        reply.put(10, XI_EVENT_BASE.toByte())
+                        reply.put(11, XI_ERROR_BASE.toByte())
+                    }
                     else -> {
                         reply.put(8, 0) // present = false
                     }
@@ -3827,7 +3828,7 @@ class WinlatorXServer(
             }
 
             99 -> { // ListExtensions
-                val extNames = listOf("BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC")
+                val extNames = SUPPORTED_EXTENSIONS
                 val payload = ByteArrayOutputStream()
                 for (name in extNames) {
                     val b = name.toByteArray(Charsets.ISO_8859_1)
@@ -3999,10 +4000,10 @@ class WinlatorXServer(
                 val hMm = (h * 254 / 960).coerceAtLeast(80)
                 val ts = ((System.currentTimeMillis() and 0x7FFFFFFFL).toInt()).coerceAtLeast(1)
                 when (dataByte) {
-                    0 -> { // RRQueryVersion -> 1.4
+                    0 -> { // RRQueryVersion -> 1.5 (matches RRGetMonitors opcode 42)
                         val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                         reply.putInt(8, 1)
-                        reply.putInt(12, 4)
+                        reply.putInt(12, 5)
                         sendReply(client, opcode, seq, reply.array())
                     }
                     2 -> { // RRSetScreenConfig -> Success
@@ -4285,6 +4286,79 @@ class WinlatorXServer(
                         sendReply(client, opcode, seq, reply.array())
                     }
                     // All other SYNC opcodes (Create/Set/Change/DestroyCounter, Create/Trigger/Reset/DestroyFence, etc.) are void
+                }
+            }
+
+            XI_OPCODE -> { // XInputExtension (XI 2.2 minimal GTK3/GDK3 compatibility)
+                client.annotateLastOp("XI(min=$dataByte)")
+                when (dataByte) {
+                    1 -> { // GetExtensionVersion (XI1 legacy probe)
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
+                        reply.putShort(8, 2) // major
+                        reply.putShort(10, 2) // minor
+                        reply.put(12, 1) // present = true
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    2 -> { // ListInputDevices -> 0 legacy XI1 devices
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 2)
+                        reply.put(8, 0) // ndevices = 0
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    45 -> { // XIGetClientPointer -> Virtual Core Pointer (deviceid=2)
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 45)
+                        reply.put(8, 1) // set = true
+                        reply.putShort(10, 2) // deviceid = Virtual Core Pointer
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    46 -> { // XISelectEvents -> void (accepted silently)
+                    }
+                    47 -> { // XIQueryVersion -> 2.2 (capped to client requested major/minor)
+                        val reqMajor = if (body.size >= 2) ByteBuffer.wrap(body).order(client.byteOrder).getShort(0).toInt() and 0xFFFF else 2
+                        val reqMinor = if (body.size >= 4) ByteBuffer.wrap(body).order(client.byteOrder).getShort(2).toInt() and 0xFFFF else 2
+                        val maj = minOf(reqMajor, 2)
+                        val min = if (maj == 2) minOf(reqMinor, 2) else reqMinor
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 47)
+                        reply.putShort(8, maj.toShort())
+                        reply.putShort(10, min.toShort())
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    48 -> { // XIQueryDevice -> minimal Virtual Core Pointer (2) + Virtual Core Keyboard (3)
+                        val devicesPayload = ByteArrayOutputStream()
+                        fun writeDeviceInfo(deviceId: Int, useType: Int, attachment: Int, name: String) {
+                            val nameBytes = name.toByteArray(Charsets.ISO_8859_1)
+                            val pad = pad4(nameBytes.size)
+                            val hdr = ByteBuffer.allocate(12).order(client.byteOrder)
+                            hdr.putShort(deviceId.toShort())   // deviceid
+                            hdr.putShort(useType.toShort())    // use (1=XIMasterPointer, 2=XIMasterKeyboard)
+                            hdr.putShort(attachment.toShort()) // attachment
+                            hdr.putShort(0)                    // num_classes
+                            hdr.putShort(nameBytes.size.toShort()) // name_len
+                            hdr.put(1)                         // enabled = true
+                            hdr.put(0)                         // pad
+                            devicesPayload.write(hdr.array())
+                            devicesPayload.write(nameBytes)
+                            repeat(pad) { devicesPayload.write(0) }
+                        }
+                        writeDeviceInfo(2, 1, 3, "Virtual core pointer")
+                        writeDeviceInfo(3, 2, 2, "Virtual core keyboard")
+                        val raw = devicesPayload.toByteArray()
+                        val reply = allocateReply(client.byteOrder, 32 + raw.size, seq, dataByte = 48)
+                        reply.putShort(8, 2) // num_devices = 2
+                        reply.position(32)
+                        reply.put(raw)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    59 -> { // XIGetProperty -> None / empty
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 59)
+                        reply.putInt(8, 0) // type = None
+                        reply.putInt(12, 0) // bytes_after
+                        reply.putInt(16, 0) // num_items
+                        reply.put(20, 0) // format
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    else -> {
+                        // Safe no-op for remaining XI2 setup/set-focus/grab requests
+                    }
                 }
             }
 
@@ -4725,13 +4799,20 @@ class WinlatorXServer(
             "_NET_CLIENT_LIST",
             "_NET_SUPPORTING_WM_CHECK",
             "_NET_WM_NAME",
+            "_NET_WM_STRUT",
+            "_NET_WM_STRUT_PARTIAL",
             "_NET_WM_STATE",
             "_NET_WM_STATE_FULLSCREEN",
             "_NET_WM_STATE_MAXIMIZED_VERT",
             "_NET_WM_STATE_MAXIMIZED_HORZ",
+            "_NET_WM_STATE_ABOVE",
+            "_NET_WM_STATE_BELOW",
+            "_NET_WM_STATE_SKIP_TASKBAR",
+            "_NET_WM_STATE_SKIP_PAGER",
             "_NET_WM_WINDOW_TYPE",
             "_NET_WM_WINDOW_TYPE_NORMAL",
             "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "_NET_WM_WINDOW_TYPE_DOCK",
             "_NET_WM_WINDOW_TYPE_DIALOG",
             "_NET_WM_WINDOW_TYPE_UTILITY",
             "_NET_WM_WINDOW_TYPE_POPUP_MENU",
@@ -4788,6 +4869,233 @@ class WinlatorXServer(
         }
     }
 
+    internal fun atomIdForName(name: String): Int? = atomsByName[name]
+
+    internal fun rootWindowForTest(): XWindow? = windows[ROOT_WINDOW_ID]
+
+    internal fun currentWorkArea(): WorkAreaRect {
+        val struts = windows.values
+            .filter { it.id != ROOT_WINDOW_ID && it.mapped && !it.minimized && (it.strutLeft > 0 || it.strutRight > 0 || it.strutTop > 0 || it.strutBottom > 0) }
+            .map { intArrayOf(it.strutLeft, it.strutRight, it.strutTop, it.strutBottom) }
+        return computeWorkArea(framebuffer.width, framebuffer.height, struts)
+    }
+
+    internal fun recomputeRootWorkArea() {
+        val root = windows[ROOT_WINDOW_ID] ?: return
+        val cardinalType = atomsByName["CARDINAL"] ?: 6
+        val wa = currentWorkArea()
+        atomsByName["_NET_WORKAREA"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(wa.x, wa.y, wa.width, wa.height))
+        }
+        atomsByName["_GTK_WORKAREAS_D0"]?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(wa.x, wa.y, wa.width, wa.height))
+        }
+    }
+
+    internal fun enforceShellWindowGeometryAndStacking(win: XWindow) {
+        if (win.id == ROOT_WINDOW_ID) return
+        val fbW = framebuffer.width
+        val fbH = framebuffer.height
+        if (win.isDesktopWindow) {
+            win.x = 0
+            win.y = 0
+            win.width = fbW
+            win.height = fbH
+            win.isMaximized = false
+            windows[ROOT_WINDOW_ID]?.children?.let { ch ->
+                if (ch.contains(win.id)) {
+                    ch.remove(win.id)
+                    ch.add(0, win.id)
+                }
+            }
+        } else if (win.isDockWindow) {
+            when {
+                win.strutTop > 0 -> {
+                    win.y = 0
+                    if (win.width >= fbW - 4) win.x = 0
+                }
+                win.strutBottom > 0 -> {
+                    win.y = (fbH - win.height).coerceAtLeast(0)
+                    if (win.width >= fbW - 4) win.x = 0
+                }
+                win.strutLeft > 0 -> {
+                    win.x = 0
+                    if (win.height >= fbH - 4) win.y = 0
+                }
+                win.strutRight > 0 -> {
+                    win.x = (fbW - win.width).coerceAtLeast(0)
+                    if (win.height >= fbH - 4) win.y = 0
+                }
+            }
+        }
+    }
+
+    internal fun applyWindowProperty(
+        win: XWindow,
+        propertyAtom: Int,
+        typeAtom: Int,
+        format: Int,
+        finalData: ByteArray,
+        byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN
+    ): Boolean {
+        win.properties[propertyAtom] = XProperty(typeAtom, format, finalData)
+        val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
+        val netWmTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE"] ?: -1
+        val netWmStateAtom = atomsByName["_NET_WM_STATE"] ?: -1
+        val netWmStrutAtom = atomsByName["_NET_WM_STRUT"] ?: -1
+        val netWmStrutPartialAtom = atomsByName["_NET_WM_STRUT_PARTIAL"] ?: -1
+        val motifHintsAtom = atomsByName["_MOTIF_WM_HINTS"] ?: -1
+        val fullscreenStateAtom = atomsByName["_NET_WM_STATE_FULLSCREEN"] ?: -1
+        val belowStateAtom = atomsByName["_NET_WM_STATE_BELOW"] ?: -1
+        val aboveStateAtom = atomsByName["_NET_WM_STATE_ABOVE"] ?: -1
+        val desktopTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_DESKTOP"] ?: -1
+        val dockTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_DOCK"] ?: -1
+        val splashTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_SPLASH"] ?: -1
+        val dialogTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_DIALOG"] ?: -1
+        val utilityTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE_UTILITY"] ?: -1
+        val popupTypeAtoms = listOfNotNull(
+            atomsByName["_NET_WM_WINDOW_TYPE_POPUP_MENU"],
+            atomsByName["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"],
+            atomsByName["_NET_WM_WINDOW_TYPE_TOOLTIP"],
+            atomsByName["_NET_WM_WINDOW_TYPE_COMBO"],
+            atomsByName["_NET_WM_WINDOW_TYPE_MENU"]
+        )
+        var needsRecomposite = false
+        when {
+            propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom) -> {
+                val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
+                val decodedTitle = String(finalData, charset).trimEnd('\u0000').trim()
+                if (propertyAtom == netWmNameAtom) {
+                    win.netWmName = decodedTitle
+                } else {
+                    win.wmName = decodedTitle
+                }
+                win.title = win.netWmName.ifBlank { win.wmName }
+                needsRecomposite = true
+                publishMappedWindowsSnapshot()
+            }
+            propertyAtom == 68 && finalData.size >= 4 -> { // WM_TRANSIENT_FOR
+                win.transientFor = ByteBuffer.wrap(finalData).order(byteOrder).int
+                win.isDialogWindow = win.transientFor != 0
+                needsRecomposite = true
+            }
+            netWmStateAtom > 0 && propertyAtom == netWmStateAtom -> {
+                val tbb = ByteBuffer.wrap(finalData).order(byteOrder)
+                var fs = false
+                var below = false
+                var above = false
+                while (tbb.remaining() >= 4) {
+                    val a = tbb.int
+                    if (fullscreenStateAtom > 0 && a == fullscreenStateAtom) fs = true
+                    if (belowStateAtom > 0 && a == belowStateAtom) below = true
+                    if (aboveStateAtom > 0 && a == aboveStateAtom) above = true
+                }
+                win.isFullscreen = fs
+                win.isBelowLayer = below
+                if (above && !win.isDesktopWindow) win.alwaysOnTop = true
+                needsRecomposite = true
+            }
+            netWmTypeAtom > 0 && propertyAtom == netWmTypeAtom -> {
+                val tbb = ByteBuffer.wrap(finalData).order(byteOrder)
+                var isDesktop = false
+                var isDock = false
+                var isSplash = false
+                var isDlg = false
+                var isPopup = false
+                while (tbb.remaining() >= 4) {
+                    val a = tbb.int
+                    when {
+                        desktopTypeAtom > 0 && a == desktopTypeAtom -> isDesktop = true
+                        dockTypeAtom > 0 && a == dockTypeAtom -> isDock = true
+                        splashTypeAtom > 0 && a == splashTypeAtom -> isSplash = true
+                        (dialogTypeAtom > 0 && a == dialogTypeAtom) || (utilityTypeAtom > 0 && a == utilityTypeAtom) -> isDlg = true
+                        popupTypeAtoms.contains(a) -> isPopup = true
+                    }
+                }
+                win.isDesktopWindow = isDesktop
+                win.isDockWindow = isDock
+                win.isSplashWindow = isSplash
+                win.isDialogWindow = isDlg || win.transientFor != 0
+                win.isPopupOrMenu = isPopup
+                enforceShellWindowGeometryAndStacking(win)
+                if (isDock || isDesktop || isSplash) {
+                    recomputeRootWorkArea()
+                    publishMappedWindowsSnapshot()
+                }
+                needsRecomposite = true
+            }
+            (netWmStrutPartialAtom > 0 && propertyAtom == netWmStrutPartialAtom) ||
+                (netWmStrutAtom > 0 && propertyAtom == netWmStrutAtom) -> {
+                val quad = parseStrutQuad(finalData, byteOrder)
+                if (quad != null) {
+                    win.strutLeft = quad[0]
+                    win.strutRight = quad[1]
+                    win.strutTop = quad[2]
+                    win.strutBottom = quad[3]
+                    enforceShellWindowGeometryAndStacking(win)
+                    recomputeRootWorkArea()
+                    needsRecomposite = true
+                }
+            }
+            motifHintsAtom > 0 && propertyAtom == motifHintsAtom -> {
+                win.hasMotifNoDecorations = parseMotifNoDecorations(finalData, byteOrder)
+                needsRecomposite = true
+            }
+        }
+        return needsRecomposite
+    }
+
+    internal fun clearWindowProperty(win: XWindow, propAtom: Int): XProperty? {
+        val removed = win.properties.remove(propAtom) ?: return null
+        val netWmNameAtom = atomsByName["_NET_WM_NAME"] ?: -1
+        val netWmTypeAtom = atomsByName["_NET_WM_WINDOW_TYPE"] ?: -1
+        val netWmStateAtom = atomsByName["_NET_WM_STATE"] ?: -1
+        val netWmStrutAtom = atomsByName["_NET_WM_STRUT"] ?: -1
+        val netWmStrutPartialAtom = atomsByName["_NET_WM_STRUT_PARTIAL"] ?: -1
+        val motifHintsAtom = atomsByName["_MOTIF_WM_HINTS"] ?: -1
+        when {
+            propAtom == 39 -> {
+                win.wmName = ""
+                win.title = win.netWmName
+                publishMappedWindowsSnapshot()
+            }
+            netWmNameAtom > 0 && propAtom == netWmNameAtom -> {
+                win.netWmName = ""
+                win.title = win.wmName
+                publishMappedWindowsSnapshot()
+            }
+            propAtom == 68 -> {
+                win.transientFor = 0
+                win.isDialogWindow = false
+            }
+            netWmStateAtom > 0 && propAtom == netWmStateAtom -> {
+                win.isFullscreen = false
+                win.isBelowLayer = false
+            }
+            netWmTypeAtom > 0 && propAtom == netWmTypeAtom -> {
+                win.isDesktopWindow = false
+                win.isDockWindow = false
+                win.isSplashWindow = false
+                win.isDialogWindow = win.transientFor != 0
+                win.isPopupOrMenu = false
+                recomputeRootWorkArea()
+                publishMappedWindowsSnapshot()
+            }
+            (netWmStrutAtom > 0 && propAtom == netWmStrutAtom) ||
+                (netWmStrutPartialAtom > 0 && propAtom == netWmStrutPartialAtom) -> {
+                win.strutLeft = 0
+                win.strutRight = 0
+                win.strutTop = 0
+                win.strutBottom = 0
+                recomputeRootWorkArea()
+            }
+            motifHintsAtom > 0 && propAtom == motifHintsAtom -> {
+                win.hasMotifNoDecorations = false
+            }
+        }
+        return removed
+    }
+
     private fun populateRootEwmhProperties(root: XWindow) {
         val atomType = atomsByName["ATOM"] ?: 4
         val cardinalType = atomsByName["CARDINAL"] ?: 6
@@ -4800,9 +5108,31 @@ class WinlatorXServer(
             "_NET_CURRENT_DESKTOP",
             "_NET_ACTIVE_WINDOW",
             "_NET_CLIENT_LIST",
+            "_NET_SUPPORTING_WM_CHECK",
             "_NET_WM_NAME",
+            "_NET_WM_STRUT",
+            "_NET_WM_STRUT_PARTIAL",
             "_NET_WM_STATE",
-            "_NET_WM_WINDOW_TYPE"
+            "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_MAXIMIZED_VERT",
+            "_NET_WM_STATE_MAXIMIZED_HORZ",
+            "_NET_WM_STATE_ABOVE",
+            "_NET_WM_STATE_BELOW",
+            "_NET_WM_STATE_SKIP_TASKBAR",
+            "_NET_WM_STATE_SKIP_PAGER",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_WINDOW_TYPE_NORMAL",
+            "_NET_WM_WINDOW_TYPE_DESKTOP",
+            "_NET_WM_WINDOW_TYPE_DOCK",
+            "_NET_WM_WINDOW_TYPE_SPLASH",
+            "_NET_WM_WINDOW_TYPE_DIALOG",
+            "_NET_WM_WINDOW_TYPE_UTILITY",
+            "_NET_WM_WINDOW_TYPE_POPUP_MENU",
+            "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
+            "_NET_WM_WINDOW_TYPE_TOOLTIP",
+            "_NET_WM_WINDOW_TYPE_COMBO",
+            "_NET_WM_WINDOW_TYPE_MENU",
+            "_MOTIF_WM_HINTS"
         ).mapNotNull { atomsByName[it] }.toIntArray()
         atomsByName["_NET_SUPPORTED"]?.let { atom ->
             root.properties[atom] = XProperty(atomType, 32, packInt32ArrayLE(*supportedAtoms))
@@ -4828,7 +5158,7 @@ class WinlatorXServer(
         atomsByName["_NET_CLIENT_LIST"]?.let { atom ->
             root.properties[atom] = XProperty(windowType, 32, ByteArray(0))
         }
-        // Intentionally omit _NET_SUPPORTING_WM_CHECK on root (matches Winlator XServer: no external reparenting WM)
+        // Leave _NET_SUPPORTING_WM_CHECK unset on root until an external WM (e.g. xfwm4/openbox/marco) claims it
         val utf8Type = atomsByName["UTF8_STRING"] ?: 31
         atomsByName["_NET_WM_NAME"]?.let { atom ->
             root.properties[atom] = XProperty(utf8Type, 8, "SnapVM-XServer".toByteArray(Charsets.UTF_8))
@@ -5046,6 +5376,93 @@ class WinlatorXServer(
         const val SYNC_OPCODE = 138
         const val SYNC_EVENT_BASE = 93
         const val SYNC_ERROR_BASE = 157
+        const val XI_OPCODE = 139
+        const val XI_EVENT_BASE = 95
+        const val XI_ERROR_BASE = 160
+        const val RANDR_ADVERTISED_MAJOR = 1
+        const val RANDR_ADVERTISED_MINOR = 5
+        const val XI2_ADVERTISED_MAJOR = 2
+        const val XI2_ADVERTISED_MINOR = 2
+
+        val SUPPORTED_EXTENSIONS: List<String> = listOf(
+            "BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC", "XInputExtension"
+        )
+
+        fun hasXInput2Support(extensions: List<String> = SUPPORTED_EXTENSIONS): Boolean =
+            extensions.any { it.equals("XInputExtension", ignoreCase = true) }
+
+        fun isRandrVersionAtLeast(major: Int, minor: Int, reqMajor: Int = 1, reqMinor: Int = 5): Boolean =
+            major > reqMajor || (major == reqMajor && minor >= reqMinor)
+
+        fun chooseDialogUiBackend(xi2Available: Boolean, hasZenity: Boolean): String =
+            if (xi2Available && hasZenity) "zenity" else "cli"
+
+        data class WorkAreaRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+        /**
+         * Aggregates `_NET_WM_STRUT` / `_NET_WM_STRUT_PARTIAL` quads `[left, right, top, bottom]`
+         * across mapped docks/panels to compute the usable root `_NET_WORKAREA`.
+         */
+        fun computeWorkArea(screenWidth: Int, screenHeight: Int, struts: List<IntArray>): WorkAreaRect {
+            val safeW = screenWidth.coerceAtLeast(1)
+            val safeH = screenHeight.coerceAtLeast(1)
+            var left = 0
+            var right = 0
+            var top = 0
+            var bottom = 0
+            for (q in struts) {
+                if (q.size < 4) continue
+                left = maxOf(left, q[0].coerceIn(0, safeW / 3))
+                right = maxOf(right, q[1].coerceIn(0, safeW / 3))
+                top = maxOf(top, q[2].coerceIn(0, safeH / 3))
+                bottom = maxOf(bottom, q[3].coerceIn(0, safeH / 3))
+            }
+            return WorkAreaRect(
+                x = left,
+                y = top,
+                width = (safeW - left - right).coerceAtLeast(1),
+                height = (safeH - top - bottom).coerceAtLeast(1)
+            )
+        }
+
+        /** Parses the leading `[left, right, top, bottom]` CARD32s from `_NET_WM_STRUT` or `_NET_WM_STRUT_PARTIAL`. */
+        fun parseStrutQuad(data: ByteArray, byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN): IntArray? {
+            if (data.size < 16) return null
+            val bb = ByteBuffer.wrap(data).order(byteOrder)
+            return intArrayOf(
+                bb.int.coerceAtLeast(0),
+                bb.int.coerceAtLeast(0),
+                bb.int.coerceAtLeast(0),
+                bb.int.coerceAtLeast(0)
+            )
+        }
+
+        /** Returns true when `_MOTIF_WM_HINTS` specifies `MWM_HINTS_DECORATIONS` (bit 1) with `decorations == 0`. */
+        fun parseMotifNoDecorations(data: ByteArray, byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN): Boolean {
+            if (data.size < 12) return false
+            val bb = ByteBuffer.wrap(data).order(byteOrder)
+            val flags = bb.int
+            bb.int // functions
+            val decorations = bb.int
+            return (flags and 0x2) != 0 && decorations == 0
+        }
+
+        /** Z-order layer: 0 = desktop/below, 1 = normal, 2 = dock, 3 = always-on-top. */
+        fun resolveWindowLayer(win: XWindow): Int = when {
+            win.isDesktopWindow || win.isBelowLayer -> 0
+            win.alwaysOnTop -> 3
+            win.isDockWindow -> 2
+            else -> 1
+        }
+
+        /** True when a window must stay frameless / unmanaged by window snapping & maximize. */
+        fun isFramelessOrShellWindow(win: XWindow): Boolean =
+            win.overrideRedirect ||
+                win.isDesktopWindow ||
+                win.isDockWindow ||
+                win.isSplashWindow ||
+                win.isPopupOrMenu ||
+                win.hasMotifNoDecorations
 
         const val SNAPVM_TITLEBAR_HEIGHT = 28
         const val SNAPVM_CAPTION_BTN_WIDTH = 34

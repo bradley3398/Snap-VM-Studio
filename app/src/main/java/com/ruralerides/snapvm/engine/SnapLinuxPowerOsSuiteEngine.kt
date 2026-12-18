@@ -451,125 +451,193 @@ object SnapLinuxPowerOsSuiteEngine {
      * `.tar.zst`/`.zip`/`.7z` compression & extraction, diff/SHA256 checksum, OpenSSL encrypt/decrypt,
      * and Android Share Sheet handoff.
      */
+    private data class UcaActionDef(
+        val id: String,
+        val icon: String,
+        val name: String,
+        val command: String,
+        val description: String,
+        val patterns: String,
+        val flagsXml: String
+    )
+
+    fun escapeXmlText(raw: String): String = buildString(raw.length + 16) {
+        for (ch in raw) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&apos;")
+                else -> append(ch)
+            }
+        }
+    }
+
+    fun validateXmlWellFormed(xmlContent: String): Boolean = runCatching {
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = false
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setFeature("http://xml.org/sax/features/external-general-entities", false)
+            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        }
+        val builder = factory.newDocumentBuilder()
+        builder.setErrorHandler(org.xml.sax.helpers.DefaultHandler())
+        xmlContent.byteInputStream(Charsets.UTF_8).use { inp ->
+            builder.parse(inp)
+        }
+        true
+    }.getOrDefault(false)
+
+    /**
+     * Checks `<home>/.config/Thunar/uca.xml` and self-heals/overwrites it if missing or malformed
+     * (e.g., stale unescaped `&` on line 16 from earlier builds). Returns `true` if rewritten.
+     */
+    fun ensureValidThunarCustomActionsXml(home: File): Boolean {
+        val file = File(home, ".config/Thunar/uca.xml")
+        if (file.isFile) {
+            val existing = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            if (existing.isNotBlank() && validateXmlWellFormed(existing)) {
+                return false
+            }
+        }
+        writeThunarCustomActionsXml(home)
+        return true
+    }
+
+    fun buildThunarCustomActionsXml(): String {
+        val actions = listOf(
+            UcaActionDef(
+                id = "snapos-uca-01",
+                icon = "utilities-terminal",
+                name = "Open in SnapShell Here",
+                command = "xfce4-terminal --working-directory=%f",
+                description = "Open SnapShell terminal in this directory",
+                patterns = "*",
+                flagsXml = "<directories/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-02",
+                icon = "accessories-text-editor",
+                name = "Open in Code Editor",
+                command = "sh -c 'if command -v code >/dev/null 2>&1; then code --no-sandbox %F; elif command -v geany >/dev/null 2>&1; then geany %F; else mousepad %F; fi'",
+                description = "Edit selected file in VS Code, Geany, or Mousepad",
+                patterns = "*",
+                flagsXml = "<text-files/><other-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-03",
+                icon = "system-run",
+                name = "Run Script in SnapShell",
+                command = "xfce4-terminal -H -e \"sh -c 'chmod +x %f; %f'\"",
+                description = "Execute shell or Python script in SnapShell",
+                patterns = "*.sh;*.py",
+                flagsXml = "<text-files/><other-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-04",
+                icon = "wine",
+                name = "Open in SnapVM Proton 11 / Wine Prefix",
+                command = "snap-wine run %f",
+                description = "Launch Windows .exe or .msi inside SnapVM Wine/Proton 11 prefix",
+                patterns = "*.exe;*.msi;*.EXE;*.MSI",
+                flagsXml = "<other-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-05",
+                icon = "computer",
+                name = "Boot in SnapVM QEMU",
+                command = "snap-vm boot-iso %f",
+                description = "Boot ISO or attach QCOW2 disk in SnapVM QEMU",
+                patterns = "*.iso;*.qcow2;*.img;*.vmdk",
+                flagsXml = "<other-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-06",
+                icon = "application-x-executable",
+                name = "Run via SnapAppImage (FUSE-less)",
+                command = "snap-appimage %f",
+                description = "Execute AppImage via --appimage-extract-and-run",
+                patterns = "*.AppImage;*.appimage",
+                flagsXml = "<other-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-07",
+                icon = "applications-multimedia",
+                name = "Convert Media (ffmpeg)",
+                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension); then FMT=\$(zenity --list --title=\"Convert Media\" --column=\"Format\" mp4 mp3 wav gif webp png 2>/dev/null); else printf \"Format (mp4/mp3/wav/gif/webp/png): \"; read -r FMT; fi; [ -n \"\$FMT\" ] && ffmpeg -y -i %f \"%f.\$FMT\" && snap-notify \"Media Converted\" \"%n.\$FMT\"'",
+                description = "Convert video, audio, or image using ffmpeg",
+                patterns = "*",
+                flagsXml = "<audio-files/><video-files/><image-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-08",
+                icon = "edit-find",
+                name = "Extract Text from Image (OCR)",
+                command = "sh -c 'TXT=\$(tesseract %f stdout 2>/dev/null); printf \"%s\" \"\$TXT\" | xclip -selection clipboard 2>/dev/null; snap-clip set \"\$TXT\"; snap-notify \"OCR Complete\" \"Copied extracted text to clipboard\"'",
+                description = "Extract text via tesseract-ocr into Linux and Android clipboards",
+                patterns = "*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tiff",
+                flagsXml = "<image-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-09",
+                icon = "package-x-generic",
+                name = "Compress (.tar.zst / .zip / .7z)",
+                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension); then FMT=\$(zenity --list --title=\"Compress Archive\" --column=\"Type\" tar.zst zip 7z 2>/dev/null); else FMT=zip; fi; case \"\$FMT\" in tar.zst) tar --zstd -cf \"%f.tar.zst\" -C %d %n;; zip) zip -r \"%f.zip\" %n;; 7z) 7z a \"%f.7z\" %f;; esac'",
+                description = "Compress selection into .tar.zst, .zip, or .7z archive",
+                patterns = "*",
+                flagsXml = "<directories/><other-files/><text-files/><image-files/><audio-files/><video-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-10",
+                icon = "document-properties",
+                name = "Compare Files & SHA256 Checksum",
+                command = "sh -c 'if [ \$# -ge 2 ]; then if command -v meld >/dev/null 2>&1; then meld \"\$1\" \"\$2\"; else diff -u \"\$1\" \"\$2\" | (command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension) && zenity --text-info --title=\"Diff Compare\" 2>/dev/null || cat); fi; else OUT=\"SHA256: \$(sha256sum \"\$1\" | cut -d\" \" -f1)\\nMD5: \$(md5sum \"\$1\" | cut -d\" \" -f1)\"; (command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension) && zenity --info --title=\"File Checksums\" --text=\"\$OUT\" 2>/dev/null) || printf \"%b\\n\" \"\$OUT\"; fi' -- %F",
+                description = "Compare two files (meld/diff) or compute SHA-256 and MD5 checksums",
+                patterns = "*",
+                flagsXml = "<other-files/><text-files/><image-files/><audio-files/><video-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-11",
+                icon = "dialog-password",
+                name = "Encrypt / Decrypt File (OpenSSL)",
+                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension); then PASS=\$(zenity --password --title=\"OpenSSL AES-256 Passphrase\" 2>/dev/null); else printf \"Passphrase: \"; stty -echo 2>/dev/null; read -r PASS; stty echo 2>/dev/null; echo; fi; [ -z \"\$PASS\" ] && exit 0; case %n in *.enc) openssl enc -d -aes-256-cbc -pbkdf2 -in %f -out \"%f.dec\" -pass \"pass:\$PASS\";; *) openssl enc -aes-256-cbc -salt -pbkdf2 -in %f -out \"%f.enc\" -pass \"pass:\$PASS\";; esac'",
+                description = "Password-encrypt or decrypt file using OpenSSL AES-256-CBC",
+                patterns = "*",
+                flagsXml = "<other-files/><text-files/>"
+            ),
+            UcaActionDef(
+                id = "snapos-uca-12",
+                icon = "document-send",
+                name = "Send to Android Share Sheet",
+                command = "snap-open-android %f",
+                description = "Share file or open URL via Android native share sheet",
+                patterns = "*",
+                flagsXml = "<other-files/><text-files/><image-files/><audio-files/><video-files/>"
+            )
+        )
+        return buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+            append("<actions>\n")
+            for (a in actions) {
+                append("  <action>\n")
+                append("    <icon>").append(escapeXmlText(a.icon)).append("</icon>\n")
+                append("    <name>").append(escapeXmlText(a.name)).append("</name>\n")
+                append("    <unique-id>").append(escapeXmlText(a.id)).append("</unique-id>\n")
+                append("    <command>").append(escapeXmlText(a.command)).append("</command>\n")
+                append("    <description>").append(escapeXmlText(a.description)).append("</description>\n")
+                append("    <patterns>").append(escapeXmlText(a.patterns)).append("</patterns>\n")
+                append("    ").append(a.flagsXml).append("\n")
+                append("  </action>\n")
+            }
+            append("</actions>\n")
+        }
+    }
+
     fun writeThunarCustomActionsXml(home: File): File {
         val thunarDir = File(home, ".config/Thunar").apply { mkdirs() }
         val file = File(thunarDir, "uca.xml")
-        RootfsSafeIo.safeWriteFileAtomic(
-            file,
-            """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <actions>
-              <action>
-                <icon>utilities-terminal</icon>
-                <name>Open in SnapShell Here</name>
-                <unique-id>snapos-uca-01</unique-id>
-                <command>xfce4-terminal --working-directory=%f</command>
-                <description>Open SnapShell terminal in this directory</description>
-                <patterns>*</patterns>
-                <directories/>
-              </action>
-              <action>
-                <icon>accessories-text-editor</icon>
-                <name>Open in Code Editor</name>
-                <unique-id>snapos-uca-02</unique-id>
-                <command>sh -c 'if command -v code >/dev/null 2>&1; then code --no-sandbox %F; elif command -v geany >/dev/null 2>&1; then geany %F; else mousepad %F; fi'</command>
-                <description>Edit selected file in VS Code, Geany, or Mousepad</description>
-                <patterns>*</patterns>
-                <text-files/><other-files/>
-              </action>
-              <action>
-                <icon>system-run</icon>
-                <name>Run Script in SnapShell</name>
-                <unique-id>snapos-uca-03</unique-id>
-                <command>xfce4-terminal -H -e "sh -c 'chmod +x %f; %f'"</command>
-                <description>Execute shell or Python script in SnapShell</description>
-                <patterns>*.sh;*.py</patterns>
-                <text-files/><other-files/>
-              </action>
-              <action>
-                <icon>wine</icon>
-                <name>Open in SnapVM Proton 11 / Wine Prefix</name>
-                <unique-id>snapos-uca-04</unique-id>
-                <command>snap-wine run %f</command>
-                <description>Launch Windows .exe or .msi inside SnapVM Wine/Proton 11 prefix</description>
-                <patterns>*.exe;*.msi;*.EXE;*.MSI</patterns>
-                <other-files/>
-              </action>
-              <action>
-                <icon>computer</icon>
-                <name>Boot in SnapVM QEMU</name>
-                <unique-id>snapos-uca-05</unique-id>
-                <command>snap-vm boot-iso %f</command>
-                <description>Boot ISO or attach QCOW2 disk in SnapVM QEMU</description>
-                <patterns>*.iso;*.qcow2;*.img;*.vmdk</patterns>
-                <other-files/>
-              </action>
-              <action>
-                <icon>application-x-executable</icon>
-                <name>Run via SnapAppImage (FUSE-less)</name>
-                <unique-id>snapos-uca-06</unique-id>
-                <command>snap-appimage %f</command>
-                <description>Execute AppImage via --appimage-extract-and-run</description>
-                <patterns>*.AppImage;*.appimage</patterns>
-                <other-files/>
-              </action>
-              <action>
-                <icon>applications-multimedia</icon>
-                <name>Convert Media (ffmpeg)</name>
-                <unique-id>snapos-uca-07</unique-id>
-                <command>sh -c 'FMT=${'$'}(zenity --list --title="Convert Media" --column="Format" mp4 mp3 wav gif webp png 2>/dev/null); [ -n "${'$'}FMT" ] &amp;&amp; ffmpeg -y -i %f "%f.${'$'}FMT" &amp;&amp; snap-notify "Media Converted" "%n.${'$'}FMT"'</command>
-                <description>Convert video, audio, or image using ffmpeg</description>
-                <patterns>*</patterns>
-                <audio-files/><video-files/><image-files/>
-              </action>
-              <action>
-                <icon>edit-find</icon>
-                <name>Extract Text from Image (OCR)</name>
-                <unique-id>snapos-uca-08</unique-id>
-                <command>sh -c 'TXT=${'$'}(tesseract %f stdout 2>/dev/null); printf "%s" "${'$'}TXT" | xclip -selection clipboard 2>/dev/null; snap-clip set "${'$'}TXT"; snap-notify "OCR Complete" "Copied extracted text to clipboard"'</command>
-                <description>Extract text via tesseract-ocr into Linux and Android clipboards</description>
-                <patterns>*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.tiff</patterns>
-                <image-files/>
-              </action>
-              <action>
-                <icon>package-x-generic</icon>
-                <name>Compress (.tar.zst / .zip / .7z)</name>
-                <unique-id>snapos-uca-09</unique-id>
-                <command>sh -c 'FMT=${'$'}(zenity --list --title="Compress Archive" --column="Type" tar.zst zip 7z 2>/dev/null); case "${'$'}FMT" in tar.zst) tar --zstd -cf "%f.tar.zst" -C %d %n;; zip) zip -r "%f.zip" %n;; 7z) 7z a "%f.7z" %f;; esac'</command>
-                <description>Compress selection into .tar.zst, .zip, or .7z archive</description>
-                <patterns>*</patterns>
-                <directories/><other-files/><text-files/><image-files/><audio-files/><video-files/>
-              </action>
-              <action>
-                <icon>document-properties</icon>
-                <name>Compare Files &amp; SHA256 Checksum</name>
-                <unique-id>snapos-uca-10</unique-id>
-                <command>sh -c 'if [ ${'$'}# -ge 2 ]; then if command -v meld >/dev/null 2>&1; then meld "${'$'}1" "${'$'}2"; else diff -u "${'$'}1" "${'$'}2" | zenity --text-info --title="Diff Compare" 2>/dev/null || diff -u "${'$'}1" "${'$'}2"; fi; else OUT="SHA256: ${'$'}(sha256sum "${'$'}1" | cut -d" " -f1)\nMD5: ${'$'}(md5sum "${'$'}1" | cut -d" " -f1)"; zenity --info --title="File Checksums" --text="${'$'}OUT" 2>/dev/null || echo -e "${'$'}OUT"; fi' -- %F</command>
-                <description>Compare two files (meld/diff) or compute SHA-256 and MD5 checksums</description>
-                <patterns>*</patterns>
-                <other-files/><text-files/><image-files/><audio-files/><video-files/>
-              </action>
-              <action>
-                <icon>dialog-password</icon>
-                <name>Encrypt / Decrypt File (OpenSSL)</name>
-                <unique-id>snapos-uca-11</unique-id>
-                <command>sh -c 'PASS=${'$'}(zenity --password --title="OpenSSL AES-256 Passphrase" 2>/dev/null); [ -z "${'$'}PASS" ] &amp;&amp; exit 0; case %n in *.enc) openssl enc -d -aes-256-cbc -pbkdf2 -in %f -out "%f.dec" -pass "pass:${'$'}PASS";; *) openssl enc -aes-256-cbc -salt -pbkdf2 -in %f -out "%f.enc" -pass "pass:${'$'}PASS";; esac'</command>
-                <description>Password-encrypt or decrypt file using OpenSSL AES-256-CBC</description>
-                <patterns>*</patterns>
-                <other-files/><text-files/>
-              </action>
-              <action>
-                <icon>document-send</icon>
-                <name>Send to Android Share Sheet</name>
-                <unique-id>snapos-uca-12</unique-id>
-                <command>snap-open-android %f</command>
-                <description>Share file or open URL via Android native share sheet</description>
-                <patterns>*</patterns>
-                <other-files/><text-files/><image-files/><audio-files/><video-files/>
-              </action>
-            </actions>
-            """.trimIndent() + "\n"
-        )
+        RootfsSafeIo.safeWriteFileAtomic(file, buildThunarCustomActionsXml())
         return file
     }
 
@@ -858,10 +926,14 @@ object SnapLinuxPowerOsSuiteEngine {
                 exit 0
             """.trimIndent(),
 
-            // Unified SnapOS Settings Control Center
+            // Unified SnapOS Settings Control Center (safe non-Zenity CLI fallback when XI2 unavailable)
             "snapos-settings" to """
                 #!/bin/sh
-                if command -v zenity >/dev/null 2>&1; then
+                HAS_XI2=0
+                if [ -n "${'$'}DISPLAY" ] && command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo 2>/dev/null | grep -qi "XInputExtension"; then
+                  HAS_XI2=1
+                fi
+                if [ "${'$'}HAS_XI2" -eq 1 ] && command -v zenity >/dev/null 2>&1; then
                   CHOICE=${'$'}(zenity --list --title="SnapOS Settings Control Center" --width=460 --height=380 \
                     --column="Action" --column="Description" \
                     "resolution" "Change Display Resolution (xrandr)" \
@@ -870,26 +942,27 @@ object SnapLinuxPowerOsSuiteEngine {
                     "services" "PRoot Background Services (snap-svc status)" \
                     "clean" "One-Click System Cache Cleaner" \
                     "gpu" "GPU & Vulkan Diagnostics (snap-gpu)" \
-                    "about" "About SnapVM Studio v2.0")
+                    "about" "About SnapVM Studio v2.0" 2>/dev/null) || CHOICE=""
                   case "${'$'}CHOICE" in
                     resolution)
-                      RES=${'$'}(zenity --list --title="Select Resolution" --column="Mode" 1280x720 1600x900 1920x1080 2560x1080 2560x1440 3440x1440 3840x2160)
+                      RES=${'$'}(zenity --list --title="Select Resolution" --column="Mode" 1280x720 1600x900 1920x1080 2560x1080 2560x1440 3440x1440 3840x2160 2>/dev/null)
                       [ -n "${'$'}RES" ] && command -v xrandr >/dev/null 2>&1 && xrandr -s "${'$'}RES" 2>/dev/null || true
                       ;;
                     nightlight)
-                      TEMP=${'$'}(zenity --list --title="Eye-Care Night Light" --column="Kelvin" 6500 4500 3500)
+                      TEMP=${'$'}(zenity --list --title="Eye-Care Night Light" --column="Kelvin" 6500 4500 3500 2>/dev/null)
                       [ -n "${'$'}TEMP" ] && command -v sct >/dev/null 2>&1 && sct "${'$'}TEMP" 2>/dev/null || true
                       ;;
                     audio) pavucontrol >/dev/null 2>&1 & ;;
-                    services) zenity --info --title="snap-svc Status" --text="${'$'}(snap-svc status)" ;;
+                    services) zenity --info --title="snap-svc Status" --text="${'$'}(snap-svc status)" 2>/dev/null || snap-svc status ;;
                     clean) snap-clean-cache ;;
-                    gpu) zenity --info --title="SnapOS GPU Diagnostics" --text="${'$'}(snap-gpu)" ;;
-                    about) zenity --info --title="About SnapOS" --text="${'$'}(snapvm-about)" ;;
+                    gpu) zenity --info --title="SnapOS GPU Diagnostics" --text="${'$'}(snap-gpu)" 2>/dev/null || snap-gpu ;;
+                    about) zenity --info --title="About SnapOS" --text="${'$'}(snapvm-about)" 2>/dev/null || snapvm-about ;;
                   esac
                 else
-                  echo "=== SnapOS Settings CLI ==="
-                  snap-svc status
-                  snap-gpu
+                  echo "=== SnapOS Control Center (CLI Fallback — XI2/Zenity unavailable) ==="
+                  snap-svc status 2>/dev/null || true
+                  snap-gpu 2>/dev/null || true
+                  snapvm-about 2>/dev/null || true
                 fi
             """.trimIndent(),
 

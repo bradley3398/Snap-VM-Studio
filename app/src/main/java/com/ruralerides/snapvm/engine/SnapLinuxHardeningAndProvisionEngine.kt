@@ -1099,6 +1099,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             if (cfg.desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4) {
                 runCatching { SnapLinuxDesktopSessionManager.writeLxqtSessionConfig(root) }
             }
+            if (runCatching { SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(File(root, "root")) }.getOrDefault(false)) {
+                onLogLine("[SnapRepair] Rewrote malformed or missing /root/.config/Thunar/uca.xml.")
+            }
             SnapLinuxDesktopSessionManager.writeDesktopSessionScript(
                 distroRoot = root,
                 desktopProfile = cfg.desktopProfile,

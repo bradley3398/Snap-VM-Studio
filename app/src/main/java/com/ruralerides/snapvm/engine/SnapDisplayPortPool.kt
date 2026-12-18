@@ -135,12 +135,14 @@ object SnapDisplayPortPool {
             if (disp in used) continue
             val port = X11_TCP_BASE + disp
             if (probePorts && !portAvailabilityProbe(port)) continue
+            val socketDir = wineSocketDir(cacheDir, safeId)
+            runCatching { WinlatorXServer.cleanupStaleX11SocketsAndLocks(disp, listOf(socketDir)) }
             val lease = DisplayLease(
                 engine = EngineKind.WINE,
                 ownerId = safeId,
                 displayNumber = disp,
                 tcpPort = port,
-                privateSocketTmpDir = wineSocketDir(cacheDir, safeId)
+                privateSocketTmpDir = socketDir
             )
             activeWineLeases[safeId] = lease
             return@synchronized lease
@@ -168,12 +170,14 @@ object SnapDisplayPortPool {
             if (disp in used) continue
             val port = X11_TCP_BASE + disp
             if (probePorts && !portAvailabilityProbe(port)) continue
+            val socketDir = linuxSocketDir(cacheDir, safeId)
+            runCatching { WinlatorXServer.cleanupStaleX11SocketsAndLocks(disp, listOf(socketDir)) }
             val lease = DisplayLease(
                 engine = EngineKind.LINUX,
                 ownerId = safeId,
                 displayNumber = disp,
                 tcpPort = port,
-                privateSocketTmpDir = linuxSocketDir(cacheDir, safeId)
+                privateSocketTmpDir = socketDir
             )
             activeLinuxLeases[safeId] = lease
             return@synchronized lease

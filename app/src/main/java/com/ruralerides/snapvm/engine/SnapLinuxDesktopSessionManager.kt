@@ -116,6 +116,34 @@ object SnapLinuxDesktopSessionManager {
     private var watchdogId: String? = null
     private val activeLaunchContainerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+    private val sessionGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    @Volatile
+    private var stopRequested: Boolean = false
+
+    fun isIntentionalStreamInterrupt(
+        err: Throwable,
+        currentPhase: DesktopPhase,
+        stopWasRequested: Boolean = false
+    ): Boolean {
+        if (err is CancellationException) return true
+        val msg = err.message?.lowercase().orEmpty()
+        val isInterruptOrClose = err is java.io.InterruptedIOException ||
+            err is java.net.SocketException ||
+            msg.contains("read interrupted") ||
+            msg.contains("interrupted by close") ||
+            msg.contains("stream closed") ||
+            msg.contains("bad file descriptor") ||
+            msg.contains("pipe closed")
+        if (!isInterruptOrClose) return false
+        return stopWasRequested || currentPhase == DesktopPhase.IDLE
+    }
+
+    fun isBenignDbusRlimitWarning(line: String): Boolean {
+        val low = line.lowercase()
+        return low.contains("dbus-daemon") && low.contains("rlimit")
+    }
+
     private fun appendLog(line: String) {
         val current = _state.value.logs
         val next = (current + line).takeLast(300)
@@ -440,8 +468,18 @@ object SnapLinuxDesktopSessionManager {
                 append("    exec startxfce4\n")
                 append("fi\n")
             }
-            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> "exec startlxqt\n"
-            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> "exec mate-session\n"
+            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> buildString {
+                append("export XDG_CONFIG_HOME=\"/root/.config\"\n")
+                append("pkill -x picom 2>/dev/null || true\n")
+                append("pkill -x compton 2>/dev/null || true\n")
+                append("exec startlxqt\n")
+            }
+            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> buildString {
+                append("if command -v gsettings >/dev/null 2>&1; then\n")
+                append("    gsettings set org.mate.Marco.general compositing-manager false 2>/dev/null || true\n")
+                append("fi\n")
+                append("exec mate-session\n")
+            }
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> "exec startplasma-x11\n"
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> buildString {
                 append("if command -v i3 >/dev/null 2>&1; then\n")
@@ -479,6 +517,9 @@ object SnapLinuxDesktopSessionManager {
             append("export LC_ALL=\"C.UTF-8\"\n")
             append("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\"\n")
             append("export DBUS_FATAL_WARNINGS=\"0\"\n")
+            append("export GTK_USE_PORTAL=\"0\"\n")
+            append("export GVFS_DISABLE_FUSE=\"1\"\n")
+            append("export GIO_USE_VOLUME_MONITOR=\"unix\"\n")
             append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
             append("export GTK_THEME=\"${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}\"\n")
             append("export GDK_BACKEND=\"x11\"\n")
@@ -530,6 +571,20 @@ object SnapLinuxDesktopSessionManager {
             append("if [ -x /usr/local/bin/snap-boot-check ]; then\n")
             append("    (sleep 3 && /usr/local/bin/snap-boot-check >/dev/null 2>&1) &\n")
             append("fi\n\n")
+            append("# Bounded TCP readiness wait for 127.0.0.1:$displayNumber before launching DE\n")
+            append("SNAP_X11_PORT=\$((6000 + $displayNumber))\n")
+            append("_snap_wait_i=0\n")
+            append("while [ \"\$_snap_wait_i\" -lt 20 ]; do\n")
+            append("    if command -v nc >/dev/null 2>&1; then\n")
+            append("        nc -z -w 1 127.0.0.1 \"\$SNAP_X11_PORT\" 2>/dev/null && break\n")
+            append("    elif command -v python3 >/dev/null 2>&1; then\n")
+            append("        python3 -c \"import socket,sys; s=socket.socket(); s.settimeout(0.2); r=s.connect_ex(('127.0.0.1',\$SNAP_X11_PORT)); s.close(); sys.exit(r)\" 2>/dev/null && break\n")
+            append("    else\n")
+            append("        break\n")
+            append("    fi\n")
+            append("    _snap_wait_i=\$((_snap_wait_i + 1))\n")
+            append("    sleep 0.2\n")
+            append("done\n\n")
             append(deLaunchBlock)
         }
         return script.replace("\r\n", "\n").replace("\r", "\n")
@@ -671,6 +726,8 @@ object SnapLinuxDesktopSessionManager {
                 desktopProfile
             )
             stopInternal(clearLogs = false)
+            val myGeneration = sessionGeneration.incrementAndGet()
+            stopRequested = false
             _state.value = DesktopSessionState(
                 phase = DesktopPhase.STARTING_X11,
                 activeContainerId = effectiveInstance.containerId,
@@ -797,7 +854,24 @@ object SnapLinuxDesktopSessionManager {
                 displayNumber = linuxLease.displayNumber,
                 tcpPort = linuxLease.tcpPort
             )
-            val x11Ready = xServer.waitForTcpReady(timeoutMs = 1500L)
+            var x11Ready = xServer.waitForTcpReady(timeoutMs = 4500L)
+            if (!x11Ready) {
+                appendLog("[SNAPVM-X11] Listener check on ${xServer.displayEnvValue} (TCP ${xServer.tcpPort}) timed out — retrying once...")
+                kotlinx.coroutines.delay(250L)
+                x11Ready = xServer.waitForTcpReady(timeoutMs = 2000L)
+            }
+            if (!x11Ready) {
+                val errMsg = "SNAPVM-X11 listener did not become ready on ${xServer.displayEnvValue} (TCP ${xServer.tcpPort}). Aborting PRoot launch."
+                appendLog("[SNAPVM-X11 ERROR] $errMsg")
+                _state.value = _state.value.copy(
+                    phase = DesktopPhase.ERROR,
+                    earlyCrashDetected = true,
+                    lastErrorSummary = errMsg,
+                    statusMessage = errMsg
+                )
+                stopInternal(clearLogs = false)
+                return@launch
+            }
             // Watch mappedWindows StateFlow to complete True First-Frame Handshake
             launch {
                 xServer.mappedWindows.collect { mapped ->
@@ -806,7 +880,7 @@ object SnapLinuxDesktopSessionManager {
                     }
                 }
             }
-            appendLog("[SNAPVM-X11] Listening on DISPLAY=${xServer.displayEnvValue} (TCP ${xServer.tcpPort}, ready=$x11Ready, ${effectiveConfig.resolutionLabel})")
+            appendLog("[SNAPVM-X11] Verified listening on DISPLAY=${xServer.displayEnvValue} (TCP ${xServer.tcpPort}, ready=true, ${effectiveConfig.resolutionLabel})")
 
             // 3. Provision ARM64 proot binary (Stage 2)
             _state.value = _state.value.copy(
@@ -940,6 +1014,14 @@ object SnapLinuxDesktopSessionManager {
                 }
             } else {
                 appendLog("[SnapLinux] Instant Warm Boot active (/etc/snapos-desktop-ready verified) — skipping APT!")
+                runCatching {
+                    val healed = SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(
+                        File(effectiveInstance.rootDir, "root")
+                    )
+                    if (healed) {
+                        appendLog("[SnapLinux] Self-healed missing/malformed /root/.config/Thunar/uca.xml.")
+                    }
+                }
                 _state.value = _state.value.copy(
                     bootStageIndex = 4,
                     bootStageLabel = "Warm Boot • Applying Theme & Layout"
@@ -991,6 +1073,9 @@ object SnapLinuxDesktopSessionManager {
                 "MOZ_FAKE_NO_SANDBOX" to "1",
                 "ELECTRON_DISABLE_SANDBOX" to "1",
                 "DBUS_FATAL_WARNINGS" to "0",
+                "GTK_USE_PORTAL" to "0",
+                "GVFS_DISABLE_FUSE" to "1",
+                "GIO_USE_VOLUME_MONITOR" to "unix",
                 "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
                 "XCURSOR_THEME" to "SnapOS-Cursor"
             )
@@ -1034,11 +1119,31 @@ object SnapLinuxDesktopSessionManager {
                     statusMessage = "${effectiveInstance.displayTitle} (${desktopProfile.label}) active on SNAPVM-X11"
                 )
                 val tailOut = StringBuilder()
-                proc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        if (tailOut.length < 16_000) tailOut.appendLine(line)
-                        appendLog(line)
+                var streamInterruptedIntentionally = false
+                try {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            if (tailOut.length < 16_000 && !isBenignDbusRlimitWarning(line)) {
+                                tailOut.appendLine(line)
+                            }
+                            if (isBenignDbusRlimitWarning(line)) {
+                                appendLog("[SnapLinux INFO] (non-fatal) $line")
+                            } else {
+                                appendLog(line)
+                            }
+                        }
                     }
+                } catch (streamErr: Throwable) {
+                    val wasStopped = stopRequested || sessionGeneration.get() != myGeneration
+                    if (isIntentionalStreamInterrupt(streamErr, _state.value.phase, wasStopped)) {
+                        streamInterruptedIntentionally = true
+                        appendLog("[SnapLinux] Session log stream closed cleanly during stop/restart.")
+                    } else {
+                        throw streamErr
+                    }
+                }
+                if (streamInterruptedIntentionally) {
+                    return@launch
                 }
                 val code = proc.waitFor()
                 val elapsed = System.currentTimeMillis() - sessionExecStartMs
@@ -1076,6 +1181,11 @@ object SnapLinuxDesktopSessionManager {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
+                val wasStopped = stopRequested || sessionGeneration.get() != myGeneration
+                if (isIntentionalStreamInterrupt(err, _state.value.phase, wasStopped)) {
+                    appendLog("[SnapLinux] Session stream ended cleanly on stop/restart.")
+                    return@launch
+                }
                 val summary = "Failed to launch desktop: ${RootfsSafeIo.formatIoErrorSummary(err)}"
                 appendLog("[SnapLinux ERROR] $summary")
                 _state.value = _state.value.copy(
@@ -1210,7 +1320,7 @@ object SnapLinuxDesktopSessionManager {
             low.contains("libgl") || low.contains("vulkan") || low.contains("zink") || low.contains("freedreno") ->
                 "GPU driver mismatch on this device. Tap 'Boot Safe Mode (llvmpipe)' to start cleanly using software OpenGL."
             low.contains("cannot open display") || low.contains("connection refused") ->
-                "X11 display handshake timed out on 127.0.0.1:0. Tap 'Retry Provision' to restart SNAPVM-X11 and reconnect."
+                "X11 display handshake timed out on 127.0.0.1:10+. Tap 'Retry Provision' to restart SNAPVM-X11 and reconnect."
             else ->
                 "Check the last 40 log lines above. Recommended order: 1) Tap 'Repair APT/DPKG', 2) Tap 'Boot Safe Mode (llvmpipe)', or 3) Open SnapShell to inspect /tmp/xfwm4.log."
         }
@@ -1346,6 +1456,8 @@ object SnapLinuxDesktopSessionManager {
     }
 
     suspend fun stopDesktop() = withContext(Dispatchers.IO) {
+        stopRequested = true
+        sessionGeneration.incrementAndGet()
         launchJob?.cancel()
         launchJob = null
         stopInternal(clearLogs = false)
@@ -1360,6 +1472,7 @@ object SnapLinuxDesktopSessionManager {
     }
 
     private fun stopInternal(clearLogs: Boolean) {
+        stopRequested = true
         val p = desktopProcess
         desktopProcess = null
         if (p != null) {
