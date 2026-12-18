@@ -1,9 +1,13 @@
 package com.ruralerides.snapvm.engine
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipInputStream
 
@@ -273,11 +277,516 @@ object SnapGpuDriverManager {
         put("DXVK_STATE_CACHE", "1")
         put("MESA_GL_VERSION_OVERRIDE", "4.6")
         if (nativeBcnEnabled) {
+            put("DISABLE_BCN", "all")
             put("SNAPVM_NATIVE_BCN", "1")
             put("SNAPVM_SW_BCN_EMULATION", "0")
         } else {
             put("SNAPVM_NATIVE_BCN", "0")
             put("SNAPVM_SW_BCN_EMULATION", "1")
+        }
+    }
+
+    // =========================================================================
+    // 2B. COMMUNITY JSON DRIVER FEED (GITHUB RELEASES + SHA-256) & NON-ADRENO
+    // =========================================================================
+
+    const val DEFAULT_DRIVER_FEED_URL = ""
+
+    data class DriverFeedEntry(
+        val id: String,
+        val name: String,
+        val version: String,
+        val family: OpenSourceDriverFamily,
+        val gpuSeries: String,
+        val downloadUrl: String,
+        val sha256: String,
+        val notes: String = "",
+        val sizeBytes: Long = 0L,
+        val repoSlug: String = "",
+        val publishedAt: String = "",
+        val isRecommendedForHost: Boolean = false
+    )
+
+    data class DriverRepoSource(
+        val id: String,
+        val displayName: String,
+        val ownerRepo: String,
+        val family: OpenSourceDriverFamily,
+        val gpuSeries: String,
+        val subtitle: String
+    ) {
+        fun releasesApiUrl(perPage: Int = 8): String =
+            "https://api.github.com/repos/$ownerRepo/releases?per_page=$perPage"
+    }
+
+    data class DriverDiscoveryResult(
+        val entries: List<DriverFeedEntry>,
+        val scannedRepos: Int,
+        val failedRepos: List<String>,
+        val recommendedCount: Int
+    )
+
+    /**
+     * Built-in public open-source Android Vulkan driver repositories scanned automatically
+     * so users never need to search online or paste URLs.
+     */
+    val BUILT_IN_DRIVER_REPOS: List<DriverRepoSource> = listOf(
+        DriverRepoSource(
+            id = "whitebelyash_turnip",
+            displayName = "AdrenoToolsDrivers (A8xx / Elite)",
+            ownerRepo = "whitebelyash/AdrenoToolsDrivers",
+            family = OpenSourceDriverFamily.MESA_TURNIP,
+            gpuSeries = "Adreno 6xx/7xx/8xx",
+            subtitle = "Latest Mesa Turnip builds including Snapdragon 8 Elite (A830)"
+        ),
+        DriverRepoSource(
+            id = "k11mch1_adrenotools",
+            displayName = "K11MCH1 AdrenoToolsDrivers",
+            ownerRepo = "K11MCH1/AdrenoToolsDrivers",
+            family = OpenSourceDriverFamily.MESA_TURNIP,
+            gpuSeries = "Adreno 6xx/7xx/8xx",
+            subtitle = "Community hub for Mesa Turnip & Qualcomm Vulkan releases"
+        ),
+        DriverRepoSource(
+            id = "weabchan_turnip_ci",
+            displayName = "Weab-chan Turnip CI",
+            ownerRepo = "Weab-chan/freedreno_turnip-CI",
+            family = OpenSourceDriverFamily.MESA_TURNIP,
+            gpuSeries = "Adreno 6xx/7xx/8xx",
+            subtitle = "Automated upstream Mesa Turnip CI builds"
+        ),
+        DriverRepoSource(
+            id = "stevenmxz_unified",
+            displayName = "Unified Turnip (A6xx-A8xx)",
+            ownerRepo = "StevenMXZ/Adreno-Tools-Drivers",
+            family = OpenSourceDriverFamily.MESA_TURNIP,
+            gpuSeries = "Adreno 6xx/7xx/8xx",
+            subtitle = "Unified Adreno 6xx, 7xx, and 8xx driver packs"
+        ),
+        DriverRepoSource(
+            id = "k11mch1_archive",
+            displayName = "AdrenoDrivers Archive",
+            ownerRepo = "K11MCH1/AdrenoDrivers",
+            family = OpenSourceDriverFamily.MESA_TURNIP,
+            gpuSeries = "Adreno 6xx/7xx",
+            subtitle = "Legacy Turnip and OEM Qualcomm Vulkan driver archive"
+        ),
+        DriverRepoSource(
+            id = "jimvulkan_panvk",
+            displayName = "Mesa PanVK (Mali)",
+            ownerRepo = "JimVulkan/mali-panvk",
+            family = OpenSourceDriverFamily.MESA_PANVK,
+            gpuSeries = "ARM Mali / MediaTek",
+            subtitle = "Open-source Mesa PanVK Vulkan driver builds for Mali GPUs"
+        ),
+        DriverRepoSource(
+            id = "fristonerr_panvk",
+            displayName = "FristOneRR PanVK (Mali Valhall)",
+            ownerRepo = "FristOneRR/FristOneRR-Panvk-Driver",
+            family = OpenSourceDriverFamily.MESA_PANVK,
+            gpuSeries = "ARM Mali Valhall",
+            subtitle = "Tuned PanVK driver variants for Mali-G57/Valhall chipsets"
+        )
+    )
+
+    fun prioritizeReposForGpu(
+        gpuRendererName: String,
+        repos: List<DriverRepoSource> = BUILT_IN_DRIVER_REPOS
+    ): List<DriverRepoSource> {
+        val compat = resolveGpuCompatProfile(gpuRendererName)
+        return repos.sortedBy { repo ->
+            when {
+                repo.family == compat.recommendedDriver -> 0
+                compat.profile == GpuCompatProfile.UNKNOWN -> 1
+                else -> 2
+            }
+        }
+    }
+
+    /**
+     * Parses a GitHub Releases API JSON array (`/repos/{owner}/{repo}/releases`) into
+     * verified HTTPS-only [DriverFeedEntry] candidates (`.zip` / `.adpkg.zip` / `.tar.gz`).
+     */
+    fun parseGitHubReleasesJson(
+        jsonText: String,
+        source: DriverRepoSource,
+        recommendedFamily: OpenSourceDriverFamily? = null,
+        maxAssets: Int = 8
+    ): Result<List<DriverFeedEntry>> = runCatching {
+        val trimmed = jsonText.trim()
+        if (trimmed.isEmpty()) return@runCatching emptyList()
+        val releases = JSONArray(trimmed)
+        val out = mutableListOf<DriverFeedEntry>()
+        for (i in 0 until releases.length()) {
+            if (out.size >= maxAssets) break
+            val rel = releases.optJSONObject(i) ?: continue
+            val tag = rel.optString("tag_name").ifBlank { "latest" }
+            val relName = rel.optString("name").ifBlank { tag }
+            val publishedAt = rel.optString("published_at").take(10)
+            val assets = rel.optJSONArray("assets") ?: continue
+            for (j in 0 until assets.length()) {
+                if (out.size >= maxAssets) break
+                val asset = assets.optJSONObject(j) ?: continue
+                val fileName = asset.optString("name").trim()
+                val lowName = fileName.lowercase(Locale.ROOT)
+                val isDriverArchive = lowName.endsWith(".zip") || lowName.endsWith(".adpkg")
+                if (!isDriverArchive || lowName.contains("source") || lowName.contains("debug")) continue
+                val url = asset.optString("browser_download_url").trim()
+                if (!isValidHttpsUrl(url)) continue
+                val digest = asset.optString("digest").trim().lowercase(Locale.ROOT).removePrefix("sha256:")
+                val validSha = if (digest.length == 64 && digest.all { it in '0'..'9' || it in 'a'..'f' }) digest else ""
+                val detectedFamily = detectDriverFamily("$fileName $relName ${source.displayName}")
+                    .let { fam ->
+                        if (fam == OpenSourceDriverFamily.MESA_TURNIP && source.family == OpenSourceDriverFamily.MESA_PANVK) {
+                            OpenSourceDriverFamily.MESA_PANVK
+                        } else {
+                            fam
+                        }
+                    }
+                val isRec = recommendedFamily != null && detectedFamily == recommendedFamily
+                val cleanName = fileName.removeSuffix(".zip").removeSuffix(".ZIP")
+                val safeId = "${source.id}_${cleanName.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_-]"), "_")}".take(48)
+                out += DriverFeedEntry(
+                    id = safeId,
+                    name = cleanName,
+                    version = tag,
+                    family = detectedFamily,
+                    gpuSeries = source.gpuSeries,
+                    downloadUrl = url,
+                    sha256 = validSha,
+                    notes = relName,
+                    sizeBytes = asset.optLong("size", 0L).coerceAtLeast(0L),
+                    repoSlug = source.ownerRepo,
+                    publishedAt = publishedAt,
+                    isRecommendedForHost = isRec
+                )
+            }
+        }
+        out
+    }
+
+    /**
+     * Automatically scans built-in live GitHub Releases repositories for GPU/Vulkan drivers
+     * without requiring the user to search online or paste URLs (call strictly on `Dispatchers.IO`).
+     */
+    fun discoverAllLiveDrivers(
+        gpuRendererName: String,
+        perRepoLimit: Int = 6,
+        familyFilter: OpenSourceDriverFamily? = null
+    ): DriverDiscoveryResult {
+        val compat = resolveGpuCompatProfile(gpuRendererName)
+        val orderedRepos = prioritizeReposForGpu(gpuRendererName).let { all ->
+            if (familyFilter == null) all else all.filter { it.family == familyFilter }.ifEmpty { all }
+        }
+        val allEntries = mutableListOf<DriverFeedEntry>()
+        val failed = mutableListOf<String>()
+        for (repo in orderedRepos) {
+            val res = runCatching {
+                val conn = (URI(repo.releasesApiUrl(perRepoLimit)).toURL().openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 12_000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "SnapVM-Studio/78.0")
+                }
+                try {
+                    val code = conn.responseCode
+                    require(code in 200..299) { "HTTP $code" }
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    parseGitHubReleasesJson(
+                        jsonText = body,
+                        source = repo,
+                        recommendedFamily = compat.recommendedDriver,
+                        maxAssets = perRepoLimit
+                    ).getOrThrow()
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            res.onSuccess { list ->
+                allEntries += list
+            }.onFailure { err ->
+                failed += "${repo.displayName} (${err.message ?: "offline"})"
+            }
+        }
+        val deduped = allEntries
+            .distinctBy { it.downloadUrl }
+            .sortedWith(
+                compareByDescending<DriverFeedEntry> { it.isRecommendedForHost }
+                    .thenByDescending { it.publishedAt }
+                    .thenBy { it.name.lowercase(Locale.ROOT) }
+            )
+        return DriverDiscoveryResult(
+            entries = deduped,
+            scannedRepos = orderedRepos.size,
+            failedRepos = failed,
+            recommendedCount = deduped.count { it.isRecommendedForHost }
+        )
+    }
+
+    fun filterDiscoveredDrivers(
+        entries: List<DriverFeedEntry>,
+        query: String = "",
+        familyFilter: OpenSourceDriverFamily? = null,
+        recommendedOnly: Boolean = false
+    ): List<DriverFeedEntry> {
+        val q = query.trim().lowercase(Locale.ROOT)
+        return entries.filter { e ->
+            val famOk = familyFilter == null || e.family == familyFilter
+            val recOk = !recommendedOnly || e.isRecommendedForHost
+            val qOk = q.isEmpty() ||
+                e.name.lowercase(Locale.ROOT).contains(q) ||
+                e.version.lowercase(Locale.ROOT).contains(q) ||
+                e.gpuSeries.lowercase(Locale.ROOT).contains(q) ||
+                e.repoSlug.lowercase(Locale.ROOT).contains(q) ||
+                e.family.label.lowercase(Locale.ROOT).contains(q)
+            famOk && recOk && qOk
+        }
+    }
+
+    enum class GpuCompatProfile(val badgeLabel: String) {
+        ADRENO("Adreno • Turnip Native BCn"),
+        MALI("Mali • Safe BC7 Fallback"),
+        XCLIPSE("Xclipse • RDNA Compat"),
+        POWERVR("PowerVR • Safe GL/BC7"),
+        UNKNOWN("Stock Vulkan • Safe Mode")
+    }
+
+    data class GpuCompatSpec(
+        val profile: GpuCompatProfile,
+        val badgeLabel: String,
+        val summary: String,
+        val recommendedDriver: OpenSourceDriverFamily,
+        val enableSoftwareBcn: Boolean,
+        val maliSpecConstantFix: Boolean,
+        val recommendedEnvFlags: Map<String, String>
+    )
+
+    /**
+     * Explicit silicon compatibility profile obeying ARCHITECTURE_RULES.md Section 4:
+     * - Adreno: NEVER enable software BCn emulation (`DISABLE_BCN=all`).
+     * - Mali / PowerVR / Xclipse: Safe BC7/texture fallback & vendor workarounds.
+     */
+    fun resolveGpuCompatProfile(gpuRendererName: String): GpuCompatSpec {
+        val low = gpuRendererName.lowercase(Locale.ROOT)
+        return when {
+            low.contains("adreno") -> GpuCompatSpec(
+                profile = GpuCompatProfile.ADRENO,
+                badgeLabel = GpuCompatProfile.ADRENO.badgeLabel,
+                summary = "Adreno 6xx/7xx/8xx: Mesa Turnip recommended with hardware BCn (software BCn disabled).",
+                recommendedDriver = OpenSourceDriverFamily.MESA_TURNIP,
+                enableSoftwareBcn = false,
+                maliSpecConstantFix = false,
+                recommendedEnvFlags = mapOf(
+                    "DISABLE_BCN" to "all",
+                    "SNAPVM_NATIVE_BCN" to "1",
+                    "SNAPVM_SW_BCN_EMULATION" to "0",
+                    "TU_DEBUG" to "noconform"
+                )
+            )
+            low.contains("mali") || low.contains("immortalis") -> GpuCompatSpec(
+                profile = GpuCompatProfile.MALI,
+                badgeLabel = GpuCompatProfile.MALI.badgeLabel,
+                summary = "ARM Mali/Immortalis: software BC7 fallback + spec-constant stability fix enabled.",
+                recommendedDriver = OpenSourceDriverFamily.MESA_PANVK,
+                enableSoftwareBcn = true,
+                maliSpecConstantFix = true,
+                recommendedEnvFlags = mapOf(
+                    "SNAPVM_NATIVE_BCN" to "0",
+                    "SNAPVM_SW_BCN_EMULATION" to "1",
+                    "SNAPVM_BC7_FALLBACK" to "1",
+                    "SNAPVM_MALI_SPEC_CONST_FIX" to "1",
+                    "VKD3D_CONFIG" to "dxr11"
+                )
+            )
+            low.contains("xclipse") || low.contains("samsung") || low.contains("rdna") -> GpuCompatSpec(
+                profile = GpuCompatProfile.XCLIPSE,
+                badgeLabel = GpuCompatProfile.XCLIPSE.badgeLabel,
+                summary = "Samsung Xclipse RDNA: Mesa RADV preferred with safe BC7 compatibility flag.",
+                recommendedDriver = OpenSourceDriverFamily.MESA_RADV,
+                enableSoftwareBcn = true,
+                maliSpecConstantFix = false,
+                recommendedEnvFlags = mapOf(
+                    "SNAPVM_SW_BCN_EMULATION" to "1",
+                    "SNAPVM_BC7_FALLBACK" to "1",
+                    "RADV_DEBUG" to "noconform"
+                )
+            )
+            low.contains("powervr") || low.contains("imagination") || low.contains("rogue") -> GpuCompatSpec(
+                profile = GpuCompatProfile.POWERVR,
+                badgeLabel = GpuCompatProfile.POWERVR.badgeLabel,
+                summary = "Imagination PowerVR: conservative GL 4.3 + software BC7 texture fallback enabled.",
+                recommendedDriver = OpenSourceDriverFamily.STOCK_VENDOR,
+                enableSoftwareBcn = true,
+                maliSpecConstantFix = false,
+                recommendedEnvFlags = mapOf(
+                    "SNAPVM_NATIVE_BCN" to "0",
+                    "SNAPVM_SW_BCN_EMULATION" to "1",
+                    "SNAPVM_BC7_FALLBACK" to "1",
+                    "MESA_GL_VERSION_OVERRIDE" to "4.3"
+                )
+            )
+            else -> GpuCompatSpec(
+                profile = GpuCompatProfile.UNKNOWN,
+                badgeLabel = GpuCompatProfile.UNKNOWN.badgeLabel,
+                summary = "Unrecognized GPU renderer — stock vendor Vulkan with safe BC7 fallback flags.",
+                recommendedDriver = OpenSourceDriverFamily.STOCK_VENDOR,
+                enableSoftwareBcn = true,
+                maliSpecConstantFix = false,
+                recommendedEnvFlags = mapOf(
+                    "SNAPVM_NATIVE_BCN" to "0",
+                    "SNAPVM_SW_BCN_EMULATION" to "1",
+                    "SNAPVM_BC7_FALLBACK" to "1"
+                )
+            )
+        }
+    }
+
+    private fun driverFeedUrlFile(filesDir: File): File = File(filesDir, "driver_feed_url.txt")
+
+    fun loadDriverFeedUrl(filesDir: File): String =
+        runCatching { driverFeedUrlFile(filesDir).takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim().orEmpty() }
+            .getOrDefault(DEFAULT_DRIVER_FEED_URL)
+
+    fun saveDriverFeedUrl(filesDir: File, url: String): Result<String> = runCatching {
+        val trimmed = url.trim()
+        if (trimmed.isNotEmpty()) {
+            require(isValidHttpsUrl(trimmed)) { "Driver feed URL must use https://." }
+        }
+        RootfsSafeIo.safeWriteFileAtomic(driverFeedUrlFile(filesDir), trimmed)
+        trimmed
+    }
+
+    fun isValidHttpsUrl(url: String): Boolean = runCatching {
+        val uri = URI(url.trim())
+        uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+    }.getOrDefault(false)
+
+    fun computeSha256Hex(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { inp ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = inp.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyFileSha256(file: File, expectedHex: String): Boolean {
+        val cleanExpected = expectedHex.trim().lowercase(Locale.ROOT).removePrefix("sha256:")
+        if (cleanExpected.length != 64 || !cleanExpected.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return false
+        }
+        if (!file.isFile) return false
+        val actual = computeSha256Hex(file)
+        return MessageDigest.isEqual(actual.toByteArray(Charsets.US_ASCII), cleanExpected.toByteArray(Charsets.US_ASCII))
+    }
+
+    /**
+     * Parses a user-editable JSON driver feed manifest (`{ "drivers": [...] }` or `[...]`).
+     * Enforces HTTPS-only download URLs and valid 64-char hex SHA-256 strings when provided.
+     */
+    fun parseDriverFeedJson(jsonText: String): Result<List<DriverFeedEntry>> = runCatching {
+        val trimmed = jsonText.trim()
+        require(trimmed.isNotEmpty()) { "Driver feed JSON is empty." }
+        val arr = if (trimmed.startsWith("[")) {
+            JSONArray(trimmed)
+        } else {
+            val root = JSONObject(trimmed)
+            root.optJSONArray("drivers") ?: root.optJSONArray("assets")
+                ?: error("JSON feed must contain a 'drivers' array or be a top-level array.")
+        }
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val url = o.optString("downloadUrl").ifBlank { o.optString("browser_download_url") }.trim()
+                if (!isValidHttpsUrl(url)) continue
+                val name = o.optString("name").ifBlank { o.optString("id") }.trim()
+                if (name.isBlank()) continue
+                val id = o.optString("id").ifBlank { name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9_-]"), "_") }.take(40)
+                val family = detectDriverFamily(o.optString("family").ifBlank { name })
+                val sha = o.optString("sha256").ifBlank { o.optString("digest") }
+                    .trim().lowercase(Locale.ROOT).removePrefix("sha256:")
+                add(
+                    DriverFeedEntry(
+                        id = id,
+                        name = name,
+                        version = o.optString("version").ifBlank { o.optString("driverVersion", "latest") },
+                        family = family,
+                        gpuSeries = o.optString("gpuSeries", "Adreno 6xx/7xx/8xx"),
+                        downloadUrl = url,
+                        sha256 = sha,
+                        notes = o.optString("notes", ""),
+                        sizeBytes = o.optLong("size", 0L).coerceAtLeast(0L)
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Fetches a live HTTPS JSON driver manifest (call on `Dispatchers.IO`).
+     */
+    fun fetchDriverFeed(feedUrl: String): Result<List<DriverFeedEntry>> = runCatching {
+        require(isValidHttpsUrl(feedUrl)) { "Enter a valid https:// JSON driver feed URL." }
+        val conn = (URI(feedUrl.trim()).toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "SnapVM-Studio/78.0")
+        }
+        try {
+            val code = conn.responseCode
+            require(code in 200..299) { "Driver feed HTTP $code" }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parseDriverFeedJson(body).getOrThrow()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Downloads a driver archive from [entry], enforces SHA-256 verification whenever a checksum
+     * is provided (or when [requireSha256] is true), and validates ELF64 ARM64 via [importDriverZip].
+     */
+    fun downloadAndInstallFeedEntry(
+        filesDir: File,
+        entry: DriverFeedEntry,
+        requireSha256: Boolean = false
+    ): Result<InstalledGpuDriver> = runCatching {
+        require(isValidHttpsUrl(entry.downloadUrl)) { "Driver URL must be HTTPS." }
+        if (requireSha256) {
+            require(entry.sha256.length == 64) { "Driver feed entry '${entry.name}' is missing a valid SHA-256 checksum." }
+        }
+        val tmpZip = File(customDriversRoot(filesDir), ".dl_${entry.id}_${System.currentTimeMillis()}.zip")
+        try {
+            val conn = (URI(entry.downloadUrl).toURL().openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 12_000
+                readTimeout = 60_000
+                setRequestProperty("User-Agent", "SnapVM-Studio/78.0")
+            }
+            try {
+                val code = conn.responseCode
+                require(code in 200..299) { "Download HTTP $code" }
+                conn.inputStream.use { inp ->
+                    FileOutputStream(tmpZip).use { out -> inp.copyTo(out) }
+                }
+            } finally {
+                conn.disconnect()
+            }
+            if (entry.sha256.length == 64 && !verifyFileSha256(tmpZip, entry.sha256)) {
+                throw SecurityException("SHA-256 mismatch for '${entry.name}'. Aborting install.")
+            }
+            tmpZip.inputStream().use { inp ->
+                importDriverZip(filesDir, inp, entry.id).getOrThrow()
+            }
+        } finally {
+            tmpZip.delete()
         }
     }
 

@@ -94,6 +94,8 @@ import com.ruralerides.snapvm.engine.ExternalDisplayHelper
 import com.ruralerides.snapvm.engine.QemuDiskCreator
 import com.ruralerides.snapvm.engine.SnapDeckAndSiliconEngine
 import com.ruralerides.snapvm.engine.SnapDisplayPortPool
+import com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine
+import com.ruralerides.snapvm.engine.SnapGpuDriverManager
 import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapPowerAndStorageSuiteEngine
 import com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine
@@ -243,6 +245,59 @@ fun SnapSuiteDashboardSheet(
         }
     }
 
+    val exportStudioZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { destUri: Uri? ->
+        if (destUri != null) {
+            scope.launch {
+                statusText = "Exporting Full Studio Profile (.zip) with SHA-256 manifest..."
+                val msg = withContext(Dispatchers.IO) {
+                    val tmpZip = File(context.cacheDir, "snapvm_studio_export_${System.currentTimeMillis()}.zip")
+                    try {
+                        val res = SnapEndgameSuiteEngine.exportFullStudioBackup(context.filesDir, tmpZip).getOrThrow()
+                        context.contentResolver.openOutputStream(destUri)?.use { out ->
+                            tmpZip.inputStream().use { inp -> inp.copyTo(out) }
+                        } ?: return@withContext "Could not open destination URI for Studio backup."
+                        "Exported ${res.entriesPacked} file(s) (${SnapPowerAndStorageSuiteEngine.formatBytesHuman(res.totalBytes)}, manifest ${res.manifestSha256.take(10)}…)."
+                    } catch (t: Throwable) {
+                        "Studio export failed: ${t.message}"
+                    } finally {
+                        tmpZip.delete()
+                    }
+                }
+                statusText = msg
+                onStatusMessage(msg)
+            }
+        }
+    }
+
+    val importStudioZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                statusText = "Verifying & importing Full Studio Profile (.zip)..."
+                val msg = withContext(Dispatchers.IO) {
+                    val tmpZip = File(context.cacheDir, "snapvm_studio_import_${System.currentTimeMillis()}.zip")
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { inp ->
+                            tmpZip.outputStream().use { out -> inp.copyTo(out) }
+                        } ?: return@withContext "Could not open selected backup .zip."
+                        val res = SnapEndgameSuiteEngine.importFullStudioBackup(tmpZip, context.filesDir).getOrThrow()
+                        "Restored ${res.entriesRestored} verified file(s) (skipped ${res.skippedEntries})."
+                    } catch (t: Throwable) {
+                        "Studio import rejected: ${t.message}"
+                    } finally {
+                        tmpZip.delete()
+                    }
+                }
+                statusText = msg
+                onStatusMessage(msg)
+                refreshTick++
+            }
+        }
+    }
+
     // New remote bookmark form state
     var newRemLabel by remember { mutableStateOf("") }
     var newRemHost by remember { mutableStateOf("") }
@@ -381,10 +436,29 @@ fun SnapSuiteDashboardSheet(
                                     "ABI: ${siliconAudit.abi} • Cores: ${siliconAudit.cpuCores} • RAM: ${"%.1f".format(Locale.ROOT, siliconAudit.totalRamGb)} GB • Page: ${siliconAudit.pageSizeBytes}B",
                                     color = Color(0xFFCBD5E1), fontSize = 11.sp, fontFamily = FontFamily.Monospace
                                 )
+                                val compat = SnapGpuDriverManager.resolveGpuCompatProfile(siliconAudit.gpuRenderer)
                                 Text(
                                     "GPU: ${siliconAudit.gpuRenderer} → ${siliconAudit.recommendedDriverFamily.label}",
                                     color = SuiteAccent, fontSize = 11.sp
                                 )
+                                Spacer(Modifier.height(4.dp))
+                                Surface(
+                                    color = if (compat.profile == SnapGpuDriverManager.GpuCompatProfile.ADRENO) Color(0xFF0C2A3E) else Color(0xFF3B2A0C),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (compat.profile == SnapGpuDriverManager.GpuCompatProfile.ADRENO) SuiteAccent else SuiteAmber
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("suite_gpu_compat_badge")
+                                ) {
+                                    Text(
+                                        "${compat.badgeLabel} • ${compat.summary}",
+                                        color = if (compat.profile == SnapGpuDriverManager.GpuCompatProfile.ADRENO) Color(0xFF7DD3FC) else Color(0xFFFDE68A),
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
                                 Text(
                                     "KVM: ${if (siliconAudit.kvmAvailable) "Available" else "Unavailable (TCG fallback)"} • FEXCore: ${if (siliconAudit.fexCoreSupported) "Supported" else "No"}",
                                     color = Color(0xFF94A3B8), fontSize = 11.sp
@@ -723,6 +797,31 @@ fun SnapSuiteDashboardSheet(
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("storage_import_sha256_btn")
                                 ) {
                                     Text("Import Asset with SHA-256 Verify", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        item {
+                            SuiteSectionCard("Full Studio Profile Backup (.zip + SHA-256)", Icons.Default.Storage) {
+                                Text(
+                                    "Exports & restores .snaprecipe.json configs, controller layouts, remote bookmarks, driver feed settings, and save vaults with SHA-256 manifest verification.",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { exportStudioZipLauncher.launch("snapvm_studio_profile.zip") },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("storage_export_studio_zip_btn"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = SuiteGreen, contentColor = Color(0xFF04120A))
+                                    ) {
+                                        Text("Export Profile", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { importStudioZipLauncher.launch(arrayOf("application/zip", "*/*")) },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("storage_import_studio_zip_btn")
+                                    ) {
+                                        Text("Import Profile", fontSize = 11.sp)
+                                    }
                                 }
                             }
                         }

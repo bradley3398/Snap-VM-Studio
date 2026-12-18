@@ -190,6 +190,7 @@ fun SnapOsUnifiedWorkspaceScreen(
     var installedLinux by remember { mutableStateOf(SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)) }
     var unifiedApps by remember { mutableStateOf<List<SnapStoreAndAppHubEngine.UnifiedAppEntry>>(emptyList()) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var isSimpleMode by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine.loadSimpleMode(context.filesDir)) }
 
     // SnapLinux live desktop session & background Feature Pack queue state
     val desktopSession by SnapLinuxDesktopSessionManager.state.collectAsState()
@@ -981,6 +982,81 @@ fun SnapOsUnifiedWorkspaceScreen(
                         border = BorderStroke(1.dp, if (showHudPill) secondary else border)
                     ) {
                         Text(if (showHudPill) "HUD On" else "HUD Off", color = if (showHudPill) secondary else Color(0xFFCBD5E1), fontSize = 12.sp, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val next = !isSimpleMode
+                            isSimpleMode = next
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine.saveSimpleMode(context.filesDir, next)
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("snapos_simple_mode_toggle"),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        border = BorderStroke(1.dp, if (isSimpleMode) Color(0xFF22C55E) else border)
+                    ) {
+                        Text(
+                            if (isSimpleMode) "Simple Mode" else "Pro Studio",
+                            color = if (isSimpleMode) Color(0xFF22C55E) else Color(0xFFE2E8F0),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isSimpleMode) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("snapos_simple_mode_cards"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine.SIMPLE_MODE_QUICK_CARDS.forEach { card ->
+                    Surface(
+                        onClick = {
+                            when (card.routeKey) {
+                                "linux" -> selectedSection = SnapOsHubSection.SNAPLINUX
+                                "wine" -> selectedSection = SnapOsHubSection.SNAPSTORE
+                                "vms" -> selectedSection = SnapOsHubSection.QEMU_ISOS
+                            }
+                        },
+                        color = cardBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 68.dp)
+                            .testTag("simple_card_${card.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                card.title,
+                                color = Color(0xFFF8FAFC),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                card.subtitle,
+                                color = Color(0xFF94A3B8),
+                                fontSize = 10.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

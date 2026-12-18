@@ -114,6 +114,7 @@ object SnapLinuxDesktopSessionManager {
 
     private var launchJob: Job? = null
     private var watchdogId: String? = null
+    private val activeLaunchContainerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun appendLog(line: String) {
         val current = _state.value.logs
@@ -655,6 +656,10 @@ object SnapLinuxDesktopSessionManager {
         activeInstance = effectiveInstance
         activeFilesDir = context.filesDir
 
+        if (!activeLaunchContainerIds.add(effectiveInstance.containerId)) {
+            appendLog("[SnapLinux WARN] Launch already in progress for '${effectiveInstance.displayTitle}' — ignoring duplicate tap.")
+            return
+        }
         launchJob?.cancel()
         launchJob = scope.launch {
             try {
@@ -1080,6 +1085,7 @@ object SnapLinuxDesktopSessionManager {
                     statusMessage = summary
                 )
             } finally {
+                activeLaunchContainerIds.remove(effectiveInstance.containerId)
                 launchedWid?.let { SessionProcessWatchdog.unregister(it) }
                 launchedProc?.let { p ->
                     runCatching {

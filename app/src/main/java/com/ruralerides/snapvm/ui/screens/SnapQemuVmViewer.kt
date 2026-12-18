@@ -50,11 +50,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,10 +67,19 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.ruralerides.snapvm.engine.QmpClient
 import com.ruralerides.snapvm.engine.SnapDisplayPortPool
+import com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine
 import com.ruralerides.snapvm.engine.SnapInputAndDisplayShaderEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore
 import com.ruralerides.snapvm.engine.TactileHapticsEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsBadgeButton
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsSheet
 import com.ruralerides.snapvm.ui.components.SnapMultiSessionSwitcherStrip
@@ -103,7 +114,49 @@ fun SnapQemuVmViewer(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val haptics = remember(context) { TactileHapticsEngine(context) }
+    var freezeState by remember(vmId) { mutableStateOf(SnapEndgameSuiteEngine.ViewerFreezeState()) }
+    val qmpClient = remember { QmpClient() }
+
+    DisposableEffect(lifecycleOwner, vmId) {
+        val qmpSocket = File(context.filesDir, "vm_sockets/$vmId.qmp").absolutePath
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    freezeState = freezeState.onEnterBackground(System.currentTimeMillis())
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (File(qmpSocket).exists()) qmpClient.pauseVm(qmpSocket)
+                            }
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (freezeState.isPausedByLifecycle) {
+                        scope.launch {
+                            val pulseOk = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    if (File(qmpSocket).exists()) qmpClient.resumeVm(qmpSocket)
+                                }
+                                SnapEndgameSuiteEngine.isPulseAudioReachable()
+                            }
+                            freezeState = freezeState.onResumeForeground(
+                                nowMs = System.currentTimeMillis(),
+                                pulseEndpointReachable = pulseOk,
+                                rebindController = true
+                            )
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var quickMenuOpen by remember { mutableStateOf(false) }
     var showAdvancedLogs by remember { mutableStateOf(false) }
     var showParamNotebook by remember { mutableStateOf(false) }
@@ -196,6 +249,10 @@ fun SnapQemuVmViewer(
                         Column {
                             Text(vmName, color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             Text("QEMU Dedicated Pool • VNC :${(vncPort - SnapDisplayPortPool.QEMU_VNC_PORT_MIN).coerceAtLeast(0)} ($vncPort)", color = Color(0xFF94A3B8), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            Text(
+                                "Active ${SnapEndgameSuiteEngine.formatDurationMmSs(freezeState.effectivePlaytimeMs(System.currentTimeMillis()))} • Audio ${if (freezeState.audioReady) "Ready" else "Standby"} • Pad #${freezeState.controllerReconnectCount}",
+                                color = Color(0xFFFDE68A), fontSize = 10.sp, fontFamily = FontFamily.Monospace
+                            )
                         }
                         IconButton(onClick = { quickMenuOpen = false }) {
                             Icon(Icons.Default.Close, contentDescription = "Close Menu", tint = Color(0xFFE2E8F0))

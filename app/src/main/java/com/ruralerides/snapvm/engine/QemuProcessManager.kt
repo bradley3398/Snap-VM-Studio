@@ -484,6 +484,21 @@ class QemuProcessManager(
             if (currentProcess != null) {
                 forceKillProcessInternal()
             }
+            val vmRunDir = File(context.filesDir, "vms/vm_${vm.id}")
+            if (vmRunDir.isDirectory) {
+                val removedSocks = SnapQemuHardeningEngine.cleanStaleVmSockets(vmRunDir)
+                if (removedSocks > 0) appendLog("STDOUT", "[QEMU] Cleaned $removedSocks stale socket file(s) before boot.")
+            }
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            if (am != null) {
+                val mi = android.app.ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                val availMb = (mi.availMem / (1024L * 1024L)).toInt()
+                val clamp = SnapQemuHardeningEngine.clampVmRamMb(overrideRamLimitMb ?: vm.ramLimitMb, availMb)
+                if (clamp.wasClamped && clamp.warning != null) {
+                    appendLog("STDERR", clamp.warning)
+                }
+            }
             userRequestedStop = false
             val cleanedSocks = cleanStaleSocketFiles()
             if (cleanedSocks > 0) {

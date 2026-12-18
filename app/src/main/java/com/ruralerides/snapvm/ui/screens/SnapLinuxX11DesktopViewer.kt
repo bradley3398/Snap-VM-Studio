@@ -127,6 +127,7 @@ import com.ruralerides.snapvm.engine.KeySymMap
 import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
 import com.ruralerides.snapvm.engine.SnapApiBridgeServer
 import com.ruralerides.snapvm.engine.SnapCheckpoint2ExtrasEngine
+import com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine
 import com.ruralerides.snapvm.engine.SnapInputAndDisplayShaderEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
@@ -321,11 +322,39 @@ fun SnapLinuxX11DesktopViewer(
 
     val isPureFullscreen = session.isFullscreen
 
-    // Auto-release stuck Shift/Ctrl/Alt/Super modifier keys on Android app pause/background
-    DisposableEffect(lifecycleOwner) {
+    // Auto-release modifiers + Sleep/Wake freeze state & PulseAudio / controller reconnect guard
+    var freezeState by remember(session.activeContainerId) {
+        mutableStateOf(SnapEndgameSuiteEngine.ViewerFreezeState())
+    }
+    DisposableEffect(lifecycleOwner, session.activeContainerId) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                SnapLinuxDesktopSessionManager.releaseAllX11Modifiers()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    SnapLinuxDesktopSessionManager.releaseAllX11Modifiers()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    SnapLinuxDesktopSessionManager.releaseAllX11Modifiers()
+                    freezeState = freezeState.onEnterBackground(System.currentTimeMillis())
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (freezeState.isPausedByLifecycle) {
+                        scope.launch {
+                            val pulseOk = withContext(Dispatchers.IO) {
+                                SnapEndgameSuiteEngine.isPulseAudioReachable()
+                            }
+                            freezeState = freezeState.onResumeForeground(
+                                nowMs = System.currentTimeMillis(),
+                                pulseEndpointReachable = pulseOk,
+                                rebindController = true
+                            )
+                            val elapsed = SnapEndgameSuiteEngine.formatDurationMmSs(
+                                freezeState.effectivePlaytimeMs(System.currentTimeMillis())
+                            )
+                            viewerToast = "Resumed ($elapsed) • Audio ${if (pulseOk) "OK" else "Standby"} • Pad #${freezeState.controllerReconnectCount}"
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

@@ -368,6 +368,32 @@ fun SnapAdvancedLogsSheet(
                     }
                 }
             }
+            if (scope == SnapLinuxContainerLogStore.TargetScope.QEMU) {
+                val qemuDiags = remember(entries) {
+                    val joined = entries.takeLast(120).joinToString("\n") { it.rawLine }
+                    com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.diagnoseQemuStderr(joined)
+                }
+                if (qemuDiags.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    qemuDiags.forEach { d ->
+                        Surface(
+                            color = Color(0xFF1F1629),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp)
+                                .testTag("logs_qemu_diag_${d.fixAction.name.lowercase()}")
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("QEMU Auto-Diagnosis: ${d.headline}", color = Color(0xFFFDE68A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(d.explanation, color = Color(0xFFFEF3C7), fontSize = 11.sp)
+                                Text("Suggested Fix: ${d.fixAction.label}", color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(Modifier.height(6.dp))
 

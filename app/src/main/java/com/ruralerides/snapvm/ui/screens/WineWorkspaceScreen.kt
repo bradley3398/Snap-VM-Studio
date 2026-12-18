@@ -82,6 +82,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.AssetDownloadPhase
 import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
@@ -2525,8 +2526,38 @@ private fun WineBinariesTab(
                     text = "Installed Wine & Translator Binaries (${wineBinaryInventory.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = tokens.textPrimary
+                    color = tokens.textPrimary,
+                    modifier = Modifier.weight(1f)
                 )
+            }
+            val auditScope = androidx.compose.runtime.rememberCoroutineScope()
+            var wineAuditSummary by remember { mutableStateOf<String?>(null) }
+            var auditingWine by remember { mutableStateOf(false) }
+            OutlinedButton(
+                enabled = !auditingWine,
+                onClick = {
+                    auditingWine = true
+                    auditScope.launch {
+                        val rep = withContext(Dispatchers.IO) {
+                            com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.auditAndRewirePrefix(
+                                filesDir = context.filesDir,
+                                prefixDir = null
+                            )
+                        }
+                        wineAuditSummary = "${rep.okCount} WIRED • ${rep.warnCount} FALLBACK • ${rep.missingCount} MISSING • ICD: ${rep.resolvedIcdLabel}" +
+                            if (rep.removedStagingDirs.isNotEmpty()) " • Cleaned ${rep.removedStagingDirs.size} staging dir(s)" else ""
+                        auditingWine = false
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_verify_rewire_btn")
+            ) {
+                Text(if (auditingWine) "Auditing & Scrubbing…" else "Verify & Re-Wire Binaries", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            wineAuditSummary?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.labelSmall, color = tokens.secondaryAccent)
             }
             if (wineBinaryInventory.isEmpty()) {
                 Text(

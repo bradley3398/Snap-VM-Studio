@@ -56,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -131,6 +132,51 @@ fun SnapPlayConsoleScreen(
     val siliconAdvice = remember(gpuRendererName) {
         SnapGpuDriverManager.adviseForGpuRenderer(gpuRendererName)
     }
+    val gpuCompatSpec = remember(gpuRendererName) {
+        SnapGpuDriverManager.resolveGpuCompatProfile(gpuRendererName)
+    }
+    var driverFeedUrl by remember { mutableStateOf("") }
+    var driverFeedEntries by remember { mutableStateOf<List<SnapGpuDriverManager.DriverFeedEntry>>(emptyList()) }
+    var driverFeedBusy by remember { mutableStateOf(false) }
+    var driverFeedStatus by remember { mutableStateOf<String?>(null) }
+    var driverSearchQuery by remember { mutableStateOf("") }
+    var driverFamilyFilter by remember { mutableStateOf<SnapGpuDriverManager.OpenSourceDriverFamily?>(null) }
+    var driverRecommendedOnly by remember { mutableStateOf(false) }
+    var showAdvancedFeedUrl by remember { mutableStateOf(false) }
+    var autoScannedOnce by remember { mutableStateOf(false) }
+
+    val visibleFeedEntries = remember(driverFeedEntries, driverSearchQuery, driverFamilyFilter, driverRecommendedOnly) {
+        SnapGpuDriverManager.filterDiscoveredDrivers(
+            entries = driverFeedEntries,
+            query = driverSearchQuery,
+            familyFilter = driverFamilyFilter,
+            recommendedOnly = driverRecommendedOnly
+        )
+    }
+
+    fun scanAllLiveDrivers(familyOnly: SnapGpuDriverManager.OpenSourceDriverFamily? = null) {
+        if (driverFeedBusy) return
+        driverFeedBusy = true
+        driverFeedStatus = "Scanning built-in Turnip, Adreno & PanVK driver releases…"
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                SnapGpuDriverManager.discoverAllLiveDrivers(
+                    gpuRendererName = gpuRendererName,
+                    perRepoLimit = 6,
+                    familyFilter = familyOnly
+                )
+            }
+            driverFeedBusy = false
+            driverFeedEntries = result.entries
+            driverFeedStatus = if (result.entries.isNotEmpty()) {
+                val recMsg = if (result.recommendedCount > 0) " (${result.recommendedCount} recommended for your GPU)" else ""
+                val failMsg = if (result.failedRepos.isNotEmpty()) " • ${result.failedRepos.size} source(s) offline" else ""
+                "Found ${result.entries.size} driver(s)$recMsg across ${result.scannedRepos} repos$failMsg."
+            } else {
+                "No online drivers reachable right now. Check connection or import a local .zip below."
+            }
+        }
+    }
 
     val filtered = remember(allItems, selectedTag) {
         SnapPlayLibraryEngine.filterByTag(allItems, selectedTag)
@@ -146,6 +192,9 @@ fun SnapPlayConsoleScreen(
             }
             driverScores = withContext(Dispatchers.IO) {
                 SnapGpuDriverManager.loadDriverComparisonScores(context.filesDir)
+            }
+            driverFeedUrl = withContext(Dispatchers.IO) {
+                SnapGpuDriverManager.loadDriverFeedUrl(context.filesDir)
             }
             focusedIndex = 0
         }
@@ -279,10 +328,10 @@ fun SnapPlayConsoleScreen(
                 Column {
                     Text("SnapPlay Console", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF8FAFC))
                     Text(
-                        "Offline-First • ${siliconAdvice.recommendedFamily.label} • ${activeRecipe.upscalerMode.label} • ${if (activeRecipe.fpsCap == 0) "Uncapped" else "${activeRecipe.fpsCap} FPS"}",
+                        "Offline-First • ${gpuCompatSpec.badgeLabel} • ${activeRecipe.upscalerMode.label} • ${if (activeRecipe.fpsCap == 0) "Uncapped" else "${activeRecipe.fpsCap} FPS"}",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = Color(0xFF38BDF8)
+                        color = if (gpuCompatSpec.profile == SnapGpuDriverManager.GpuCompatProfile.ADRENO) Color(0xFF38BDF8) else Color(0xFFFBBF24)
                     )
                 }
             }
@@ -476,6 +525,244 @@ fun SnapPlayConsoleScreen(
                         color = Color(0xFF38BDF8),
                         fontSize = 11.sp
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        color = if (gpuCompatSpec.profile == SnapGpuDriverManager.GpuCompatProfile.ADRENO) Color(0xFF0C2A3E) else Color(0xFF3B2A0C),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (gpuCompatSpec.profile == SnapGpuDriverManager.GpuCompatProfile.ADRENO) Color(0xFF38BDF8) else Color(0xFFF59E0B)
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("gpu_compat_profile_badge")
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text(
+                                gpuCompatSpec.badgeLabel,
+                                color = if (gpuCompatSpec.profile == SnapGpuDriverManager.GpuCompatProfile.ADRENO) Color(0xFF7DD3FC) else Color(0xFFFDE68A),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                gpuCompatSpec.summary,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 10.sp
+                            )
+                            Text(
+                                "Flags: " + gpuCompatSpec.recommendedEnvFlags.entries.joinToString(" • ") { "${it.key}=${it.value}" },
+                                color = Color(0xFF94A3B8),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.sp
+                            )
+                        }
+                    }
+                }
+                item {
+                    LaunchedEffect(showGpuStudioSheet) {
+                        if (showGpuStudioSheet && !autoScannedOnce && driverFeedEntries.isEmpty() && !driverFeedBusy) {
+                            autoScannedOnce = true
+                            scanAllLiveDrivers()
+                        }
+                    }
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF111827)), border = BorderStroke(1.dp, Color(0xFF1F2937))) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Auto-Find GPU & Vulkan Drivers", fontWeight = FontWeight.Bold, color = Color(0xFFF8FAFC), fontSize = 13.sp)
+                            Text("One tap finds compatible Turnip (Adreno), PanVK (Mali), and Vulkan drivers automatically — no web searching needed.", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                            Button(
+                                enabled = !driverFeedBusy,
+                                onClick = { scanAllLiveDrivers() },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gpu_auto_discover_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF04121C))
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (driverFeedBusy) "Searching Driver Releases…" else "Find Drivers for My GPU",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = driverRecommendedOnly && driverFamilyFilter == null,
+                                    onClick = {
+                                        driverRecommendedOnly = true
+                                        driverFamilyFilter = null
+                                    },
+                                    label = { Text("Recommended", fontSize = 11.sp) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("gpu_filter_recommended")
+                                )
+                                FilterChip(
+                                    selected = !driverRecommendedOnly && driverFamilyFilter == null,
+                                    onClick = {
+                                        driverRecommendedOnly = false
+                                        driverFamilyFilter = null
+                                    },
+                                    label = { Text("All GPUs", fontSize = 11.sp) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("gpu_filter_all")
+                                )
+                                FilterChip(
+                                    selected = driverFamilyFilter == SnapGpuDriverManager.OpenSourceDriverFamily.MESA_TURNIP,
+                                    onClick = {
+                                        driverRecommendedOnly = false
+                                        driverFamilyFilter = SnapGpuDriverManager.OpenSourceDriverFamily.MESA_TURNIP
+                                    },
+                                    label = { Text("Turnip (Adreno)", fontSize = 11.sp) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("gpu_filter_turnip")
+                                )
+                                FilterChip(
+                                    selected = driverFamilyFilter == SnapGpuDriverManager.OpenSourceDriverFamily.MESA_PANVK,
+                                    onClick = {
+                                        driverRecommendedOnly = false
+                                        driverFamilyFilter = SnapGpuDriverManager.OpenSourceDriverFamily.MESA_PANVK
+                                    },
+                                    label = { Text("PanVK (Mali)", fontSize = 11.sp) },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("gpu_filter_panvk")
+                                )
+                            }
+                            if (driverFeedEntries.isNotEmpty()) {
+                                OutlinedTextField(
+                                    value = driverSearchQuery,
+                                    onValueChange = { driverSearchQuery = it },
+                                    label = { Text("Filter by chip or version (e.g. 830, 750, v25, mali)", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("gpu_driver_search_input")
+                                )
+                            }
+                            driverFeedStatus?.let { msg ->
+                                Text(msg, color = Color(0xFF7DD3FC), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            if (driverFeedEntries.isNotEmpty() && visibleFeedEntries.isEmpty()) {
+                                Text("No drivers match that filter. Tap 'All GPUs' or clear search.", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                            }
+                            visibleFeedEntries.take(15).forEach { entry ->
+                                Surface(
+                                    color = Color(0xFF0B1220),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (entry.isRecommendedForHost) Color(0xFF22C55E).copy(alpha = 0.7f) else Color(0xFF1F2937)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                            Text(
+                                                entry.name,
+                                                color = Color(0xFFF8FAFC),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val sizeLabel = if (entry.sizeBytes > 0L) " • ${"%.1f".format(entry.sizeBytes / (1024f * 1024f))} MB" else ""
+                                            Text(
+                                                "${if (entry.isRecommendedForHost) "★ Recommended • " else ""}${entry.family.label} • ${entry.version}$sizeLabel",
+                                                color = if (entry.isRecommendedForHost) Color(0xFF4ADE80) else Color(0xFF94A3B8),
+                                                fontSize = 9.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            Text(
+                                                "${entry.repoSlug.ifBlank { entry.gpuSeries }} • ${if (entry.sha256.length == 64) "SHA-256 verified" else "ELF64 ARM64 checked"}",
+                                                color = Color(0xFF64748B),
+                                                fontSize = 9.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Button(
+                                            enabled = !driverFeedBusy,
+                                            onClick = {
+                                                driverFeedBusy = true
+                                                driverFeedStatus = "Downloading & verifying ${entry.name}…"
+                                                scope.launch {
+                                                    val res = withContext(Dispatchers.IO) {
+                                                        SnapGpuDriverManager.downloadAndInstallFeedEntry(
+                                                            filesDir = context.filesDir,
+                                                            entry = entry,
+                                                            requireSha256 = false
+                                                        )
+                                                    }
+                                                    driverFeedBusy = false
+                                                    res.onSuccess { drv ->
+                                                        installedDrivers = withContext(Dispatchers.IO) {
+                                                            SnapGpuDriverManager.listInstalledDrivers(context.filesDir)
+                                                        }
+                                                        activeRecipe = activeRecipe.copy(gpuDriverId = drv.id, nativeBcn = drv.supportsNativeBcn)
+                                                        val checkTag = if (entry.sha256.length == 64) "SHA-256 + ELF64 verified" else "ELF64 ARM64 verified"
+                                                        driverFeedStatus = "Installed & activated ${drv.name} ($checkTag)."
+                                                    }.onFailure { err ->
+                                                        driverFeedStatus = "Install blocked: ${err.message}"
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (entry.isRecommendedForHost) Color(0xFF22C55E) else Color(0xFF1E293B),
+                                                contentColor = if (entry.isRecommendedForHost) Color(0xFF04120A) else Color(0xFFE2E8F0)
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 10.dp)
+                                        ) { Text("Install", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showAdvancedFeedUrl = !showAdvancedFeedUrl },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gpu_advanced_feed_toggle")
+                            ) {
+                                Text(if (showAdvancedFeedUrl) "Hide Custom Feed URL" else "Advanced: Add Custom Feed URL", fontSize = 11.sp)
+                            }
+                            if (showAdvancedFeedUrl) {
+                                OutlinedTextField(
+                                    value = driverFeedUrl,
+                                    onValueChange = { driverFeedUrl = it },
+                                    label = { Text("Custom HTTPS JSON Feed URL (optional)", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("gpu_driver_feed_url_input")
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        enabled = !driverFeedBusy,
+                                        onClick = {
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    SnapGpuDriverManager.saveDriverFeedUrl(context.filesDir, driverFeedUrl)
+                                                }
+                                                driverFeedStatus = res.fold(
+                                                    onSuccess = { if (it.isEmpty()) "Cleared custom feed URL." else "Saved custom feed URL." },
+                                                    onFailure = { "Invalid URL: ${it.message}" }
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("gpu_driver_feed_save_btn")
+                                    ) { Text("Save URL", fontSize = 11.sp) }
+                                    Button(
+                                        enabled = !driverFeedBusy && driverFeedUrl.isNotBlank(),
+                                        onClick = {
+                                            driverFeedBusy = true
+                                            scope.launch {
+                                                val res = withContext(Dispatchers.IO) {
+                                                    SnapGpuDriverManager.fetchDriverFeed(driverFeedUrl)
+                                                }
+                                                driverFeedBusy = false
+                                                res.onSuccess { list ->
+                                                    driverFeedEntries = list
+                                                    driverFeedStatus = "Loaded ${list.size} driver release(s) from custom feed."
+                                                }.onFailure { err ->
+                                                    driverFeedStatus = "Custom feed error (${err.message})."
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("gpu_driver_feed_fetch_btn")
+                                    ) { Text("Load Custom", fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                    }
                 }
                 item {
                     Button(

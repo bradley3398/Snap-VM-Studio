@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ruralerides.snapvm.engine.SnapCheckpoint2ExtrasEngine
 import com.ruralerides.snapvm.engine.SnapDisplayPortPool
+import com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore
@@ -1439,6 +1440,79 @@ private fun DevAndSshTabContent(
                         },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) { Text("Install", fontSize = 12.sp) }
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(6.dp))
+            var aiBackend by remember { mutableStateOf(SnapEndgameSuiteEngine.LocalAiBackend.LLAMA_CPP) }
+            var useVulkan by remember { mutableStateOf(true) }
+            var modelPath by remember { mutableStateOf("/root/models/model.gguf") }
+            val spec = remember(aiBackend, useVulkan, modelPath) {
+                SnapEndgameSuiteEngine.buildLocalAiServerRecipe(
+                    backend = aiBackend,
+                    bindHost = "127.0.0.1",
+                    useVulkanIfAvailable = useVulkan,
+                    modelPath = modelPath
+                )
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = ToolsCardBg), border = BorderStroke(1.dp, ToolsAccent.copy(alpha = 0.6f))) {
+                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Local AI Server Recipe (Localhost-Safe)", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ToolsAccent)
+                    Text("SnapPorts: ${spec.snapPortLabel} • Default localhost-only (127.0.0.1)", fontSize = 10.sp, color = Color(0xFF94A3B8), fontFamily = FontFamily.Monospace)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SnapEndgameSuiteEngine.LocalAiBackend.entries.forEach { b ->
+                            FilterChip(
+                                selected = aiBackend == b,
+                                onClick = { aiBackend = b },
+                                label = { Text(b.label, fontSize = 11.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("tools_ai_backend_${b.id}")
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Auto-detect Vulkan GPU (CPU fallback)", fontSize = 11.sp, color = Color(0xFFE2E8F0))
+                        Switch(checked = useVulkan, onCheckedChange = { useVulkan = it })
+                    }
+                    if (aiBackend == SnapEndgameSuiteEngine.LocalAiBackend.LLAMA_CPP) {
+                        OutlinedTextField(
+                            value = modelPath,
+                            onValueChange = { modelPath = it },
+                            label = { Text("GGUF Model Path in Container", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("tools_ai_model_path_input")
+                        )
+                    }
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            scope.launch {
+                                onSetBusy(true)
+                                val res = withContext(Dispatchers.IO) {
+                                    SnapLinuxContainerEngine.runProotCommandStreaming(
+                                        context = context,
+                                        distroRoot = rootfsDir,
+                                        shellCommand = spec.shellCommand,
+                                        processTag = "snap_local_ai_${aiBackend.id}"
+                                    ) { line ->
+                                        SnapLinuxContainerLogStore.appendLinuxAuto(context.filesDir, instance.containerId, line)
+                                    }
+                                }
+                                onSetBusy(false)
+                                onBanner("${spec.snapPortLabel} exited (${res.exitCode}). Check Advanced Logs for output.")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("tools_launch_local_ai_btn"),
+                        colors = ButtonDefaults.buttonColors(containerColor = ToolsSuccess, contentColor = Color(0xFF04120A))
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Launch Local AI Server", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Launch ${aiBackend.label} (127.0.0.1:${spec.port})", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
                 }
             }
         }
