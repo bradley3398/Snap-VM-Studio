@@ -3466,8 +3466,8 @@ private fun SnapVmWineBottomNavigation(
                 icon = { Icon(Icons.Default.Apps, contentDescription = "Wine Containers") },
                 label = {
                     Text(
-                        "Containers",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 0.sp),
+                        "Prefixes",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = (-0.2).sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3569,7 +3569,7 @@ private fun SnapVmWineNavigationRail(
             selected = selectedTab == WineWorkspaceTab.CONTAINERS,
             onClick = { onSelectTab(WineWorkspaceTab.CONTAINERS) },
             icon = { Icon(Icons.Default.Apps, contentDescription = "Wine Containers") },
-            label = { Text("Containers", maxLines = 1, softWrap = false) },
+            label = { Text("Prefixes", maxLines = 1, softWrap = false) },
             colors = railColors,
             modifier = Modifier.testTag("wine_rail_tab_containers")
         )

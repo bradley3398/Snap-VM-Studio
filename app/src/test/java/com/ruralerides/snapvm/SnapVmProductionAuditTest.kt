@@ -3220,15 +3220,16 @@ class SnapVmProductionAuditTest {
                 File(this, "etc/debian_version").writeText("13.0\n")
             }
 
-            // 1. Borderless XFCE4 startup must launch xfwm4 --compositor=off --daemon BEFORE xfce4-panel & xfdesktop
+            // 1. Borderless XFCE4 startup must launch xfwm4 --compositor=off foreground-attached BEFORE xfce4-panel & xfdesktop
             val xfceCmd = SnapLinuxDesktopSessionManager.buildDesktopSessionShellCommand(
                 desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
                 enableConkyHud = true
             )
-            val idxXfwm4 = xfceCmd.indexOf("xfwm4 --compositor=off --daemon")
+            val idxXfwm4 = xfceCmd.indexOf("xfwm4 --compositor=off &")
             val idxPanel = xfceCmd.indexOf("xfce4-panel")
             val idxDesktop = xfceCmd.indexOf("xfdesktop --disable-wm-check")
-            assertTrue("XFCE4 session must launch xfwm4 --compositor=off --daemon", idxXfwm4 >= 0)
+            assertTrue("XFCE4 session must launch xfwm4 --compositor=off foreground-attached", idxXfwm4 >= 0)
+            assertFalse("XFCE4 session must NOT use --daemon fork fall-through", xfceCmd.contains("xfwm4 --compositor=off --daemon"))
             assertTrue("xfwm4 must launch BEFORE xfce4-panel", idxXfwm4 < idxPanel)
             assertTrue("xfwm4 must launch BEFORE xfdesktop", idxXfwm4 < idxDesktop)
             assertTrue("Conky must launch when enableConkyHud=true", xfceCmd.contains("conky -d"))
@@ -3355,7 +3356,8 @@ class SnapVmProductionAuditTest {
                     assertFalse("Script must NOT contain \\r\\n", text.contains("\r\n"))
                     assertFalse("Script must NOT contain nested sh -c / bash -c", text.contains("sh -c") || text.contains("bash -c"))
                     assertFalse("Script must NEVER concatenate fifi", text.contains("fifi"))
-                    assertTrue("Script must export DISPLAY=127.0.0.1:0", text.contains("export DISPLAY=\"127.0.0.1:0\""))
+                    assertTrue("Script must export leased SnapLinux DISPLAY=127.0.0.1:10 (never :0)", text.contains("export DISPLAY=\"127.0.0.1:10\""))
+                    assertFalse("Script must NEVER hardcode DISPLAY=127.0.0.1:0", text.contains("127.0.0.1:0"))
                     assertTrue("Script must export PULSE_SERVER", text.contains("export PULSE_SERVER=\"tcp:127.0.0.1:4713\""))
                     assertTrue("Script must export XDG_RUNTIME_DIR=/tmp/runtime-root", text.contains("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\""))
                     assertTrue("Script must export DBUS_FATAL_WARNINGS=0", text.contains("export DBUS_FATAL_WARNINGS=\"0\""))
@@ -5242,6 +5244,242 @@ class SnapVmProductionAuditTest {
         val restoreCmd = eng.buildLinuxDesktopRestoreCommand("/root/SnapShared/Backups/my'bak.tar.gz")
         assertTrue(restoreCmd.contains("my'\"'\"'bak.tar.gz"))
         assertTrue(restoreCmd.contains("tar -xzf"))
+    }
+
+    // =========================================================================
+    // SNAPLINUX HARDENING, LIVE URLS, WINE WIRING, QEMU & ASSET INTEGRITY TESTS
+    // =========================================================================
+
+    @Test
+    fun snapLinuxSessionScript_leasedDisplay10_noHardcodedZero_hardenedEnv_andForegroundXfce() {
+        val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            displayNumber = 10
+        )
+        assertTrue(script.contains("export DISPLAY=\"127.0.0.1:10\""))
+        assertFalse(script.contains("127.0.0.1:0"))
+        assertTrue(script.contains("export QT_QPA_PLATFORM=\"xcb\""))
+        assertTrue(script.contains("export NO_AT_BRIDGE=\"1\""))
+        assertTrue(script.contains("export LANG=\"C.UTF-8\""))
+        assertTrue(script.contains("export MOZ_DISABLE_CONTENT_SANDBOX=\"1\""))
+        assertTrue(script.contains("unset XAUTHORITY"))
+        assertTrue(script.contains("unset DBUS_SESSION_BUS_ADDRESS"))
+        assertTrue(script.contains("env DISPLAY=\"127.0.0.1:10\" dbus-run-session"))
+        assertFalse(script.contains("xfwm4 --compositor=off --daemon"))
+        assertTrue(script.contains("XFCE components failed to stay attached"))
+        assertTrue(script.contains("kill -0 \"\$WM_PID\""))
+    }
+
+    @Test
+    fun snapLinuxEarlyCrashWatchdog_flagsPrematureCode0ExitWithZeroMappedFrames() {
+        assertTrue(SnapLinuxDesktopSessionManager.evaluateEarlyCrash(exitCode = 0, elapsedMs = 4573L, hasFirstMappedFrame = false))
+        assertFalse(SnapLinuxDesktopSessionManager.evaluateEarlyCrash(exitCode = 0, elapsedMs = 4573L, hasFirstMappedFrame = true))
+        assertFalse(SnapLinuxDesktopSessionManager.evaluateEarlyCrash(exitCode = 0, elapsedMs = 60_000L, hasFirstMappedFrame = false))
+        assertTrue(SnapLinuxDesktopSessionManager.evaluateEarlyCrash(exitCode = 134, elapsedMs = 2000L, hasFirstMappedFrame = false))
+    }
+
+    @Test
+    fun snapLinuxLxqtConfig_qt6XcbDeps_batchedApk_andLiveRootfsUrls() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("snap_lxqt_test").toFile()
+        try {
+            val conf = SnapLinuxDesktopSessionManager.writeLxqtSessionConfig(tempRoot)
+            assertTrue(conf.readText().contains("window_manager=openbox"))
+
+            val alpineLxqt = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+                SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4,
+                SnapLinuxContainerEngine.PackageManagerKind.APK
+            )
+            assertTrue(alpineLxqt.contains("xcb-util-cursor"))
+            assertTrue(alpineLxqt.contains("openbox"))
+            assertTrue(alpineLxqt.contains("qt6-qtbase-x11"))
+
+            val debianLxqt = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+                SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4,
+                SnapLinuxContainerEngine.PackageManagerKind.APT
+            )
+            assertTrue(debianLxqt.contains("libxcb-cursor0"))
+            assertTrue(debianLxqt.contains("openbox"))
+
+            val apkScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+                distroId = "alpine_3_21",
+                pm = SnapLinuxContainerEngine.PackageManagerKind.APK,
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4,
+                includeTier2 = true
+            )
+            assertTrue(apkScript.contains("apk update"))
+            assertTrue(apkScript.contains("apk search -x"))
+            assertTrue(apkScript.contains("apk add --no-interactive \$TIER2_AVAIL"))
+            assertFalse(apkScript.contains("apk add --no-cache \"\$pkg\""))
+
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = tempRoot,
+                distroId = "ubuntu_24_04",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.APT
+            )
+            val nss = File(tempRoot, "etc/nsswitch.conf").readText()
+            assertTrue(nss.contains("hosts: files dns"))
+
+            // No dead debuerreotype rootfs.tar.xz URLs anywhere in catalog
+            assertTrue(SnapLinuxContainerEngine.DISTRO_CATALOG.none { it.rootfsUrlArm64.contains("rootfs.tar.xz") && it.rootfsUrlArm64.contains("debuerreotype") })
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.DEBIAN_FALLBACK_MIRRORS.none { it.contains("cloudfront.debian.net") })
+
+            // Dynamic index parsers & magic-byte archive detection
+            val lxcUrl = SnapLinuxContainerEngine.parseLxcIndexUrl(
+                "debian;trixie;arm64;default;20261201_05:24;/images/debian/trixie/arm64/default/20261201_05:24/",
+                "debian", "trixie"
+            )
+            assertEquals("https://images.linuxcontainers.org/images/debian/trixie/arm64/default/20261201_05:24/rootfs.tar.xz", lxcUrl)
+
+            val alpineUrl = SnapLinuxContainerEngine.parseAlpineLatestReleaseUrl(
+                "file: alpine-minirootfs-3.25.0-aarch64.tar.gz\n"
+            )
+            assertEquals("https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-minirootfs-3.25.0-aarch64.tar.gz", alpineUrl)
+
+            assertEquals(SnapLinuxContainerEngine.ArchiveCompression.GZIP, SnapLinuxContainerEngine.detectArchiveFormat(byteArrayOf(0x1F, 0x8B.toByte(), 0, 0, 0, 0), 6))
+            assertEquals(SnapLinuxContainerEngine.ArchiveCompression.XZ, SnapLinuxContainerEngine.detectArchiveFormat(byteArrayOf(0xFD.toByte(), '7'.code.toByte(), 'z'.code.toByte(), 'X'.code.toByte(), 'Z'.code.toByte(), 0x00), 6))
+            assertEquals(SnapLinuxContainerEngine.ArchiveCompression.ZSTD, SnapLinuxContainerEngine.detectArchiveFormat(byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte(), 0, 0), 6))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun wineBinaryWiringAndStability_stagingScrub_overrideMerge_elfIcd_andEnv() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("snap_wine_wire_test").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+            val prefixDir = File(tempRoot, "prefix").apply { mkdirs() }
+
+            // Staging folder detection & scrub
+            val stagingDir = File(filesDir, "wine_rootfs/bionic_proton_x86_64_staging_123").apply { mkdirs() }
+            File(stagingDir, "partial.bin").writeText("tmp")
+            val goodDir = File(filesDir, "wine_rootfs/bionic_proton_11_arm64ec/bin").apply { mkdirs() }
+            File(goodDir, "wine").writeBytes(ByteArray(8192))
+            assertTrue(com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.isStagingDirName(stagingDir.name))
+            val removed = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.purgeStaleStagingDirectories(filesDir)
+            assertEquals(listOf("bionic_proton_x86_64_staging_123"), removed)
+            assertFalse(stagingDir.exists())
+            assertTrue(goodDir.exists())
+
+            // Deterministic WINEDLLOVERRIDES merger (no stale d3d11=n when switching to WineD3D)
+            val merged = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.resolveWrapperOverrides(
+                dxvkMode = "wined3d",
+                enableNvapi = false,
+                useCncDdraw = true,
+                existingOverrides = "d3d11=n;dxgi=n;ddraw=b;winemenubuilder.exe=d"
+            )
+            assertTrue(merged.contains("d3d11=b"))
+            assertFalse(merged.contains("d3d11=n"))
+            assertTrue(merged.contains("ddraw=n,b"))
+            assertTrue(merged.contains("winemenubuilder.exe=d"))
+
+            // ELF64 ARM64 Turnip ICD validation & auto-routing + corrupt fallback
+            val a8Dir = File(filesDir, "wine_turnip_a8xx").apply { mkdirs() }
+            val validSo = File(a8Dir, "libvulkan_freedreno.so")
+            validSo.writeBytes(buildMinimalElfHeader(183))
+            assertTrue(com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.validateElf64Arm64(validSo))
+
+            val resolved = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.resolveOptimalVulkanIcd(filesDir, isAdreno8xxOr7xx = true, isAdreno6xx = false)
+            assertNotNull(resolved.icdJsonFile)
+            assertTrue(resolved.icdJsonFile!!.readText().contains("libvulkan_freedreno.so"))
+            assertFalse(resolved.usedFallback)
+
+            // Replace with invalid x86_64 ELF -> must fall back safely
+            validSo.writeBytes(buildMinimalElfHeader(62))
+            val fallback = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.resolveOptimalVulkanIcd(filesDir, isAdreno8xxOr7xx = true, isAdreno6xx = false)
+            assertNull(fallback.icdJsonFile)
+            assertTrue(fallback.usedFallback)
+
+            // Hardened env, dxvk.conf, shader caches, LAA, VKD3D_CONFIG & dosdevices
+            val env = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.buildHardenedLaunchEnv(
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                prefixDir = prefixDir,
+                prefixId = "my_game",
+                displayNumber = 2,
+                pulseLatencyMs = 40,
+                fpsCap = 60,
+                hudPreset = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.DxvkHudPreset.FPS_ONLY,
+                isArm64EcOrX86_64Proton = true,
+                enableGplAsync = true
+            )
+            assertEquals("127.0.0.1:2", env["DISPLAY"])
+            assertEquals("win64", env["WINEARCH"])
+            assertEquals("1", env["WINE_LARGE_ADDRESS_AWARE"])
+            assertEquals("no_upload_hvv", env["VKD3D_CONFIG"])
+            assertEquals("40", env["PULSE_LATENCY_MSEC"])
+            assertEquals("fps", env["DXVK_HUD"])
+            assertEquals("1", env["DXVK_ASYNC"])
+            assertTrue(File(prefixDir, "dxvk.conf").readText().contains("dxgi.maxFrameRate = 60"))
+            assertTrue(env["TMPDIR"]!!.contains("wine_tmp/my_game"))
+
+            val audit = com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.auditAndRewirePrefix(filesDir, prefixDir)
+            assertTrue(File(prefixDir, "dosdevices/c:").exists() || java.nio.file.Files.isSymbolicLink(File(prefixDir, "dosdevices/c:").toPath()))
+            assertTrue(audit.entries.isNotEmpty())
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
+    }
+
+    @Test
+    fun qemuHardening_andUniversalAssetIntegrity_plusFallbackLadder() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("snap_qemu_hard_test").toFile()
+        try {
+            val biosDir = File(tempRoot, "qemu_bios").apply { mkdirs() }
+            val vmDir = File(tempRoot, "vm1").apply { mkdirs() }
+            File(biosDir, "edk2-arm-vars.fd").writeBytes(ByteArray(1024) { 0x42 })
+
+            // CPU pauth-impdef only on AArch64 TCG
+            assertEquals("max,pauth-impdef=on", com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.resolveCpuArg(isArm64 = true, requestedCpu = "max", useKvm = false))
+            assertEquals("max", com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.resolveCpuArg(isArm64 = false, requestedCpu = "max", useKvm = false))
+            assertEquals("host", com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.resolveCpuArg(isArm64 = true, requestedCpu = "host", useKvm = true))
+
+            // Adaptive TCG accelerator
+            assertEquals("tcg,thread=multi,tb-size=512", com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.resolveTcgAccelerator(false, availableHostMb = 8192))
+            assertEquals("tcg,thread=single,tb-size=128", com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.resolveTcgAccelerator(false, availableHostMb = 8192, safeSingleThread = true))
+
+            // Per-VM writable uefi_vars.fd isolation
+            val varsFile = com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.ensurePerVmUefiVars(biosDir, vmDir, isArm64 = true)
+            assertNotNull(varsFile)
+            assertEquals(1024L, varsFile!!.length())
+
+            // VGA ROM fallback when vgabios-qxl.bin absent
+            val vga = com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.resolveSafeVgaDevice("qxl-vga", biosDir, isArm64Uefi = false)
+            assertEquals("std", vga.vgaArg)
+            assertTrue(vga.usedFallback)
+
+            // RAM clamp
+            val clamped = com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.clampVmRamMb(requestedMb = 6144, availableHostMb = 4096)
+            assertTrue(clamped.wasClamped)
+            assertEquals(2560, clamped.finalRamMb)
+
+            // QCOW2 header magic
+            val qcow = File(tempRoot, "disk.qcow2").apply { writeBytes(byteArrayOf(0x51, 0x46, 0x49, 0xFB.toByte(), 0, 0, 0, 3)) }
+            assertTrue(com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.isValidQcow2Header(qcow))
+
+            // VVFAT 400 MB guard
+            val exDir = File(tempRoot, "exchange").apply { mkdirs() }
+            File(exDir, "note.txt").writeText("hello")
+            val vvOk = com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.evaluateVvfatExchange(exDir, "virtio", maxMb = 400)
+            assertTrue(vvOk.allowed)
+            assertTrue(vvOk.driveFlag!!.contains("file=fat:rw:"))
+
+            // QMP stderr diagnosis
+            val diags = com.ruralerides.snapvm.engine.SnapQemuHardeningEngine.diagnoseQemuStderr(
+                "qemu-system-x86_64: Failed to get \"write\" lock\nNo bootable device."
+            )
+            assertEquals(2, diags.size)
+
+            // Universal Asset Integrity & 3-Engine Fallback Ladder
+            val report = com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine.auditAllEngines(tempRoot, nativeLibraryDir = null)
+            assertTrue(report.items.isNotEmpty())
+            assertEquals("VirGL", com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine.nextFallbackStep(com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine.EngineKind.SNAPLINUX, "Turnip+Zink"))
+            assertEquals("wine_turnip_vk", com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine.nextFallbackStep(com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine.EngineKind.WINE, "wine_turnip_a8xx"))
+            assertEquals("std VGA / ramfb + Multi-Thread TCG", com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine.nextFallbackStep(com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine.EngineKind.QEMU, "QXL/SVGA/VirtIO-GPU + Multi-Thread TCG"))
+        } finally {
+            RootfsSafeIo.deleteDirectoryNoFollow(tempRoot)
+        }
     }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {

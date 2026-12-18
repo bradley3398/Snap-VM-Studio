@@ -749,6 +749,37 @@ fun SnapSuiteDashboardSheet(
                                 ) {
                                     Text(if (runningSelfCheck) "Running Self-Check…" else "Run Full System Self-Check", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    enabled = !runningSelfCheck,
+                                    onClick = {
+                                        runningSelfCheck = true
+                                        scope.launch {
+                                            val report = withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    java.io.File(context.filesDir, "qemu_bios").mkdirs()
+                                                    java.io.File(context.filesDir, "SnapShared/VmExchange").mkdirs()
+                                                    com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.auditAndRewirePrefix(
+                                                        filesDir = context.filesDir,
+                                                        prefixDir = null
+                                                    )
+                                                    SnapSystemReadinessAndSelfCheckEngine.runFullSystemSelfCheck(context)
+                                                }.getOrNull()
+                                            }
+                                            selfCheckReport = report
+                                            runningSelfCheck = false
+                                            statusText = if (report != null) {
+                                                "Repair & re-audit complete: ${report.passCount} PASS • ${report.warnCount} WARN • ${report.failCount} FAIL"
+                                            } else {
+                                                "Repair finished with warnings."
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("suite_repair_all_missing_btn"),
+                                    border = BorderStroke(1.dp, SuiteAccent.copy(alpha = 0.65f))
+                                ) {
+                                    Text("Repair All Missing Files", color = SuiteAccent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                }
                                 selfCheckReport?.let { rep ->
                                     Spacer(Modifier.height(6.dp))
                                     val summaryColor = when (rep.overallSeverity) {

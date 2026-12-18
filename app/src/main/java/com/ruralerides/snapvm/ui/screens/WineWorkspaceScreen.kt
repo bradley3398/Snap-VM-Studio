@@ -2690,7 +2690,11 @@ private fun scanWineOnlyBinaryInventory(filesDir: File, nativeLibraryDir: String
     val wineRootfs = File(filesDir, "wine_rootfs")
     if (wineRootfs.isDirectory) {
         wineRootfs.walkTopDown().maxDepth(4)
-            .filter { it.isFile && (it.name == "wine" || it.name == "wine64") && it.length() > 4096L }
+            .onEnter { !com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.isStagingDirName(it.name) }
+            .filter {
+                it.isFile && (it.name == "wine" || it.name == "wine64") && it.length() > 4096L &&
+                    !com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.isPathInsideStagingDir(it.absolutePath)
+            }
             .forEach { wineBin ->
                 entries += WineInventoryEntry(
                     name = "${wineBin.parentFile?.parentFile?.name ?: "wine_rootfs"}/bin/${wineBin.name}",

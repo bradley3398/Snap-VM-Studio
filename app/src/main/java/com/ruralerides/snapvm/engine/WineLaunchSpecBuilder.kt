@@ -862,6 +862,11 @@ object WineLaunchSpecBuilder {
             val resolvedHome = existingHome ?: prefixHome.absolutePath
             env["WINEPREFIX"] = prefixDir.absolutePath
             env["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
+            env.putIfAbsent("DXVK_STATE_CACHE_PATH", File(prefixDir, "shader_cache/dxvk").apply { mkdirs() }.absolutePath)
+            env.putIfAbsent("VKD3D_SHADER_CACHE_PATH", File(prefixDir, "shader_cache/vkd3d").apply { mkdirs() }.absolutePath)
+            env.putIfAbsent("WINE_LARGE_ADDRESS_AWARE", "1")
+            env.putIfAbsent("STAGING_SHARED_MEMORY", "1")
+            env.putIfAbsent("VKD3D_CONFIG", "no_upload_hvv")
             env["HOME"] = resolvedHome
             env["TMPDIR"] = resolvedTmp
             env["TMP"] = resolvedTmp
@@ -879,6 +884,10 @@ object WineLaunchSpecBuilder {
             if (!isWinebootInit) {
                 WineOleShortcutShim.applyDllOverrides(env)
             }
+            env["WINEDLLOVERRIDES"]?.let { cur ->
+                val merged = WineBinaryWiringAndStabilityEngine.mergeWineDllOverrides(cur)
+                if (merged.isNotBlank()) env["WINEDLLOVERRIDES"] = merged
+            }
         }
         val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
         env["LC_ALL"] = resolvedLocale
@@ -888,6 +897,7 @@ object WineLaunchSpecBuilder {
         val fontsConf = File(sysrootBase, "etc/fonts/fonts.conf")
         if (fontsConf.exists()) {
             env["FONTCONFIG_FILE"] = fontsConf.absolutePath
+            fontsConf.parentFile?.absolutePath?.let { env["FONTCONFIG_PATH"] = it }
         }
         val caCerts = File(sysrootBase, "etc/ssl/certs/ca-certificates.crt")
         if (caCerts.exists()) {

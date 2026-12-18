@@ -230,8 +230,16 @@ object SnapLinuxDesktopSessionManager {
     /**
      * Evaluates whether a non-zero desktop process exit qualifies for the Early-Crash Watchdog (<15s).
      */
+    /**
+     * Early-Crash Watchdog: flags non-zero exits before [EARLY_CRASH_WATCHDOG_MS] or without a mapped frame,
+     * AND flags silent premature `code=0` exits (<15s with 0 mapped X11 windows) so a forked/failed DE
+     * never leaves users staring at a blank backdrop.
+     */
     fun evaluateEarlyCrash(exitCode: Int, elapsedMs: Long, hasFirstMappedFrame: Boolean): Boolean =
-        exitCode != 0 && (elapsedMs < EARLY_CRASH_WATCHDOG_MS || !hasFirstMappedFrame)
+        when {
+            exitCode != 0 -> elapsedMs < EARLY_CRASH_WATCHDOG_MS || !hasFirstMappedFrame
+            else -> elapsedMs < EARLY_CRASH_WATCHDOG_MS && !hasFirstMappedFrame
+        }
 
     fun markFirstMappedFrameReceived() {
         val cur = _state.value
@@ -305,7 +313,7 @@ object SnapLinuxDesktopSessionManager {
         pulseServerEndpoint: String = "127.0.0.1:4713",
         dpi: Int = config?.dpi ?: 120,
         scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f),
-        displayNumber: Int = 0
+        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN
     ): String {
         val safeDpi = dpi.coerceIn(96, 240)
         val intScale = if (scaleFactor >= 1.75f) 2 else 1
@@ -386,34 +394,47 @@ object SnapLinuxDesktopSessionManager {
         val deLaunchBlock = when (desktopProfile) {
             SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> buildString {
                 append("if command -v xfconfd >/dev/null 2>&1; then\n")
-                append("    xfconfd >/dev/null 2>&1 &\n")
+                append("    xfconfd &\n")
                 append("fi\n\n")
                 append("if command -v xfwm4 >/dev/null 2>&1; then\n")
-                append("    xfwm4 --compositor=off --daemon >/tmp/xfwm4.log 2>&1 &\n")
-                append("    XFWM_WAIT=0\n")
-                append("    while [ \"\$XFWM_WAIT\" -lt 25 ]; do\n")
-                append("        if pgrep -x xfwm4 >/dev/null 2>&1; then\n")
-                append("            break\n")
-                append("        fi\n")
-                append("        sleep 0.1\n")
-                append("        XFWM_WAIT=\$((XFWM_WAIT + 1))\n")
-                append("    done\n")
-                append("    sleep 0.2\n")
+                append("    echo \"[SnapLinux] Starting XFCE4 components foreground-attached on DISPLAY=\$DISPLAY\"\n")
+                append("    xfwm4 --compositor=off &\n")
+                append("    WM_PID=\$!\n")
+                append("    sleep 0.4\n")
+                append("    PANEL_PID=\"\"\n")
                 append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
-                append("        xfce4-panel --disable-wm-check >/tmp/xfce4-panel.log 2>&1 &\n")
+                append("        xfce4-panel --disable-wm-check &\n")
+                append("        PANEL_PID=\$!\n")
                 append("    fi\n")
                 append("    if command -v xfdesktop >/dev/null 2>&1; then\n")
-                append("        xfdesktop --disable-wm-check >/tmp/xfdesktop.log 2>&1 &\n")
+                append("        xfdesktop --disable-wm-check &\n")
+                append("    fi\n")
+                append("    if command -v xfsettingsd >/dev/null 2>&1; then\n")
+                append("        xfsettingsd --sm-client-disable &\n")
                 append("    fi\n")
                 append("    if command -v xfce4-notifyd >/dev/null 2>&1; then\n")
-                append("        xfce4-notifyd >/dev/null 2>&1 &\n")
+                append("        xfce4-notifyd &\n")
                 append("    fi\n")
                 if (enableConkyHud) {
                     append("    if command -v conky >/dev/null 2>&1 && [ -f /root/.config/conky/conky.conf ]; then\n")
                     append("        conky -d -c /root/.config/conky/conky.conf >/dev/null 2>&1 &\n")
                     append("    fi\n")
                 }
-                append("    wait\n")
+                append("    sleep 0.8\n")
+                append("    WM_ALIVE=0\n")
+                append("    PANEL_ALIVE=0\n")
+                append("    if kill -0 \"\$WM_PID\" 2>/dev/null; then WM_ALIVE=1; fi\n")
+                append("    if [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null; then PANEL_ALIVE=1; fi\n")
+                append("    if [ \"\$WM_ALIVE\" -eq 0 ] && [ \"\$PANEL_ALIVE\" -eq 0 ]; then\n")
+                append("        echo \"[SnapLinux ERROR] XFCE components failed to stay attached to \$DISPLAY\"\n")
+                append("        exit 1\n")
+                append("    fi\n")
+                append("    # Keep session alive in foreground while WM or Panel remains running\n")
+                append("    while kill -0 \"\$WM_PID\" 2>/dev/null || { [ -n \"\$PANEL_PID\" ] && kill -0 \"\$PANEL_PID\" 2>/dev/null; }; do\n")
+                append("        sleep 1\n")
+                append("    done\n")
+                append("    echo \"[SnapLinux] XFCE4 session ended on \$DISPLAY\"\n")
+                append("    exit 0\n")
                 append("else\n")
                 append("    exec startxfce4\n")
                 append("fi\n")
@@ -453,28 +474,44 @@ object SnapLinuxDesktopSessionManager {
             }
             append("export HOME=\"/root\"\n")
             append("export USER=\"root\"\n")
+            append("export LANG=\"C.UTF-8\"\n")
+            append("export LC_ALL=\"C.UTF-8\"\n")
             append("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\"\n")
             append("export DBUS_FATAL_WARNINGS=\"0\"\n")
             append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
             append("export GTK_THEME=\"${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}\"\n")
+            append("export GDK_BACKEND=\"x11\"\n")
             append("export GDK_SCALE=\"$intScale\"\n")
             append("export GDK_DPI_SCALE=\"$invDpiScale\"\n")
+            append("export NO_AT_BRIDGE=\"1\"\n")
+            append("export QT_QPA_PLATFORM=\"xcb\"\n")
             append("export QT_SCALE_FACTOR=\"$qtScale\"\n")
             append("export QT_AUTO_SCREEN_SCALE_FACTOR=\"1\"\n")
             append("export QT_X11_NO_MITSHM=\"1\"\n")
+            append("export MOZ_DISABLE_CONTENT_SANDBOX=\"1\"\n")
+            append("export MOZ_FAKE_NO_SANDBOX=\"1\"\n")
+            append("export ELECTRON_DISABLE_SANDBOX=\"1\"\n")
             append("export XCURSOR_THEME=\"SnapOS-Cursor\"\n")
             append("export XCURSOR_SIZE=\"$cursorSize\"\n")
             append("export XFT_DPI=\"$safeDpi\"\n")
+            append("unset SESSION_MANAGER\n")
+            append("unset XAUTHORITY\n")
             append(gpuExports)
             append("\n")
-            append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/.config\n")
+            append("rm -rf /tmp/.ICE-unix /tmp/dbus-* /root/.Xauthority 2>/dev/null || true\n")
+            append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/.config 2>/dev/null || true\n")
             append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
-            append("chmod 700 /tmp/runtime-root 2>/dev/null || true\n\n")
+            append("chmod 0700 /tmp/runtime-root 2>/dev/null || true\n\n")
             append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
-            append("    exec dbus-run-session -- /bin/sh $DESKTOP_SESSION_SCRIPT_GUEST_PATH --in-dbus\n")
+            append("    unset DBUS_SESSION_BUS_ADDRESS\n")
+            append("    rm -rf /tmp/runtime-root/* 2>/dev/null || true\n")
+            append("    mkdir -p /tmp/runtime-root 2>/dev/null || true\n")
+            append("    chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
+            append("    exec env DISPLAY=\"127.0.0.1:$displayNumber\" dbus-run-session -- /bin/sh $DESKTOP_SESSION_SCRIPT_GUEST_PATH --in-dbus\n")
             append("fi\n\n")
             append("if [ -f /etc/profile.d/snapvm_hidpi.sh ]; then\n")
             append("    . /etc/profile.d/snapvm_hidpi.sh\n")
+            append("    export DISPLAY=\"127.0.0.1:$displayNumber\"\n")
             append("fi\n")
             append("if [ -f /root/.Xresources ] && command -v xrdb >/dev/null 2>&1; then\n")
             append("    xrdb -merge /root/.Xresources 2>/dev/null || true\n")
@@ -497,6 +534,30 @@ object SnapLinuxDesktopSessionManager {
         return script.replace("\r\n", "\n").replace("\r", "\n")
     }
 
+    /**
+     * Writes `<home>/.config/lxqt/session.conf` via [RootfsSafeIo] so `startlxqt` always launches
+     * with a real window manager (`openbox` preferred, falling back to `xfwm4`).
+     */
+    fun writeLxqtSessionConfig(distroRoot: File, homeRelative: String = "root"): File {
+        val wm = when {
+            SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "openbox") -> "openbox"
+            SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "xfwm4") -> "xfwm4"
+            else -> "openbox"
+        }
+        val content = buildString {
+            append("[General]\n")
+            append("window_manager=$wm\n")
+            append("leave_confirmation=false\n")
+            append("lock_screen_before_power_actions=false\n")
+        }
+        return RootfsSafeIo.safeWriteRootfsText(
+            rootfsDir = distroRoot,
+            relativePath = "${homeRelative.trim('/')}/.config/lxqt/session.conf",
+            content = content,
+            executable = false
+        )
+    }
+
     fun writeDesktopSessionScript(
         distroRoot: File,
         desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile,
@@ -506,7 +567,7 @@ object SnapLinuxDesktopSessionManager {
         pulseServerEndpoint: String = "127.0.0.1:4713",
         dpi: Int = config?.dpi ?: 120,
         scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f),
-        displayNumber: Int = 0
+        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN
     ): File {
         val content = generateDesktopSessionScript(
             desktopProfile = desktopProfile,
@@ -534,7 +595,7 @@ object SnapLinuxDesktopSessionManager {
         config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
         isAdrenoGpu: Boolean = false,
         extraEnv: Map<String, String> = emptyMap(),
-        displayNumber: Int = 0
+        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN
     ): Pair<List<String>, Map<String, String>> {
         val guestShell = if (SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
         return SnapLinuxContainerEngine.buildProotCommand(
@@ -889,6 +950,17 @@ object SnapLinuxDesktopSessionManager {
                 bootStageLabel = "Connecting Desktop Frame",
                 statusMessage = "Booting ${desktopProfile.label} (${effectiveConfig.desktopLayout.label}) on DISPLAY=$boundDisplayEnv..."
             )
+            // Always ensure LXQt has an explicit window manager configured
+            if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4) {
+                runCatching { writeLxqtSessionConfig(effectiveInstance.rootDir) }
+            }
+            // Refresh writable /dev/shm & /etc/nsswitch.conf & fake_proc before every boot
+            runCatching {
+                SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                    distroRoot = effectiveInstance.rootDir,
+                    distroId = effectiveInstance.distro.id
+                )
+            }
             val pulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()
             writeDesktopSessionScript(
                 distroRoot = effectiveInstance.rootDir,
@@ -904,9 +976,17 @@ object SnapLinuxDesktopSessionManager {
             val extraEnv = linkedMapOf(
                 "DISPLAY" to boundDisplayEnv,
                 "GTK_THEME" to SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME,
+                "GDK_BACKEND" to "x11",
+                "NO_AT_BRIDGE" to "1",
+                "LANG" to "C.UTF-8",
+                "LC_ALL" to "C.UTF-8",
+                "QT_QPA_PLATFORM" to "xcb",
+                "QT_X11_NO_MITSHM" to "1",
+                "MOZ_DISABLE_CONTENT_SANDBOX" to "1",
+                "MOZ_FAKE_NO_SANDBOX" to "1",
+                "ELECTRON_DISABLE_SANDBOX" to "1",
                 "DBUS_FATAL_WARNINGS" to "0",
                 "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
-                "QT_X11_NO_MITSHM" to "1",
                 "XCURSOR_THEME" to "SnapOS-Cursor"
             )
             if (effectiveConfig.pulseAudioEnabled) {
@@ -973,15 +1053,18 @@ object SnapLinuxDesktopSessionManager {
 
                 if (_state.value.phase == DesktopPhase.RUNNING || _state.value.phase == DesktopPhase.LAUNCHING_SESSION) {
                     val isEarlyCrash = evaluateEarlyCrash(code, elapsed, _state.value.hasFirstMappedFrame)
+                    if (isEarlyCrash) {
+                        appendLog("[SnapLinux ERROR] Desktop session exited prematurely (code=$code, elapsed=${elapsed}ms, 0 X11 windows mapped)")
+                    }
                     val summary = when {
+                        isEarlyCrash -> "Desktop exited prematurely after ${elapsed / 1000}s (code=$code, 0 X11 windows). Use Recovery Pills below."
                         code == 0 -> "Desktop session closed cleanly."
-                        isEarlyCrash -> "Desktop exited early after ${elapsed / 1000}s (exit=$code). Use Recovery Pills below."
                         else -> "Desktop exited with code $code."
                     }
                     _state.value = _state.value.copy(
-                        phase = if (code == 0) DesktopPhase.IDLE else DesktopPhase.ERROR,
+                        phase = if (isEarlyCrash || code != 0) DesktopPhase.ERROR else DesktopPhase.IDLE,
                         earlyCrashDetected = isEarlyCrash,
-                        lastErrorSummary = if (code != 0) summary else "",
+                        lastErrorSummary = if (isEarlyCrash || code != 0) summary else "",
                         statusMessage = summary
                     )
                 }

@@ -262,19 +262,87 @@ object SnapLinuxContainerEngine {
         val durationMs: Long
     )
 
+    enum class ArchiveCompression { GZIP, XZ, ZSTD, RAW_TAR }
+
+    /**
+     * Detects tar archive compression purely from stream header magic bytes
+     * (`1F 8B` gzip, `FD 37 7A 58 5A 00` xz, `28 B5 2F FD` zstd) so `.tar.gz`/`.tar.xz`/`.tar.zst`
+     * fallbacks extract seamlessly regardless of URL filename extension.
+     */
+    fun detectArchiveFormat(magic: ByteArray, length: Int, fileNameHint: String = ""): ArchiveCompression {
+        if (length >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()) {
+            return ArchiveCompression.GZIP
+        }
+        if (length >= 6 &&
+            magic[0] == 0xFD.toByte() && magic[1] == '7'.code.toByte() &&
+            magic[2] == 'z'.code.toByte() && magic[3] == 'X'.code.toByte() &&
+            magic[4] == 'Z'.code.toByte() && magic[5] == 0x00.toByte()
+        ) {
+            return ArchiveCompression.XZ
+        }
+        if (length >= 4 &&
+            magic[0] == 0x28.toByte() && magic[1] == 0xB5.toByte() &&
+            magic[2] == 0x2F.toByte() && magic[3] == 0xFD.toByte()
+        ) {
+            return ArchiveCompression.ZSTD
+        }
+        val lower = fileNameHint.lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".gz") || lower.endsWith(".tgz") -> ArchiveCompression.GZIP
+            lower.endsWith(".xz") || lower.endsWith(".txz") -> ArchiveCompression.XZ
+            lower.endsWith(".zst") || lower.endsWith(".tzst") -> ArchiveCompression.ZSTD
+            else -> ArchiveCompression.RAW_TAR
+        }
+    }
+
+    /**
+     * Parses `https://images.linuxcontainers.org/meta/1.0/index-system` for the latest matching
+     * `<distro>;<release>;arm64;default;<date>;<path>` entry and returns its full `rootfs.tar.xz` URL.
+     */
+    fun parseLxcIndexUrl(indexText: String, distro: String, release: String, arch: String = "arm64", variant: String = "default"): String? {
+        val candidates = indexText.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .mapNotNull { line ->
+                val parts = line.split(";")
+                if (parts.size >= 6 &&
+                    parts[0].equals(distro, ignoreCase = true) &&
+                    parts[1].equals(release, ignoreCase = true) &&
+                    parts[2].equals(arch, ignoreCase = true) &&
+                    parts[3].equals(variant, ignoreCase = true)
+                ) {
+                    val buildStamp = parts[4]
+                    val relPath = parts[5].trimStart('/').trimEnd('/')
+                    buildStamp to "https://images.linuxcontainers.org/$relPath/rootfs.tar.xz"
+                } else null
+            }
+            .sortedByDescending { it.first }
+            .toList()
+        return candidates.firstOrNull()?.second
+    }
+
+    /**
+     * Parses Alpine Linux's `latest-releases.yaml` for the newest `alpine-minirootfs-*-aarch64.tar.gz`.
+     */
+    fun parseAlpineLatestReleaseUrl(yamlText: String): String? {
+        val fileRegex = Regex("""file:\s*(alpine-minirootfs-[0-9.]+-aarch64\.tar\.gz)""")
+        val match = fileRegex.find(yamlText)?.groupValues?.getOrNull(1) ?: return null
+        return "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/$match"
+    }
+
     val DISTRO_CATALOG: List<LinuxDistroSpec> = listOf(
         LinuxDistroSpec(
             id = "alpine_3_21",
             displayName = "Alpine Linux (Fast Default)",
-            version = "3.21.3",
+            version = "latest-stable",
             pkgManager = PackageManagerKind.APK,
-            rootfsUrlArm64 = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz",
+            rootfsUrlArm64 = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-minirootfs-3.25.0-aarch64.tar.gz",
             fallbackUrlsArm64 = listOf(
-                "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.2-aarch64.tar.gz",
+                "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz",
                 "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.6-aarch64.tar.gz"
             ),
             approxSizeMb = 4,
-            description = "Ultra-fast ~3.5 MB aarch64 minirootfs with instant apk installs, XFCE4 desktop, and sub-second boot.",
+            description = "Ultra-fast ~4 MB aarch64 minirootfs with batched apk installs, XFCE4/LXQt desktops, and dynamic latest-stable resolution.",
             defaultShell = "/bin/sh"
         ),
         LinuxDistroSpec(
@@ -282,21 +350,46 @@ object SnapLinuxContainerEngine {
             displayName = "Debian 13 Trixie",
             version = "13 (Trixie)",
             pkgManager = PackageManagerKind.APT,
-            rootfsUrlArm64 = "https://github.com/debuerreotype/docker-debian-artifacts/raw/dist-arm64v8/trixie/rootfs.tar.xz",
+            rootfsUrlArm64 = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/oci/blobs/rootfs.tar.gz",
             fallbackUrlsArm64 = listOf(
-                "https://github.com/debuerreotype/docker-debian-artifacts/raw/dist-arm64v8/bookworm/rootfs.tar.xz"
+                "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/bookworm/oci/blobs/rootfs.tar.gz"
             ),
             approxSizeMb = 48,
             description = "Full ARM64 Debian Trixie rootfs ideal for XFCE4 desktop, Firefox, LibreOffice, and compilers."
         ),
         LinuxDistroSpec(
+            id = "debian_12",
+            displayName = "Debian 12 Bookworm",
+            version = "12 (Bookworm)",
+            pkgManager = PackageManagerKind.APT,
+            rootfsUrlArm64 = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/bookworm/oci/blobs/rootfs.tar.gz",
+            fallbackUrlsArm64 = listOf(
+                "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/oci/blobs/rootfs.tar.gz"
+            ),
+            approxSizeMb = 46,
+            description = "Rock-solid Debian 12 Bookworm ARM64 LTS rootfs with broad package compatibility."
+        ),
+        LinuxDistroSpec(
+            id = "ubuntu_26_04",
+            displayName = "Ubuntu 26.04 LTS (Resolute)",
+            version = "26.04.1 LTS",
+            pkgManager = PackageManagerKind.APT,
+            rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/resolute/release/ubuntu-base-26.04.1-base-arm64.tar.gz",
+            fallbackUrlsArm64 = listOf(
+                "https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-arm64-root.tar.xz",
+                "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz"
+            ),
+            approxSizeMb = 36,
+            description = "Latest Ubuntu 26.04 LTS arm64 base rootfs with APT, Python, Node.js, and XFCE4/LXQt."
+        ),
+        LinuxDistroSpec(
             id = "ubuntu_24_04",
             displayName = "Ubuntu 24.04 LTS (Noble)",
-            version = "24.04.2 LTS",
+            version = "24.04.5 LTS",
             pkgManager = PackageManagerKind.APT,
-            rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.2-base-arm64.tar.gz",
+            rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
             fallbackUrlsArm64 = listOf(
-                "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.1-base-arm64.tar.gz",
+                "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64-root.tar.xz",
                 "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-arm64.tar.gz"
             ),
             approxSizeMb = 34,
@@ -308,20 +401,23 @@ object SnapLinuxContainerEngine {
             version = "Rolling",
             pkgManager = PackageManagerKind.PACMAN,
             rootfsUrlArm64 = "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz",
+            fallbackUrlsArm64 = listOf(
+                "https://ca.us.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+            ),
             approxSizeMb = 540,
             description = "Rolling-release ARM64 Linux with pacman and latest upstream toolchains."
         ),
         LinuxDistroSpec(
             id = "fedora_41",
-            displayName = "Fedora 41 Workstation",
-            version = "41 (ARM64)",
+            displayName = "Fedora Workstation ARM64",
+            version = "44 / 45 (ARM64)",
             pkgManager = PackageManagerKind.DNF,
-            rootfsUrlArm64 = "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Container/aarch64/images/Fedora-Container-Base-Generic-41-1.4.aarch64.oci.tar.xz",
+            rootfsUrlArm64 = "https://images.linuxcontainers.org/meta/1.0/index-system",
             fallbackUrlsArm64 = listOf(
-                "https://dl.fedoraproject.org/pub/fedora/linux/releases/40/Container/aarch64/images/Fedora-Container-Base-Generic.aarch64-40-1.14.oci.tar.xz"
+                "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Container/aarch64/images/Fedora-Container-Base-Generic-41-1.4.aarch64.oci.tar.xz"
             ),
             approxSizeMb = 62,
-            description = "Modern Fedora ARM64 rootfs with DNF, developer toolchains, and XFCE4/LXQt support."
+            description = "Modern Fedora ARM64 rootfs resolved via dynamic LXC index / OCI fallback with DNF and dev toolchains."
         ),
         LinuxDistroSpec(
             id = "kali_rolling",
@@ -329,6 +425,9 @@ object SnapLinuxContainerEngine {
             version = "Rolling",
             pkgManager = PackageManagerKind.APT,
             rootfsUrlArm64 = "https://kali.download/nethunter-images/current/rootfs/kalifs-arm64-minimal.tar.xz",
+            fallbackUrlsArm64 = listOf(
+                "https://images.linuxcontainers.org/meta/1.0/index-system"
+            ),
             approxSizeMb = 135,
             description = "Security & NetOps ARM64 rootfs with APT metapackages and XFCE desktop support."
         ),
@@ -1335,6 +1434,15 @@ object SnapLinuxContainerEngine {
             add("${prootShm.absolutePath}:/dev/shm")
             add("-b")
             add("/proc")
+            // Android 14–17 SELinux /proc fallback: bind synthetic readable replacements for blocked files
+            val containerParent = distroRoot.parentFile ?: distroRoot
+            val fakeProcBinds = runCatching {
+                SnapLinuxHardeningAndProvisionEngine.prepareFakeProcBindings(containerParent)
+            }.getOrDefault(emptyMap())
+            fakeProcBinds.forEach { (guestProcPath, fakeHostFile) ->
+                add("-b")
+                add("${fakeHostFile.absolutePath}:$guestProcPath")
+            }
             add("-b")
             add("/sys")
             if (mountSnapShared) {
@@ -1699,20 +1807,16 @@ object SnapLinuxContainerEngine {
         val readMagic = buffered.read(magic)
         buffered.reset()
 
-        val isGzip = readMagic >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()
-        val isXz = readMagic >= 6 &&
-            magic[0] == 0xFD.toByte() && magic[1] == '7'.code.toByte() &&
-            magic[2] == 'z'.code.toByte() && magic[3] == 'X'.code.toByte() &&
-            magic[4] == 'Z'.code.toByte() && magic[5] == 0x00.toByte()
-
-        val decompressed: InputStream = when {
-            isGzip -> GZIPInputStream(buffered, 64 * 1024)
-            isXz -> XZCompressorInputStream(buffered)
-            fileNameHint.lowercase(Locale.ROOT).endsWith(".gz") || fileNameHint.lowercase(Locale.ROOT).endsWith(".tgz") ->
-                GZIPInputStream(buffered, 64 * 1024)
-            fileNameHint.lowercase(Locale.ROOT).endsWith(".xz") || fileNameHint.lowercase(Locale.ROOT).endsWith(".txz") ->
-                XZCompressorInputStream(buffered)
-            else -> buffered
+        val detectedFormat = detectArchiveFormat(magic, readMagic, fileNameHint)
+        val decompressed: InputStream = when (detectedFormat) {
+            ArchiveCompression.GZIP -> GZIPInputStream(buffered, 64 * 1024)
+            ArchiveCompression.XZ -> XZCompressorInputStream(buffered)
+            ArchiveCompression.ZSTD -> runCatching {
+                org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream(buffered)
+            }.getOrElse {
+                buffered
+            }
+            ArchiveCompression.RAW_TAR -> buffered
         }
 
         var filesCount = 0
@@ -1944,7 +2048,7 @@ object SnapLinuxContainerEngine {
             "etc/profile.d/snapvm_hidpi.sh",
             buildString {
                 appendLine("#!/bin/sh")
-                appendLine("export DISPLAY=\"127.0.0.1:0\"")
+                appendLine("export DISPLAY=\"\${DISPLAY:-127.0.0.1:${SnapDisplayPortPool.LINUX_DISPLAY_MIN}}\"")
                 appendLine("export PULSE_SERVER=\"tcp:127.0.0.1:4713\"")
                 appendLine("export GDK_SCALE=\"${scaleFactor.toInt().coerceIn(1, 2)}\"")
                 appendLine("export GDK_DPI_SCALE=\"${String.format(Locale.US, "%.2f", clampedDpi / 96f)}\"")

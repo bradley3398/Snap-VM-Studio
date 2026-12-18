@@ -41,8 +41,7 @@ object SnapLinuxHardeningAndProvisionEngine {
 
     const val DEBIAN_PRIMARY_MIRROR = "http://deb.debian.org/debian"
     val DEBIAN_FALLBACK_MIRRORS: List<String> = listOf(
-        "http://ftp.us.debian.org/debian",
-        "http://cloudfront.debian.net/debian"
+        "http://ftp.us.debian.org/debian"
     )
     const val UBUNTU_ARM64_PORTS_MIRROR = "http://ports.ubuntu.com/ubuntu-ports"
 
@@ -394,6 +393,34 @@ object SnapLinuxHardeningAndProvisionEngine {
             )
         }
 
+        // 1c. Guarantee clean /etc/nsswitch.conf so glibc apps never stall waiting on systemd-resolved
+        val nssFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/nsswitch.conf")
+        val existingNss = runCatching {
+            if (nssFile.isFile && !Files.isSymbolicLink(nssFile.toPath())) nssFile.readText() else ""
+        }.getOrDefault("")
+        if (!existingNss.contains("hosts:") || existingNss.contains("resolve")) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/nsswitch.conf",
+                "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\nethers: files\nrpc: files\n"
+            )
+        }
+
+        // 1d. Ensure baseline /etc/passwd, /etc/group, /etc/mtab, and /etc/ssl/certs exist
+        val passwdFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/passwd")
+        if (!passwdFile.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/passwd", "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n")
+        }
+        val groupFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/group")
+        if (!groupFile.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/group", "root:x:0:\nnogroup:x:65534:\n")
+        }
+        val mtabFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/mtab")
+        if (!mtabFile.exists()) {
+            runCatching { RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/mtab", "rootfs / rootfs rw 0 0\n") }
+        }
+        RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/ssl/certs/.keep").parentFile?.mkdirs()
+
         // 2. Persistent /etc/machine-id & /var/lib/dbus/machine-id
         val etcMachineId = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/machine-id")
         val existingId = runCatching {
@@ -475,13 +502,17 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "thunar", "dbus-x11", "librsvg2-common", "fonts-dejavu", "xclip", "ca-certificates"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates"
+                "lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates",
+                "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
+                "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
                 "mate-desktop-environment-core", "mate-terminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates"
+                "kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates",
+                "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
+                "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
                 "openbox", "i3", "xfce4-terminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates"
@@ -496,13 +527,17 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "thunar", "dbus-x11", "librsvg", "font-dejavu", "xclip", "ca-certificates", "bash"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash"
+                "lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash",
+                "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
+                "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
                 "mate-desktop-environment", "mate-terminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "plasma-desktop", "konsole", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash"
+                "plasma-desktop", "konsole", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash",
+                "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
+                "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
                 "openbox", "i3wm", "xfce4-terminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash"
@@ -516,13 +551,13 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "xfce4", "xfce4-terminal", "thunar", "dbus", "librsvg", "ttf-dejavu", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu", "xclip"
+                "lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
                 "mate", "mate-terminal", "dbus", "ttf-dejavu", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "plasma-desktop", "konsole", "dbus", "ttf-dejavu", "xclip"
+                "plasma-desktop", "konsole", "dbus", "ttf-dejavu", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
                 "openbox", "i3-wm", "xfce4-terminal", "dbus", "ttf-dejavu", "xclip"
@@ -534,13 +569,13 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "librsvg2", "dejavu-sans-fonts", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "@lxqt-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip"
+                "@lxqt-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
                 "@mate-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "@kde-desktop-environment", "konsole", "dbus-x11", "xclip"
+                "@kde-desktop-environment", "konsole", "dbus-x11", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
                 "openbox", "i3", "xfce4-terminal", "dbus-x11", "dejavu-sans-fonts", "xclip"
@@ -556,6 +591,8 @@ object SnapLinuxHardeningAndProvisionEngine {
     fun tier2OptionalPlumbingPackages(pm: SnapLinuxContainerEngine.PackageManagerKind): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> listOf(
             "x11-xserver-utils", "adwaita-icon-theme", "gvfs", "gvfs-backends",
+            "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
+            "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0",
             "tumbler", "ffmpegthumbnailer", "poppler-utils", "webp-pixbuf-loader",
             "xdg-desktop-portal-gtk", "gnome-keyring", "libsecret-1-0",
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
@@ -566,6 +603,8 @@ object SnapLinuxHardeningAndProvisionEngine {
         )
         SnapLinuxContainerEngine.PackageManagerKind.APK -> listOf(
             "xrdb", "xrandr", "adwaita-icon-theme", "gvfs", "tumbler", "ffmpegthumbnailer",
+            "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
+            "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
             "poppler-utils", "xdg-desktop-portal-gtk", "xfce4-notifyd", "libnotify",
             "xfce4-clipman-plugin", "rofi", "conky", "mousepad", "galculator", "geany",
             "mesa-demos", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
@@ -574,6 +613,7 @@ object SnapLinuxHardeningAndProvisionEngine {
         )
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> listOf(
             "xorg-xrdb", "xorg-xrandr", "adwaita-icon-theme", "gvfs", "tumbler",
+            "xcb-util-cursor", "libxkbcommon-x11",
             "ffmpegthumbnailer", "poppler", "xdg-desktop-portal-gtk", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
             "flameshot", "mousepad", "galculator", "geany", "mesa-utils", "vulkan-tools",
@@ -582,6 +622,7 @@ object SnapLinuxHardeningAndProvisionEngine {
         )
         SnapLinuxContainerEngine.PackageManagerKind.DNF -> listOf(
             "xrandr", "xrdb", "adwaita-icon-theme", "gvfs", "tumbler",
+            "xcb-util-cursor", "libxkbcommon-x11",
             "poppler-utils", "xdg-desktop-portal-gtk", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
             "glx-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
@@ -591,11 +632,44 @@ object SnapLinuxHardeningAndProvisionEngine {
     }
 
     /**
+     * Android 14–17 `/proc` SELinux fallback: probes which host `/proc` pseudo-files are readable
+     * and generates clean synthetic replacements in `<containerDir>/fake_proc/` for any unreadable one
+     * so `htop`, `btop`, `ps`, `free`, and XFCE monitors never crash with `Permission denied`.
+     */
+    fun prepareFakeProcBindings(containerDir: File): Map<String, File> {
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val synthetic = mapOf(
+            "stat" to buildString {
+                append("cpu  12000 0 8000 980000 100 0 0 0 0 0\n")
+                for (i in 0 until cores) append("cpu$i 1500 0 1000 122500 12 0 0 0 0 0\n")
+                append("intr 0\nctxt 50000\nbtime 1700000000\nprocesses 1000\nprocs_running 1\nprocs_blocked 0\n")
+            },
+            "uptime" to "3600.00 14400.00\n",
+            "loadavg" to "0.25 0.20 0.15 1/128 1234\n",
+            "vmstat" to "nr_free_pages 524288\nnr_active_anon 131072\nnr_inactive_anon 65536\npgpgin 1024\npgpgout 512\n",
+            "version" to "Linux version 6.1.0-snapvm-arm64 (snapvm@android) #1 SMP PREEMPT\n"
+        )
+        val fakeDir = File(containerDir, "fake_proc")
+        val binds = linkedMapOf<String, File>()
+        synthetic.forEach { (name, body) ->
+            val hostFile = File("/proc/$name")
+            val readable = runCatching { hostFile.isFile && hostFile.canRead() && hostFile.bufferedReader().use { it.readLine() != null } }.getOrDefault(false)
+            if (!readable) {
+                fakeDir.mkdirs()
+                val out = File(fakeDir, name)
+                writeUnixFile(out, body)
+                binds["/proc/$name"] = out
+            }
+        }
+        return binds
+    }
+
+    /**
      * Generates a standalone, strict Unix-LF (`\n`) 3-tier resilient desktop provisioning script
      * written to `<rootfs>/usr/local/bin/snap-tier-install.sh`:
      * - Self-heals stale locks ONLY when no active apt/dpkg PID is running
      * - Preserves `/var/cache/apt/archives/` across retries
-     * - Runs `apt-get update` with official Debian mirror fallback (`deb.debian.org` -> `ftp.us.debian.org` -> `cloudfront.debian.net`)
+     * - Runs `apt-get update` with official Debian mirror fallback (`deb.debian.org` -> `ftp.us.debian.org`)
      * - Installs Tier 1 required core desktop first (fast boot)
      * - Dynamically resolves the best available web browser (`firefox-esr -> firefox -> chromium -> falkon -> epiphany-browser`)
      * - Pre-filters all Tier 2 optional plumbing packages via `apt-cache show` and installs resiliently (`|| true`)
@@ -747,28 +821,44 @@ object SnapLinuxHardeningAndProvisionEngine {
             SnapLinuxContainerEngine.PackageManagerKind.APK -> buildString {
                 append("#!/bin/sh\n")
                 append("set +e\n")
-                append("echo \"[SNAP-STAGE:1] Updating Alpine APK indices...\"\n")
+                append("echo \"[SNAP-STAGE:1] Updating Alpine APK indices (single fetch)...\"\n")
                 append("apk update 2>&1 || exit 10\n")
                 append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
-                append("apk add --no-cache ${tier1.joinToString(" ")} 2>&1\n")
+                append("apk add --no-interactive ${tier1.joinToString(" ")} 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
                     append("if ! command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1; then\n")
+                    append("    T1_AVAIL=\"\"\n")
                     append("    for pkg in ${tier1.joinToString(" ")}; do\n")
-                    append("        apk add --no-cache \"\$pkg\" 2>&1 || echo \"[SnapLinux WARN] Skipping unavailable package: \$pkg\"\n")
+                    append("        if apk search -x \"\$pkg\" 2>/dev/null | grep -qx \"\$pkg\"; then\n")
+                    append("            T1_AVAIL=\"\$T1_AVAIL \$pkg\"\n")
+                    append("        else\n")
+                    append("            echo \"[SnapLinux WARN] Skipping unavailable package: \$pkg\"\n")
+                    append("        fi\n")
                     append("    done\n")
+                    append("    if [ -n \"\$T1_AVAIL\" ]; then apk add --no-interactive \$T1_AVAIL 2>&1; fi\n")
                     append("fi\n")
                     append("command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1 || exit 100\n")
                 }
                 if (includeTier2 && tier2.isNotEmpty()) {
-                    append("echo \"[SNAP-STAGE:3] Resolving Browser & Filtered Plumbing (Tier 2)...\"\n")
+                    append("echo \"[SNAP-STAGE:3] Pre-filtering Browser & Tier 2 Plumbing (single batched APK install)...\"\n")
+                    append("BROWSER_PKG=\"\"\n")
                     append("for br in ${BROWSER_PRIORITY_APK.joinToString(" ")}; do\n")
-                    append("    if apk search -e \"\$br\" 2>/dev/null | grep -q \"\$br\"; then\n")
-                    append("        apk add --no-cache \"\$br\" 2>&1 && break\n")
+                    append("    if apk search -x \"\$br\" 2>/dev/null | grep -qx \"\$br\"; then\n")
+                    append("        BROWSER_PKG=\"\$br\"\n")
+                    append("        break\n")
                     append("    fi\n")
                     append("done\n")
+                    append("TIER2_AVAIL=\"\$BROWSER_PKG\"\n")
                     append("for pkg in ${tier2.joinToString(" ")}; do\n")
-                    append("    apk add --no-cache \"\$pkg\" 2>&1 || echo \"[SnapLinux WARN] Skipping unavailable package: \$pkg\"\n")
+                    append("    if apk search -x \"\$pkg\" 2>/dev/null | grep -qx \"\$pkg\"; then\n")
+                    append("        TIER2_AVAIL=\"\$TIER2_AVAIL \$pkg\"\n")
+                    append("    else\n")
+                    append("        echo \"[SnapLinux WARN] Skipping unavailable package: \$pkg\"\n")
+                    append("    fi\n")
                     append("done\n")
+                    append("if [ -n \"\$TIER2_AVAIL\" ]; then\n")
+                    append("    apk add --no-interactive \$TIER2_AVAIL 2>&1 || echo \"[SnapLinux WARN] Batched Tier 2 install returned warnings.\"\n")
+                    append("fi\n")
                 }
                 append("exit 0\n")
             }
@@ -1006,6 +1096,9 @@ object SnapLinuxHardeningAndProvisionEngine {
                 onBootScript = cfg.onBootScript,
                 onWarn = onLogLine
             )
+            if (cfg.desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4) {
+                runCatching { SnapLinuxDesktopSessionManager.writeLxqtSessionConfig(root) }
+            }
             SnapLinuxDesktopSessionManager.writeDesktopSessionScript(
                 distroRoot = root,
                 desktopProfile = cfg.desktopProfile,
@@ -1173,9 +1266,15 @@ object SnapLinuxHardeningAndProvisionEngine {
             }
             SnapLinuxContainerEngine.PackageManagerKind.APK -> buildString {
                 append("#!/bin/sh\nset +e\napk update 2>&1 || true\n")
+                append("AVAIL=\"\"\n")
                 append("for pkg in ${pkgs.joinToString(" ")}; do\n")
-                append("    apk add --no-cache \"\$pkg\" 2>&1 || echo \"[SnapLinux WARN] Skipping unavailable package: \$pkg\"\n")
-                append("done\nexit 0\n")
+                append("    if apk search -x \"\$pkg\" 2>/dev/null | grep -qx \"\$pkg\"; then\n")
+                append("        AVAIL=\"\$AVAIL \$pkg\"\n")
+                append("    else\n")
+                append("        echo \"[SnapLinux WARN] Skipping unavailable package: \$pkg\"\n")
+                append("    fi\n")
+                append("done\n")
+                append("if [ -n \"\$AVAIL\" ]; then apk add --no-interactive \$AVAIL 2>&1 || true; fi\nexit 0\n")
             }
             SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> buildString {
                 append("#!/bin/sh\nset +e\npacman -Sy --noconfirm 2>&1 || true\n")

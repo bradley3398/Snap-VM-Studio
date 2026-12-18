@@ -304,6 +304,22 @@ object SnapSystemReadinessAndSelfCheckEngine {
             detail = "Host kernel page size: ${readiness.pageSizeBytes} bytes."
         )
 
+        // 8. Universal Required-Files Manifest across QEMU, Wine & SnapLinux
+        val integrity = SnapAssetIntegrityEngine.auditAllEngines(
+            filesDir = filesDir,
+            nativeLibraryDir = runCatching { File(context.applicationInfo.nativeLibraryDir) }.getOrNull()
+        )
+        items += SelfCheckItem(
+            id = "universal_asset_integrity",
+            title = "Universal Files Integrity (${integrity.durationMs}ms)",
+            severity = when {
+                integrity.requiredMissingCount > 0 -> CheckSeverity.FAIL
+                integrity.warnCount > 0 || integrity.missingCount > 0 -> CheckSeverity.WARN
+                else -> CheckSeverity.PASS
+            },
+            detail = "${integrity.okCount} OK • ${integrity.warnCount} WARN • ${integrity.missingCount} missing across QEMU/Wine/Linux."
+        )
+
         return SystemSelfCheckReport(checkedAtMs = System.currentTimeMillis(), items = items)
     }
 

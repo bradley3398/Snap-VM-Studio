@@ -896,14 +896,13 @@ fun SnapOsUnifiedWorkspaceScreen(
             border = BorderStroke(1.dp, border),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "${AppBrandConfig.APP_NAME} • ${AppBrandConfig.SUITE_NAME}",
                         style = MaterialTheme.typography.titleSmall,
@@ -921,8 +920,11 @@ fun SnapOsUnifiedWorkspaceScreen(
                     )
                 }
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
                         onClick = { showSnapPlayConsole = true },
@@ -934,7 +936,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                     ) {
                         Icon(Icons.Default.SportsEsports, contentDescription = "Open SnapPlay Console", tint = Color(0xFF22C55E), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("SnapPlay", color = Color(0xFF22C55E), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("SnapPlay", color = Color(0xFF22C55E), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = { suiteInitialTab = SnapSuiteTab.SNAPDECK; showSuiteSheet = true },
@@ -946,7 +948,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                     ) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = "Open Suite Controls", tint = accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Suite", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Suite", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = { showCommandPalette = true },
@@ -956,7 +958,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                         contentPadding = PaddingValues(horizontal = 10.dp),
                         border = BorderStroke(1.dp, border)
                     ) {
-                        Text("Ctrl+K", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        Text("Ctrl+K", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onOpenSpotlight,
@@ -968,7 +970,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                     ) {
                         Icon(Icons.Default.Search, contentDescription = "Open Spotlight", tint = accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Spotlight", color = accent, fontSize = 12.sp)
+                        Text("Spotlight", color = accent, fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onToggleHudPill,
@@ -978,7 +980,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                         contentPadding = PaddingValues(horizontal = 10.dp),
                         border = BorderStroke(1.dp, if (showHudPill) secondary else border)
                     ) {
-                        Text(if (showHudPill) "HUD On" else "HUD Off", color = if (showHudPill) secondary else Color(0xFFCBD5E1), fontSize = 12.sp)
+                        Text(if (showHudPill) "HUD On" else "HUD Off", color = if (showHudPill) secondary else Color(0xFFCBD5E1), fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
