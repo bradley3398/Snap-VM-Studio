@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -141,6 +142,8 @@ import com.ruralerides.snapvm.engine.TactileHapticsEngine
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsBadgeButton
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsSheet
+import androidx.compose.ui.viewinterop.AndroidView
+import com.ruralerides.snapvm.ui.components.NativeDisplaySurfaceView
 import com.ruralerides.snapvm.ui.components.SnapLinuxBootSplashOverlay
 import com.ruralerides.snapvm.ui.components.SnapLinuxContainerConfigSheet
 import com.ruralerides.snapvm.ui.components.SnapLinuxEarlyCrashRecoveryOverlay
@@ -148,6 +151,8 @@ import com.ruralerides.snapvm.ui.components.SnapLinuxVirtualGamepadOverlay
 import com.ruralerides.snapvm.ui.components.SnapMultiSessionSwitcherStrip
 import com.ruralerides.snapvm.ui.components.SnapOsHudPillOverlay
 import com.ruralerides.snapvm.ui.components.SnapPerEngineAudioMixerCard
+import com.ruralerides.snapvm.viewmodel.CursorInputMode
+import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -423,12 +428,15 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
-    // Subscribe to live SNAPVM-X11 framebuffer updates
+    // Subscribe to live SNAPVM-X11 framebuffer updates:
+    // Use zero-copy hardware SurfaceView by default; only copy ImageBitmaps for Compose shader modes.
     val xServer = SnapLinuxDesktopSessionManager.activeXServer
-    DisposableEffect(xServer, session.phase) {
+    val usesComposeShader = upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP ||
+        upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.RETRO_CRT_SCANLINES
+    DisposableEffect(xServer, session.phase, usesComposeShader, session.hasFirstMappedFrame) {
         if (xServer == null) {
             onDispose { }
-        } else {
+        } else if (usesComposeShader) {
             runCatching { frameBitmap = xServer.copyCurrentFramebuffer() }
             val listener = WinlatorXServer.FrameListener { bmp, _, _ ->
                 val copy = runCatching { bmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
@@ -441,6 +449,19 @@ fun SnapLinuxX11DesktopViewer(
             onDispose {
                 xServer.removeFrameListener(listener)
             }
+        } else if (!session.hasFirstMappedFrame) {
+            val nativeListener = WinlatorXServer.NativeFrameListener { _, _, _ ->
+                frameTick++
+            }
+            xServer.addNativeFrameListener(nativeListener)
+            if (xServer.latestNativeBitmap() != null && frameTick == 0) {
+                frameTick = 1
+            }
+            onDispose {
+                xServer.removeNativeFrameListener(nativeListener)
+            }
+        } else {
+            onDispose { }
         }
     }
 
@@ -492,7 +513,7 @@ fun SnapLinuxX11DesktopViewer(
     }
 
     fun captureScreenshot() {
-        val bmp = frameBitmap ?: SnapLinuxDesktopSessionManager.activeXServer?.copyCurrentFramebuffer()
+        val bmp = SnapLinuxDesktopSessionManager.activeXServer?.copyCurrentFramebuffer() ?: frameBitmap
         if (bmp == null) {
             viewerToast = "No active framebuffer yet to capture."
             return
@@ -552,6 +573,7 @@ fun SnapLinuxX11DesktopViewer(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .statusBarsPadding()
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -877,7 +899,72 @@ fun SnapLinuxX11DesktopViewer(
                         }
                         .testTag("snaplinux_x11_framebuffer_canvas")
                 ) {
-                    if (bmp != null) {
+                    if (xServer != null && !usesComposeShader) {
+                        val nativeScaling = when (session.scalingMode) {
+                            SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN -> ResolutionScalingMode.STRETCH_FILL
+                            SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT -> ResolutionScalingMode.FIT_ASPECT
+                            SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ResolutionScalingMode.STRETCH_FILL
+                        }
+                        val nativeCursor = if (pointerMode == ViewerPointerMode.TRACKPAD) {
+                            CursorInputMode.TRACKPAD_RELATIVE
+                        } else {
+                            CursorInputMode.DIRECT_TOUCH
+                        }
+                        val useLinearFilter = upscalerMode != SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT
+                        AndroidView(
+                            factory = { ctx ->
+                                NativeDisplaySurfaceView(ctx).apply {
+                                    attachXServer(xServer)
+                                    updateFilterQuality(useLinearFilter)
+                                    updateTargetRefreshRate(120, true)
+                                }
+                            },
+                            update = { surfaceView ->
+                                surfaceView.attachXServer(xServer)
+                                surfaceView.updateFilterQuality(useLinearFilter)
+                                surfaceView.updateTargetRefreshRate(120, true)
+                                surfaceView.updateOverlayState(
+                                    scaling = nativeScaling,
+                                    cursor = nativeCursor,
+                                    cursorX = trackpadCursorX,
+                                    cursorY = trackpadCursorY,
+                                    dragging = isDoubleTapDragging,
+                                    buttonMask = 0,
+                                    zoom = 1.0f,
+                                    panX = 0f,
+                                    panY = 0f,
+                                    precisionCrosshair = pointerMode == ViewerPointerMode.TRACKPAD
+                                )
+                            },
+                            onRelease = { surfaceView ->
+                                surfaceView.releaseRenderer()
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("snaplinux_native_surface_view")
+                        )
+                        if (!session.hasFirstMappedFrame && frameTick == 0 && xServer.latestNativeBitmap() == null) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "SNAPVM-X11 (DISPLAY=127.0.0.1:${session.displayNumber} • ${session.screenWidth}×${session.screenHeight})",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent,
+                                    fontSize = 14.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = session.statusMessage,
+                                    color = Color(0xFFCBD5E1),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    } else if (bmp != null) {
                         val imgBmp = remember(bmp, frameTick) { bmp.asImageBitmap() }
                         val liveFilterQuality = if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT) {
                             FilterQuality.None
@@ -931,7 +1018,7 @@ fun SnapLinuxX11DesktopViewer(
                             verticalArrangement = Arrangement.Center
                         ) {
                             Text(
-                                text = "SNAPVM-X11 (DISPLAY=127.0.0.1:0 • ${session.screenWidth}×${session.screenHeight})",
+                                text = "SNAPVM-X11 (DISPLAY=127.0.0.1:${session.displayNumber} • ${session.screenWidth}×${session.screenHeight})",
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
                                 color = accent,

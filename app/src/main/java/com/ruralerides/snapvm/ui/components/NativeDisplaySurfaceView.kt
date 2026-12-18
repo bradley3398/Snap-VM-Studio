@@ -12,6 +12,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import com.ruralerides.snapvm.engine.TouchInputCalibration
 import com.ruralerides.snapvm.engine.VncClient
+import com.ruralerides.snapvm.engine.WinlatorXServer
 import com.ruralerides.snapvm.viewmodel.CursorInputMode
 import com.ruralerides.snapvm.viewmodel.ResolutionScalingMode
 import java.util.concurrent.ExecutorService
@@ -102,6 +103,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     private var h264VideoHeight: Int = 720
 
     private var attachedClient: VncClient? = null
+    private var attachedXServer: WinlatorXServer? = null
     private var attachedH264Bridge: com.ruralerides.snapvm.engine.HardwareH264DisplayBridge? = null
     private val renderScheduled = AtomicBoolean(false)
     @Volatile
@@ -111,6 +113,13 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     private val frameListener = VncClient.NativeFrameListener { bmp, _, _ ->
+        latestBitmap = bmp
+        if (!h264HardwareDecodeActive) {
+            requestRender()
+        }
+    }
+
+    private val xServerNativeListener = WinlatorXServer.NativeFrameListener { bmp, _, _ ->
         latestBitmap = bmp
         if (!h264HardwareDecodeActive) {
             requestRender()
@@ -137,6 +146,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     fun attachClient(client: VncClient) {
+        if (attachedXServer != null) detachXServer()
         if (attachedClient === client) return
         attachedClient?.removeNativeFrameListener(frameListener)
         attachedClient = client
@@ -146,6 +156,37 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     fun detachClient() {
         attachedClient?.removeNativeFrameListener(frameListener)
         attachedClient = null
+    }
+
+    fun attachXServer(xServer: WinlatorXServer?) {
+        if (xServer == null) {
+            detachXServer()
+            return
+        }
+        if (attachedClient != null) detachClient()
+        if (attachedXServer === xServer) return
+        attachedXServer?.removeNativeFrameListener(xServerNativeListener)
+        attachedXServer = xServer
+        xServer.addNativeFrameListener(xServerNativeListener)
+        xServer.latestNativeBitmap()?.let { latestBitmap = it }
+        if (surfaceReady && !h264HardwareDecodeActive) {
+            requestRender()
+        }
+    }
+
+    fun detachXServer() {
+        attachedXServer?.removeNativeFrameListener(xServerNativeListener)
+        attachedXServer = null
+    }
+
+    fun updateFilterQuality(linearFilter: Boolean) {
+        val currentlyLinear = bitmapPaint.isFilterBitmap
+        if (currentlyLinear != linearFilter) {
+            bitmapPaint.isFilterBitmap = linearFilter
+            if (surfaceReady && !h264HardwareDecodeActive) {
+                requestRender()
+            }
+        }
     }
 
     fun attachH264Bridge(bridge: com.ruralerides.snapvm.engine.HardwareH264DisplayBridge?) {
@@ -295,6 +336,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
             onDecodeStateChanged = h264StateCallback
         )
         attachedClient?.latestNativeBitmap()?.let { latestBitmap = it }
+        attachedXServer?.latestNativeBitmap()?.let { latestBitmap = it }
         if (!h264HardwareDecodeActive) {
             requestRender()
         }
@@ -331,6 +373,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         surfaceReady = false
         detachH264Bridge()
         detachClient()
+        detachXServer()
         runCatching { renderExecutor.shutdownNow() }
     }
 

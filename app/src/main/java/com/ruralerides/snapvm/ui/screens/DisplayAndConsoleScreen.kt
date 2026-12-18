@@ -997,7 +997,9 @@ private fun DisplayConsoleBody(
                 onShowLiveErrorWindowChange = { showLiveErrorWindow = it },
                 onDismissErrorCountChange = { dismissedErrorCount = it },
                 onCaptureScreenshotClick = {
-                    val shot = vncClient.latestNativeBitmap() ?: wineX11Frame?.asAndroidBitmap()
+                    val shot = vncClient.latestNativeBitmap()
+                        ?: runtimeWineProcessManager.copyActiveX11Bitmap()
+                        ?: wineX11Frame?.asAndroidBitmap()
                     onCaptureScreenshotPng(shot)
                 },
                 onOpenSnappyClick = { showSnappyDialog = true },
@@ -1521,7 +1523,11 @@ private fun DisplayConsoleSheetsBridge(
         onSendVncPointer = props.onSendVncPointer,
         consoleLogs = props.consoleLogs,
         vncCurrentFps = props.vncCurrentFps,
-        captureViewerBitmap = { props.vncClient.latestNativeBitmap() ?: wineX11Frame?.asAndroidBitmap() },
+        captureViewerBitmap = {
+            props.vncClient.latestNativeBitmap()
+                ?: com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(context.applicationContext).copyActiveX11Bitmap()
+                ?: wineX11Frame?.asAndroidBitmap()
+        },
         onUpdateVmEntity = props.onUpdateVmEntity,
         onVmAiAction = props.onVmAiAction,
         showSnapshotsDialog = showSnapshotsDialog,
@@ -1645,7 +1651,11 @@ private fun DisplayConsoleSheetsBridge(
             },
             onOpenSnappy = { onShowSnappyDialogChange(true) },
             onCaptureScreenshotPng = {
-                props.onCaptureScreenshotPng(props.vncClient.latestNativeBitmap() ?: wineX11Frame?.asAndroidBitmap())
+                props.onCaptureScreenshotPng(
+                    props.vncClient.latestNativeBitmap()
+                        ?: com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(context.applicationContext).copyActiveX11Bitmap()
+                        ?: wineX11Frame?.asAndroidBitmap()
+                )
             },
             onOpenVmDeepInspector = props.onOpenVmDeepInspector
         )
@@ -5655,6 +5665,9 @@ internal fun IsolatedVmDisplayCanvas(
     val h264Bridge by remember(appCtx) {
         com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getProcessManager(appCtx).activeH264DisplayBridge
     }.collectAsStateWithLifecycle()
+    val activeWineXServer by remember(appCtx) {
+        com.ruralerides.snapvm.engine.SnapVmRuntimeHost.getWineProcessManager(appCtx).activeXServerFlow
+    }.collectAsStateWithLifecycle()
     val useAgslComposeBranch = displayShaderFilter != com.ruralerides.snapvm.engine.DisplayShaderFilter.OFF &&
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
     Box(
@@ -5663,35 +5676,30 @@ internal fun IsolatedVmDisplayCanvas(
             .background(Color.Black)
             .testTag("isolated_vm_display_canvas")
     ) {
-        if (wineX11Frame != null) {
-            ComposeVncFramebufferLayer(
-                vncClient = vncClient,
-                overrideFrame = wineX11Frame,
-                scalingMode = scalingMode,
-                cursorMode = cursorMode,
-                trackpadX = trackpadX,
-                trackpadY = trackpadY,
-                trackpadDraggingButton = trackpadDraggingButton,
-                vncActiveButtonMask = vncActiveButtonMask,
-                zoomScale = zoomScale,
-                panX = panX,
-                panY = panY,
-                showPrecisionCrosshair = showPrecisionCrosshair,
-                displayShaderFilter = displayShaderFilter
-            )
-        } else if (useNativeSurfaceRenderer && !useAgslComposeBranch) {
+        if (useNativeSurfaceRenderer && !useAgslComposeBranch && (activeWineXServer != null || wineX11Frame == null)) {
             AndroidView(
                 factory = { ctx ->
                     NativeDisplaySurfaceView(ctx).apply {
-                        attachClient(vncClient)
-                        attachH264Bridge(h264Bridge)
+                        val wineSrv = activeWineXServer
+                        if (wineSrv != null) {
+                            attachXServer(wineSrv)
+                        } else {
+                            attachClient(vncClient)
+                            attachH264Bridge(h264Bridge)
+                        }
                         updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
                         updateRenderScale(renderScale)
                     }
                 },
                 update = { view ->
-                    view.attachClient(vncClient)
-                    view.attachH264Bridge(h264Bridge)
+                    val wineSrv = activeWineXServer
+                    if (wineSrv != null) {
+                        view.attachXServer(wineSrv)
+                        view.attachH264Bridge(null)
+                    } else {
+                        view.attachClient(vncClient)
+                        view.attachH264Bridge(h264Bridge)
+                    }
                     view.updateTargetRefreshRate(vncTargetFps, arrSyncEnabled)
                     view.updateRenderScale(renderScale)
                     view.updateOverlayState(
@@ -5717,6 +5725,7 @@ internal fun IsolatedVmDisplayCanvas(
         } else {
             ComposeVncFramebufferLayer(
                 vncClient = vncClient,
+                overrideFrame = wineX11Frame,
                 scalingMode = scalingMode,
                 cursorMode = cursorMode,
                 trackpadX = trackpadX,

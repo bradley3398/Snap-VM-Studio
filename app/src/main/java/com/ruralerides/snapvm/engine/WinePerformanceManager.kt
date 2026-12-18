@@ -67,4 +67,18 @@ object WinePerformanceManager {
             envMap["BOX64_CPUAFFINITY"] = config.cpuAffinityMask
         }
     }
+
+    fun applyRuntimeSpeedups(
+        envMap: MutableMap<String, String>,
+        pacerMode: SnapVmFramePacer.PacerMode = SnapVmFramePacer.PacerMode.ADAPTIVE,
+        batteryTempC: Float = 34f
+    ) {
+        envMap.putIfAbsent("DXVK_STATE_CACHE", "1")
+        envMap.putIfAbsent("DXVK_LOG_LEVEL", "none")
+        envMap.putIfAbsent("VKD3D_DEBUG", "none")
+        envMap.putIfAbsent("MESA_SHADER_CACHE_DISABLE", "false")
+        SnapVmFramePacer.buildEnvOverrides(pacerMode, batteryTempC).forEach { (k, v) ->
+            envMap.putIfAbsent(k, v)
+        }
+    }
 }

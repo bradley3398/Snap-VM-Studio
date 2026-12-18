@@ -510,24 +510,18 @@ class VncClient(private val scope: CoroutineScope) {
                 }
 
                 // 6. SetEncodings:
-                // Over local loopback (127.0.0.1), uncompressed 16-bit Raw + CopyRect avoids zlib CPU overhead
-                // on both QEMU and Android so desktop dragging & video achieve peak FPS!
+                // Over local loopback / Unix IPC, prefer Raw ahead of Zlib in 32-bit mode so QEMU doesn't
+                // waste CPU compressing pixels over memory pipes; on remote LAN prefer Zlib first.
+                val encodings = choosePreferredEncodings(
+                    useRgb565 = useRgb565,
+                    isLocalIpc = isLocalIpcEndpoint(host = host, unixSocketPath = unixSocketPath)
+                )
                 synchronized(outputWriteLock) {
                     output.writeByte(2) // Message Type 2: SetEncodings
                     output.writeByte(0) // padding
-                    if (useRgb565) {
-                        output.writeShort(4)
-                        output.writeInt(1) // CopyRect
-                        output.writeInt(0) // Raw (zero-CPU-overhead native RGB565 blit!)
-                        output.writeInt(-223) // DesktopSize
-                        output.writeInt(-224) // LastRect
-                    } else {
-                        output.writeShort(5)
-                        output.writeInt(1) // CopyRect
-                        output.writeInt(6) // Zlib
-                        output.writeInt(0) // Raw
-                        output.writeInt(-223) // DesktopSize
-                        output.writeInt(-224) // LastRect
+                    output.writeShort(encodings.size)
+                    for (encodingId in encodings) {
+                        output.writeInt(encodingId)
                     }
                     output.flush()
                 }
@@ -1018,6 +1012,7 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun sendPointerEvent(buttonMask: Int, x: Int, y: Int) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
         val ch = writeChannel ?: return
         val bounds = fbBounds
         val (clampedX, clampedY) = clampPointerCoordinates(x, y, bounds.width, bounds.height)
@@ -1078,6 +1073,7 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun sendKeyEvent(keysym: Int, down: Boolean) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
         val ch = writeChannel ?: return
         ch.trySend { out ->
             synchronized(outputWriteLock) {
@@ -1095,6 +1091,7 @@ class VncClient(private val scope: CoroutineScope) {
         superWin: Boolean = false,
         holdMs: Long = 90L
     ) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
         val ch = writeChannel ?: return
         ch.trySend { out ->
             synchronized(outputWriteLock) {
@@ -1120,6 +1117,7 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     fun sendTextString(text: String) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
         val ch = writeChannel ?: return
         ch.trySend { out ->
             for (rawChar in text) {
@@ -1288,6 +1286,23 @@ class VncClient(private val scope: CoroutineScope) {
     }
 
     companion object {
+        fun isLocalIpcEndpoint(host: String, unixSocketPath: String?): Boolean {
+            if (!unixSocketPath.isNullOrBlank()) return true
+            val normalized = host.trim().lowercase()
+            return normalized == "127.0.0.1" ||
+                normalized == "localhost" ||
+                normalized == "::1" ||
+                normalized == "[::1]"
+        }
+
+        fun choosePreferredEncodings(useRgb565: Boolean, isLocalIpc: Boolean): IntArray {
+            return when {
+                useRgb565 -> intArrayOf(1, 0, -223, -224)
+                isLocalIpc -> intArrayOf(1, 0, 6, -223, -224)
+                else -> intArrayOf(1, 6, 0, -223, -224)
+            }
+        }
+
         /**
          * Pure-Kotlin pointer coordinate clamping across dynamic VNC framebuffer resizes
          * and orientation changes. When [fbWidth] or [fbHeight] is `<= 0` (before ServerInit),

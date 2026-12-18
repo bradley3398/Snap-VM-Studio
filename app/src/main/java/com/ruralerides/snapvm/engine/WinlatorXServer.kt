@@ -18,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Authentic Winlator-method Embedded X11R6 Display Server (pure Kotlin, zero root).
@@ -86,10 +88,15 @@ class WinlatorXServer(
     private val clipboardTextProvider: () -> String? = { null },
     private val onClipboardTextCopied: (String) -> Unit = {},
     private val tmpDirsForSocketCleanup: List<File> = emptyList(),
-    private val filesystemUnixTmpDir: File? = null
+    private val filesystemUnixTmpDir: File? = null,
+    val enableHostWindowDecorations: Boolean = true
 ) {
     fun interface FrameListener {
         fun onFrameUpdated(bitmap: Bitmap, width: Int, height: Int)
+    }
+
+    fun interface NativeFrameListener {
+        fun onFrameReady(bitmap: Bitmap, width: Int, height: Int)
     }
 
     val tcpPort: Int = 6000 + displayNumber
@@ -167,6 +174,8 @@ class WinlatorXServer(
     private var filesystemUnixAcceptJob: Job? = null
     private var inputEventChannel: Channel<() -> Unit>? = null
     private var inputDispatchJob: Job? = null
+    private var recompositeChannel: Channel<Unit>? = null
+    private var compositorJob: Job? = null
 
     private val fbLock = Any()
     private val framebuffer: Bitmap = Bitmap.createBitmap(
@@ -177,6 +186,25 @@ class WinlatorXServer(
     private val fbCanvas = Canvas(framebuffer)
     private var cachedWallpaperBitmap: Bitmap? = null
     private val frameListeners = CopyOnWriteArrayList<FrameListener>()
+    private val nativeFrameListeners = CopyOnWriteArrayList<NativeFrameListener>()
+    private val presentRing = arrayOfNulls<Bitmap>(3)
+    private val presentRingCanvases = arrayOfNulls<Canvas>(3)
+    private var presentIdx = 0
+    private val latestPresentBitmapRef = AtomicReference<Bitmap?>(null)
+    private val reusableDrawPaint = Paint()
+    private val reusableStrokePaint = Paint().apply { style = Paint.Style.STROKE }
+    private val reusableCopySrcRect = Rect()
+    private val reusableCopyDstRect = Rect()
+    private val reusableAeroFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(64, 0, 229, 255)
+        style = Paint.Style.FILL
+    }
+    private val reusableAeroStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(220, 0, 229, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+    }
+    private val reusableShadowPaint = Paint().apply { style = Paint.Style.FILL }
 
     @Volatile
     var activeEraTheme: SnapVmWindowDecorator.WindowsEraTheme = SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK
@@ -189,17 +217,27 @@ class WinlatorXServer(
                     cachedWallpaperBitmap = null
                 }
             }
-            recompositeVisibleWindows()
+            scheduleCoalescedRecomposite()
         }
 
-    fun getTitlebarHeight(): Int = when (activeEraTheme.eraGroup) {
-        "95" -> 22
-        "XP" -> 28
-        "Vista", "7" -> 30
-        "8.1" -> 30
-        "10" -> 32
-        "11" -> 34
-        else -> 28
+    @Volatile
+    var externalWmActive: Boolean = false
+        private set
+
+    /** True only when SnapVM's built-in Wine titlebar decorator should frame windows. */
+    fun hasHostWindowDecorations(): Boolean = enableHostWindowDecorations && !externalWmActive
+
+    fun getTitlebarHeight(): Int {
+        if (!hasHostWindowDecorations()) return 0
+        return when (activeEraTheme.eraGroup) {
+            "95" -> 22
+            "XP" -> 28
+            "Vista", "7" -> 30
+            "8.1" -> 30
+            "10" -> 32
+            "11" -> 34
+            else -> 28
+        }
     }
 
     fun getCaptionBtnWidth(): Int = when (activeEraTheme.eraGroup) {
@@ -340,7 +378,8 @@ class WinlatorXServer(
         var ownerClient: X11ClientSession? = null,
         val properties: ConcurrentHashMap<Int, XProperty> = ConcurrentHashMap(),
         val children: CopyOnWriteArrayList<Int> = CopyOnWriteArrayList(),
-        var backingBitmap: Bitmap? = null
+        var backingBitmap: Bitmap? = null,
+        var cachedCanvas: Canvas? = null
     )
 
     data class XProperty(
@@ -354,7 +393,8 @@ class WinlatorXServer(
         val width: Int,
         val height: Int,
         val depth: Int,
-        val bitmap: Bitmap
+        val bitmap: Bitmap,
+        var cachedCanvas: Canvas? = null
     )
 
     data class XGraphicsContext(
@@ -427,6 +467,45 @@ class WinlatorXServer(
         frameListeners.remove(listener)
     }
 
+    fun addNativeFrameListener(listener: NativeFrameListener) {
+        nativeFrameListeners.addIfAbsent(listener)
+        val present = ensurePresentSnapshotLocked()
+        if (present != null && !present.isRecycled) {
+            runCatching { listener.onFrameReady(present, present.width, present.height) }
+        }
+    }
+
+    fun removeNativeFrameListener(listener: NativeFrameListener) {
+        nativeFrameListeners.remove(listener)
+    }
+
+    fun nativeListenerCount(): Int = nativeFrameListeners.size
+
+    fun latestNativeBitmap(): Bitmap? = latestPresentBitmapRef.get()
+
+    private fun ensurePresentSnapshotLocked(): Bitmap? = synchronized(fbLock) {
+        if (framebuffer.isRecycled) return@synchronized null
+        val w = framebuffer.width
+        val h = framebuffer.height
+        val existing = latestPresentBitmapRef.get()
+        if (existing != null && !existing.isRecycled && existing.width == w && existing.height == h) {
+            return@synchronized existing
+        }
+        val slot = presentIdx
+        var dst = presentRing[slot]
+        if (dst == null || dst.isRecycled || dst.width != w || dst.height != h) {
+            if (dst != null && !dst.isRecycled) dst.recycle()
+            dst = safeCreateBitmap(w, h) ?: return@synchronized null
+            presentRing[slot] = dst
+            presentRingCanvases[slot] = Canvas(dst)
+        }
+        val c = presentRingCanvases[slot] ?: Canvas(dst).also { presentRingCanvases[slot] = it }
+        c.drawBitmap(framebuffer, 0f, 0f, null)
+        presentIdx = (slot + 1) % presentRing.size
+        latestPresentBitmapRef.set(dst)
+        dst
+    }
+
     fun copyCurrentFramebuffer(): Bitmap = synchronized(fbLock) {
         if (framebuffer.isRecycled) {
             Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
@@ -471,6 +550,21 @@ class WinlatorXServer(
             for (action in ch) {
                 if (!running.get()) break
                 runCatching { action() }
+            }
+        }
+        val compCh = Channel<Unit>(Channel.CONFLATED)
+        recompositeChannel = compCh
+        compositorJob = scope.launch(Dispatchers.IO) {
+            for (sig in compCh) {
+                if (!running.get()) break
+                val intervalNs = resolveAdaptiveFrameIntervalNs()
+                val elapsedNs = System.nanoTime() - lastFrameTimeNs
+                if (elapsedNs in 0 until intervalNs) {
+                    val waitMs = ((intervalNs - elapsedNs) / 1_000_000L).coerceIn(1L, 50L)
+                    delay(waitMs)
+                }
+                if (!running.get()) break
+                recompositeVisibleWindows()
             }
         }
 
@@ -643,6 +737,10 @@ class WinlatorXServer(
                 return
             }
             try {
+                recompositeChannel?.close()
+                recompositeChannel = null
+                compositorJob?.cancel()
+                compositorJob = null
                 inputEventChannel?.close()
                 inputEventChannel = null
                 inputDispatchJob?.cancel()
@@ -684,8 +782,16 @@ class WinlatorXServer(
                 serverScope?.cancel()
                 serverScope = null
                 frameListeners.clear()
+                nativeFrameListeners.clear()
+                latestPresentBitmapRef.set(null)
                 synchronized(fbLock) {
+                    for (i in presentRing.indices) {
+                        presentRing[i]?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() }
+                        presentRing[i] = null
+                        presentRingCanvases[i] = null
+                    }
                     windows.values.forEach { win ->
+                        win.cachedCanvas = null
                         win.backingBitmap?.let { bmp ->
                             if (!bmp.isRecycled) bmp.recycle()
                         }
@@ -693,6 +799,7 @@ class WinlatorXServer(
                     }
                     windows.clear()
                     pixmaps.values.forEach { pix ->
+                        pix.cachedCanvas = null
                         if (!pix.bitmap.isRecycled) pix.bitmap.recycle()
                     }
                     pixmaps.clear()
@@ -727,6 +834,7 @@ class WinlatorXServer(
      * Always dispatches socket I/O off the Android Main Thread in strict FIFO order.
      */
     fun injectPointerEvent(x: Int, y: Int, buttonMask: Int) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
         val clampedX = x.coerceIn(0, framebuffer.width - 1)
         val clampedY = y.coerceIn(0, framebuffer.height - 1)
         val prevMask = pointerButtonMask
@@ -1069,6 +1177,7 @@ class WinlatorXServer(
      * Always dispatches socket I/O off the Android Main Thread in strict FIFO order.
      */
     fun injectKeyEvent(keySym: Int, down: Boolean) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
         enqueueInputEvent {
             val keycode = keySymToX11Keycode(keySym)
             val target = windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID] ?: return@enqueueInputEvent
@@ -1095,6 +1204,7 @@ class WinlatorXServer(
      */
     fun injectScrollWheel(x: Int, y: Int, verticalSteps: Int = 0, horizontalSteps: Int = 0) {
         if (verticalSteps == 0 && horizontalSteps == 0) return
+        SnapVmAdaptiveGovernor.notifyUserInput()
         enqueueInputEvent {
             val clampedX = x.coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
             val clampedY = y.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
@@ -1244,25 +1354,27 @@ class WinlatorXServer(
             }
         }
         win.minimized = false
-        val parent = windows[win.parentId]
-        if (parent != null) {
-            parent.children.remove(windowId)
-            when {
-                win.isDesktopWindow || win.isBelowLayer -> {
-                    parent.children.add(0, windowId)
-                }
-                win.alwaysOnTop || win.isDockWindow -> {
-                    parent.children.add(windowId)
-                }
-                else -> {
-                    val firstTopIdx = parent.children.indexOfFirst { cid ->
-                        val cw = windows[cid]
-                        cw != null && (cw.alwaysOnTop || cw.isDockWindow)
+        if (hasHostWindowDecorations()) {
+            val parent = windows[win.parentId]
+            if (parent != null) {
+                parent.children.remove(windowId)
+                when {
+                    win.isDesktopWindow || win.isBelowLayer || hasShellChildOfType(win, desktopOnly = true) -> {
+                        parent.children.add(0, windowId)
                     }
-                    if (firstTopIdx >= 0) {
-                        parent.children.add(firstTopIdx, windowId)
-                    } else {
+                    win.alwaysOnTop || win.isDockWindow || hasShellChildOfType(win, dockOnly = true) -> {
                         parent.children.add(windowId)
+                    }
+                    else -> {
+                        val firstTopIdx = parent.children.indexOfFirst { cid ->
+                            val cw = windows[cid]
+                            cw != null && (cw.alwaysOnTop || cw.isDockWindow || hasShellChildOfType(cw, dockOnly = true))
+                        }
+                        if (firstTopIdx >= 0) {
+                            parent.children.add(firstTopIdx, windowId)
+                        } else {
+                            parent.children.add(windowId)
+                        }
                     }
                 }
             }
@@ -1483,7 +1595,42 @@ class WinlatorXServer(
         applyFocusAndRaise(windowId)
     }
 
+    internal fun hasShellChildOfType(
+        win: XWindow,
+        desktopOnly: Boolean = false,
+        dockOnly: Boolean = false
+    ): Boolean {
+        for (cid in win.children) {
+            val child = windows[cid] ?: continue
+            if (desktopOnly) {
+                if (child.isDesktopWindow || isDesktopShellWindowTitle(child.title)) return true
+            } else if (dockOnly) {
+                if (child.isDockWindow) return true
+            } else {
+                if (child.isDesktopWindow || child.isDockWindow || child.isSplashWindow ||
+                    isDesktopShellWindowTitle(child.title)
+                ) return true
+            }
+        }
+        return false
+    }
+
+    internal fun resolveTreeWindowLayer(win: XWindow): Int = when {
+        win.isDesktopWindow || win.isBelowLayer || hasShellChildOfType(win, desktopOnly = true) -> 0
+        win.alwaysOnTop -> 3
+        win.isDockWindow || hasShellChildOfType(win, dockOnly = true) -> 2
+        else -> 1
+    }
+
+    internal fun registerWindowForTest(win: XWindow) {
+        windows[win.id] = win
+        if (win.id != ROOT_WINDOW_ID) {
+            windows[win.parentId]?.children?.addIfAbsent(win.id)
+        }
+    }
+
     internal fun shouldDrawSnapVmTitlebar(win: XWindow): Boolean {
+        if (!hasHostWindowDecorations()) return false
         if (win.id == ROOT_WINDOW_ID) return false
         val parent = windows[win.parentId]
         val isTopLevel = win.parentId == ROOT_WINDOW_ID ||
@@ -1492,6 +1639,7 @@ class WinlatorXServer(
         if (!win.mapped || win.minimized || win.inputOnly || win.overrideRedirect) return false
         if (win.isFullscreen || win.isPopupOrMenu || win.isDesktopWindow || win.isDockWindow || win.isSplashWindow) return false
         if (win.hasMotifNoDecorations) return false
+        if (hasShellChildOfType(win)) return false
         if (win.width < 100 || win.height < 40) return false
         if (isDesktopShellWindowTitle(win.title)) return false
         return true
@@ -1839,33 +1987,71 @@ class WinlatorXServer(
 
     @Volatile
     private var lastFrameTimeNs = 0L
-    private val MIN_FRAME_INTERVAL_NS = 15_000_000L // ~66 FPS max frame pacing
     @Volatile
     private var pendingFrameDispatch = false
 
+    private fun scheduleCoalescedRecomposite() {
+        val ch = recompositeChannel
+        if (running.get() && ch != null) {
+            ch.trySend(Unit)
+        } else {
+            recompositeVisibleWindows()
+        }
+    }
+
     private fun notifyFrameListeners(force: Boolean = false) {
-        val snapshotListeners = frameListeners.toList()
-        if (snapshotListeners.isEmpty()) return
+        val hasLegacyListeners = frameListeners.isNotEmpty()
+        val hasNativeListeners = nativeFrameListeners.isNotEmpty()
+        if (!hasLegacyListeners && !hasNativeListeners) return
+
         val now = System.nanoTime()
-        if (!force && (now - lastFrameTimeNs) < MIN_FRAME_INTERVAL_NS) {
+        val minIntervalNs = resolveAdaptiveFrameIntervalNs()
+        if (!force && (now - lastFrameTimeNs) < minIntervalNs) {
             if (!pendingFrameDispatch) {
                 pendingFrameDispatch = true
+                val waitMs = ((minIntervalNs - (now - lastFrameTimeNs)) / 1_000_000L).coerceIn(1L, 50L)
                 serverScope?.launch {
-                    kotlinx.coroutines.delay(16L)
+                    delay(waitMs)
                     pendingFrameDispatch = false
                     notifyFrameListeners(force = true)
                 }
             }
             return
         }
-        lastFrameTimeNs = now
-        val frameCopy = synchronized(fbLock) {
-            if (framebuffer.isRecycled) null
-            else runCatching { framebuffer.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-        } ?: return
-        val w = frameCopy.width
-        val h = frameCopy.height
         val prevFrameNs = lastFrameTimeNs
+        lastFrameTimeNs = now
+
+        var nativeBitmap: Bitmap? = null
+        var legacyCopy: Bitmap? = null
+        var fbW = 0
+        var fbH = 0
+        synchronized(fbLock) {
+            if (framebuffer.isRecycled) return
+            fbW = framebuffer.width
+            fbH = framebuffer.height
+            if (hasNativeListeners) {
+                val slot = presentIdx
+                var dst = presentRing[slot]
+                if (dst == null || dst.isRecycled || dst.width != fbW || dst.height != fbH) {
+                    if (dst != null && !dst.isRecycled) dst.recycle()
+                    dst = safeCreateBitmap(fbW, fbH)
+                    presentRing[slot] = dst
+                    presentRingCanvases[slot] = dst?.let { Canvas(it) }
+                }
+                if (dst != null) {
+                    val canvas = presentRingCanvases[slot] ?: Canvas(dst).also { presentRingCanvases[slot] = it }
+                    canvas.drawBitmap(framebuffer, 0f, 0f, null)
+                    presentIdx = (slot + 1) % presentRing.size
+                    latestPresentBitmapRef.set(dst)
+                    nativeBitmap = dst
+                }
+            }
+            if (hasLegacyListeners) {
+                legacyCopy = runCatching { framebuffer.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            }
+        }
+        if (nativeBitmap == null && legacyCopy == null) return
+
         synchronized(frameTimestampLock) {
             totalPresentedFrames++
             recentFrameTimestampsNs.addLast(now)
@@ -1876,25 +2062,26 @@ class WinlatorXServer(
             if ((now - lastPerfPublishNs) >= 250_000_000L || totalPresentedFrames <= 2L) {
                 lastPerfPublishNs = now
                 val fps = recentFrameTimestampsNs.size.toFloat()
-                val frameMs = if (fps > 0.1f) {
-                    1000f / fps
-                } else if (prevFrameNs > 0L) {
-                    ((now - prevFrameNs) / 1_000_000f).coerceIn(0f, 999f)
-                } else {
-                    0f
-                }
+                val frameMs = computeFrameTimeMs(fps, now, prevFrameNs)
                 _livePerfMetrics.value = WineLivePerfMetrics(
                     fps = fps,
                     frameTimeMs = frameMs,
                     totalFrames = totalPresentedFrames,
-                    width = w,
-                    height = h,
+                    width = fbW,
+                    height = fbH,
                     mappedWindows = _mappedWindowCount.value
                 )
             }
         }
-        for (listener in snapshotListeners) {
-            runCatching { listener.onFrameUpdated(frameCopy, w, h) }
+        nativeBitmap?.let { bmp ->
+            for (listener in nativeFrameListeners) {
+                runCatching { listener.onFrameReady(bmp, fbW, fbH) }
+            }
+        }
+        legacyCopy?.let { copyBmp ->
+            for (listener in frameListeners) {
+                runCatching { listener.onFrameUpdated(copyBmp, fbW, fbH) }
+            }
         }
     }
 
@@ -1917,24 +2104,15 @@ class WinlatorXServer(
             SnapZone.MAXIMIZE -> android.graphics.RectF(6f, 6f, framebuffer.width - 6f, framebuffer.height - 6f)
             SnapZone.NONE -> return
         }
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(64, 0, 229, 255)
-            style = Paint.Style.FILL
-        }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 0, 229, 255)
-            style = Paint.Style.STROKE
-            strokeWidth = 2.5f
-        }
-        fbCanvas.drawRoundRect(snapRect, 10f, 10f, fillPaint)
-        fbCanvas.drawRoundRect(snapRect, 10f, 10f, strokePaint)
+        fbCanvas.drawRoundRect(snapRect, 10f, 10f, reusableAeroFillPaint)
+        fbCanvas.drawRoundRect(snapRect, 10f, 10f, reusableAeroStrokePaint)
     }
 
     private fun compositeWindowTree(parentId: Int, parentAbsX: Int, parentAbsY: Int) {
         val parent = windows[parentId] ?: return
         val orderedChildren = if (parentId == ROOT_WINDOW_ID) {
             parent.children.sortedBy { cid ->
-                windows[cid]?.let { resolveWindowLayer(it) } ?: 1
+                windows[cid]?.let { resolveTreeWindowLayer(it) } ?: 1
             }
         } else {
             parent.children.toList()
@@ -1947,16 +2125,13 @@ class WinlatorXServer(
             val drawTitlebar = shouldDrawSnapVmTitlebar(win)
             val barH = getTitlebarHeight()
             if (drawTitlebar) {
-                val shadowPaint = Paint().apply {
-                    color = Color.argb(if (win.id == focusedWindowId) 95 else 55, 0, 0, 0)
-                    style = Paint.Style.FILL
-                }
+                reusableShadowPaint.color = Color.argb(if (win.id == focusedWindowId) 95 else 55, 0, 0, 0)
                 fbCanvas.drawRect(
                     (absX + 3).toFloat(),
                     (absY - barH + 4).toFloat(),
                     (absX + win.width + 5).toFloat(),
                     (absY + win.height + 5).toFloat(),
-                    shadowPaint
+                    reusableShadowPaint
                 )
                 drawSnapVmTitlebarDecoration(win, absX, absY)
             }
@@ -1964,16 +2139,14 @@ class WinlatorXServer(
             if (bmp != null && !bmp.isRecycled) {
                 fbCanvas.drawBitmap(bmp, absX.toFloat(), absY.toFloat(), null)
             } else if ((win.backgroundPixel and 0x00FFFFFF) != 0) {
-                val p = Paint().apply {
-                    color = win.backgroundPixel or (0xFF shl 24)
-                    style = Paint.Style.FILL
-                }
+                reusableDrawPaint.color = win.backgroundPixel or (0xFF shl 24)
+                reusableDrawPaint.style = Paint.Style.FILL
                 fbCanvas.drawRect(
                     absX.toFloat(),
                     absY.toFloat(),
                     (absX + win.width).toFloat(),
                     (absY + win.height).toFloat(),
-                    p
+                    reusableDrawPaint
                 )
             }
             if (drawTitlebar) {
@@ -2853,6 +3026,17 @@ class WinlatorXServer(
                 win.x = x
                 win.y = y
                 windows[newParentId]?.children?.addIfAbsent(wid)
+                // If an external WM reparented a desktop/dock client into a wrapper frame, keep frame layer aligned
+                windows[newParentId]?.let { wrapper ->
+                    if (win.isDesktopWindow && wrapper.id != ROOT_WINDOW_ID) {
+                        windows[ROOT_WINDOW_ID]?.children?.let { ch ->
+                            if (ch.contains(wrapper.id)) {
+                                ch.remove(wrapper.id)
+                                ch.add(0, wrapper.id)
+                            }
+                        }
+                    }
+                }
                 if (win.mapped) {
                     recompositeVisibleWindows()
                     publishMappedWindowsSnapshot()
@@ -2866,7 +3050,9 @@ class WinlatorXServer(
                 win.mapped = true
                 win.minimized = false
                 enforceShellWindowGeometryAndStacking(win)
-                cascadeWindowPositionIfNeeded(win)
+                if (hasHostWindowDecorations()) {
+                    cascadeWindowPositionIfNeeded(win)
+                }
                 if (wid != ROOT_WINDOW_ID && !win.inputOnly) {
                     val parent = windows[win.parentId]
                     if (parent != null) {
@@ -2985,7 +3171,7 @@ class WinlatorXServer(
                     }
                 }
                 enforceShellWindowGeometryAndStacking(win)
-                if (win.mapped && dragWindowId != wid && !win.isMaximized && !win.isFullscreen && shouldDrawSnapVmTitlebar(win)) {
+                if (hasHostWindowDecorations() && win.mapped && dragWindowId != wid && !win.isMaximized && !win.isFullscreen && shouldDrawSnapVmTitlebar(win)) {
                     if (win.x < 8) win.x = 8
                     if (win.y < getTitlebarHeight() + 4) win.y = getTitlebarHeight() + 4
                 }
@@ -3493,8 +3679,9 @@ class WinlatorXServer(
                 val w = (bb.short.toInt() and 0xFFFF).let { if (it == 0) win.width - x else it }
                 val h = (bb.short.toInt() and 0xFFFF).let { if (it == 0) win.height - y else it }
                 drawToDrawable(wid) { canvas ->
-                    val p = Paint().apply { color = win.backgroundPixel or (0xFF shl 24) }
-                    canvas.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), p)
+                    reusableDrawPaint.color = win.backgroundPixel or (0xFF shl 24)
+                    reusableDrawPaint.style = Paint.Style.FILL
+                    canvas.drawRect(x.toFloat(), y.toFloat(), (x + w).toFloat(), (y + h).toFloat(), reusableDrawPaint)
                 }
             }
 
@@ -3516,9 +3703,9 @@ class WinlatorXServer(
                 }
                 drawToDrawable(dstId) { canvas ->
                     if (!srcBmp.isRecycled) {
-                        val srcRect = Rect(srcX, srcY, srcX + w, srcY + h)
-                        val dstRect = Rect(dstX, dstY, dstX + w, dstY + h)
-                        canvas.drawBitmap(srcBmp, srcRect, dstRect, null)
+                        reusableCopySrcRect.set(srcX, srcY, srcX + w, srcY + h)
+                        reusableCopyDstRect.set(dstX, dstY, dstX + w, dstY + h)
+                        canvas.drawBitmap(srcBmp, reusableCopySrcRect, reusableCopyDstRect, null)
                     }
                 }
             }
@@ -3528,11 +3715,8 @@ class WinlatorXServer(
                 val drawableId = bb.int
                 val gcid = bb.int
                 val gc = gcs[gcid]
-                val paint = Paint().apply {
-                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
-                    style = Paint.Style.STROKE
-                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
-                }
+                val fg = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                val sw = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
                 val relativeMode = dataByte == 1
                 var prevX = bb.short.toInt()
                 var prevY = bb.short.toInt()
@@ -3547,8 +3731,11 @@ class WinlatorXServer(
                     prevX = cx; prevY = cy
                 }
                 if (segs.size >= 4) {
+                    val arr = segs.toFloatArray()
                     drawToDrawable(drawableId) { canvas ->
-                        canvas.drawLines(segs.toFloatArray(), paint)
+                        reusableStrokePaint.color = fg
+                        reusableStrokePaint.strokeWidth = sw
+                        canvas.drawLines(arr, reusableStrokePaint)
                     }
                 }
             }
@@ -3558,11 +3745,8 @@ class WinlatorXServer(
                 val drawableId = bb.int
                 val gcid = bb.int
                 val gc = gcs[gcid]
-                val paint = Paint().apply {
-                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
-                    style = Paint.Style.STROKE
-                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
-                }
+                val fg = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                val sw = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
                 val segs = mutableListOf<Float>()
                 while (bb.remaining() >= 8) {
                     segs.add(bb.short.toInt().toFloat())
@@ -3571,8 +3755,11 @@ class WinlatorXServer(
                     segs.add(bb.short.toInt().toFloat())
                 }
                 if (segs.size >= 4) {
+                    val arr = segs.toFloatArray()
                     drawToDrawable(drawableId) { canvas ->
-                        canvas.drawLines(segs.toFloatArray(), paint)
+                        reusableStrokePaint.color = fg
+                        reusableStrokePaint.strokeWidth = sw
+                        canvas.drawLines(arr, reusableStrokePaint)
                     }
                 }
             }
@@ -3582,18 +3769,17 @@ class WinlatorXServer(
                 val drawableId = bb.int
                 val gcid = bb.int
                 val gc = gcs[gcid]
-                val paint = Paint().apply {
-                    color = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
-                    style = Paint.Style.STROKE
-                    strokeWidth = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
-                }
+                val fg = (gc?.foreground ?: Color.WHITE) or (0xFF shl 24)
+                val sw = (gc?.lineWidth ?: 1).coerceAtLeast(1).toFloat()
                 drawToDrawable(drawableId) { canvas ->
+                    reusableStrokePaint.color = fg
+                    reusableStrokePaint.strokeWidth = sw
                     while (bb.remaining() >= 8) {
                         val rx = bb.short.toInt()
                         val ry = bb.short.toInt()
                         val rw = bb.short.toInt() and 0xFFFF
                         val rh = bb.short.toInt() and 0xFFFF
-                        canvas.drawRect(rx.toFloat(), ry.toFloat(), (rx + rw).toFloat(), (ry + rh).toFloat(), paint)
+                        canvas.drawRect(rx.toFloat(), ry.toFloat(), (rx + rw).toFloat(), (ry + rh).toFloat(), reusableStrokePaint)
                     }
                 }
             }
@@ -3603,22 +3789,23 @@ class WinlatorXServer(
                 val drawableId = bb.int
                 val gcid = bb.int
                 val fg = (gcs[gcid]?.foreground ?: Color.WHITE) or (0xFF shl 24)
-                val paint = Paint().apply { color = fg; style = Paint.Style.FILL }
                 if (firstPolyFillLogged.compareAndSet(false, true)) {
                     onLog("SYSTEM", "[SNAPVM-X11] First PolyFillRectangle draw received (drawable=0x${drawableId.toString(16)})")
                 }
                 drawToDrawable(drawableId) { canvas ->
+                    reusableDrawPaint.color = fg
+                    reusableDrawPaint.style = Paint.Style.FILL
                     while (bb.remaining() >= 8) {
                         val rx = bb.short.toInt()
                         val ry = bb.short.toInt()
                         val rw = bb.short.toInt() and 0xFFFF
                         val rh = bb.short.toInt() and 0xFFFF
-                        canvas.drawRect(rx.toFloat(), ry.toFloat(), (rx + rw).toFloat(), (ry + rh).toFloat(), paint)
+                        canvas.drawRect(rx.toFloat(), ry.toFloat(), (rx + rw).toFloat(), (ry + rh).toFloat(), reusableDrawPaint)
                     }
                 }
             }
 
-            72 -> { // PutImage — primary pixel blit used by Wine winex11.drv!
+            72 -> { // PutImage — primary pixel blit used by Wine winex11.drv & SnapLinux X11!
                 if (body.size < 20) return
                 val format = dataByte // 0=XYBitmap, 1=XYPixmap, 2=ZPixmap
                 val drawableId = bb.int
@@ -3630,30 +3817,32 @@ class WinlatorXServer(
                 bb.get() // leftPad
                 val depth = bb.get().toInt() and 0xFF
                 bb.short // pad
-                if (format == 2 && (depth == 24 || depth == 32) && bb.remaining() >= w * h * 4) {
-                    val pixels = IntArray(w * h)
-                    val isLittle = client.byteOrder == ByteOrder.LITTLE_ENDIAN
-                    for (i in pixels.indices) {
-                        val b0 = bb.get().toInt() and 0xFF
-                        val b1 = bb.get().toInt() and 0xFF
-                        val b2 = bb.get().toInt() and 0xFF
-                        bb.get() // alpha / unused
-                        pixels[i] = if (isLittle) {
-                            (0xFF shl 24) or (b2 shl 16) or (b1 shl 8) or b0
-                        } else {
-                            (0xFF shl 24) or (b0 shl 16) or (b1 shl 8) or b2
+                val neededPixels = w * h
+                if (format == 2 && (depth == 24 || depth == 32) && bb.remaining() >= neededPixels * 4) {
+                    val pixels = client.acquirePutImageBuffer(neededPixels)
+                    val raw = bb.array()
+                    var srcIdx = bb.arrayOffset() + bb.position()
+                    if (client.byteOrder == ByteOrder.LITTLE_ENDIAN) {
+                        for (i in 0 until neededPixels) {
+                            val b0 = raw[srcIdx].toInt() and 0xFF
+                            val b1 = raw[srcIdx + 1].toInt() and 0xFF
+                            val b2 = raw[srcIdx + 2].toInt() and 0xFF
+                            pixels[i] = (0xFF shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+                            srcIdx += 4
+                        }
+                    } else {
+                        for (i in 0 until neededPixels) {
+                            val b0 = raw[srcIdx].toInt() and 0xFF
+                            val b1 = raw[srcIdx + 1].toInt() and 0xFF
+                            val b2 = raw[srcIdx + 2].toInt() and 0xFF
+                            pixels[i] = (0xFF shl 24) or (b0 shl 16) or (b1 shl 8) or b2
+                            srcIdx += 4
                         }
                     }
-                    val patch = safeCreateBitmapFromPixels(pixels, w, h) ?: return
                     if (firstPutImageLogged.compareAndSet(false, true)) {
                         onLog("SYSTEM", "[SNAPVM-X11] First live Wine GUI frame blit received (${w}x${h} @ ${dstX},${dstY})")
                     }
-                    drawToDrawable(drawableId) { canvas ->
-                        if (!patch.isRecycled) {
-                            canvas.drawBitmap(patch, dstX.toFloat(), dstY.toFloat(), null)
-                        }
-                    }
-                    patch.recycle()
+                    blitZPixmapDirectToDrawable(drawableId, pixels, w, h, dstX, dstY)
                 } else if (depth >= 16 && putImageMismatchLogged.compareAndSet(false, true)) {
                     onLog(
                         "STDERR",
@@ -4000,11 +4189,11 @@ class WinlatorXServer(
                 val hMm = (h * 254 / 960).coerceAtLeast(80)
                 val ts = ((System.currentTimeMillis() and 0x7FFFFFFFL).toInt()).coerceAtLeast(1)
                 when (dataByte) {
-                    0 -> { // RRQueryVersion -> 1.5 (matches RRGetMonitors opcode 42)
+                    0 -> { // RRQueryVersion -> 1.5
                         val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
                         reply.putInt(8, 1)
                         reply.putInt(12, 5)
-                        sendReply(client, opcode, seq, reply.array())
+                        sendReply(client, RANDR_OPCODE, seq, reply.array())
                     }
                     2 -> { // RRSetScreenConfig -> Success
                         val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
@@ -4386,8 +4575,67 @@ class WinlatorXServer(
         synchronized(fbLock) {
             if (win.backingBitmap == null || win.backingBitmap?.isRecycled == true) {
                 win.backingBitmap = safeCreateBitmap(win.width, win.height)
+                win.cachedCanvas = win.backingBitmap?.let { Canvas(it) }
             }
             return win.backingBitmap?.takeUnless { it.isRecycled }
+        }
+    }
+
+    private fun blitZPixmapDirectToDrawable(
+        drawableId: Int,
+        pixels: IntArray,
+        srcW: Int,
+        srcH: Int,
+        dstX: Int,
+        dstY: Int
+    ) {
+        var shouldNotifyRoot = false
+        var shouldRecomposite = false
+        synchronized(fbLock) {
+            val targetBmp: Bitmap?
+            var mappedWin: Boolean = false
+            if (drawableId == ROOT_WINDOW_ID) {
+                targetBmp = framebuffer.takeUnless { it.isRecycled }
+                shouldNotifyRoot = targetBmp != null
+            } else {
+                val pix = pixmaps[drawableId]
+                if (pix != null) {
+                    targetBmp = pix.bitmap.takeUnless { it.isRecycled }
+                } else {
+                    val win = windows[drawableId]
+                    targetBmp = if (win != null) resolveDrawableBitmap(drawableId) else null
+                    mappedWin = win != null && isWindowTreeMapped(win)
+                }
+            }
+            if (targetBmp != null && !targetBmp.isRecycled) {
+                val clipDstX = dstX.coerceAtLeast(0)
+                val clipDstY = dstY.coerceAtLeast(0)
+                val clipRight = minOf(dstX + srcW, targetBmp.width)
+                val clipBottom = minOf(dstY + srcH, targetBmp.height)
+                val clipW = clipRight - clipDstX
+                val clipH = clipBottom - clipDstY
+                if (clipW > 0 && clipH > 0) {
+                    val srcOffsetX = clipDstX - dstX
+                    val srcOffsetY = clipDstY - dstY
+                    targetBmp.setPixels(
+                        pixels,
+                        srcOffsetY * srcW + srcOffsetX,
+                        srcW,
+                        clipDstX,
+                        clipDstY,
+                        clipW,
+                        clipH
+                    )
+                    if (mappedWin) {
+                        shouldRecomposite = true
+                    }
+                }
+            }
+        }
+        if (shouldNotifyRoot) {
+            notifyFrameListeners()
+        } else if (shouldRecomposite) {
+            scheduleCoalescedRecomposite()
         }
     }
 
@@ -4404,13 +4652,15 @@ class WinlatorXServer(
                 val pix = pixmaps[drawableId]
                 if (pix != null) {
                     if (!pix.bitmap.isRecycled) {
-                        block(Canvas(pix.bitmap))
+                        val canvas = pix.cachedCanvas ?: Canvas(pix.bitmap).also { pix.cachedCanvas = it }
+                        block(canvas)
                     }
                 } else {
                     val win = windows[drawableId]
                     val bmp = if (win != null) resolveDrawableBitmap(drawableId) else null
                     if (win != null && bmp != null && !bmp.isRecycled) {
-                        block(Canvas(bmp))
+                        val canvas = win.cachedCanvas ?: Canvas(bmp).also { win.cachedCanvas = it }
+                        block(canvas)
                         if (isWindowTreeMapped(win)) {
                             shouldRecomposite = true
                         }
@@ -4421,7 +4671,7 @@ class WinlatorXServer(
         if (shouldNotifyRoot) {
             notifyFrameListeners()
         } else if (shouldRecomposite) {
-            recompositeVisibleWindows()
+            scheduleCoalescedRecomposite()
         }
     }
 
@@ -4945,6 +5195,7 @@ class WinlatorXServer(
         val netWmStrutAtom = atomsByName["_NET_WM_STRUT"] ?: -1
         val netWmStrutPartialAtom = atomsByName["_NET_WM_STRUT_PARTIAL"] ?: -1
         val motifHintsAtom = atomsByName["_MOTIF_WM_HINTS"] ?: -1
+        val supportingWmCheckAtom = atomsByName["_NET_SUPPORTING_WM_CHECK"] ?: -1
         val fullscreenStateAtom = atomsByName["_NET_WM_STATE_FULLSCREEN"] ?: -1
         val belowStateAtom = atomsByName["_NET_WM_STATE_BELOW"] ?: -1
         val aboveStateAtom = atomsByName["_NET_WM_STATE_ABOVE"] ?: -1
@@ -4962,6 +5213,11 @@ class WinlatorXServer(
         )
         var needsRecomposite = false
         when {
+            win.id == ROOT_WINDOW_ID && supportingWmCheckAtom > 0 && propertyAtom == supportingWmCheckAtom && finalData.size >= 4 -> {
+                val wmWinId = ByteBuffer.wrap(finalData).order(byteOrder).int
+                externalWmActive = wmWinId != 0
+                needsRecomposite = true
+            }
             propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom) -> {
                 val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
                 val decodedTitle = String(finalData, charset).trimEnd('\u0000').trim()
@@ -5053,7 +5309,11 @@ class WinlatorXServer(
         val netWmStrutAtom = atomsByName["_NET_WM_STRUT"] ?: -1
         val netWmStrutPartialAtom = atomsByName["_NET_WM_STRUT_PARTIAL"] ?: -1
         val motifHintsAtom = atomsByName["_MOTIF_WM_HINTS"] ?: -1
+        val supportingWmCheckAtom = atomsByName["_NET_SUPPORTING_WM_CHECK"] ?: -1
         when {
+            win.id == ROOT_WINDOW_ID && supportingWmCheckAtom > 0 && propAtom == supportingWmCheckAtom -> {
+                externalWmActive = false
+            }
             propAtom == 39 -> {
                 win.wmName = ""
                 win.title = win.netWmName
@@ -5287,6 +5547,14 @@ class WinlatorXServer(
         private val writeLock = Any()
         private val recentOps = ArrayDeque<String>(24)
         private val recentReplies = ArrayDeque<String>(12)
+        private var putImagePixels: IntArray = IntArray(0)
+
+        fun acquirePutImageBuffer(size: Int): IntArray {
+            if (putImagePixels.size < size) {
+                putImagePixels = IntArray(size)
+            }
+            return putImagePixels
+        }
 
         fun nextSequence(): Int = seqCounter.incrementAndGet()
         fun lastSequence(): Int = seqCounter.get()
@@ -5396,6 +5664,21 @@ class WinlatorXServer(
 
         fun chooseDialogUiBackend(xi2Available: Boolean, hasZenity: Boolean): String =
             if (xi2Available && hasZenity) "zenity" else "cli"
+
+        fun resolveAdaptiveFrameIntervalNs(
+            state: SnapVmAdaptiveGovernor.GovernorState = SnapVmAdaptiveGovernor.currentDecision.value.state
+        ): Long = when (state) {
+            SnapVmAdaptiveGovernor.GovernorState.BURST -> 8_333_333L          // ~120 Hz snappy burst
+            SnapVmAdaptiveGovernor.GovernorState.BALANCED -> 12_500_000L      // ~80 Hz fluid interactive
+            SnapVmAdaptiveGovernor.GovernorState.THERMAL_SHIELD -> 33_333_333L // 30 Hz thermal cool
+            SnapVmAdaptiveGovernor.GovernorState.ECO_IDLE -> 50_000_000L      // 20 Hz idle battery save
+        }
+
+        fun computeFrameTimeMs(fps: Float, nowNs: Long, prevFrameNs: Long): Float = when {
+            fps > 0.1f -> (1000f / fps).coerceIn(0.1f, 999f)
+            prevFrameNs > 0L && nowNs > prevFrameNs -> ((nowNs - prevFrameNs) / 1_000_000f).coerceIn(0.1f, 999f)
+            else -> 0f
+        }
 
         data class WorkAreaRect(val x: Int, val y: Int, val width: Int, val height: Int)
 

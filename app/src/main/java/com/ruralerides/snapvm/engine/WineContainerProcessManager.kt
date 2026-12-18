@@ -94,6 +94,9 @@ class WineContainerProcessManager(
     private val _wineX11Framebuffer = MutableStateFlow<ImageBitmap?>(null)
     val wineX11Framebuffer: StateFlow<ImageBitmap?> = _wineX11Framebuffer.asStateFlow()
 
+    private val _activeXServerFlow = MutableStateFlow<WinlatorXServer?>(null)
+    val activeXServerFlow: StateFlow<WinlatorXServer?> = _activeXServerFlow.asStateFlow()
+
     private val _wineMappedWindowCount = MutableStateFlow(0)
     val wineMappedWindowCount: StateFlow<Int> = _wineMappedWindowCount.asStateFlow()
 
@@ -153,6 +156,9 @@ class WineContainerProcessManager(
     }
 
     fun isWineSessionActive(): Boolean = activeXServer?.isRunning() == true
+
+    fun copyActiveX11Bitmap(): android.graphics.Bitmap? =
+        activeXServer?.copyCurrentFramebuffer() ?: activeXServer?.latestNativeBitmap()
 
     fun isLaunchInFlight(containerId: Int? = null): Boolean =
         if (containerId != null) {
@@ -923,10 +929,15 @@ class WineContainerProcessManager(
                 filesystemUnixTmpDir = privateTmpDir
             )
             candidateServer.activeEraTheme = SnapVmWindowDecorator.loadSelectedEra(context)
-            candidateServer.addFrameListener { bmp, _, _ ->
-                runCatching {
-                    if (!bmp.isRecycled) {
-                        _wineX11Framebuffer.value = bmp.asImageBitmap()
+            candidateServer.addNativeFrameListener { bmp, w, h ->
+                val curCompose = _wineX11Framebuffer.value
+                val shouldPublishCompose = curCompose == null ||
+                    curCompose.width != w ||
+                    curCompose.height != h ||
+                    candidateServer.nativeListenerCount() <= 1
+                if (shouldPublishCompose && !bmp.isRecycled) {
+                    runCatching {
+                        _wineX11Framebuffer.value = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false).asImageBitmap()
                     }
                 }
             }
@@ -939,9 +950,11 @@ class WineContainerProcessManager(
                 lastBindError = "SnapVM X11 Server failed to bind loopback TCP 127.0.0.1:${candidateServer.tcpPort} (DISPLAY=${candidateServer.displayEnvValue})."
                 appendLog("SYSTEM", "[SNAPVM-X11] $lastBindError — retrying next free Wine display slot...")
                 runCatching { candidateServer.stop() }
+                SnapDisplayPortPool.releaseWineDisplay(candidateLease.ownerId)
             }
         }
         if (xServer == null || wineLease == null) {
+            wineLease?.let { SnapDisplayPortPool.releaseWineDisplay(it.ownerId) }
             val err = lastBindError.ifBlank { "SnapVM X11 Server failed to bind any slot in Wine pool :1–:9 (TCP 6001–6009)." }
             appendLog("STDERR", "[SNAPVM-X11] $err")
             _wineErrorBanner.value = err
@@ -949,6 +962,7 @@ class WineContainerProcessManager(
             return
         }
         activeXServer = xServer
+        _activeXServerFlow.value = xServer
         activeWineDisplayLease = wineLease
         SnapDisplayPortPool.registerActiveSession(
             engine = SnapDisplayPortPool.EngineKind.WINE,
@@ -1150,6 +1164,10 @@ class WineContainerProcessManager(
         env["DXVK_CONFIG_FILE"] = dxvkConf.absolutePath
         env["DXVK_STATE_CACHE_PATH"] = shaderDir.absolutePath
         env["MESA_SHADER_CACHE_DIR"] = shaderDir.absolutePath
+        WinePerformanceManager.applyRuntimeSpeedups(
+            envMap = env,
+            pacerMode = SnapVmFramePacer.loadMode(context)
+        )
 
         val readyWineBin = WineEngineFutureGuard.resolveWineBinary(readyWineRootfs)
         val readyWineMachine = readyWineBin?.let { WineEngineFutureGuard.getElfMachine(it) } ?: 0
@@ -1248,7 +1266,7 @@ class WineContainerProcessManager(
         if (!doctorReport.tcpReachable) {
             _wineErrorBanner.value = doctorReport.logLine
             _wineRuntimeState.value = QemuProcessState.ERROR
-            activeXServer?.stop()
+            cleanupAfterExit()
             return
         }
 
@@ -2879,6 +2897,7 @@ class WineContainerProcessManager(
         }
         wineMappedWindowObserverJob?.cancel()
         wineMappedWindowObserverJob = null
+        _activeXServerFlow.value = null
         activeXServer?.let { xServer ->
             activeXServer = null
             runCatching { xServer.stop() }

@@ -52,7 +52,10 @@ import com.ruralerides.snapvm.engine.SnapPowerAndStorageSuiteEngine
 import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
 import com.ruralerides.snapvm.engine.SnapViewerNavigationRouter
+import com.ruralerides.snapvm.engine.SnapVmAdaptiveGovernor
+import com.ruralerides.snapvm.engine.SnapVmFramePacer
 import com.ruralerides.snapvm.engine.SnapWorkstationEcosystemEngine
+import com.ruralerides.snapvm.engine.WinePerformanceManager
 import com.ruralerides.snapvm.viewmodel.AppTab
 import com.ruralerides.snapvm.viewmodel.SnapVmWorkspaceMode
 import com.ruralerides.snapvm.viewmodel.WineWorkspaceTab
@@ -5761,5 +5764,187 @@ class SnapVmProductionAuditTest {
             RootfsSafeIo.deleteDirectoryNoFollow(tempCache)
         }
     }
+
+    @Test
+    fun testExternalLinuxWmSuppressesHostTitlebarsAndReparentedFrames() {
+        // 1. SnapLinux mode (enableHostWindowDecorations = false): zero host 'Windows App' titlebars anywhere
+        val linuxServer = WinlatorXServer(
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayNumber = 15,
+            enableHostWindowDecorations = false
+        )
+        try {
+            assertFalse(linuxServer.hasHostWindowDecorations())
+            assertEquals(0, linuxServer.getTitlebarHeight())
+            val blankTitleWin = WinlatorXServer.XWindow(
+                id = 0x30001, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 0, width = 1280, height = 720, mapped = true, title = ""
+            )
+            val appWin = WinlatorXServer.XWindow(
+                id = 0x30002, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 40, y = 40, width = 640, height = 480, mapped = true, title = "Thunar"
+            )
+            val dockWin = WinlatorXServer.XWindow(
+                id = 0x30003, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 678, width = 1280, height = 42, mapped = true, title = ""
+            )
+            assertFalse("SnapLinux must never wrap blank-title desktop in host chrome", linuxServer.shouldDrawSnapVmTitlebar(blankTitleWin))
+            assertFalse("SnapLinux must never wrap Linux apps in host chrome", linuxServer.shouldDrawSnapVmTitlebar(appWin))
+            assertFalse("SnapLinux must never wrap dock panel in host chrome", linuxServer.shouldDrawSnapVmTitlebar(dockWin))
+        } finally {
+            linuxServer.stop()
+        }
+
+        // 2. Dynamic external WM detection via _NET_SUPPORTING_WM_CHECK on ROOT_WINDOW_ID + reparented frame detection
+        val decoratedServer = WinlatorXServer(
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayNumber = 16,
+            enableHostWindowDecorations = true
+        )
+        try {
+            val root = decoratedServer.rootWindowForTest()!!
+            val wmCheckAtom = decoratedServer.atomIdForName("_NET_SUPPORTING_WM_CHECK")!!
+            val windowType = decoratedServer.atomIdForName("WINDOW")!!
+            val normalWin = WinlatorXServer.XWindow(
+                id = 0x40001, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 50, y = 50, width = 500, height = 400, mapped = true, title = "WineApp"
+            )
+            assertTrue(decoratedServer.hasHostWindowDecorations())
+            assertTrue(decoratedServer.shouldDrawSnapVmTitlebar(normalWin))
+
+            // Reparented desktop wrapper frame must NOT get a titlebar and sorts to layer 0
+            val wrapperDesktop = WinlatorXServer.XWindow(
+                id = 0x40010, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 0, width = 1280, height = 720, mapped = true, title = ""
+            )
+            val childDesktop = WinlatorXServer.XWindow(
+                id = 0x40011, parentId = wrapperDesktop.id, x = 0, y = 0, width = 1280, height = 720, mapped = true, isDesktopWindow = true
+            )
+            decoratedServer.registerWindowForTest(wrapperDesktop)
+            decoratedServer.registerWindowForTest(childDesktop)
+            assertFalse("Reparented desktop wrapper must never get host chrome", decoratedServer.shouldDrawSnapVmTitlebar(wrapperDesktop))
+            assertEquals(0, decoratedServer.resolveTreeWindowLayer(wrapperDesktop))
+
+            // Reparented dock wrapper frame must NOT get a titlebar and sorts to layer 2
+            val wrapperDock = WinlatorXServer.XWindow(
+                id = 0x40020, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 678, width = 1280, height = 42, mapped = true, title = ""
+            )
+            val childDock = WinlatorXServer.XWindow(
+                id = 0x40021, parentId = wrapperDock.id, x = 0, y = 0, width = 1280, height = 42, mapped = true, isDockWindow = true
+            )
+            decoratedServer.registerWindowForTest(wrapperDock)
+            decoratedServer.registerWindowForTest(childDock)
+            assertFalse("Reparented dock wrapper must never get host chrome", decoratedServer.shouldDrawSnapVmTitlebar(wrapperDock))
+            assertEquals(2, decoratedServer.resolveTreeWindowLayer(wrapperDock))
+
+            // Claiming _NET_SUPPORTING_WM_CHECK on root disables host decorations for all windows
+            val wmIdBytes = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(0x40099).array()
+            decoratedServer.applyWindowProperty(root, wmCheckAtom, windowType, 32, wmIdBytes)
+            assertTrue(decoratedServer.externalWmActive)
+            assertFalse(decoratedServer.hasHostWindowDecorations())
+            assertEquals(0, decoratedServer.getTitlebarHeight())
+            assertFalse(decoratedServer.shouldDrawSnapVmTitlebar(normalWin))
+
+            decoratedServer.clearWindowProperty(root, wmCheckAtom)
+            assertFalse(decoratedServer.externalWmActive)
+            assertTrue(decoratedServer.hasHostWindowDecorations())
+        } finally {
+            decoratedServer.stop()
+        }
+    }
+
+    @Test
+    fun testX11AdaptivePacingIntervalsAndFrameDeltaCalculation() {
+        val burstNs = WinlatorXServer.resolveAdaptiveFrameIntervalNs(SnapVmAdaptiveGovernor.GovernorState.BURST)
+        val balancedNs = WinlatorXServer.resolveAdaptiveFrameIntervalNs(SnapVmAdaptiveGovernor.GovernorState.BALANCED)
+        val thermalNs = WinlatorXServer.resolveAdaptiveFrameIntervalNs(SnapVmAdaptiveGovernor.GovernorState.THERMAL_SHIELD)
+        val ecoNs = WinlatorXServer.resolveAdaptiveFrameIntervalNs(SnapVmAdaptiveGovernor.GovernorState.ECO_IDLE)
+
+        assertTrue("Burst interval (~120 Hz) must be strictly faster than Balanced", burstNs < balancedNs)
+        assertTrue("Balanced interval must be faster than Thermal Shield", balancedNs < thermalNs)
+        assertTrue("Thermal Shield interval must be faster than Eco Idle", thermalNs < ecoNs)
+        assertEquals(8_333_333L, burstNs)
+
+        val deltaMs = WinlatorXServer.computeFrameTimeMs(
+            fps = 0f,
+            nowNs = 1_016_000_000L,
+            prevFrameNs = 1_000_000_000L
+        )
+        assertEquals(16.0f, deltaMs, 0.05f)
+        val fpsMs = WinlatorXServer.computeFrameTimeMs(
+            fps = 120f,
+            nowNs = 2_000_000_000L,
+            prevFrameNs = 1_990_000_000L
+        )
+        assertEquals(8.333f, fpsMs, 0.05f)
+    }
+
+    @Test
+    fun testSnapLinuxDuplicateLaunchGuardAllowsRecoveryAndRunningRestarts() {
+        val activeSet = setOf("ubuntu_main")
+        assertTrue(
+            SnapLinuxDesktopSessionManager.shouldBlockDuplicateLaunch(
+                containerId = "ubuntu_main",
+                activeIds = activeSet,
+                currentPhase = SnapLinuxDesktopSessionManager.DesktopPhase.INSTALLING_DESKTOP,
+                forceRestart = false
+            )
+        )
+        assertFalse(
+            "Self-restart while RUNNING must not be blocked even if set entry lingers",
+            SnapLinuxDesktopSessionManager.shouldBlockDuplicateLaunch(
+                containerId = "ubuntu_main",
+                activeIds = activeSet,
+                currentPhase = SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING,
+                forceRestart = false
+            )
+        )
+        assertFalse(
+            "Explicit forceRestart for Safe Mode / Retry / SIGSYS must never be blocked",
+            SnapLinuxDesktopSessionManager.shouldBlockDuplicateLaunch(
+                containerId = "ubuntu_main",
+                activeIds = activeSet,
+                currentPhase = SnapLinuxDesktopSessionManager.DesktopPhase.STARTING_X11,
+                forceRestart = true
+            )
+        )
+    }
+
+    @Test
+    fun testVncEncodingSelectionPrefersRawOnLocalIpcAndZlibOnLan() {
+        assertTrue(VncClient.isLocalIpcEndpoint("127.0.0.1", null))
+        assertTrue(VncClient.isLocalIpcEndpoint("192.168.1.25", "/data/data/pkg/cache/vnc.sock"))
+        assertFalse(VncClient.isLocalIpcEndpoint("192.168.1.25", null))
+
+        val localTrueColor = VncClient.choosePreferredEncodings(useRgb565 = false, isLocalIpc = true)
+        assertTrue(
+            "Local loopback 32-bit VNC should prefer CopyRect (1) then Raw (0) ahead of Zlib (6)",
+            localTrueColor.indexOfFirst { it == 0 } < localTrueColor.indexOfFirst { it == 6 }
+        )
+
+        val remoteTrueColor = VncClient.choosePreferredEncodings(useRgb565 = false, isLocalIpc = false)
+        assertTrue(
+            "Remote LAN 32-bit VNC should prefer Zlib (6) ahead of Raw (0)",
+            remoteTrueColor.indexOfFirst { it == 6 } < remoteTrueColor.indexOfFirst { it == 0 }
+        )
+
+        val rgb565 = VncClient.choosePreferredEncodings(useRgb565 = true, isLocalIpc = false)
+        assertEquals(4, rgb565.size)
+        assertEquals(0, rgb565[1])
+    }
+
+    @Test
+    fun testWinePerformanceManagerApplyRuntimeSpeedupsPreservesOverrides() {
+        val env = linkedMapOf("DXVK_STATE_CACHE" to "0")
+        WinePerformanceManager.applyRuntimeSpeedups(
+            envMap = env,
+            pacerMode = SnapVmFramePacer.PacerMode.SMOOTH_60,
+            batteryTempC = 32f
+        )
+        assertEquals("Existing DXVK_STATE_CACHE override must be preserved", "0", env["DXVK_STATE_CACHE"])
+        assertEquals("none", env["DXVK_LOG_LEVEL"])
+        assertEquals("none", env["VKD3D_DEBUG"])
+        assertEquals("false", env["MESA_SHADER_CACHE_DISABLE"])
+        assertEquals("60", env["DXVK_FRAME_RATE"])
+    }
 }
+
+
 

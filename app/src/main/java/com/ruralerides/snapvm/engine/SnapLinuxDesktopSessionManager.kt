@@ -115,11 +115,35 @@ object SnapLinuxDesktopSessionManager {
     private var launchJob: Job? = null
     private var watchdogId: String? = null
     private val activeLaunchContainerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val activeLaunchTokens = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val launchTokenCounter = java.util.concurrent.atomic.AtomicLong(0L)
 
     private val sessionGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     private var stopRequested: Boolean = false
+
+    internal fun shouldBlockDuplicateLaunch(
+        containerId: String,
+        activeIds: Set<String>,
+        currentPhase: DesktopPhase,
+        forceRestart: Boolean
+    ): Boolean {
+        if (forceRestart) return false
+        if (!activeIds.contains(containerId)) return false
+        return currentPhase == DesktopPhase.STARTING_X11 ||
+            currentPhase == DesktopPhase.INSTALLING_DESKTOP ||
+            currentPhase == DesktopPhase.LAUNCHING_SESSION
+    }
+
+    private fun releaseLaunchLockIfOwner(containerId: String, token: Long) {
+        if (activeLaunchTokens.remove(containerId, token)) {
+            activeLaunchContainerIds.remove(containerId)
+        }
+    }
+
+    internal fun hasActiveLaunchLockForTest(containerId: String): Boolean =
+        activeLaunchContainerIds.contains(containerId)
 
     fun isIntentionalStreamInterrupt(
         err: Throwable,
@@ -520,6 +544,8 @@ object SnapLinuxDesktopSessionManager {
             append("export GTK_USE_PORTAL=\"0\"\n")
             append("export GVFS_DISABLE_FUSE=\"1\"\n")
             append("export GIO_USE_VOLUME_MONITOR=\"unix\"\n")
+            append("export GIO_USE_VFS=\"local\"\n")
+            append("export GVFS_REMOTE_VOLUME_MONITOR_IGNORE=\"1\"\n")
             append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
             append("export GTK_THEME=\"${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}\"\n")
             append("export GDK_BACKEND=\"x11\"\n")
@@ -687,7 +713,8 @@ object SnapLinuxDesktopSessionManager {
         themeId: SnapOsThemeAndBrandingEngine.SnapOsThemeId = distro.config.themeId,
         screenWidth: Int = distro.config.screenWidth,
         screenHeight: Int = distro.config.screenHeight,
-        dpi: Int = distro.config.dpi
+        dpi: Int = distro.config.dpi,
+        forceRestart: Boolean = false
     ) {
         val shouldMatchPhysicalViewport = distro.config.resolutionPresetId ==
             SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id ||
@@ -711,12 +738,22 @@ object SnapLinuxDesktopSessionManager {
         activeInstance = effectiveInstance
         activeFilesDir = context.filesDir
 
-        if (!activeLaunchContainerIds.add(effectiveInstance.containerId)) {
+        if (shouldBlockDuplicateLaunch(
+                containerId = effectiveInstance.containerId,
+                activeIds = activeLaunchContainerIds,
+                currentPhase = _state.value.phase,
+                forceRestart = forceRestart
+            )
+        ) {
             appendLog("[SnapLinux WARN] Launch already in progress for '${effectiveInstance.displayTitle}' — ignoring duplicate tap.")
             return
         }
+        val launchToken = launchTokenCounter.incrementAndGet()
+        activeLaunchTokens[effectiveInstance.containerId] = launchToken
+        activeLaunchContainerIds.add(effectiveInstance.containerId)
         launchJob?.cancel()
         launchJob = scope.launch {
+            try {
             try {
             val bootStartMs = System.currentTimeMillis()
             val deviceProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
@@ -819,7 +856,8 @@ object SnapLinuxDesktopSessionManager {
                     clipboardTextProvider = { SnapApiBridgeServer.readClipboardText(context) },
                     onClipboardTextCopied = { txt -> SnapApiBridgeServer.writeClipboardText(context, txt) },
                     tmpDirsForSocketCleanup = listOf(guestTmpDir, privateSocketTmp),
-                    filesystemUnixTmpDir = privateSocketTmp
+                    filesystemUnixTmpDir = privateSocketTmp,
+                    enableHostWindowDecorations = false
                 )
                 if (candidateServer.start() && candidateServer.isTcpListening()) {
                     xServer = candidateServer
@@ -1076,8 +1114,12 @@ object SnapLinuxDesktopSessionManager {
                 "GTK_USE_PORTAL" to "0",
                 "GVFS_DISABLE_FUSE" to "1",
                 "GIO_USE_VOLUME_MONITOR" to "unix",
+                "GIO_USE_VFS" to "local",
+                "GVFS_REMOTE_VOLUME_MONITOR_IGNORE" to "1",
                 "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
-                "XCURSOR_THEME" to "SnapOS-Cursor"
+                "XCURSOR_THEME" to "SnapOS-Cursor",
+                "GDK_GL" to "gles",
+                "MALLOC_ARENA_MAX" to "2"
             )
             if (effectiveConfig.pulseAudioEnabled) {
                 extraEnv["PULSE_SERVER"] = "tcp:$pulseEndpoint"
@@ -1114,6 +1156,7 @@ object SnapLinuxDesktopSessionManager {
                     process = proc,
                     loopbackPorts = listOf(xServer.tcpPort, 4713)
                 )
+                activeLaunchContainerIds.remove(effectiveInstance.containerId)
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.RUNNING,
                     statusMessage = "${effectiveInstance.displayTitle} (${desktopProfile.label}) active on SNAPVM-X11"
@@ -1157,7 +1200,7 @@ object SnapLinuxDesktopSessionManager {
                     appendLog("[PROOT] Early SIGSYS detected during desktop session — enabling PROOT_NO_SECCOMP=1 and restarting...")
                     val updatedCfg = effectiveConfig.copy(forceNoSeccomp = true)
                     SnapLinuxContainerConfigStore.saveConfig(effectiveInstance.containerDir, updatedCfg)
-                    deployDesktop(context, effectiveInstance.copy(config = updatedCfg))
+                    deployDesktop(context, effectiveInstance.copy(config = updatedCfg), forceRestart = true)
                     return@launch
                 }
 
@@ -1217,6 +1260,9 @@ object SnapLinuxDesktopSessionManager {
                     statusMessage = summary
                 )
             }
+            } finally {
+                releaseLaunchLockIfOwner(effectiveInstance.containerId, launchToken)
+            }
         }
     }
 
@@ -1227,7 +1273,7 @@ object SnapLinuxDesktopSessionManager {
     fun retryProvision(context: Context) {
         val inst = activeInstance ?: return
         SnapLinuxHardeningAndProvisionEngine.clearWarmBootMarker(inst.rootDir)
-        deployDesktop(context = context, distro = inst)
+        deployDesktop(context = context, distro = inst, forceRestart = true)
     }
 
     fun repairAptAndRetry(context: Context) {
@@ -1252,7 +1298,7 @@ object SnapLinuxDesktopSessionManager {
                         onFailure = { "[SnapLinux-Repair] Warning: ${it.message}" }
                     )
                 )
-                deployDesktop(context = context, distro = inst)
+                deployDesktop(context = context, distro = inst, forceRestart = true)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -1276,7 +1322,7 @@ object SnapLinuxDesktopSessionManager {
             forceNoSeccomp = true
         )
         SnapLinuxContainerConfigStore.saveConfig(inst.containerDir, safeCfg)
-        deployDesktop(context = context, distro = inst.copy(config = safeCfg))
+        deployDesktop(context = context, distro = inst.copy(config = safeCfg), forceRestart = true)
     }
 
     fun requestSnapAiCrashDiagnosis(context: Context) {
@@ -1366,7 +1412,7 @@ object SnapLinuxDesktopSessionManager {
                 appendLog("[SnapLinux-Config] Saved config.json (${savedInst.config.resolutionLabel}, ${savedInst.config.dpi} DPI, ${savedInst.config.desktopLayout.label}).")
 
                 if (restartNow) {
-                    deployDesktop(context = context, distro = savedInst)
+                    deployDesktop(context = context, distro = savedInst, forceRestart = true)
                 } else {
                     // Live hot-apply layout & xrandr hint inside running PRoot without dropping open apps
                     val activeDisp = activeDisplayLease?.displayEnvTcp ?: "127.0.0.1:${_state.value.displayNumber}"
@@ -1452,7 +1498,11 @@ object SnapLinuxDesktopSessionManager {
     fun restartActiveSession(context: Context) {
         val inst = activeInstance ?: return
         val freshCfg = SnapLinuxContainerConfigStore.loadConfig(inst.containerDir) ?: inst.config
-        deployDesktop(context = context, distro = inst.copy(config = freshCfg, desktopProfile = freshCfg.desktopProfile))
+        deployDesktop(
+            context = context,
+            distro = inst.copy(config = freshCfg, desktopProfile = freshCfg.desktopProfile),
+            forceRestart = true
+        )
     }
 
     suspend fun stopDesktop() = withContext(Dispatchers.IO) {

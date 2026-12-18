@@ -1345,7 +1345,8 @@ object SnapLinuxContainerEngine {
             "SNAPAPI_TOKEN" to SnapApiBridgeServer.sessionToken,
             "vblank_mode" to if (vsyncEnabled) "1" else "0",
             "SNAPVM_GPU_BACKEND" to gpuBackend.id,
-            "SNAPVM_POWER_PROFILE" to (config?.powerProfile?.id ?: "balanced")
+            "SNAPVM_POWER_PROFILE" to (config?.powerProfile?.id ?: "balanced"),
+            "MALLOC_ARENA_MAX" to "2"
         )
         if (pulseEnabled) {
             envPairs["PULSE_SERVER"] = "tcp:127.0.0.1:4713"
@@ -1550,7 +1551,7 @@ object SnapLinuxContainerEngine {
      */
     fun prepareGuestRuntimeBasics(distroRoot: File, cleanStaleSessionLocks: Boolean = true) {
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.keep").parentFile?.mkdirs()
-        listOf("tmp", "var/tmp", "dev/shm", "tmp/.X11-unix").forEach { rel ->
+        listOf("tmp", "var/tmp", "dev/shm", "tmp/.X11-unix", "tmp/runtime-root/doc").forEach { rel ->
             val dir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "$rel/.keep").parentFile
                 ?: File(distroRoot, rel)
             dir.mkdirs()
