@@ -1200,18 +1200,22 @@ object SnapLinuxContainerEngine {
         extraEnv: Map<String, String> = emptyMap(),
         workDir: String = "/root",
         config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
-        isAdrenoGpu: Boolean = false
+        isAdrenoGpu: Boolean = false,
+        overrideForceNoSeccomp: Boolean = false
     ): Pair<List<String>, Map<String, String>> {
         val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
         val prootTmp = File(cacheDir, PROOT_TMP_SUBDIR).apply { mkdirs() }
         val shmKey = sanitizeContainerId(distroRoot.parentFile?.name?.takeIf { distroRoot.name == "rootfs" } ?: distroRoot.name)
         val prootShm = File(cacheDir, "$PROOT_SHM_SUBDIR/$shmKey").apply { mkdirs() }
         val wineDrivesHost = File(filesDir, "wine_drives_bridge").apply { mkdirs() }
+        val winePrefixesHost = File(filesDir, "wine_prefixes_bridge").apply { mkdirs() }
 
         File(distroRoot, "root/SnapShared").mkdirs()
         File(distroRoot, "tmp").mkdirs()
+        File(distroRoot, "var/tmp").mkdirs()
         File(distroRoot, "dev/shm").mkdirs()
         File(distroRoot, "mnt/WineDrives").mkdirs()
+        File(distroRoot, "mnt/WinePrefixes").mkdirs()
 
         val mountSnapShared = config?.mountSnapShared ?: true
         val mountWineDrives = config?.mountWineDrives ?: true
@@ -1230,6 +1234,9 @@ object SnapLinuxContainerEngine {
             "DISPLAY" to "127.0.0.1:0",
             "XDG_RUNTIME_DIR" to "/tmp",
             "DBUS_SESSION_BUS_ADDRESS" to "",
+            "QT_X11_NO_MITSHM" to "1",
+            "XCURSOR_THEME" to "SnapOS-Cursor",
+            "XCURSOR_SIZE" to "28",
             "FREETYPE_PROPERTIES" to "truetype:interpreter-version=40 cff:no-stem-darkening=0",
             "SNAPAPI_URL" to "http://127.0.0.1:${SnapApiBridgeServer.activePort}",
             "SNAPAPI_TOKEN" to SnapApiBridgeServer.sessionToken,
@@ -1300,10 +1307,17 @@ object SnapLinuxContainerEngine {
             else -> "/usr/bin/env"
         }
 
+        val caps = SnapLinuxHardeningAndProvisionEngine.probeProotCapabilities(prootBinary)
+
         val cmd = buildList {
             add(prootBinary.absolutePath)
             add("-0")
-            add("--link2symlink")
+            if (caps.supportsLink2Symlink) {
+                add("--link2symlink")
+            }
+            if (caps.supportsKillOnExit) {
+                add("--kill-on-exit")
+            }
             add("-r")
             add(distroRoot.absolutePath)
             add("-b")
@@ -1321,13 +1335,29 @@ object SnapLinuxContainerEngine {
             if (mountWineDrives) {
                 add("-b")
                 add("${wineDrivesHost.absolutePath}:/mnt/WineDrives")
-                // Bind any existing wine_prefix* drive_c folders cleanly under /mnt/WineDrives/<prefix>
-                filesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("wine_prefix") }?.forEach { wp ->
+                add("-b")
+                add("${winePrefixesHost.absolutePath}:/mnt/WinePrefixes")
+                // Cross-World Prefix Bridge: bind active Wine/Proton prefix drive_c folders under BOTH
+                // /mnt/WineDrives/<prefix> (legacy) and /mnt/WinePrefixes/<prefix>/drive_c (Section 3)
+                val prefixRoots = buildList {
+                    filesDir.listFiles()?.filter { it.isDirectory && it.name.startsWith("wine_prefix") }?.let { addAll(it) }
+                    File(filesDir, "wine_containers").listFiles()?.filter { it.isDirectory }?.forEach { c ->
+                        val p = File(c, "prefix")
+                        if (p.isDirectory) add(p) else add(c)
+                    }
+                }.distinctBy { it.absolutePath }
+                prefixRoots.forEach { wp ->
                     val driveC = File(wp, "drive_c")
                     if (driveC.isDirectory) {
-                        File(distroRoot, "mnt/WineDrives/${wp.name}").mkdirs()
+                        val prefixSlug = sanitizeContainerId(
+                            if (wp.name == "prefix") wp.parentFile?.name ?: wp.name else wp.name
+                        )
+                        File(distroRoot, "mnt/WineDrives/$prefixSlug").mkdirs()
                         add("-b")
-                        add("${driveC.absolutePath}:/mnt/WineDrives/${wp.name}")
+                        add("${driveC.absolutePath}:/mnt/WineDrives/$prefixSlug")
+                        File(distroRoot, "mnt/WinePrefixes/$prefixSlug/drive_c").mkdirs()
+                        add("-b")
+                        add("${driveC.absolutePath}:/mnt/WinePrefixes/$prefixSlug/drive_c")
                     }
                 }
             }
@@ -1357,11 +1387,14 @@ object SnapLinuxContainerEngine {
             addAll(guestCommand)
         }
 
+        val useNoSeccomp = overrideForceNoSeccomp || config == null || config.forceNoSeccomp
         val hostEnv = linkedMapOf(
             "PROOT_TMP_DIR" to prootTmp.absolutePath,
-            "PROOT_NO_SECCOMP" to "1",
             "TMPDIR" to prootTmp.absolutePath
         )
+        if (useNoSeccomp) {
+            hostEnv["PROOT_NO_SECCOMP"] = "1"
+        }
         val binDir = prootBinary.parentFile
         if (binDir != null && binDir.isDirectory) {
             val loader64 = listOf(File(binDir, "loader"), File(binDir, "libproot-loader.so")).firstOrNull { it.isFile }
@@ -1380,6 +1413,90 @@ object SnapLinuxContainerEngine {
             }
         }
         return cmd to hostEnv
+    }
+
+    /**
+     * Executes a standalone guest script file (e.g. `/usr/local/bin/snap-tier-install.sh`) directly
+     * inside PRoot on `Dispatchers.IO`, with automatic `PROOT_NO_SECCOMP=1` retry on `SIGSYS` (159).
+     */
+    suspend fun runProotScriptFileStreaming(
+        context: Context,
+        distroRoot: File,
+        guestScriptPath: String,
+        processTag: String = "snaplinux_script",
+        config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
+        isAdrenoGpu: Boolean = false,
+        extraEnv: Map<String, String> = emptyMap(),
+        onLogLine: (String) -> Unit = {}
+    ): ProotCommandResult = withContext(Dispatchers.IO) {
+        val startMs = System.currentTimeMillis()
+        val prootBin = ensureProotBinary(context, onLogLine).getOrElse { err ->
+            val msg = "[PROOT-ERROR] ${err.message}"
+            onLogLine(msg)
+            return@withContext ProotCommandResult(127, "", msg, System.currentTimeMillis() - startMs)
+        }
+        val guestShell = if (hasGuestBinary(distroRoot, "bash")) "/bin/bash" else "/bin/sh"
+        val cleanPath = if (guestScriptPath.startsWith("/")) guestScriptPath else "/$guestScriptPath"
+
+        suspend fun execOnce(forceNoSeccomp: Boolean): ProotCommandResult {
+            val (cmd, hostEnv) = buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = context.filesDir,
+                cacheDir = context.cacheDir,
+                distroRoot = distroRoot,
+                guestCommand = listOf(guestShell, cleanPath),
+                extraEnv = extraEnv,
+                config = config,
+                isAdrenoGpu = isAdrenoGpu,
+                overrideForceNoSeccomp = forceNoSeccomp
+            )
+            val outBuf = StringBuilder()
+            return runCatching {
+                val pb = ProcessBuilder(cmd)
+                pb.redirectErrorStream(true)
+                pb.environment().putAll(hostEnv)
+                val proc = pb.start()
+                val watchId = "${processTag}_${System.currentTimeMillis()}"
+                SessionProcessWatchdog.register(
+                    id = watchId,
+                    domain = SessionProcessWatchdog.EngineDomain.SNAPLINUX,
+                    label = "PRoot Script: $cleanPath",
+                    process = proc
+                )
+                try {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            if (outBuf.length < 180_000) outBuf.appendLine(line)
+                            onLogLine(line)
+                        }
+                    }
+                    val code = proc.waitFor()
+                    ProotCommandResult(code, outBuf.toString(), "", System.currentTimeMillis() - startMs)
+                } finally {
+                    SessionProcessWatchdog.unregister(watchId)
+                }
+            }.getOrElse { err ->
+                val msg = "PRoot script error ($cleanPath): ${err.message}"
+                onLogLine(msg)
+                ProotCommandResult(1, outBuf.toString(), msg, System.currentTimeMillis() - startMs)
+            }
+        }
+
+        val first = execOnce(forceNoSeccomp = config == null || config.forceNoSeccomp)
+        if (first.exitCode != 0 &&
+            config != null && !config.forceNoSeccomp &&
+            SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(first.exitCode, first.stdout + "\n" + first.stderr)
+        ) {
+            onLogLine("[PROOT] Detected SIGSYS/seccomp rejection (exit=${first.exitCode}) — retrying with PROOT_NO_SECCOMP=1 and saving flag...")
+            val containerDir = if (distroRoot.name == "rootfs") distroRoot.parentFile else distroRoot
+            if (containerDir != null) {
+                runCatching {
+                    SnapLinuxContainerConfigStore.saveConfig(containerDir, config.copy(forceNoSeccomp = true))
+                }
+            }
+            return@withContext execOnce(forceNoSeccomp = true)
+        }
+        first
     }
 
     /**
@@ -1685,7 +1802,9 @@ object SnapLinuxContainerEngine {
         screenHeight: Int = 720,
         isAdrenoGpu: Boolean = false,
         enableMangoHud: Boolean = false,
-        onBootScript: String = ""
+        onBootScript: String = "",
+        distroId: String = "",
+        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
     ) {
         val etcDir = File(distroRoot, "etc").apply { mkdirs() }
         val profileD = File(etcDir, "profile.d").apply { mkdirs() }
@@ -1693,28 +1812,16 @@ object SnapLinuxContainerEngine {
         val usrBin = File(distroRoot, "usr/local/bin").apply { mkdirs() }
         val dbusDir = File(distroRoot, "var/lib/dbus").apply { mkdirs() }
         File(distroRoot, "mnt/WineDrives").mkdirs()
+        File(distroRoot, "mnt/WinePrefixes").mkdirs()
         File(distroRoot, "dev/shm").mkdirs()
         val sharedHost = SnapShellEngine.sharedDir(filesDir)
 
-        // 0. Persistent machine-id for D-Bus, Firefox, VS Code, Electron & Steam IPC inside PRoot
-        val etcMachineId = File(etcDir, "machine-id")
-        val dbusMachineId = File(dbusDir, "machine-id")
-        val machineIdHex = if (etcMachineId.isFile && etcMachineId.readText().trim().length == 32) {
-            etcMachineId.readText().trim()
-        } else {
-            java.util.UUID.randomUUID().toString().replace("-", "")
-        }
-        etcMachineId.writeText("$machineIdHex\n")
-        dbusMachineId.writeText("$machineIdHex\n")
-
-        // 1. Android Host DNS Sync (/etc/resolv.conf)
-        File(etcDir, "resolv.conf").writeText(
-            buildString {
-                appendLine("# Synced by SnapVM Studio v2.0 AndroidHostDnsSync")
-                appendLine("nameserver 1.1.1.1")
-                appendLine("nameserver 8.8.8.8")
-                appendLine("nameserver 9.9.9.9")
-            }
+        // 0. Hardened PRoot guest environment: writable /tmp, /var/tmp, /dev/shm (1777),
+        //    persistent machine-id, live DNS sync, 99snap-proot, policy-rc.d, clean ARM64 sources.list
+        SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+            distroRoot = distroRoot,
+            distroId = distroId,
+            liveDnsServers = dnsServers
         )
 
         // Ensure Alpine community repo is enabled so xfce4 / firefox / thunar install cleanly
@@ -2064,23 +2171,21 @@ object SnapLinuxContainerEngine {
             desktopProfile = desktopProfile,
             dpi = dpi,
             scaleFactor = scale,
-            themeId = themeId
+            themeId = themeId,
+            distroId = finalDistro.id
         )
 
-        val pkgs = desktopProfile.packagesFor(detectedPm)
+        SnapLinuxHardeningAndProvisionEngine.writeResilientDesktopInstallScript(
+            distroRoot = rootDir,
+            pm = detectedPm,
+            desktopProfile = desktopProfile,
+            distroId = finalDistro.id
+        )
         val bootstrapScript = File(rootDir, "usr/local/bin/snap-bootstrap-desktop")
         bootstrapScript.parentFile?.mkdirs()
         bootstrapScript.writeText(
-            buildString {
-                appendLine("#!/bin/sh")
-                appendLine("set -e")
-                appendLine(detectedPm.updateCmd)
-                appendLine("${detectedPm.installPrefix} ${pkgs.joinToString(" ")}")
-                appendLine("if command -v gio >/dev/null 2>&1; then")
-                appendLine("  gio set \"\$HOME/Desktop/RuralErides.desktop\" metadata::trusted true 2>/dev/null || true")
-                appendLine("fi")
-                appendLine("echo \"[SnapLinux] ${finalDistro.displayName} (${desktopProfile.label}) ready.\"")
-            }
+            "#!/bin/sh\n" +
+                "exec /bin/sh /usr/local/bin/snap-tier-install.sh\n"
         )
         bootstrapScript.setExecutable(true, false)
 
@@ -2339,23 +2444,21 @@ object SnapLinuxContainerEngine {
             screenHeight = config.screenHeight,
             isAdrenoGpu = isAdrenoGpu,
             enableMangoHud = config.enableMangoHud,
-            onBootScript = config.onBootScript
+            onBootScript = config.onBootScript,
+            distroId = finalDistro.id
         )
 
-        val pkgs = desktopProfile.packagesFor(detectedPm)
+        SnapLinuxHardeningAndProvisionEngine.writeResilientDesktopInstallScript(
+            distroRoot = rootfsDir,
+            pm = detectedPm,
+            desktopProfile = desktopProfile,
+            distroId = finalDistro.id
+        )
         val bootstrapScript = File(rootfsDir, "usr/local/bin/snap-bootstrap-desktop")
         bootstrapScript.parentFile?.mkdirs()
         bootstrapScript.writeText(
-            buildString {
-                appendLine("#!/bin/sh")
-                appendLine("set -e")
-                appendLine(detectedPm.updateCmd)
-                appendLine("${detectedPm.installPrefix} ${pkgs.joinToString(" ")}")
-                appendLine("if command -v gio >/dev/null 2>&1; then")
-                appendLine("  gio set \"\$HOME/Desktop/RuralErides.desktop\" metadata::trusted true 2>/dev/null || true")
-                appendLine("fi")
-                appendLine("echo \"[SnapLinux] ${config.name} (${desktopProfile.label}) ready.\"")
-            }
+            "#!/bin/sh\n" +
+                "exec /bin/sh /usr/local/bin/snap-tier-install.sh\n"
         )
         bootstrapScript.setExecutable(true, false)
 

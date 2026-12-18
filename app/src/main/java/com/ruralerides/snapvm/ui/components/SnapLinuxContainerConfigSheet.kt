@@ -64,6 +64,8 @@ import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
+import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
+import com.ruralerides.snapvm.engine.WineAudioBridgeServer
 
 /**
  * Full-featured, reusable SnapLinux Container Configuration Sheet.
@@ -114,10 +116,13 @@ fun SnapLinuxContainerConfigSheet(
     var enableMangoHud by remember { mutableStateOf(initialConfig.enableMangoHud) }
     var prewireSteamBox64 by remember { mutableStateOf(initialConfig.prewireSteamBox64) }
     var safeModeForced by remember { mutableStateOf(initialConfig.safeModeForced) }
+    var forceNoSeccomp by remember { mutableStateOf(initialConfig.forceNoSeccomp) }
 
-    // Audio, Storage & Advanced
+    // Audio, Input, Storage & Advanced
     var pulseAudioEnabled by remember { mutableStateOf(initialConfig.pulseAudioEnabled) }
+    var audioLatencyPresetId by remember { mutableStateOf(initialConfig.audioLatencyPresetId) }
     var micPassthroughEnabled by remember { mutableStateOf(initialConfig.micPassthroughEnabled) }
+    var preferredInputMode by remember { mutableStateOf(initialConfig.preferredInputMode) }
     var mountSnapShared by remember { mutableStateOf(initialConfig.mountSnapShared) }
     var mountWineDrives by remember { mutableStateOf(initialConfig.mountWineDrives) }
     val extraBindMounts = remember { mutableStateListOf<String>().apply { addAll(initialConfig.extraBindMounts) } }
@@ -188,8 +193,11 @@ fun SnapLinuxContainerConfigSheet(
             enableMangoHud = enableMangoHud,
             prewireSteamBox64 = prewireSteamBox64,
             safeModeForced = safeModeForced,
+            forceNoSeccomp = forceNoSeccomp,
             pulseAudioEnabled = pulseAudioEnabled,
+            audioLatencyPresetId = audioLatencyPresetId,
             micPassthroughEnabled = micPassthroughEnabled,
+            preferredInputMode = preferredInputMode,
             mountSnapShared = mountSnapShared,
             mountWineDrives = mountWineDrives,
             extraBindMounts = extraBindMounts.toList(),
@@ -263,6 +271,54 @@ fun SnapLinuxContainerConfigSheet(
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // 0. One-Tap Linux Prefix Templates (New Container Wizard)
+                    if (!isEditingExisting) {
+                        item {
+                            ConfigSectionBlock("0. Quick Linux Prefix Templates (1-Tap Presets)", secondary, cardBg, border) {
+                                Text(
+                                    "Pick a pre-tuned Linux workstation blueprint or customize everything below",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SnapPrefixStudioEngine.LinuxPrefixTemplate.entries.forEach { tpl ->
+                                        val selected = distroId == tpl.distroId &&
+                                            desktopProfileId == tpl.desktopProfile.id &&
+                                            desktopLayout == tpl.layout &&
+                                            prewireSteamBox64 == tpl.prewireSteamBox64
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = {
+                                                name = tpl.title
+                                                distroId = tpl.distroId
+                                                desktopProfileId = tpl.desktopProfile.id
+                                                desktopLayout = tpl.layout
+                                                themeId = tpl.themeId
+                                                powerProfile = tpl.powerProfile
+                                                prewireSteamBox64 = tpl.prewireSteamBox64
+                                                enableMangoHud = tpl.enableMangoHud
+                                                enableConkyHud = tpl.enableConkyHud
+                                                audioLatencyPresetId = if (tpl.prewireSteamBox64) "gaming_40" else "balanced_80"
+                                            },
+                                            label = { Text("${tpl.title} • ${tpl.badge}", fontSize = 11.sp) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("linux_prefix_tpl_${tpl.id}"),
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = secondary.copy(alpha = 0.24f),
+                                                selectedLabelColor = secondary
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 1. Identity & OS
                     item {
                         ConfigSectionBlock("1. Identity & OS", accent, cardBg, border) {
@@ -528,12 +584,19 @@ fun SnapLinuxContainerConfigSheet(
                                 onCheckedChange = { safeModeForced = it },
                                 testTagName = "linux_config_safemode_toggle"
                             )
+                            ConfigToggleRow(
+                                title = "PRoot Seccomp Bypass (PROOT_NO_SECCOMP=1)",
+                                subtitle = "Prevents SIGSYS (exit 159) on strict Android kernels; auto-enables on seccomp crash",
+                                checked = forceNoSeccomp,
+                                onCheckedChange = { forceNoSeccomp = it },
+                                testTagName = "linux_config_noseccomp_toggle"
+                            )
                         }
                     }
 
-                    // 5. Audio, Storage & Advanced
+                    // 5. Audio, Input, Storage & Advanced
                     item {
-                        ConfigSectionBlock("5. Audio, Storage & Advanced", secondary, cardBg, border) {
+                        ConfigSectionBlock("5. Audio, Input, Storage & Advanced", secondary, cardBg, border) {
                             ConfigToggleRow(
                                 title = "PulseAudio Bridge (127.0.0.1:4713)",
                                 subtitle = "Routes Linux desktop audio to Android speakers/headphones",
@@ -541,6 +604,21 @@ fun SnapLinuxContainerConfigSheet(
                                 onCheckedChange = { pulseAudioEnabled = it },
                                 testTagName = "linux_config_pulse_toggle"
                             )
+                            if (pulseAudioEnabled) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("PulseAudio Latency Preset", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(4.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    WineAudioBridgeServer.AudioLatencyPreset.entries.forEach { preset ->
+                                        FilterChip(
+                                            selected = audioLatencyPresetId == preset.id,
+                                            onClick = { audioLatencyPresetId = preset.id },
+                                            label = { Text(preset.label, fontSize = 11.sp) },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("linux_config_audio_${preset.id}")
+                                        )
+                                    }
+                                }
+                            }
                             ConfigToggleRow(
                                 title = "Microphone Passthrough",
                                 subtitle = "Exposes SNAPVM_MIC_PASSTHROUGH=1 to Linux audio apps",
@@ -548,6 +626,23 @@ fun SnapLinuxContainerConfigSheet(
                                 onCheckedChange = { micPassthroughEnabled = it },
                                 testTagName = "linux_config_mic_toggle"
                             )
+                            Spacer(Modifier.height(6.dp))
+                            Text("Pure Fullscreen Touch & Pointer Mode", color = Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    "auto" to "Auto (Trackpad on HiDPI)",
+                                    "trackpad" to "Precision Trackpad",
+                                    "direct_touch" to "Direct Touch 1:1"
+                                ).forEach { (id, lbl) ->
+                                    FilterChip(
+                                        selected = preferredInputMode == id,
+                                        onClick = { preferredInputMode = id },
+                                        label = { Text(lbl, fontSize = 11.sp) },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("linux_config_input_$id")
+                                    )
+                                }
+                            }
                             ConfigToggleRow(
                                 title = "Mount ~/SnapShared",
                                 subtitle = "Binds shared Android <-> Linux <-> Wine folder at /root/SnapShared",
@@ -556,8 +651,8 @@ fun SnapLinuxContainerConfigSheet(
                                 testTagName = "linux_config_shared_toggle"
                             )
                             ConfigToggleRow(
-                                title = "Mount /mnt/WineDrives",
-                                subtitle = "Read/write cross-world access to Wine C:\\ drives inside Linux",
+                                title = "Mount /mnt/WinePrefixes & /mnt/WineDrives",
+                                subtitle = "Cross-World Prefix Bridge: read/write access to active Wine/Proton drive_c inside Linux",
                                 checked = mountWineDrives,
                                 onCheckedChange = { mountWineDrives = it },
                                 testTagName = "linux_config_winedrives_toggle"

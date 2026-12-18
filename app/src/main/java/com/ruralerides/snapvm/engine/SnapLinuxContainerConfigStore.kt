@@ -76,8 +76,23 @@ object SnapLinuxContainerConfigStore {
         96 to "96 DPI (100%)",
         120 to "120 DPI (125%)",
         144 to "144 DPI (150%)",
+        168 to "168 DPI (175% UltraWide)",
         192 to "192 DPI (200%)"
     )
+
+    /**
+     * Smart mobile HiDPI scaling for high-density Android screens (2560x1080+ -> 144–168 DPI).
+     */
+    fun recommendedMobileDpi(screenWidth: Int, screenHeight: Int): Int {
+        val longEdge = maxOf(screenWidth, screenHeight)
+        return when {
+            longEdge >= 3000 -> 168
+            longEdge >= 2400 -> 168
+            longEdge >= 1920 -> 144
+            longEdge >= 1280 -> 120
+            else -> 96
+        }
+    }
 
     @Immutable
     data class SnapLinuxContainerConfig(
@@ -106,9 +121,13 @@ object SnapLinuxContainerConfigStore {
         val enableMangoHud: Boolean = false,
         val prewireSteamBox64: Boolean = false,
         val safeModeForced: Boolean = false,
-        // Audio, Storage & Advanced
+        val forceNoSeccomp: Boolean = true,
+        val isMasterTemplateSource: Boolean = false,
+        // Audio, Input, Storage & Advanced
         val pulseAudioEnabled: Boolean = true,
+        val audioLatencyPresetId: String = "balanced_80",
         val micPassthroughEnabled: Boolean = false,
+        val preferredInputMode: String = "auto",
         val mountSnapShared: Boolean = true,
         val mountWineDrives: Boolean = true,
         val extraBindMounts: List<String> = emptyList(),
@@ -158,7 +177,7 @@ object SnapLinuxContainerConfigStore {
             resolutionPresetId = preset,
             screenWidth = w,
             screenHeight = h,
-            dpi = if (w >= 1920) 144 else 120,
+            dpi = recommendedMobileDpi(w, h),
             scalingMode = DisplayScalingMode.ASPECT_FIT,
             vsyncEnabled = true,
             autoFullscreenLandscape = false,
@@ -226,8 +245,12 @@ object SnapLinuxContainerConfigStore {
         appendLine("  \"enableMangoHud\": ${c.enableMangoHud},")
         appendLine("  \"prewireSteamBox64\": ${c.prewireSteamBox64},")
         appendLine("  \"safeModeForced\": ${c.safeModeForced},")
+        appendLine("  \"forceNoSeccomp\": ${c.forceNoSeccomp},")
+        appendLine("  \"isMasterTemplateSource\": ${c.isMasterTemplateSource},")
         appendLine("  \"pulseAudioEnabled\": ${c.pulseAudioEnabled},")
+        appendLine("  \"audioLatencyPresetId\": \"${esc(c.audioLatencyPresetId)}\",")
         appendLine("  \"micPassthroughEnabled\": ${c.micPassthroughEnabled},")
+        appendLine("  \"preferredInputMode\": \"${esc(c.preferredInputMode)}\",")
         appendLine("  \"mountSnapShared\": ${c.mountSnapShared},")
         appendLine("  \"mountWineDrives\": ${c.mountWineDrives},")
         appendLine("  \"extraBindMounts\": [${c.extraBindMounts.joinToString(", ") { "\"${esc(it)}\"" }}],")
@@ -275,8 +298,12 @@ object SnapLinuxContainerConfigStore {
             enableMangoHud = boolVal("enableMangoHud", false),
             prewireSteamBox64 = boolVal("prewireSteamBox64", false),
             safeModeForced = boolVal("safeModeForced", false),
+            forceNoSeccomp = boolVal("forceNoSeccomp", true),
+            isMasterTemplateSource = boolVal("isMasterTemplateSource", false),
             pulseAudioEnabled = boolVal("pulseAudioEnabled", true),
+            audioLatencyPresetId = str("audioLatencyPresetId", "balanced_80"),
             micPassthroughEnabled = boolVal("micPassthroughEnabled", false),
+            preferredInputMode = str("preferredInputMode", "auto"),
             mountSnapShared = boolVal("mountSnapShared", true),
             mountWineDrives = boolVal("mountWineDrives", true),
             extraBindMounts = strList("extraBindMounts"),

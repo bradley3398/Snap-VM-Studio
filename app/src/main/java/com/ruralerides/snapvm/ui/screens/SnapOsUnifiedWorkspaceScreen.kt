@@ -99,9 +99,11 @@ import com.ruralerides.snapvm.engine.SnapCaptureAndMacrosEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
+import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapPerfPowerEngine
+import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.SnapShellEngine
 import com.ruralerides.snapvm.engine.SnapStorageManager
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
@@ -155,8 +157,22 @@ fun SnapOsUnifiedWorkspaceScreen(
     var unifiedApps by remember { mutableStateOf<List<SnapStoreAndAppHubEngine.UnifiedAppEntry>>(emptyList()) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
-    // SnapLinux live desktop session state
+    // SnapLinux live desktop session & background Feature Pack queue state
     val desktopSession by SnapLinuxDesktopSessionManager.state.collectAsState()
+    val packQueue by SnapLinuxHardeningAndProvisionEngine.packQueueState.collectAsState()
+    var masterTemplates by remember { mutableStateOf(SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)) }
+    var winePrefixDirs by remember {
+        mutableStateOf(
+            File(context.filesDir, "wine_prefixes").listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }.orEmpty()
+        )
+    }
+    var selectedWinePrefix by remember { mutableStateOf(winePrefixDirs.firstOrNull()) }
+    var installedRuntimePacks by remember(selectedWinePrefix) {
+        mutableStateOf(
+            selectedWinePrefix?.let { SnapPrefixStudioEngine.inspectInstalledRuntimePacks(it) }.orEmpty()
+        )
+    }
+    var snapshotRefreshTick by remember { mutableStateOf(0) }
 
     // SnapLinux Multi-Container Creation & Configure Sheet state
     var showNewContainerSheet by remember { mutableStateOf(false) }
@@ -356,6 +372,9 @@ fun SnapOsUnifiedWorkspaceScreen(
             apiToken = SnapApiBridgeServer.sessionToken
         )
         installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+        masterTemplates = SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
+        winePrefixDirs = File(context.filesDir, "wine_prefixes").listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }.orEmpty()
+        if (selectedWinePrefix == null) selectedWinePrefix = winePrefixDirs.firstOrNull()
         localRootfsArchives = SnapLinuxContainerEngine.scanLocalRootfsDropFolders(context.filesDir)
         if (storeTargetDistroId == null) {
             storeTargetDistroId = installedLinux.firstOrNull()?.containerId
@@ -846,11 +865,17 @@ fun SnapOsUnifiedWorkspaceScreen(
                         }
                     }
 
-                    // Saved Linux Containers (with Deploy Desktop, Configure, Open Shell, Clone, Snapshot, Steam 64-bit, Delete)
+                    // Saved Linux Containers (with Health Badges, Deploy Desktop, Configure, Repair, Clean Snapshot/Restore, Save Template, Clone, Steam 64-bit, Delete)
                     if (installedLinux.isNotEmpty()) {
                         items(installedLinux, key = { "saved_${it.containerId}_${it.rootDir.absolutePath}" }) { inst ->
                             val cfg = inst.config
                             val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+                            val health = remember(inst.containerId, inst.diskBytes, snapshotRefreshTick, isAdreno) {
+                                SnapLinuxHardeningAndProvisionEngine.computeContainerHealth(inst, isAdreno)
+                            }
+                            val hasCleanSnap = remember(inst.containerId, snapshotRefreshTick) {
+                                SnapPrefixStudioEngine.hasCleanSnapshot(inst)
+                            }
                             SharpSectionCard(
                                 title = "${inst.displayTitle} (${inst.distro.pkgManager.binary}) • ${formatStorageSize(inst.diskBytes)}",
                                 icon = Icons.Default.Dns,
@@ -858,6 +883,35 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 border = border,
                                 accent = secondary
                             ) {
+                                // Live Container Health Badges
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    health.badges.forEach { badge ->
+                                        val badgeColor = when {
+                                            badge.contains("Ready", true) || badge.contains("Warm", true) -> Color(0xFF22C55E)
+                                            badge.contains("Repair", true) || badge.contains("Safe", true) -> Color(0xFFF59E0B)
+                                            badge.contains("Setup", true) -> Color(0xFF38BDF8)
+                                            badge.contains("Template", true) -> Color(0xFFA855F7)
+                                            else -> accent
+                                        }
+                                        Surface(
+                                            color = badgeColor.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.65f))
+                                        ) {
+                                            Text(
+                                                text = badge,
+                                                color = badgeColor,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = "${inst.distro.displayName} • ${cfg.desktopProfile.label} • ${cfg.resolutionLabel} @ ${cfg.dpi} DPI • ${cfg.desktopLayout.label}",
                                     color = Color(0xFFE2E8F0),
@@ -865,8 +919,8 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "GPU: ${cfg.gpuBackend.label} • Scale: ${cfg.scalingMode.label} • ${inst.fileCount} files" +
-                                        if (cfg.autoFullscreenLandscape) " • Auto-Fullscreen" else "",
+                                    text = "GPU: ${health.activeGpuLabel} • Scale: ${cfg.scalingMode.label} • ${inst.fileCount} files" +
+                                        if (cfg.autoFullscreenLandscape) " • Pure Fullscreen" else "",
                                     color = Color(0xFF94A3B8),
                                     fontSize = 11.sp
                                 )
@@ -984,18 +1038,97 @@ fun SnapOsUnifiedWorkspaceScreen(
                                         Text("Steam 64-bit")
                                     }
                                     OutlinedButton(
+                                        enabled = !isProvisioning,
                                         onClick = {
                                             scope.launch {
-                                                val snap = SnapLinuxContainerEngine.createTimeMachineSnapshot(context.filesDir, inst.containerId)
+                                                isProvisioning = true
+                                                provisionLogs.clear()
+                                                provisionProgress = 0.2f
+                                                val rep = SnapLinuxHardeningAndProvisionEngine.repairContainer(
+                                                    context = context,
+                                                    instance = inst,
+                                                    isAdrenoGpu = isAdreno
+                                                ) { line -> provisionLogs.add(line) }
+                                                provisionProgress = 1.0f
+                                                isProvisioning = false
+                                                snapshotRefreshTick++
+                                                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                                statusNotice = rep.fold(
+                                                    onSuccess = { "Repaired '${inst.displayTitle}' (user data preserved) — Ready • Warm Boot!" },
+                                                    onFailure = { "Repair warning: ${it.message}" }
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("repair_linux_container_${inst.containerId}"),
+                                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f))
+                                    ) {
+                                        Icon(Icons.Default.Build, contentDescription = "Repair Container", tint = Color(0xFFFBBF24), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Repair", color = Color(0xFFFDE68A))
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isProvisioning,
+                                        onClick = {
+                                            scope.launch {
+                                                isProvisioning = true
+                                                val snap = SnapPrefixStudioEngine.saveContainerCleanSnapshot(inst)
+                                                isProvisioning = false
+                                                snapshotRefreshTick++
                                                 statusNotice = snap.fold(
-                                                    onSuccess = { "Time Machine snapshot saved: ${it.name}" },
+                                                    onSuccess = { "Clean snapshot saved (${formatStorageSize(it.length())})" },
                                                     onFailure = { "Snapshot failed: ${it.message}" }
                                                 )
                                             }
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("snapshot_distro_${inst.containerId}")
                                     ) {
-                                        Text("Snapshot")
+                                        Text("Save Snapshot")
+                                    }
+                                    if (hasCleanSnap) {
+                                        OutlinedButton(
+                                            enabled = !isProvisioning,
+                                            onClick = {
+                                                scope.launch {
+                                                    isProvisioning = true
+                                                    val restored = SnapPrefixStudioEngine.restoreContainerCleanSnapshot(inst)
+                                                    isProvisioning = false
+                                                    snapshotRefreshTick++
+                                                    installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                                    statusNotice = restored.fold(
+                                                        onSuccess = { "Restored '${inst.displayTitle}' from Clean Snapshot (${it.extractedFiles} files)" },
+                                                        onFailure = { "Restore failed: ${it.message}" }
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("restore_snapshot_${inst.containerId}"),
+                                            border = BorderStroke(1.dp, secondary)
+                                        ) {
+                                            Text("Restore Clean", color = secondary)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isProvisioning,
+                                        onClick = {
+                                            scope.launch {
+                                                isProvisioning = true
+                                                val tpl = SnapPrefixStudioEngine.saveContainerAsMasterTemplate(
+                                                    filesDir = context.filesDir,
+                                                    instance = inst,
+                                                    templateName = "${inst.displayTitle} Master"
+                                                )
+                                                isProvisioning = false
+                                                masterTemplates = SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
+                                                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                                snapshotRefreshTick++
+                                                statusNotice = tpl.fold(
+                                                    onSuccess = { "Saved reusable Master Template '${it.name}' (${formatStorageSize(it.sizeBytes)})" },
+                                                    onFailure = { "Template save failed: ${it.message}" }
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("save_template_${inst.containerId}")
+                                    ) {
+                                        Text("Save Template")
                                     }
                                     OutlinedButton(
                                         enabled = !isProvisioning,
@@ -1012,6 +1145,72 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete Container", tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Saved Reusable Master Templates (Zero-Download Instant Container Spawner)
+                    if (masterTemplates.isNotEmpty()) {
+                        item {
+                            SharpSectionCard(
+                                title = "Saved Reusable Master Templates (${masterTemplates.size})",
+                                icon = Icons.Default.AutoAwesome,
+                                cardBg = cardBg,
+                                border = border,
+                                accent = Color(0xFFA855F7)
+                            ) {
+                                masterTemplates.forEach { tpl ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(tpl.name, fontWeight = FontWeight.Bold, color = Color(0xFFF8FAFC), fontSize = 12.sp)
+                                            Text("${tpl.sourceDistroId} • ${formatStorageSize(tpl.sizeBytes)}", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Button(
+                                                enabled = !isProvisioning,
+                                                onClick = {
+                                                    val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+                                                    scope.launch {
+                                                        isProvisioning = true
+                                                        val spawned = SnapPrefixStudioEngine.createContainerFromMasterTemplate(
+                                                            filesDir = context.filesDir,
+                                                            template = tpl,
+                                                            newContainerName = "${tpl.name} Copy",
+                                                            isAdrenoGpu = isAdreno
+                                                        )
+                                                        isProvisioning = false
+                                                        installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                                        statusNotice = spawned.fold(
+                                                            onSuccess = { "Spawned '${it.displayTitle}' from Master Template!" },
+                                                            onFailure = { "Spawn failed: ${it.message}" }
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("spawn_template_${tpl.id}"),
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFA855F7), contentColor = Color.White),
+                                                contentPadding = PaddingValues(horizontal = 10.dp)
+                                            ) {
+                                                Text("Spawn", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    SnapPrefixStudioEngine.deleteMasterTemplate(tpl)
+                                                    masterTemplates = SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
+                                                    statusNotice = "Deleted template '${tpl.name}'"
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp)
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete Template", tint = Color(0xFFFCA5A5), modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = border)
                                 }
                             }
                         }
@@ -1196,6 +1395,87 @@ fun SnapOsUnifiedWorkspaceScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Tier 3 Post-Boot Feature Packs (Non-Blocking Background Queue with snap-notify)
+                    item {
+                        val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+                        SharpSectionCard(
+                            title = "Tier 3 Post-Boot Feature Packs (Background Queue)",
+                            icon = Icons.Default.AutoAwesome,
+                            cardBg = cardBg,
+                            border = border,
+                            accent = secondary
+                        ) {
+                            Text(
+                                text = "Install complete productivity, creative, developer, gaming, retro, or server suites asynchronously without blocking your live desktop.",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.sp
+                            )
+                            if (packQueue.activePackId != null || packQueue.statusMessage.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = packQueue.statusMessage.ifBlank { "Installing ${packQueue.activePackTitle}..." },
+                                    color = secondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (packQueue.activePackId != null) {
+                                    LinearProgressIndicator(
+                                        progress = { packQueue.progressFraction.coerceIn(0.05f, 1f) },
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        color = secondary
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            SnapLinuxHardeningAndProvisionEngine.FEATURE_PACKS.forEach { pack ->
+                                val isActive = packQueue.activePackId == pack.id
+                                val isQueued = pack.id in packQueue.queuedPackIds
+                                val isDone = pack.id in packQueue.completedPackIds
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text("${pack.title} • ${pack.approxSizeLabel}", fontWeight = FontWeight.Bold, color = Color(0xFFF1F5F9), fontSize = 13.sp)
+                                        Text(pack.description, color = Color(0xFF94A3B8), fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        enabled = activeStoreDistro != null && !isActive && !isQueued,
+                                        onClick = {
+                                            val target = activeStoreDistro ?: return@Button
+                                            SnapLinuxHardeningAndProvisionEngine.enqueueFeaturePack(
+                                                context = context,
+                                                container = target,
+                                                pack = pack,
+                                                isAdrenoGpu = isAdreno
+                                            )
+                                            statusNotice = "Queued ${pack.title} in background for ${target.displayTitle}"
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("feature_pack_${pack.id}"),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isDone) Color(0xFF16A34A) else secondary,
+                                            contentColor = Color(0xFF0B0F14)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                isActive -> "Installing..."
+                                                isQueued -> "Queued"
+                                                isDone -> "Installed"
+                                                else -> "Install Pack"
+                                            },
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = border)
                             }
                         }
                     }
@@ -1715,6 +1995,113 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("dll_override_add_btn")
                                 ) { Text("Add") }
+                            }
+                        }
+                    }
+
+                    // Wine/Proton Prefix Studio — Pure-Kotlin Runtime & DLL Manager, WinVersion Switcher, Save Vault & Safe Reset
+                    item {
+                        SharpSectionCard(
+                            title = "Wine / Proton Prefix Studio & Runtime DLL Manager",
+                            icon = Icons.Default.Build,
+                            cardBg = cardBg,
+                            border = border,
+                            accent = secondary
+                        ) {
+                            if (winePrefixDirs.isEmpty()) {
+                                Text(
+                                    text = "Create a Wine/Proton prefix in the Wine tab to manage Runtime & DLL packs, Windows version, Save Vault, or non-destructive Registry Reset.",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 12.sp
+                                )
+                            } else {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    winePrefixDirs.forEach { dir ->
+                                        FilterChip(
+                                            selected = selectedWinePrefix?.absolutePath == dir.absolutePath,
+                                            onClick = { selectedWinePrefix = dir },
+                                            label = { Text(dir.name, fontSize = 11.sp) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
+                                }
+                                selectedWinePrefix?.let { activePrefix ->
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Windows Version Target (safe post-boot update)", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        SnapPrefixStudioEngine.WindowsVersionTarget.entries.forEach { ver ->
+                                            OutlinedButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        val ok = SnapPrefixStudioEngine.updateWindowsVersionSafe(activePrefix, ver)
+                                                        statusNotice = if (ok) {
+                                                            "Switched '${activePrefix.name}' to ${ver.label}"
+                                                        } else {
+                                                            "Boot '${activePrefix.name}' once first so Wine generates user.reg safely."
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("wine_ver_${ver.id}"),
+                                                contentPadding = PaddingValues(horizontal = 10.dp)
+                                            ) { Text(ver.label, fontSize = 11.sp) }
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Pure-Kotlin Runtime & DLL Packs (${installedRuntimePacks.size}/${SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.size} staged)", color = secondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(4.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.forEach { pack ->
+                                            val installed = pack.id in installedRuntimePacks
+                                            FilterChip(
+                                                selected = installed,
+                                                onClick = {
+                                                    scope.launch {
+                                                        val res = SnapPrefixStudioEngine.applyRuntimeDllPack(
+                                                            prefixDir = activePrefix,
+                                                            pack = pack,
+                                                            wineRoot = null
+                                                        )
+                                                        installedRuntimePacks = SnapPrefixStudioEngine.inspectInstalledRuntimePacks(activePrefix)
+                                                        statusNotice = res.summary
+                                                    }
+                                                },
+                                                label = { Text(if (installed) "${pack.title} ✓" else pack.title, fontSize = 11.sp) },
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("runtime_pack_${pack.id}")
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(8.dp))
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val res = SnapPrefixStudioEngine.restorePrefixSavesFromVault(
+                                                        filesDir = context.filesDir,
+                                                        prefixDir = activePrefix,
+                                                        containerSlug = activePrefix.name
+                                                    )
+                                                    statusNotice = res.summary
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("wine_restore_saves_btn")
+                                        ) { Text("Restore Saves Vault", fontSize = 11.sp) }
+                                        OutlinedButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val res = SnapPrefixStudioEngine.resetRegistryAndSystem32KeepingUserData(activePrefix)
+                                                    statusNotice = res.summary
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp).testTag("wine_reset_registry_btn"),
+                                            border = BorderStroke(1.dp, Color(0xFFF59E0B))
+                                        ) {
+                                            Text("Reset Registry & System32 (Keep Games)", color = Color(0xFFFDE68A), fontSize = 11.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

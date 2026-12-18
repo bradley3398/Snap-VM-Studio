@@ -98,6 +98,11 @@ class AndroidHostDnsSync(private val context: Context) {
             }.getOrDefault(emptyList())
         }
 
+        fun readActiveHostDnsServers(context: Context): List<String> {
+            val live = readLiveHostIpv4Dns(context)
+            return mergeWithReliableFallbacks(live)
+        }
+
         fun mergeWithReliableFallbacks(liveIpv4Dns: List<String>): List<String> {
             val ordered = LinkedHashSet<String>()
             liveIpv4Dns.forEach { ip ->

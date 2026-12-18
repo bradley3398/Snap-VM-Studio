@@ -90,7 +90,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
 import com.ruralerides.snapvm.engine.BionicWineRuntimeOption
+import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.UniversalCompatibilityMatrix
+import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
 import com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup
 import com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.GuidedWorkloadGoal
 import com.ruralerides.snapvm.engine.WineProtonCatalogAndGuidedSetup.RuntimeTrack
@@ -155,6 +157,10 @@ fun CreateWineContainerWindow(
 ) {
     val context = LocalContext.current
     val tokens = LocalSnapVmThemeTokens.current
+    var universalProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
+    LaunchedEffect(context) {
+        universalProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
+    }
     var profile by remember(context) {
         mutableStateOf(runCatching { DeviceHardwareProfiler.getOrProbeProfile(context) }.getOrNull())
     }
@@ -421,6 +427,69 @@ fun CreateWineContainerWindow(
                                 config = config,
                                 modifier = Modifier.fillMaxWidth()
                             )
+
+                            // Prefix Studio: 5 One-Tap Wine / Proton Prefix Templates
+                            Surface(
+                                shape = tokens.cardShape(),
+                                color = tokens.elevatedSurfaceColor,
+                                border = BorderStroke(1.dp, tokens.secondaryAccent.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wine_prefix_studio_templates_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Prefix Studio Templates (1-Tap Presets)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.secondaryAccent
+                                    )
+                                    Text(
+                                        text = "Pre-configures runtime slot, DX wrapper, DLL overrides, Windows version & audio latency",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        SnapPrefixStudioEngine.WinePrefixTemplate.entries.forEach { tpl ->
+                                            val isPicked = config.preferredBionicRuntime == tpl.recommendedRuntime.id &&
+                                                config.dxWrapper == tpl.dxWrapper &&
+                                                config.windowsVersion == tpl.windowsVersion
+                                            FilterChip(
+                                                selected = isPicked,
+                                                onClick = {
+                                                    val built = SnapPrefixStudioEngine.buildConfigFromWineTemplate(
+                                                        containerId = config.containerId,
+                                                        customName = tpl.title,
+                                                        template = tpl,
+                                                        deviceProfile = universalProfile
+                                                    )
+                                                    config = built
+                                                    chosenSlot = tpl.recommendedRuntime
+                                                    autoTuneStatusMessage = "Applied Prefix Template: ${tpl.title} (${tpl.badge})"
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = "${tpl.title} • ${tpl.badge}",
+                                                        style = MaterialTheme.typography.labelMedium
+                                                    )
+                                                },
+                                                colors = snapVmFilterChipColors(tokens),
+                                                border = snapVmFilterChipBorder(tokens, isPicked),
+                                                shape = tokens.buttonShape(),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("wine_prefix_tpl_${tpl.id}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
                             // Goal-Based Recommendation + Wine / Proton Version Picker + 3-Tier Downloads
                             Surface(

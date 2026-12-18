@@ -40,6 +40,22 @@ object WineAudioBridgeServer {
     const val DEFAULT_CHANNELS = 2
     const val ALSA_FAILOVER_UNDERRUN_THRESHOLD = 4
 
+    enum class AudioLatencyPreset(
+        val id: String,
+        val label: String,
+        val latencyMs: Int,
+        val bufferMultiplier: Int
+    ) {
+        GAMING_LOW_40MS("gaming_40", "Gaming Low (40ms)", 40, 2),
+        BALANCED_80MS("balanced_80", "Balanced (80ms)", 80, 3),
+        BLUETOOTH_SAFE_150MS("bluetooth_150", "Bluetooth Safe (150ms)", 150, 5);
+
+        companion object {
+            fun fromId(raw: String?): AudioLatencyPreset =
+                entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: BALANCED_80MS
+        }
+    }
+
     data class AudioBridgeLaunchConfig(
         val driver: String,
         val serverEndpoint: String,
@@ -49,21 +65,30 @@ object WineAudioBridgeServer {
     )
 
     private val running = AtomicBoolean(false)
+    private val watchdogActive = AtomicBoolean(false)
     @Volatile
     private var serverSocket: ServerSocket? = null
     @Volatile
     private var acceptThread: Thread? = null
+    @Volatile
+    private var watchdogThread: Thread? = null
     private val activeClients = CopyOnWriteArrayList<Socket>()
 
     @Volatile
     private var activeEndpoint: String = "$DEFAULT_PULSE_HOST:$DEFAULT_PULSE_PORT"
     @Volatile
     private var bridgeReady: Boolean = false
+    @Volatile
+    private var desiredPort: Int = DEFAULT_PULSE_PORT
 
     @Volatile
     var isMuted: Boolean = false
     @Volatile
     var volumeGain: Float = 1.0f
+    @Volatile
+    var latencyPreset: AudioLatencyPreset = AudioLatencyPreset.BALANCED_80MS
+    @Volatile
+    var micPassthroughEnabled: Boolean = false
 
     private val persistentUnderrunCount = AtomicInteger(0)
     private val lastBridgeLogRef = AtomicReference<String>("")
@@ -101,6 +126,7 @@ object WineAudioBridgeServer {
             return false
         }
 
+        desiredPort = preferredPort
         serverSocket = boundSocket
         activeEndpoint = "$DEFAULT_PULSE_HOST:${boundSocket.localPort}"
         bridgeReady = true
@@ -119,10 +145,53 @@ object WineAudioBridgeServer {
                 }
             }
         }
+        ensureWatchdogRunning()
         return true
     }
 
-    fun stop() {
+    /**
+     * Keeps the TCP `127.0.0.1:4713` PulseAudio daemon alive across socket drops and audio-focus
+     * interruptions by probing liveness every 5 seconds and restarting automatically if closed.
+     */
+    fun ensureWatchdogRunning() {
+        if (!watchdogActive.compareAndSet(false, true)) return
+        watchdogThread = thread(start = true, isDaemon = true, name = "SnapVmAudioWatchdog") {
+            while (watchdogActive.get()) {
+                try {
+                    Thread.sleep(5_000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!watchdogActive.get()) break
+                if (!isRunning()) {
+                    runCatching { start(desiredPort) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Cleanly restarts the PulseAudio bridge after an Android audio-focus loss / Bluetooth switch.
+     */
+    fun restartAfterAudioFocusLoss(preferredPort: Int = desiredPort): Boolean {
+        val keepWatchdog = watchdogActive.get()
+        stop(stopWatchdog = false)
+        val ok = start(preferredPort)
+        if (keepWatchdog) ensureWatchdogRunning()
+        return ok
+    }
+
+    fun applyLatencyPreset(preset: AudioLatencyPreset) {
+        latencyPreset = preset
+        resetAudioUnderrunCounter()
+    }
+
+    fun stop(stopWatchdog: Boolean = true) {
+        if (stopWatchdog) {
+            watchdogActive.set(false)
+            watchdogThread?.interrupt()
+            watchdogThread = null
+        }
         running.set(false)
         bridgeReady = false
         runCatching { serverSocket?.close() }
@@ -208,10 +277,13 @@ object WineAudioBridgeServer {
         env["ALSA_CONFIG_PATH"] = asoundFile.absolutePath
         env["WINE_AUDIO_DRIVER"] = effectiveDriver
         env["SDL_AUDIODRIVER"] = if (effectiveDriver == "pulse") "pulseaudio" else "alsa"
-        val latencyMs = config?.audioBufferMs?.coerceIn(20, 200) ?: 60
+        val latencyMs = config?.audioBufferMs?.coerceIn(20, 200) ?: latencyPreset.latencyMs
         env["PULSE_LATENCY_MSEC"] = latencyMs.toString()
-        env["PULSE_FRAGSIZE"] = "960"
+        env["PULSE_FRAGSIZE"] = if (latencyMs <= 45) "480" else if (latencyMs >= 130) "1920" else "960"
         env["SNAPVM_WINE_AUDIO_RATE_HZ"] = lockedSampleRate.toString()
+        if (micPassthroughEnabled) {
+            env["SNAPVM_MIC_PASSTHROUGH"] = "1"
+        }
         if (isProton) {
             env["WINE_PULSE_PERIOD_FIX"] = "1"
             env["SNAPVM_AUDIO_RATE_LOCKED_HZ"] = DEFAULT_SAMPLE_RATE_HZ.toString()
@@ -707,9 +779,15 @@ object WineAudioBridgeServer {
                 .setAudioAttributes(attrs)
                 .setAudioFormat(fmt)
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(minBuf * 3)
+                .setBufferSizeInBytes(minBuf * latencyPreset.bufferMultiplier.coerceIn(2, 6))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                builder.setPerformanceMode(
+                    if (latencyPreset == AudioLatencyPreset.GAMING_LOW_40MS) {
+                        AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                    } else {
+                        AudioTrack.PERFORMANCE_MODE_NONE
+                    }
+                )
             }
             val track = builder.build()
             if (track.state == AudioTrack.STATE_INITIALIZED) {

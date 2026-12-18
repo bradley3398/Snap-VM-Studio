@@ -100,6 +100,10 @@ object WineV2SharpnessAndStorageEngine {
         if (caps.enableWineFastYield) {
             env["WINE_FAST_YIELD"] = "1"
         }
+        // Default WINEDEBUG=-all to prevent stdout flood stalling Wine/Proton unless verbose logging is explicitly set
+        if (env["WINEDEBUG"].isNullOrBlank()) {
+            env["WINEDEBUG"] = "-all"
+        }
         val kernel = deviceProfile?.kernel
         if (caps.enableArm64Ssbs && kernel?.hasArm64Ssbs == true) {
             env["SNAPVM_ARM64_SSBS"] = "1"
@@ -190,6 +194,90 @@ object WineV2SharpnessAndStorageEngine {
                 summary = "ucrtbase.dll sys32=$ok64 syswow64=$ok32 repaired=$repaired"
             )
         }
+
+    data class CoreDllPreflightReport(
+        val dllStatus: Map<String, Boolean>,
+        val repairedCount: Int,
+        val allPresent: Boolean,
+        val summary: String
+    )
+
+    /**
+     * Cleans stale/dead `.wine-*` server socket directories in app `tmp` and prefix `tmp` folders
+     * before Wine/Proton launches so an orphaned socket never stalls boot.
+     */
+    fun cleanupDeadWineSockets(filesDir: File, prefixDir: File? = null): Int {
+        var removed = 0
+        val candidateParents = buildList {
+            add(File(filesDir, "tmp"))
+            add(File(filesDir, "wine_tmp"))
+            prefixDir?.let {
+                add(File(it, "tmp"))
+                add(it)
+            }
+        }
+        candidateParents.forEach { dir ->
+            if (!dir.isDirectory) return@forEach
+            dir.listFiles()?.forEach { child ->
+                if (child.name.startsWith(".wine-") || child.name.startsWith("wine-server-")) {
+                    val hasLivePid = File(child, "lock").let { lf ->
+                        lf.isFile && (System.currentTimeMillis() - lf.lastModified()) < 15_000L
+                    }
+                    if (!hasLivePid && runCatching { child.deleteRecursively() }.getOrDefault(false)) {
+                        removed++
+                    }
+                }
+            }
+        }
+        return removed
+    }
+
+    /**
+     * Preflight verifies `ucrtbase.dll`, `vcruntime140.dll`, and `d3dcompiler_47.dll` in `system32`
+     * (and repairs missing copies from the active Wine/Proton runtime slot if available).
+     */
+    suspend fun preflightVerifyCoreRuntimeDlls(
+        prefixDir: File,
+        wineRoot: File?
+    ): CoreDllPreflightReport = withContext(Dispatchers.IO) {
+        val coreDlls = listOf("ucrtbase.dll", "vcruntime140.dll", "d3dcompiler_47.dll")
+        val sys32 = File(prefixDir, "drive_c/windows/system32").apply { mkdirs() }
+        val syswow = File(prefixDir, "drive_c/windows/syswow64").apply { mkdirs() }
+        var repaired = 0
+        val status = linkedMapOf<String, Boolean>()
+
+        for (dll in coreDlls) {
+            val dst64 = File(sys32, dll)
+            if ((!dst64.isFile || dst64.length() == 0L) && wineRoot != null) {
+                val src64 = listOf(
+                    File(wineRoot, "lib/wine/x86_64-windows/$dll"),
+                    File(wineRoot, "lib/wine/arm64ec-windows/$dll"),
+                    File(wineRoot, "lib/wine/aarch64-windows/$dll"),
+                    File(wineRoot, "lib64/wine/x86_64-windows/$dll")
+                ).firstOrNull { it.isFile && it.length() > 0L }
+                if (src64 != null && runCatching { src64.copyTo(dst64, overwrite = true); true }.getOrDefault(false)) {
+                    repaired++
+                }
+            }
+            val dst32 = File(syswow, dll)
+            if ((!dst32.isFile || dst32.length() == 0L) && wineRoot != null) {
+                val src32 = File(wineRoot, "lib/wine/i386-windows/$dll")
+                    .takeIf { it.isFile && it.length() > 0L }
+                if (src32 != null && runCatching { src32.copyTo(dst32, overwrite = true); true }.getOrDefault(false)) {
+                    repaired++
+                }
+            }
+            status[dll] = dst64.isFile && dst64.length() > 0L
+        }
+
+        val allOk = status.values.all { it }
+        CoreDllPreflightReport(
+            dllStatus = status,
+            repairedCount = repaired,
+            allPresent = allOk,
+            summary = "Core DLL preflight: ${status.entries.joinToString { "${it.key}=${if (it.value) "OK" else "MISSING"}" }} (repaired=$repaired)"
+        )
+    }
 
     /**
      * Parses a `WINEDLLOVERRIDES` string (e.g. `d3d11=n,b;dxgi=n,b;winegstreamer=d`) into

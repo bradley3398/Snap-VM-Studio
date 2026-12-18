@@ -10,6 +10,10 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Global Application entry point for SnapVM Studio.
@@ -22,6 +26,17 @@ class SnapVmApplication : Application() {
         super.onCreate()
         com.ruralerides.snapvm.engine.SnapVmCrashShield.install(this)
         com.ruralerides.snapvm.engine.SnappyCloudClient.attachContext(this)
+        // Startup Orphan Scrubber: clear stale .part files, zero-byte downloads, and expired locks off main thread
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+            .launch {
+                runCatching {
+                    com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine.scrubStartupOrphans(
+                        filesDir = filesDir,
+                        cacheDir = cacheDir
+                    )
+                    com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine.cleanupDeadWineSockets(filesDir)
+                }
+            }
     }
 }
 

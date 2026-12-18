@@ -25,6 +25,7 @@ object SnapOsThemeAndBrandingEngine {
 
     const val LINUX_THEME_NAME = "SnapOS-Obsidian-Rural"
     const val LINUX_ICON_THEME_NAME = "SnapOS-Icons"
+    const val LINUX_CURSOR_THEME_NAME = "SnapOS-Cursor"
     const val LINUX_WALLPAPER_GUEST_PATH = "/usr/share/backgrounds/snapos/snapos-obsidian-rural.png"
 
     enum class SnapOsThemeId(
@@ -144,8 +145,9 @@ object SnapOsThemeAndBrandingEngine {
         // 1. Custom GTK3 / GTK4 / Xfwm4 Theme: /usr/share/themes/SnapOS-Obsidian-Rural/
         writeObsidianRuralThemeFiles(distroRoot, theme)
 
-        // 2. Custom SVG Icon Pack: /usr/share/icons/SnapOS-Icons/
+        // 2. Custom SVG Icon Pack & Dark Obsidian X11 Cursor Theme
         writeSnapOsIconPack(distroRoot, theme)
+        writeSnapOsCursorTheme(distroRoot, home, clampedDpi)
 
         // 3. Real Generated PNG Wallpaper: /usr/share/backgrounds/snapos/snapos-obsidian-rural.png
         val bgDir = File(distroRoot, "usr/share/backgrounds/snapos").apply { mkdirs() }
@@ -158,10 +160,13 @@ object SnapOsThemeAndBrandingEngine {
         val gtk3 = File(home, ".config/gtk-3.0").apply { mkdirs() }
         val gtk4 = File(home, ".config/gtk-4.0").apply { mkdirs() }
         val qt5ct = File(home, ".config/qt5ct").apply { mkdirs() }
+        val cursorPx = if (clampedDpi >= 144) 32 else 24
         val gtkIni = buildString {
             appendLine("[Settings]")
             appendLine("gtk-theme-name=$LINUX_THEME_NAME")
             appendLine("gtk-icon-theme-name=$LINUX_ICON_THEME_NAME")
+            appendLine("gtk-cursor-theme-name=$LINUX_CURSOR_THEME_NAME")
+            appendLine("gtk-cursor-theme-size=$cursorPx")
             appendLine("gtk-application-prefer-dark-theme=1")
             appendLine("gtk-xft-antialias=1")
             appendLine("gtk-xft-hinting=1")
@@ -535,6 +540,32 @@ object SnapOsThemeAndBrandingEngine {
         File(hicolorApps, "steam.svg").writeText(steamSvg)
     }
 
+    private fun writeSnapOsCursorTheme(distroRoot: File, home: File, dpi: Int) {
+        val cursorPx = if (dpi >= 144) 32 else 24
+        val cursorThemeDir = File(distroRoot, "usr/share/icons/$LINUX_CURSOR_THEME_NAME").apply { mkdirs() }
+        File(cursorThemeDir, "cursors").mkdirs()
+        File(cursorThemeDir, "index.theme").writeText(
+            """
+            [Icon Theme]
+            Name=$LINUX_CURSOR_THEME_NAME
+            Comment=SnapOS Dark Obsidian X11 Pointer Theme
+            Inherits=Adwaita,DMZ-Black,default
+            """.trimIndent() + "\n"
+        )
+        val defaultGlobal = File(distroRoot, "usr/share/icons/default").apply { mkdirs() }
+        val defaultHome = File(home, ".icons/default").apply { mkdirs() }
+        val defaultThemeBody = "[Icon Theme]\nInherits=$LINUX_CURSOR_THEME_NAME,Adwaita\n"
+        File(defaultGlobal, "index.theme").writeText(defaultThemeBody)
+        File(defaultHome, "index.theme").writeText(defaultThemeBody)
+        File(home, ".Xresources").writeText(
+            """
+            Xft.dpi: $dpi
+            Xcursor.theme: $LINUX_CURSOR_THEME_NAME
+            Xcursor.size: $cursorPx
+            """.trimIndent() + "\n"
+        )
+    }
+
     private fun writeXfce4PerChannelXmls(
         home: File,
         dpi: Int,
@@ -544,6 +575,7 @@ object SnapOsThemeAndBrandingEngine {
         screenHeight: Int = 720
     ) {
         val xfconfDir = File(home, ".config/xfce4/xfconf/xfce-perchannel-xml").apply { mkdirs() }
+        val cursorPx = if (dpi >= 144) 32 else 24
 
         File(xfconfDir, "xsettings.xml").writeText(
             """
@@ -563,6 +595,8 @@ object SnapOsThemeAndBrandingEngine {
               </property>
               <property name="Gtk" type="empty">
                 <property name="FontName" type="string" value="DejaVu Sans 10"/>
+                <property name="CursorThemeName" type="string" value="$LINUX_CURSOR_THEME_NAME"/>
+                <property name="CursorThemeSize" type="int" value="$cursorPx"/>
               </property>
             </channel>
             """.trimIndent() + "\n"

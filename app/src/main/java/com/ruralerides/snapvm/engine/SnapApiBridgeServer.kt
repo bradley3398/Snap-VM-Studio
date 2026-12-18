@@ -242,6 +242,10 @@ object SnapApiBridgeServer {
         return HostTelemetrySnapshot(pct, charging, tempC, thermalLabel)
     }
 
+    fun dispatchDesktopNotification(context: Context, title: String, message: String) {
+        postLocalNotification(context, title, message)
+    }
+
     fun postLocalNotification(context: Context, title: String, message: String) {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return

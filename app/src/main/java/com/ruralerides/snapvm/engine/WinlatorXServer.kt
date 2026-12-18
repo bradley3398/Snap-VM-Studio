@@ -1057,6 +1057,102 @@ class WinlatorXServer(
         }
     }
 
+    /**
+     * Dispatches X11 scroll wheel impulses (`Button4` up, `Button5` down, `Button6` left, `Button7` right)
+     * strictly off the main thread for Precision Trackpad 2-finger scrolling and hardware mice.
+     */
+    fun injectScrollWheel(x: Int, y: Int, verticalSteps: Int = 0, horizontalSteps: Int = 0) {
+        if (verticalSteps == 0 && horizontalSteps == 0) return
+        enqueueInputEvent {
+            val clampedX = x.coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
+            val clampedY = y.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
+            pointerX = clampedX
+            pointerY = clampedY
+            val targetTriple = findDeepestWindowAt(clampedX, clampedY)
+                ?: windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) }
+                ?: return@enqueueInputEvent
+            val (target, absX, absY) = targetTriple
+            val stateMask = vncMaskToX11State(pointerButtonMask)
+            var ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+
+            fun emitScrollButton(btn: Int, steps: Int) {
+                val count = kotlin.math.abs(steps).coerceAtMost(8)
+                repeat(count) {
+                    sendEventToWindow(
+                        target,
+                        buildPointerEvent(
+                            code = 4, detail = btn, timestamp = ts++,
+                            root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
+                            rootX = clampedX, rootY = clampedY,
+                            eventX = clampedX - absX, eventY = clampedY - absY,
+                            state = stateMask
+                        )
+                    )
+                    sendEventToWindow(
+                        target,
+                        buildPointerEvent(
+                            code = 5, detail = btn, timestamp = ts++,
+                            root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
+                            rootX = clampedX, rootY = clampedY,
+                            eventX = clampedX - absX, eventY = clampedY - absY,
+                            state = stateMask
+                        )
+                    )
+                }
+            }
+
+            if (verticalSteps != 0) {
+                emitScrollButton(if (verticalSteps > 0) 4 else 5, verticalSteps)
+            }
+            if (horizontalSteps != 0) {
+                emitScrollButton(if (horizontalSteps > 0) 6 else 7, horizontalSteps)
+            }
+        }
+    }
+
+    /**
+     * Releases all modifier keys (Shift, Ctrl, Alt, Super) and any latched pointer buttons whenever
+     * Quick Menu opens or the Activity pauses, preventing stuck modifiers in X11/Linux/Wine apps.
+     */
+    fun releaseAllModifierKeys() {
+        val modifierSyms = intArrayOf(
+            0xFFE1, // Shift_L
+            0xFFE2, // Shift_R
+            0xFFE3, // Control_L
+            0xFFE4, // Control_R
+            0xFFE9, // Alt_L
+            0xFFEA, // Alt_R
+            0xFFEB, // Super_L
+            0xFFEC  // Super_R
+        )
+        enqueueInputEvent {
+            if (pointerButtonMask != 0) {
+                pointerButtonMask = 0
+            }
+            val target = windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID] ?: return@enqueueInputEvent
+            var ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+            for (sym in modifierSyms) {
+                val keycode = keySymToX11Keycode(sym)
+                sendEventToWindow(
+                    target,
+                    buildPointerEvent(
+                        code = 3, // KeyRelease
+                        detail = keycode,
+                        timestamp = ts++,
+                        root = ROOT_WINDOW_ID,
+                        eventWin = target.id,
+                        child = 0,
+                        rootX = pointerX,
+                        rootY = pointerY,
+                        eventX = pointerX - target.x,
+                        eventY = pointerY - target.y,
+                        state = 0
+                    )
+                )
+            }
+        }
+    }
+
     fun focusAndRaiseWindow(windowId: Int) {
         val block = {
             applyFocusAndRaise(windowId)

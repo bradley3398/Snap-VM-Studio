@@ -38,6 +38,8 @@ object SnapLinuxDesktopSessionManager {
         ERROR("Launch Failed")
     }
 
+    const val EARLY_CRASH_WATCHDOG_MS = 15_000L
+
     data class DesktopSessionState(
         val phase: DesktopPhase = DesktopPhase.IDLE,
         val activeContainerId: String? = null,
@@ -60,6 +62,16 @@ object SnapLinuxDesktopSessionManager {
         val screenHeight: Int = 720,
         val dpi: Int = 120,
         val activeConfig: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
+        // Section 5: 5-Stage Live Splash, X11 First-Frame Handshake & Early-Crash Watchdog
+        val bootStageIndex: Int = 1,
+        val bootStageLabel: String = "Starting SNAPVM-X11 & Audio",
+        val bootStartedAtMs: Long = 0L,
+        val isWarmBoot: Boolean = false,
+        val hasFirstMappedFrame: Boolean = false,
+        val earlyCrashDetected: Boolean = false,
+        val lastErrorSummary: String = "",
+        val snapAiDiagnosis: String? = null,
+        val isSnapAiDiagnosing: Boolean = false,
         val logs: List<String> = emptyList()
     )
 
@@ -130,19 +142,29 @@ object SnapLinuxDesktopSessionManager {
     }
 
     fun setPureFullscreenQuickMenuOpen(open: Boolean) {
+        if (open) {
+            releaseAllX11Modifiers()
+        }
         _state.value = _state.value.copy(isPureFullscreenQuickMenuOpen = open && _state.value.isFullscreen)
+    }
+
+    fun releaseAllX11Modifiers() {
+        runCatching { activeXServer?.releaseAllModifierKeys() }
     }
 
     fun onPureFullscreenBackPressed(): Boolean {
         val cur = _state.value
         if (!cur.isViewerOpen || !cur.isFullscreen) return false
-        _state.value = cur.copy(isPureFullscreenQuickMenuOpen = !cur.isPureFullscreenQuickMenuOpen)
+        val nextOpen = !cur.isPureFullscreenQuickMenuOpen
+        if (nextOpen) releaseAllX11Modifiers()
+        _state.value = cur.copy(isPureFullscreenQuickMenuOpen = nextOpen)
         return true
     }
 
     fun onPureFullscreenThreeFingerTap() {
         val cur = _state.value
         if (cur.isViewerOpen && cur.isFullscreen) {
+            releaseAllX11Modifiers()
             _state.value = cur.copy(isPureFullscreenQuickMenuOpen = true)
         }
     }
@@ -154,6 +176,49 @@ object SnapLinuxDesktopSessionManager {
 
     fun shouldShowPermanentFloatingOverlay(state: DesktopSessionState = _state.value): Boolean =
         !isPureFullscreenActive(state)
+
+    private val BOOT_STAGE_REGEX = Regex("""\[(?:SNAP-)?STAGE:(\d+)]\s*(.*)""")
+
+    /**
+     * Parses `[SNAP-STAGE:3] Installing core desktop...` or `[SnapLinux] [STAGE:3] ...`
+     * progress markers emitted by `snap-tier-install.sh` and desktop bootstrap scripts.
+     */
+    fun parseBootStageLine(line: String): Pair<Int, String>? {
+        val match = BOOT_STAGE_REGEX.find(line.trim()) ?: return null
+        val num = match.groupValues[1].toIntOrNull()?.coerceIn(1, 5) ?: return null
+        val label = match.groupValues[2].trim().ifBlank { "Stage $num" }
+        return num to label
+    }
+
+    /**
+     * Determines whether the sleek 5-Stage Boot Splash should remain visible.
+     * Hides ONLY once `SNAPVM-X11` reports a real mapped first frame/window (or if an early crash triggers recovery).
+     */
+    fun shouldShowBootSplash(state: DesktopSessionState = _state.value): Boolean {
+        if (state.earlyCrashDetected || state.phase == DesktopPhase.ERROR || state.phase == DesktopPhase.IDLE) {
+            return false
+        }
+        return !state.hasFirstMappedFrame
+    }
+
+    /**
+     * Evaluates whether a non-zero desktop process exit qualifies for the Early-Crash Watchdog (<15s).
+     */
+    fun evaluateEarlyCrash(exitCode: Int, elapsedMs: Long, hasFirstMappedFrame: Boolean): Boolean =
+        exitCode != 0 && (elapsedMs < EARLY_CRASH_WATCHDOG_MS || !hasFirstMappedFrame)
+
+    fun markFirstMappedFrameReceived() {
+        val cur = _state.value
+        if (!cur.hasFirstMappedFrame && cur.phase != DesktopPhase.ERROR && cur.phase != DesktopPhase.IDLE) {
+            _state.value = cur.copy(
+                hasFirstMappedFrame = true,
+                bootStageIndex = 5,
+                bootStageLabel = "Desktop Frame Live",
+                phase = DesktopPhase.RUNNING
+            )
+            appendLog("[SNAPVM-X11] First mapped X11 desktop frame received — cross-fading splash to Pure Fullscreen.")
+        }
+    }
 
     @Suppress("DEPRECATION")
     fun resolvePhysicalLandscapeDimensions(context: Context): Pair<Int, Int>? {
@@ -369,11 +434,14 @@ object SnapLinuxDesktopSessionManager {
             append("export GDK_DPI_SCALE=\"$invDpiScale\"\n")
             append("export QT_SCALE_FACTOR=\"$qtScale\"\n")
             append("export QT_AUTO_SCREEN_SCALE_FACTOR=\"1\"\n")
+            append("export QT_X11_NO_MITSHM=\"1\"\n")
+            append("export XCURSOR_THEME=\"SnapOS-Cursor\"\n")
             append("export XCURSOR_SIZE=\"$cursorSize\"\n")
             append("export XFT_DPI=\"$safeDpi\"\n")
             append(gpuExports)
             append("\n")
             append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/.config\n")
+            append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
             append("chmod 700 /tmp/runtime-root 2>/dev/null || true\n\n")
             append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
             append("    exec dbus-run-session -- /bin/sh $DESKTOP_SESSION_SCRIPT_GUEST_PATH --in-dbus\n")
@@ -393,6 +461,9 @@ object SnapLinuxDesktopSessionManager {
             append("fi\n")
             append("if [ -x /root/.config/snapos/on_boot.sh ]; then\n")
             append("    /root/.config/snapos/on_boot.sh >/tmp/snapos_onboot.log 2>&1 &\n")
+            append("fi\n")
+            append("if [ -x /usr/local/bin/snap-boot-check ]; then\n")
+            append("    (sleep 3 && /usr/local/bin/snap-boot-check >/dev/null 2>&1) &\n")
             append("fi\n\n")
             append(deLaunchBlock)
         }
@@ -500,8 +571,13 @@ object SnapLinuxDesktopSessionManager {
 
         launchJob?.cancel()
         launchJob = scope.launch {
+            val bootStartMs = System.currentTimeMillis()
             val deviceProfile = runCatching { UniversalDeviceProfiler.probeDevice(context) }.getOrNull()
             val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+            val warmReady = SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(
+                effectiveInstance.rootDir,
+                desktopProfile
+            )
             stopInternal(clearLogs = false)
             _state.value = DesktopSessionState(
                 phase = DesktopPhase.STARTING_X11,
@@ -521,17 +597,30 @@ object SnapLinuxDesktopSessionManager {
                 screenHeight = effectiveConfig.screenHeight,
                 dpi = effectiveConfig.dpi,
                 activeConfig = effectiveConfig,
+                bootStageIndex = 1,
+                bootStageLabel = "Starting SNAPVM-X11 & Audio",
+                bootStartedAtMs = bootStartMs,
+                isWarmBoot = warmReady,
+                hasFirstMappedFrame = false,
+                earlyCrashDetected = false,
+                lastErrorSummary = "",
+                snapAiDiagnosis = null,
+                isSnapAiDiagnosing = false,
                 logs = listOf(
-                    "[SNAPVM-X11] Deploying '${effectiveInstance.displayTitle}' (${effectiveInstance.distro.displayName} • ${desktopProfile.label} • ${effectiveConfig.resolutionLabel} @ ${effectiveConfig.dpi} DPI)..."
+                    "[SNAPVM-X11] Deploying '${effectiveInstance.displayTitle}' (${effectiveInstance.distro.displayName} • ${desktopProfile.label} • ${effectiveConfig.resolutionLabel} @ ${effectiveConfig.dpi} DPI • warmBoot=$warmReady)..."
                 )
             )
 
-            // 1. Start PulseAudio bridge (127.0.0.1:4713) when enabled
+            // 1. Start PulseAudio bridge (127.0.0.1:4713) with latency preset & watchdog
             if (effectiveConfig.pulseAudioEnabled) {
+                WineAudioBridgeServer.applyLatencyPreset(
+                    WineAudioBridgeServer.AudioLatencyPreset.fromId(effectiveConfig.audioLatencyPresetId)
+                )
+                WineAudioBridgeServer.micPassthroughEnabled = effectiveConfig.micPassthroughEnabled
                 val audioOk = WineAudioBridgeServer.start(preferredPort = 4713) { msg ->
                     appendLog(msg)
                 }
-                appendLog("[SNAPVM-AUDIO] PulseAudio bridge started=$audioOk endpoint=${WineAudioBridgeServer.currentServerEndpoint()}")
+                appendLog("[SNAPVM-AUDIO] PulseAudio bridge started=$audioOk endpoint=${WineAudioBridgeServer.currentServerEndpoint()} latency=${WineAudioBridgeServer.latencyPreset.label}")
             } else {
                 appendLog("[SNAPVM-AUDIO] PulseAudio disabled in container config.")
             }
@@ -554,6 +643,8 @@ object SnapLinuxDesktopSessionManager {
                     _state.value = _state.value.copy(
                         clientCount = nextCount,
                         phase = DesktopPhase.RUNNING,
+                        bootStageIndex = 5,
+                        bootStageLabel = "Connecting Desktop Frame",
                         statusMessage = "${effectiveInstance.displayTitle} Live ($nextCount X11 clients • ${effectiveConfig.resolutionLabel})"
                     )
                     appendLog("[SNAPVM-X11] X11 client #$clientId connected to DISPLAY=127.0.0.1:0")
@@ -566,27 +657,44 @@ object SnapLinuxDesktopSessionManager {
             if (!xServer.start()) {
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.ERROR,
+                    earlyCrashDetected = true,
+                    lastErrorSummary = "Failed to bind SNAPVM-X11 server on 127.0.0.1:6000",
                     statusMessage = "Failed to bind SNAPVM-X11 server on 127.0.0.1:6000"
                 )
                 appendLog("[SNAPVM-X11 ERROR] Could not start embedded X11 display server.")
                 return@launch
             }
             activeXServer = xServer
+            // Watch mappedWindows StateFlow to complete True First-Frame Handshake
+            launch {
+                xServer.mappedWindows.collect { mapped ->
+                    if (mapped.isNotEmpty() && !_state.value.hasFirstMappedFrame) {
+                        markFirstMappedFrameReceived()
+                    }
+                }
+            }
             appendLog("[SNAPVM-X11] Listening on DISPLAY=${xServer.displayEnvValue} (TCP ${xServer.tcpPort}, ${effectiveConfig.resolutionLabel})")
 
-            // 3. Provision ARM64 proot binary
+            // 3. Provision ARM64 proot binary (Stage 2)
+            _state.value = _state.value.copy(
+                bootStageIndex = 2,
+                bootStageLabel = "Verifying ARM64 PRoot"
+            )
             val prootRes = SnapLinuxContainerEngine.ensureArm64ProotBinary(context) { line ->
                 appendLog(line)
             }
             val prootBin = prootRes.getOrElse { err ->
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.ERROR,
+                    earlyCrashDetected = true,
+                    lastErrorSummary = "PRoot unavailable: ${err.message}",
                     statusMessage = "PRoot unavailable: ${err.message}"
                 )
                 return@launch
             }
 
-            // 4. Refresh DNS, machine-id, HiDPI, Theme, SVG Icons, Wallpaper, Borderless XFCE4 XMLs & Power-OS Suite
+            // 4. Refresh live Android DNS, hardened APT/tmp/shm, machine-id, HiDPI, Theme & Power-OS Suite
+            val liveDns = AndroidHostDnsSync.readActiveHostDnsServers(context)
             SnapLinuxContainerConfigStore.saveConfig(effectiveInstance.containerDir, effectiveConfig)
             SnapLinuxContainerEngine.writeSharpnessAndIntegrationConfigs(
                 filesDir = context.filesDir,
@@ -600,60 +708,114 @@ object SnapLinuxDesktopSessionManager {
                 screenHeight = effectiveConfig.screenHeight,
                 isAdrenoGpu = isAdreno,
                 enableMangoHud = effectiveConfig.enableMangoHud,
-                onBootScript = effectiveConfig.onBootScript
+                onBootScript = effectiveConfig.onBootScript,
+                distroId = effectiveInstance.distro.id,
+                dnsServers = liveDns
             )
-            appendLog("[SnapOS-Theme] Applied ${effectiveConfig.themeId.displayName} + ${effectiveConfig.desktopLayout.label} borderless layout.")
+            appendLog("[SnapOS-Theme] Applied ${effectiveConfig.themeId.displayName} + ${effectiveConfig.desktopLayout.label} borderless layout (DNS=${liveDns.joinToString(",")}).")
 
-            // 5. Check if desktop binary exists; if missing, run real package manager install inside PRoot!
-            if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
-                !SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, desktopProfile.binaryCheckName)
-            ) {
+            // 5. Instant 2-Second Warm Boot vs. Resilient 3-Tier First-Time Installer!
+            val needsDesktopInstall = desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
+                !SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(effectiveInstance.rootDir, desktopProfile)
+
+            if (needsDesktopInstall) {
                 val pm = SnapLinuxContainerEngine.detectPackageManager(effectiveInstance.rootDir, effectiveInstance.distro.pkgManager)
-                val pkgs = desktopProfile.packagesFor(pm)
-                val installCmd = SnapStoreAndAppHubEngine.buildInstallCommand(pm, pkgs)
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.INSTALLING_DESKTOP,
-                    statusMessage = "Installing ${desktopProfile.label} via ${pm.binary}..."
+                    bootStageIndex = 3,
+                    bootStageLabel = "Preparing Core Desktop (${pm.binary})",
+                    statusMessage = "Running resilient 3-tier ${desktopProfile.label} installer (${pm.binary})..."
                 )
-                appendLog("[SnapLinux] '${desktopProfile.binaryCheckName}' not found — installing ${desktopProfile.label}...")
-                appendLog("[SnapLinux] $ $installCmd")
+                appendLog("[SnapLinux] Warm-boot marker absent — running hardened 3-tier installer (${pm.binary}) with wake-lock...")
 
-                val installResult = SnapLinuxContainerEngine.runProotCommandStreaming(
+                // Hold Foreground Service + Partial CPU Wake-Lock during long APT/DPKG job
+                com.ruralerides.snapvm.service.SnapVmSessionService.startProvisioningJob(
                     context = context,
-                    distroRoot = effectiveInstance.rootDir,
-                    shellCommand = installCmd,
-                    processTag = "snaplinux_de_install"
-                ) { line ->
-                    appendLog(line)
-                }
-
-                if (installResult.exitCode != 0 && !SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, desktopProfile.binaryCheckName)) {
-                    _state.value = _state.value.copy(
-                        phase = DesktopPhase.ERROR,
-                        statusMessage = "Desktop install exited with code ${installResult.exitCode}. Check live logs."
+                    label = effectiveInstance.displayTitle,
+                    statusText = "Installing ${desktopProfile.label} packages..."
+                )
+                try {
+                    SnapLinuxHardeningAndProvisionEngine.writeResilientDesktopInstallScript(
+                        distroRoot = effectiveInstance.rootDir,
+                        pm = pm,
+                        desktopProfile = desktopProfile,
+                        distroId = effectiveInstance.distro.id
                     )
-                    appendLog("[SnapLinux ERROR] Package install failed (exit=${installResult.exitCode}).")
-                    return@launch
-                }
+                    val installResult = SnapLinuxContainerEngine.runProotScriptFileStreaming(
+                        context = context,
+                        distroRoot = effectiveInstance.rootDir,
+                        guestScriptPath = SnapLinuxHardeningAndProvisionEngine.TIER_INSTALL_SCRIPT_GUEST_PATH,
+                        processTag = "snaplinux_tier_install",
+                        config = effectiveConfig,
+                        isAdrenoGpu = isAdreno
+                    ) { line ->
+                        appendLog(line)
+                        parseBootStageLine(line)?.let { (stageIdx, stageLbl) ->
+                            _state.value = _state.value.copy(
+                                bootStageIndex = stageIdx,
+                                bootStageLabel = stageLbl,
+                                statusMessage = stageLbl
+                            )
+                        }
+                    }
 
-                // Re-inject theme & borderless XFCE4 XMLs after DE install so custom theme/panel/wallpaper win over defaults
-                SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
-                    distroRoot = effectiveInstance.rootDir,
-                    theme = effectiveConfig.themeId,
-                    dpi = effectiveConfig.dpi,
-                    apiPort = SnapApiBridgeServer.activePort,
-                    apiToken = SnapApiBridgeServer.sessionToken,
-                    desktopLayout = effectiveConfig.desktopLayout,
-                    screenWidth = effectiveConfig.screenWidth,
-                    screenHeight = effectiveConfig.screenHeight,
-                    isAdrenoGpu = isAdreno,
-                    enableMangoHud = effectiveConfig.enableMangoHud
+                    val binaryReady = SnapLinuxContainerEngine.hasGuestBinary(
+                        effectiveInstance.rootDir,
+                        desktopProfile.binaryCheckName
+                    )
+                    if (installResult.exitCode != 0 && !binaryReady) {
+                        val errMsg = "Core desktop install failed (exit=${installResult.exitCode}). Tap 'Repair APT/DPKG' or 'Retry Provision'."
+                        _state.value = _state.value.copy(
+                            phase = DesktopPhase.ERROR,
+                            earlyCrashDetected = true,
+                            lastErrorSummary = errMsg,
+                            statusMessage = errMsg
+                        )
+                        appendLog("[SnapLinux ERROR] $errMsg")
+                        return@launch
+                    }
+
+                    // Mark container warm-boot ready (/etc/snapos-desktop-ready) so all future launches boot in ~2 seconds!
+                    SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(
+                        distroRoot = effectiveInstance.rootDir,
+                        distroId = effectiveInstance.distro.id,
+                        desktopProfile = desktopProfile
+                    )
+                    appendLog("[SnapLinux] Wrote /etc/snapos-desktop-ready — future launches will use 2-second Warm Boot.")
+
+                    // Re-inject theme & borderless XFCE4 XMLs after DE install so custom theme/panel/wallpaper win over defaults
+                    _state.value = _state.value.copy(
+                        bootStageIndex = 4,
+                        bootStageLabel = "Applying SnapOS Theme & Layout"
+                    )
+                    SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
+                        distroRoot = effectiveInstance.rootDir,
+                        theme = effectiveConfig.themeId,
+                        dpi = effectiveConfig.dpi,
+                        apiPort = SnapApiBridgeServer.activePort,
+                        apiToken = SnapApiBridgeServer.sessionToken,
+                        desktopLayout = effectiveConfig.desktopLayout,
+                        screenWidth = effectiveConfig.screenWidth,
+                        screenHeight = effectiveConfig.screenHeight,
+                        isAdrenoGpu = isAdreno,
+                        enableMangoHud = effectiveConfig.enableMangoHud
+                    )
+                } finally {
+                    com.ruralerides.snapvm.service.SnapVmSessionService.releaseProvisioningWakeLock(context)
+                }
+            } else {
+                appendLog("[SnapLinux] Instant Warm Boot active (/etc/snapos-desktop-ready verified) — skipping APT!")
+                _state.value = _state.value.copy(
+                    bootStageIndex = 4,
+                    bootStageLabel = "Warm Boot • Applying Theme & Layout"
                 )
             }
 
             // 6. Write standalone snap-desktop-session.sh & launch inside PRoot targeting DISPLAY=127.0.0.1:0
             _state.value = _state.value.copy(
                 phase = DesktopPhase.LAUNCHING_SESSION,
+                bootStageIndex = 5,
+                bootStageLabel = "Connecting Desktop Frame",
                 statusMessage = "Booting ${desktopProfile.label} (${effectiveConfig.desktopLayout.label}) on DISPLAY=127.0.0.1:0..."
             )
             val pulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()
@@ -671,7 +833,9 @@ object SnapLinuxDesktopSessionManager {
                 "DISPLAY" to "127.0.0.1:0",
                 "GTK_THEME" to SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME,
                 "DBUS_FATAL_WARNINGS" to "0",
-                "XDG_RUNTIME_DIR" to "/tmp/runtime-root"
+                "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
+                "QT_X11_NO_MITSHM" to "1",
+                "XCURSOR_THEME" to "SnapOS-Cursor"
             )
             if (effectiveConfig.pulseAudioEnabled) {
                 extraEnv["PULSE_SERVER"] = "tcp:$pulseEndpoint"
@@ -686,6 +850,7 @@ object SnapLinuxDesktopSessionManager {
                 extraEnv = extraEnv
             )
             appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")
+            val sessionExecStartMs = System.currentTimeMillis()
 
             runCatching {
                 val pb = ProcessBuilder(cmd)
@@ -706,24 +871,137 @@ object SnapLinuxDesktopSessionManager {
                     phase = DesktopPhase.RUNNING,
                     statusMessage = "${effectiveInstance.displayTitle} (${desktopProfile.label}) active on SNAPVM-X11"
                 )
+                val tailOut = StringBuilder()
                 proc.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line -> appendLog(line) }
+                    lines.forEach { line ->
+                        if (tailOut.length < 16_000) tailOut.appendLine(line)
+                        appendLog(line)
+                    }
                 }
                 val code = proc.waitFor()
-                appendLog("[SnapLinux] Desktop session exited (code=$code).")
+                val elapsed = System.currentTimeMillis() - sessionExecStartMs
+                appendLog("[SnapLinux] Desktop session exited (code=$code, elapsed=${elapsed}ms).")
+
+                // Automatic SIGSYS/seccomp recovery if container had seccomp bypass disabled
+                if (code != 0 &&
+                    !effectiveConfig.forceNoSeccomp &&
+                    SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(code, tailOut.toString())
+                ) {
+                    appendLog("[PROOT] Early SIGSYS detected during desktop session — enabling PROOT_NO_SECCOMP=1 and restarting...")
+                    val updatedCfg = effectiveConfig.copy(forceNoSeccomp = true)
+                    SnapLinuxContainerConfigStore.saveConfig(effectiveInstance.containerDir, updatedCfg)
+                    deployDesktop(context, effectiveInstance.copy(config = updatedCfg))
+                    return@launch
+                }
+
                 if (_state.value.phase == DesktopPhase.RUNNING || _state.value.phase == DesktopPhase.LAUNCHING_SESSION) {
+                    val isEarlyCrash = evaluateEarlyCrash(code, elapsed, _state.value.hasFirstMappedFrame)
+                    val summary = when {
+                        code == 0 -> "Desktop session closed cleanly."
+                        isEarlyCrash -> "Desktop exited early after ${elapsed / 1000}s (exit=$code). Use Recovery Pills below."
+                        else -> "Desktop exited with code $code."
+                    }
                     _state.value = _state.value.copy(
                         phase = if (code == 0) DesktopPhase.IDLE else DesktopPhase.ERROR,
-                        statusMessage = if (code == 0) "Desktop session closed cleanly." else "Desktop exited with code $code."
+                        earlyCrashDetected = isEarlyCrash,
+                        lastErrorSummary = if (code != 0) summary else "",
+                        statusMessage = summary
                     )
                 }
             }.onFailure { err ->
-                appendLog("[SnapLinux ERROR] ${err.message}")
+                val summary = "Failed to launch desktop: ${err.message}"
+                appendLog("[SnapLinux ERROR] $summary")
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.ERROR,
-                    statusMessage = "Failed to launch desktop: ${err.message}"
+                    earlyCrashDetected = true,
+                    lastErrorSummary = summary,
+                    statusMessage = summary
                 )
             }
+        }
+    }
+
+    // =========================================================================
+    // SECTION 5: ONE-TAP EARLY-CRASH RECOVERY ACTIONS
+    // =========================================================================
+
+    fun retryProvision(context: Context) {
+        val inst = activeInstance ?: return
+        SnapLinuxHardeningAndProvisionEngine.clearWarmBootMarker(inst.rootDir)
+        deployDesktop(context = context, distro = inst)
+    }
+
+    fun repairAptAndRetry(context: Context) {
+        val inst = activeInstance ?: return
+        scope.launch {
+            _state.value = _state.value.copy(
+                earlyCrashDetected = false,
+                phase = DesktopPhase.INSTALLING_DESKTOP,
+                bootStageIndex = 3,
+                bootStageLabel = "Repairing APT/DPKG & Mirrors",
+                statusMessage = "Running non-destructive APT/DPKG repair..."
+            )
+            appendLog("[SnapLinux-Repair] Starting non-destructive container repair...")
+            val res = SnapLinuxHardeningAndProvisionEngine.repairContainer(
+                context = context,
+                instance = inst
+            ) { line -> appendLog(line) }
+            appendLog(
+                res.fold(
+                    onSuccess = { "[SnapLinux-Repair] Repair completed (exit=${it.exitCode})." },
+                    onFailure = { "[SnapLinux-Repair] Warning: ${it.message}" }
+                )
+            )
+            deployDesktop(context = context, distro = inst)
+        }
+    }
+
+    fun bootSafeModeNow(context: Context) {
+        val inst = activeInstance ?: return
+        val safeCfg = inst.config.copy(
+            safeModeForced = true,
+            gpuBackend = SnapLinuxContainerConfigStore.LinuxGpuBackend.LLVMPIPE_SAFE,
+            forceNoSeccomp = true
+        )
+        SnapLinuxContainerConfigStore.saveConfig(inst.containerDir, safeCfg)
+        deployDesktop(context = context, distro = inst.copy(config = safeCfg))
+    }
+
+    fun requestSnapAiCrashDiagnosis(context: Context) {
+        if (_state.value.isSnapAiDiagnosing) return
+        val tailLines = _state.value.logs.takeLast(40)
+        val joined = tailLines.joinToString("\n")
+        _state.value = _state.value.copy(isSnapAiDiagnosing = true, snapAiDiagnosis = null)
+        scope.launch {
+            val quickRuleHint = diagnoseLinuxCrashHeuristics(joined)
+            val crashReport = SnapAiLocalEngine.analyzeCrashLog(joined)
+            val prompt = "Diagnose this Android PRoot SnapLinux crash in 3 concise bullet points and name the exact fix:\n$joined"
+            val aiAnswer = runCatching {
+                SnapAiLocalEngine.queryLocalCompletion(prompt).getOrNull()?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            val formattedFallback = "[${crashReport.severity}] ${crashReport.rootCauseTitle}\n${quickRuleHint}"
+            _state.value = _state.value.copy(
+                isSnapAiDiagnosing = false,
+                snapAiDiagnosis = aiAnswer ?: formattedFallback
+            )
+        }
+    }
+
+    fun diagnoseLinuxCrashHeuristics(logText: String): String {
+        val low = logText.lowercase()
+        return when {
+            low.contains("has no installation candidate") ->
+                "Missing optional package candidate in this distro mirror. Tap 'Repair APT/DPKG' to refresh clean official ARM64 mirrors and run the resilient 3-tier installer."
+            low.contains("bad system call") || low.contains("sigsys") || low.contains("exit=159") ->
+                "Android kernel seccomp rejected a PRoot syscall (SIGSYS/159). Enable PROOT_NO_SECCOMP=1 in Container Config or tap 'Boot Safe Mode'."
+            low.contains("could not get lock") || low.contains("dpkg was interrupted") ->
+                "Interrupted dpkg/APT lock from an earlier aborted run. Tap 'Repair APT/DPKG' to clear stale locks and finish package configuration."
+            low.contains("libgl") || low.contains("vulkan") || low.contains("zink") || low.contains("freedreno") ->
+                "GPU driver mismatch on this device. Tap 'Boot Safe Mode (llvmpipe)' to start cleanly using software OpenGL."
+            low.contains("cannot open display") || low.contains("connection refused") ->
+                "X11 display handshake timed out on 127.0.0.1:0. Tap 'Retry Provision' to restart SNAPVM-X11 and reconnect."
+            else ->
+                "Check the last 40 log lines above. Recommended order: 1) Tap 'Repair APT/DPKG', 2) Tap 'Boot Safe Mode (llvmpipe)', or 3) Open SnapShell to inspect /tmp/xfwm4.log."
         }
     }
 

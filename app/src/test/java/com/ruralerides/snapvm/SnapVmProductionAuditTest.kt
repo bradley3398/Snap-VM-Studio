@@ -29,13 +29,18 @@ import com.ruralerides.snapvm.engine.QemuCrashAnalyzer
 import com.ruralerides.snapvm.engine.QemuDiskCreator
 import com.ruralerides.snapvm.engine.QemuFirmwareManager
 import com.ruralerides.snapvm.engine.QmpClient
+import com.ruralerides.snapvm.engine.PureFullscreenGestureEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
+import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
+import com.ruralerides.snapvm.engine.SnapPrefixStudioEngine
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
+import com.ruralerides.snapvm.engine.WineAudioBridgeServer
+import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.SnapVmArchiveManager
 import com.ruralerides.snapvm.engine.SnapVmCrashShield
 import com.ruralerides.snapvm.engine.SnapVmUserspaceContainerTuner
@@ -3436,6 +3441,338 @@ class SnapVmProductionAuditTest {
             SnapLinuxDesktopSessionManager.minimizeViewer()
         }
     }
+
+    @Test
+    fun `Resilient 3-tier installer handles missing firefox-esr without exit 100 and hardens APT and DEB822 mirrors`() {
+        val tempRoot = Files.createTempDirectory("snapvm_tier_apt_hardening").toFile()
+        try {
+            val debianRoot = File(tempRoot, "debian_rootfs").apply { mkdirs() }
+            // Plant conflicting DEB822 .sources file and stale dpkg locks
+            val sourcesDir = File(debianRoot, "etc/apt/sources.list.d").apply { mkdirs() }
+            val deb822 = File(sourcesDir, "debian.sources").apply { writeText("Types: deb\nURIs: http://broken.invalid/\n") }
+            val staleLock = File(debianRoot, "var/lib/dpkg/lock-frontend").apply { parentFile?.mkdirs(); writeText("stale") }
+
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = debianRoot,
+                distroId = "debian_13",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.APT,
+                liveDnsServers = listOf("1.1.1.1", "8.8.8.8")
+            )
+
+            assertFalse("Conflicting DEB822 .sources must be removed", deb822.exists())
+            assertFalse("Stale dpkg lock must be cleared", staleLock.exists())
+
+            val aptConf = File(debianRoot, "etc/apt/apt.conf.d/99snap-proot").readText()
+            assertTrue(aptConf.contains("APT::Sandbox::User \"root\";"))
+            assertTrue(aptConf.contains("Acquire::Retries \"4\";"))
+            assertTrue(aptConf.contains("--force-confdef") && aptConf.contains("--force-confold"))
+
+            val policyRcD = File(debianRoot, "usr/sbin/policy-rc.d")
+            assertTrue(policyRcD.isFile)
+            assertTrue(policyRcD.readText().contains("exit 101"))
+
+            val debSources = File(debianRoot, "etc/apt/sources.list").readText()
+            assertTrue(debSources.contains("deb.debian.org/debian trixie main contrib non-free non-free-firmware"))
+            assertTrue(debSources.contains("security.debian.org/debian-security trixie-security"))
+
+            // Ubuntu ARM64 must use ports.ubuntu.com
+            val ubuntuSources = SnapLinuxHardeningAndProvisionEngine.buildCleanAptSourcesList("ubuntu_lts")
+            assertTrue("Ubuntu ARM64 must use ports.ubuntu.com", ubuntuSources.contains("ports.ubuntu.com/ubuntu-ports"))
+
+            // Generate resilient 3-tier standalone script and verify dynamic browser resolver + /bin/sh -n
+            val tierScript = SnapLinuxHardeningAndProvisionEngine.writeResilientDesktopInstallScript(
+                distroRoot = debianRoot,
+                distroId = "debian_13",
+                pm = SnapLinuxContainerEngine.PackageManagerKind.APT,
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                includeTier2 = true
+            )
+            val body = tierScript.readText()
+            assertFalse("Script must use LF-only line endings", body.contains("\r"))
+            assertTrue("Must run dpkg --configure -a and apt-get install -f", body.contains("dpkg --configure -a") && body.contains("apt-get install -f"))
+            assertTrue("Must dynamically resolve browser candidates (firefox-esr -> firefox -> chromium -> falkon -> epiphany-browser)",
+                body.contains("firefox-esr") && body.contains("chromium") && body.contains("falkon") && body.contains("epiphany-browser") && body.contains("apt-cache policy"))
+            assertTrue("Tier 2 optional packages must never abort with exit=100", body.contains("|| true"))
+            assertEquals("Must define all 6 Tier 3 post-boot Feature Packs", 6, SnapLinuxHardeningAndProvisionEngine.FEATURE_PACKS.size)
+
+            val hostSh = File("/bin/sh")
+            if (hostSh.canExecute()) {
+                val proc = ProcessBuilder(hostSh.absolutePath, "-n", tierScript.absolutePath).redirectErrorStream(true).start()
+                assertTrue(proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals("Tier installer script must pass /bin/sh -n", 0, proc.exitValue())
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `PRoot capability probe, SIGSYS seccomp fallback, warm-boot marker, and Container Health Badges work cleanly`() {
+        val tempRoot = Files.createTempDirectory("snapvm_proot_health").toFile()
+        try {
+            // SIGSYS / exit 159 / seccomp error detection
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(159, ""))
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(1, "proot error: Bad system call (SIGSYS)"))
+            assertFalse(SnapLinuxHardeningAndProvisionEngine.isSeccompSigsysFailure(0, "ok"))
+
+            // Config toggle for forceNoSeccomp
+            val prootBin = File(tempRoot, "proot").apply { writeBytes(buildMinimalElfHeader(WineEngineFutureGuard.ELF_MACHINE_AARCH64)) }
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+            val cDir = File(filesDir, "snaplinux/containers/deb_health").apply { mkdirs() }
+            val rootfs = File(cDir, "rootfs").apply { mkdirs() }
+            File(rootfs, "usr/bin").mkdirs()
+
+            val cfgNoSeccompOff = SnapLinuxContainerConfigStore.createSmartDefaults("deb_health", "Deb Health", "debian_13")
+                .copy(forceNoSeccomp = false, safeModeForced = true, isMasterTemplateSource = true)
+            val (_, envOff) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh"),
+                config = cfgNoSeccompOff,
+                overrideForceNoSeccomp = false
+            )
+            assertFalse("When forceNoSeccomp=false and no override, PROOT_NO_SECCOMP should not be forced", envOff.containsKey("PROOT_NO_SECCOMP"))
+
+            val (cmdRetry, envRetry) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh"),
+                config = cfgNoSeccompOff,
+                overrideForceNoSeccomp = true
+            )
+            assertEquals("1", envRetry["PROOT_NO_SECCOMP"])
+            assertTrue("Must pass XCURSOR_THEME=SnapOS-Cursor in guest env", cmdRetry.contains("XCURSOR_THEME=SnapOS-Cursor"))
+            assertTrue("Must pass QT_X11_NO_MITSHM=1 in guest env", cmdRetry.contains("QT_X11_NO_MITSHM=1"))
+            assertTrue("Must cross-mount WinePrefixes bridge", cmdRetry.any { it.endsWith(":/mnt/WinePrefixes") })
+
+            // Warm-boot marker & Container Health Badges
+            val inst = SnapLinuxContainerEngine.InstalledSnapLinuxInstance(
+                distro = SnapLinuxContainerEngine.DISTRO_CATALOG.first(),
+                rootDir = rootfs,
+                desktopProfile = cfgNoSeccompOff.desktopProfile,
+                hidpiScale = cfgNoSeccompOff.hidpiScale,
+                createdAtMs = 1L,
+                diskBytes = 256L * 1024L * 1024L,
+                fileCount = 42,
+                containerId = "deb_health",
+                containerDir = cDir,
+                config = cfgNoSeccompOff
+            )
+            val healthBefore = SnapLinuxHardeningAndProvisionEngine.computeContainerHealth(inst, isAdrenoGpu = true)
+            assertEquals(SnapLinuxHardeningAndProvisionEngine.ContainerHealthStatus.NEEDS_SETUP, healthBefore.status)
+            assertTrue(healthBefore.badges.contains("Safe Mode"))
+            assertTrue(healthBefore.badges.contains("Template"))
+
+            // Install core binary + warm-boot marker + steam marker
+            File(rootfs, "usr/bin/startxfce4").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
+            File(rootfs, "usr/bin/steam").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
+            SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(rootfs, "debian_13", SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20)
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(rootfs, SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20))
+
+            val healthAfter = SnapLinuxHardeningAndProvisionEngine.computeContainerHealth(inst, isAdrenoGpu = true)
+            assertEquals(SnapLinuxHardeningAndProvisionEngine.ContainerHealthStatus.READY_WARM_BOOT, healthAfter.status)
+            assertTrue(healthAfter.badges.contains("Ready • Warm Boot"))
+            assertTrue(healthAfter.badges.contains("Steam Ready"))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `X11 boot splash handshake, early-crash watchdog under 15s, and Precision Trackpad gesture math behave deterministically`() {
+        // 1. Boot Splash Handshake & Stage Parsing
+        assertEquals(3 to "Installing Core Desktop Packages", SnapLinuxDesktopSessionManager.parseBootStageLine("[SnapLinux] [STAGE:3] Installing Core Desktop Packages"))
+        val bootingState = SnapLinuxDesktopSessionManager.DesktopSessionState(
+            phase = SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION,
+            hasFirstMappedFrame = false
+        )
+        assertTrue("Splash must remain visible until first mapped frame arrives", SnapLinuxDesktopSessionManager.shouldShowBootSplash(bootingState))
+        assertFalse("Splash must cross-fade out once first mapped frame arrives",
+            SnapLinuxDesktopSessionManager.shouldShowBootSplash(bootingState.copy(phase = SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING, hasFirstMappedFrame = true)))
+
+        // 2. Early-Crash Watchdog (<15s)
+        assertTrue("Process exiting in 4s without frame must trip Early-Crash Watchdog",
+            SnapLinuxDesktopSessionManager.evaluateEarlyCrash(elapsedMs = 4200L, exitCode = 1, hasFirstMappedFrame = false))
+        assertFalse("Healthy long session exiting cleanly (code 0) after frame is NOT an early crash",
+            SnapLinuxDesktopSessionManager.evaluateEarlyCrash(elapsedMs = 60_000L, exitCode = 0, hasFirstMappedFrame = true))
+
+        // 3. Precision Trackpad defaults, acceleration, 2-finger scroll (Button4-7), double-tap drag & 400ms long-press
+        assertEquals(
+            PureFullscreenGestureEngine.InputMode.PRECISION_TRACKPAD,
+            PureFullscreenGestureEngine.InputMode.resolveDefault(2560, 1080, "auto")
+        )
+        assertEquals(
+            PureFullscreenGestureEngine.InputMode.DIRECT_TOUCH,
+            PureFullscreenGestureEngine.InputMode.resolveDefault(1280, 720, "auto")
+        )
+        assertEquals(400L, PureFullscreenGestureEngine.LONG_PRESS_RIGHT_CLICK_MS)
+        val slowMove = PureFullscreenGestureEngine.computeTrackpadMove(500f, 500f, 2f, 0f, 2560, 1080, 1.0f)
+        val fastMove = PureFullscreenGestureEngine.computeTrackpadMove(500f, 500f, 50f, 0f, 2560, 1080, 1.0f)
+        assertTrue("Fast flick must accelerate more per pixel than slow precision drag", (fastMove.nextX - 500f) / 50f > (slowMove.nextX - 500f) / 2f)
+
+        val scroll = PureFullscreenGestureEngine.computeScrollSteps(accumX = 50f, accumY = -75f)
+        assertEquals(-3, scroll.verticalSteps)
+        assertEquals(2, scroll.horizontalSteps)
+        assertTrue(PureFullscreenGestureEngine.isDoubleTapDragStart(1000L, 1180L))
+        assertFalse(PureFullscreenGestureEngine.isDoubleTapDragStart(1000L, 1600L))
+        assertEquals(3, PureFullscreenGestureEngine.BUILTIN_GAMEPAD_PROFILES.size)
+    }
+
+    @Test
+    fun `Wine and Linux Prefix Studio templates, Pure-Kotlin Runtime DLL packs, non-destructive registry reset, and Clean Snapshots work end-to-end`() =
+        kotlinx.coroutines.runBlocking {
+            val tempRoot = Files.createTempDirectory("snapvm_prefix_studio").toFile()
+            try {
+                // 1. 5 Wine Prefix Templates & 6 Linux Prefix Templates
+                assertEquals(5, SnapPrefixStudioEngine.WinePrefixTemplate.entries.size)
+                assertEquals(6, SnapPrefixStudioEngine.LinuxPrefixTemplate.entries.size)
+                assertEquals(10, SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.size)
+
+                val aaaCfg = SnapPrefixStudioEngine.buildConfigFromWineTemplate(
+                    containerId = 10,
+                    customName = "My AAA",
+                    template = SnapPrefixStudioEngine.WinePrefixTemplate.PROTON_11_ARM64EC_GAMING,
+                    deviceProfile = null
+                )
+                assertTrue(aaaCfg.gamingModeEnabled)
+                assertEquals(WineDxWrapperOption.VKD3D_PROTON, aaaCfg.dxWrapper)
+
+                // 2. Pure-Kotlin Runtime & DLL Manager + Non-destructive Registry/System32 Reset keeping Games & Saves
+                val prefixDir = File(tempRoot, "wine_prefixes/test_prefix").apply { mkdirs() }
+                val wineRoot = File(tempRoot, "fake_wine").apply { mkdirs() }
+                File(wineRoot, "lib/wine/x86_64-windows/vcruntime140.dll").apply { parentFile?.mkdirs(); writeText("MZ_DLL") }
+                File(prefixDir, "system.reg").writeText("WINE REGISTRY Version 2\n")
+                File(prefixDir, "user.reg").writeText("WINE REGISTRY Version 2\n")
+                val savedGame = File(prefixDir, "drive_c/users/steamuser/Documents/save.dat").apply { parentFile?.mkdirs(); writeText("HERO_LVL_99") }
+                val installedGame = File(prefixDir, "drive_c/Games/MyGame/game.exe").apply { parentFile?.mkdirs(); writeText("GAME_BIN") }
+
+                val vcPack = SnapPrefixStudioEngine.RUNTIME_DLL_CATALOG.first { it.id == "vcpp_aio" }
+                val applyRes = SnapPrefixStudioEngine.applyRuntimeDllPack(prefixDir, vcPack, wineRoot)
+                assertTrue(applyRes.copiedDlls >= 1)
+                assertTrue(SnapPrefixStudioEngine.inspectInstalledRuntimePacks(prefixDir).contains("vcpp_aio"))
+
+                val resetRes = SnapPrefixStudioEngine.resetRegistryAndSystem32KeepingUserData(prefixDir)
+                assertEquals(2, resetRes.removedRegistryFiles)
+                assertTrue(resetRes.cleanedSystemDirs)
+                assertTrue("Player saves in drive_c/users MUST survive registry reset", savedGame.isFile && savedGame.readText() == "HERO_LVL_99")
+                assertTrue("Installed games in drive_c/Games MUST survive registry reset", installedGame.isFile && installedGame.readText() == "GAME_BIN")
+
+                // 3. Drive Letter Mapper
+                val extGames = File(tempRoot, "external_games").apply { mkdirs() }
+                assertTrue(SnapPrefixStudioEngine.mapPrefixDriveLetter(prefixDir, 'G', extGames))
+                assertTrue(SnapPrefixStudioEngine.listMappedDriveLetters(prefixDir).containsKey("G:"))
+
+                // 4. Linux Clean Snapshot & Reusable Master Template round-trip
+                val filesDir = File(tempRoot, "files").apply { mkdirs() }
+                val cDir = SnapLinuxContainerEngine.containerDir(filesDir, "deb_studio")
+                val rootfs = File(cDir, "rootfs").apply { mkdirs() }
+                File(rootfs, "etc/os-release").apply { parentFile?.mkdirs(); writeText("ID=debian\n") }
+                File(rootfs, "root/hello.txt").apply { parentFile?.mkdirs(); writeText("KEEP_IT_RURAL") }
+                val cfg = SnapPrefixStudioEngine.buildConfigFromLinuxTemplate(
+                    containerId = "deb_studio",
+                    customName = "Studio Deb",
+                    template = SnapPrefixStudioEngine.LinuxPrefixTemplate.DEBIAN_13_DAILY,
+                    deviceProfile = null
+                )
+                SnapLinuxContainerConfigStore.saveConfig(cDir, cfg)
+                val inst = SnapLinuxContainerEngine.InstalledSnapLinuxInstance(
+                    distro = SnapLinuxContainerEngine.DISTRO_CATALOG.first(),
+                    rootDir = rootfs,
+                    desktopProfile = cfg.desktopProfile,
+                    hidpiScale = cfg.hidpiScale,
+                    createdAtMs = cfg.createdAtMs,
+                    diskBytes = 2048L,
+                    fileCount = 2,
+                    containerId = "deb_studio",
+                    containerDir = cDir,
+                    config = cfg
+                )
+
+                val snapRes = SnapPrefixStudioEngine.saveContainerCleanSnapshot(inst)
+                assertTrue("Clean snapshot save must succeed", snapRes.isSuccess)
+                assertTrue(SnapPrefixStudioEngine.hasCleanSnapshot(inst))
+                File(rootfs, "root/hello.txt").writeText("CORRUPTED")
+                val restoreRes = SnapPrefixStudioEngine.restoreContainerCleanSnapshot(inst)
+                assertTrue("Clean snapshot restore must succeed", restoreRes.isSuccess)
+                assertEquals("KEEP_IT_RURAL", File(rootfs, "root/hello.txt").readText())
+
+                val tplRes = SnapPrefixStudioEngine.saveContainerAsMasterTemplate(filesDir, inst, "Golden Dev Base")
+                assertTrue(tplRes.isSuccess)
+                val templates = SnapPrefixStudioEngine.listMasterTemplates(filesDir)
+                assertEquals(1, templates.size)
+                val spawned = SnapPrefixStudioEngine.createContainerFromMasterTemplate(filesDir, templates.first(), "Spawned Dev")
+                assertTrue(spawned.isSuccess)
+                assertEquals("KEEP_IT_RURAL", File(spawned.getOrThrow().rootDir, "root/hello.txt").readText())
+            } finally {
+                tempRoot.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `PulseAudio latency presets, Wine dead socket cleanup, Startup Orphan Scrubber, and Inside-Linux OS Suite scripts pass audit`() =
+        kotlinx.coroutines.runBlocking {
+            val tempRoot = Files.createTempDirectory("snapvm_audio_orphan_suite").toFile()
+            try {
+                // 1. PulseAudio Latency Presets (40ms / 80ms / 150ms)
+                assertEquals(40, WineAudioBridgeServer.AudioLatencyPreset.GAMING_LOW_40MS.latencyMs)
+                assertEquals(80, WineAudioBridgeServer.AudioLatencyPreset.BALANCED_80MS.latencyMs)
+                assertEquals(150, WineAudioBridgeServer.AudioLatencyPreset.BLUETOOTH_SAFE_150MS.latencyMs)
+                assertEquals("gaming_40", WineAudioBridgeServer.AudioLatencyPreset.fromId("gaming_40").id)
+
+                // 2. Startup Orphan Scrubber removes .part & 0-byte remnants
+                val cacheDir = File(tempRoot, "cache").apply { mkdirs() }
+                val dlDir = File(tempRoot, SnapLinuxContainerEngine.ROOTFS_CACHE_DIR_NAME).apply { mkdirs() }
+                val partFile = File(dlDir, "rootfs.tar.xz.part").apply { writeText("partial") }
+                val zeroFile = File(dlDir, "empty.tar.xz").apply { createNewFile() }
+                val validFile = File(dlDir, "debian.tar.xz").apply { writeText("REAL_ARCHIVE_BYTES") }
+                val report = SnapLinuxHardeningAndProvisionEngine.scrubStartupOrphans(tempRoot, cacheDir, minAgeMs = 0L)
+                assertTrue(report.removedPartFiles >= 1)
+                assertTrue(report.removedZeroByteFiles >= 1)
+                assertFalse(partFile.exists())
+                assertFalse(zeroFile.exists())
+                assertTrue("Valid non-empty archive must never be deleted by orphan scrubber", validFile.isFile)
+
+                // 3. Wine dead socket cleanup & core DLL preflight
+                val prefixDir = File(tempRoot, "wine_prefixes/p1").apply { mkdirs() }
+                val wineRoot = File(tempRoot, "wine_rt").apply { mkdirs() }
+                File(wineRoot, "lib/wine/x86_64-windows/ucrtbase.dll").apply { parentFile?.mkdirs(); writeText("MZ") }
+                File(wineRoot, "lib/wine/x86_64-windows/vcruntime140.dll").apply { parentFile?.mkdirs(); writeText("MZ") }
+                File(wineRoot, "lib/wine/x86_64-windows/d3dcompiler_47.dll").apply { parentFile?.mkdirs(); writeText("MZ") }
+                val staged = WineV2SharpnessAndStorageEngine.preflightVerifyCoreRuntimeDlls(prefixDir, wineRoot)
+                assertTrue("All 3 core runtime DLLs must be staged", staged.allPresent && staged.repairedCount == 3)
+                val staleSock = File(tempRoot, "tmp/.wine-1000/server-1000-1/socket").apply { parentFile?.mkdirs(); writeText("stale") }
+                val cleaned = WineV2SharpnessAndStorageEngine.cleanupDeadWineSockets(tempRoot, prefixDir)
+                assertTrue(cleaned >= 1)
+                assertFalse(staleSock.exists())
+
+                // 4. Inside-Linux OS Suite (SnapOS-Cursor, snap-boot-check, aria2-rpc, snap-print-pdf, snap-gif-record, rofi calc/emoji, 12 Thunar actions)
+                val linuxRoot = File(tempRoot, "linux_suite").apply { mkdirs() }
+                SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
+                    distroRoot = linuxRoot,
+                    theme = SnapOsThemeAndBrandingEngine.SnapOsThemeId.CYBER_OBSIDIAN,
+                    dpi = 144,
+                    screenWidth = 2560,
+                    screenHeight = 1080
+                )
+                assertTrue(File(linuxRoot, "usr/share/icons/SnapOS-Cursor/index.theme").isFile)
+                assertTrue(File(linuxRoot, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml").readText().contains("SnapOS-Cursor"))
+                assertTrue(File(linuxRoot, "usr/local/bin/snap-boot-check").isFile)
+                assertTrue(File(linuxRoot, "usr/local/bin/snap-print-pdf").isFile)
+                assertTrue(File(linuxRoot, "usr/local/bin/snap-gif-record").isFile)
+                assertTrue(File(linuxRoot, "usr/local/bin/snap-svc").readText().contains("aria2-rpc"))
+                assertTrue(File(linuxRoot, "root/.config/rofi/config.rasi").readText().contains("calc,emoji"))
+                val ucaXml = File(linuxRoot, "root/.config/Thunar/uca.xml").readText()
+                assertEquals(12, Regex("<action>").findAll(ucaXml).count())
+                assertTrue(ucaXml.contains("Open in SnapVM Proton 11 / Wine Prefix"))
+            } finally {
+                tempRoot.deleteRecursively()
+            }
+        }
 
     private fun buildMinimalElfHeader(eMachine: Int): ByteArray {
         val bytes = ByteArray(128)

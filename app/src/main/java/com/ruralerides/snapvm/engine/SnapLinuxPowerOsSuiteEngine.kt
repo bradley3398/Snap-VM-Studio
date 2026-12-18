@@ -128,6 +128,7 @@ object SnapLinuxPowerOsSuiteEngine {
         val midX = (screenWidth / 2).coerceAtLeast(320)
         val bottomY = (screenHeight - 20).coerceAtLeast(240)
         val midY = (screenHeight / 2).coerceAtLeast(240)
+        val panelHeight = if (maxOf(screenWidth, screenHeight) >= 2400) 38 else 42
 
         val panelsSection = when (layout) {
             SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11 -> """
@@ -138,7 +139,7 @@ object SnapLinuxPowerOsSuiteEngine {
                   <property name="position" type="string" value="p=8;x=$midX;y=$bottomY"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
-                  <property name="size" type="uint" value="42"/>
+                  <property name="size" type="uint" value="$panelHeight"/>
                   <property name="background-style" type="uint" value="1"/>
                   <property name="background-rgba" type="array">
                     <value type="double" value="0.070588"/>
@@ -485,10 +486,10 @@ object SnapLinuxPowerOsSuiteEngine {
               </action>
               <action>
                 <icon>wine</icon>
-                <name>Open in SnapVM Proton 11</name>
+                <name>Open in SnapVM Proton 11 / Wine Prefix</name>
                 <unique-id>snapos-uca-04</unique-id>
                 <command>snap-wine run %f</command>
-                <description>Launch Windows .exe or .msi inside SnapVM Proton 11</description>
+                <description>Launch Windows .exe or .msi inside SnapVM Wine/Proton 11 prefix</description>
                 <patterns>*.exe;*.msi;*.EXE;*.MSI</patterns>
                 <other-files/>
               </action>
@@ -539,10 +540,10 @@ object SnapLinuxPowerOsSuiteEngine {
               </action>
               <action>
                 <icon>document-properties</icon>
-                <name>Show SHA256 / MD5 Checksum</name>
+                <name>Compare Files &amp; SHA256 Checksum</name>
                 <unique-id>snapos-uca-10</unique-id>
-                <command>sh -c 'OUT="SHA256: ${'$'}(sha256sum %f | cut -d" " -f1)\nMD5: ${'$'}(md5sum %f | cut -d" " -f1)"; zenity --info --title="File Checksums" --text="${'$'}OUT" 2>/dev/null || echo -e "${'$'}OUT"'</command>
-                <description>Calculate SHA-256 and MD5 checksums for selected file</description>
+                <command>sh -c 'if [ ${'$'}# -ge 2 ]; then if command -v meld >/dev/null 2>&1; then meld "${'$'}1" "${'$'}2"; else diff -u "${'$'}1" "${'$'}2" | zenity --text-info --title="Diff Compare" 2>/dev/null || diff -u "${'$'}1" "${'$'}2"; fi; else OUT="SHA256: ${'$'}(sha256sum "${'$'}1" | cut -d" " -f1)\nMD5: ${'$'}(md5sum "${'$'}1" | cut -d" " -f1)"; zenity --info --title="File Checksums" --text="${'$'}OUT" 2>/dev/null || echo -e "${'$'}OUT"; fi' -- %F</command>
+                <description>Compare two files (meld/diff) or compute SHA-256 and MD5 checksums</description>
                 <patterns>*</patterns>
                 <other-files/><text-files/><image-files/><audio-files/><video-files/>
               </action>
@@ -582,7 +583,7 @@ object SnapLinuxPowerOsSuiteEngine {
         File(rofiDir, "config.rasi").writeText(
             """
             configuration {
-                modi: "drun,window,run,filebrowser";
+                modi: "drun,window,run,filebrowser,calc,emoji";
                 show-icons: true;
                 icon-theme: "${SnapOsThemeAndBrandingEngine.LINUX_ICON_THEME_NAME}";
                 font: "DejaVu Sans 11";
@@ -590,6 +591,8 @@ object SnapLinuxPowerOsSuiteEngine {
                 display-window: "Windows";
                 display-run: "Run";
                 display-filebrowser: "Files";
+                display-calc: "Calc";
+                display-emoji: "Emoji";
             }
             @theme "~/.config/rofi/snapos-obsidian.rasi"
             """.trimIndent() + "\n"
@@ -771,6 +774,17 @@ object SnapLinuxPowerOsSuiteEngine {
                         exit 1
                       fi
                       ;;
+                    aria2-rpc)
+                      if command -v aria2c >/dev/null 2>&1; then
+                        mkdir -p /root/SnapShared/Downloads
+                        aria2c --enable-rpc --rpc-listen-all=false --rpc-listen-port=6800 --dir=/root/SnapShared/Downloads --daemon=false >/tmp/snap-aria2.log 2>&1 &
+                        echo ${'$'}! > "${'$'}PID_DIR/aria2-rpc.pid"
+                        echo "[snap-svc] aria2-rpc listening on http://127.0.0.1:6800/jsonrpc"
+                      else
+                        echo "[snap-svc] Install aria2 first via SnapStore or Networking Feature Pack."
+                        exit 1
+                      fi
+                      ;;
                     snapai-server)
                       if command -v llama-server >/dev/null 2>&1; then
                         echo "[snap-svc] Use SnapAI tab or 'snap-ai' to launch llama-server on 127.0.0.1:11434"
@@ -800,7 +814,7 @@ object SnapLinuxPowerOsSuiteEngine {
                   start) start_svc "${'$'}SVC" ;;
                   stop) stop_svc "${'$'}SVC" ;;
                   status)
-                    for s in dbus clipboard-sync pulseaudio-bridge ssh-server vnc-server local-http code-server syncthing snapai-server; do
+                    for s in dbus clipboard-sync pulseaudio-bridge ssh-server vnc-server local-http code-server syncthing aria2-rpc snapai-server; do
                       if [ -f "${'$'}PID_DIR/${'$'}s.pid" ] && kill -0 "${'$'}(cat "${'$'}PID_DIR/${'$'}s.pid")" 2>/dev/null; then
                         echo "  [RUNNING] ${'$'}s (PID=${'$'}(cat "${'$'}PID_DIR/${'$'}s.pid"))"
                       else
@@ -810,7 +824,7 @@ object SnapLinuxPowerOsSuiteEngine {
                     ;;
                   *)
                     echo "Usage: snap-svc {start|stop|status|list} <service>"
-                    echo "Services: dbus, clipboard-sync, pulseaudio-bridge, ssh-server (port 2222), vnc-server, local-http, code-server, syncthing, snapai-server"
+                    echo "Services: dbus, clipboard-sync, pulseaudio-bridge, ssh-server (port 2222), vnc-server, local-http, code-server, syncthing, aria2-rpc, snapai-server"
                     ;;
                 esac
             """.trimIndent(),
@@ -1042,6 +1056,74 @@ object SnapLinuxPowerOsSuiteEngine {
                   echo "=== SnapOS Scheduled Jobs (${'$'}CRON_FILE) ==="
                   cat "${'$'}CRON_FILE" 2>/dev/null || echo "(none)"
                 fi
+            """.trimIndent(),
+
+            // Post-boot automated self-check writing /tmp/snap-boot-health.json
+            "snap-boot-check" to """
+                #!/bin/sh
+                PULSE_OK=false
+                if (echo > /dev/tcp/127.0.0.1/4713) 2>/dev/null || command -v pactl >/dev/null 2>&1; then PULSE_OK=true; fi
+                SHARED_OK=false
+                if [ -w /root/SnapShared ]; then SHARED_OK=true; fi
+                WINE_BRIDGE_OK=false
+                if [ -d /mnt/WinePrefixes ]; then WINE_BRIDGE_OK=true; fi
+                XCLIP_OK=false
+                if command -v xclip >/dev/null 2>&1 || command -v xsel >/dev/null 2>&1; then XCLIP_OK=true; fi
+                GPU_RENDERER="unknown"
+                if command -v glxinfo >/dev/null 2>&1; then
+                  GPU_RENDERER=${'$'}(glxinfo -B 2>/dev/null | grep -i "OpenGL renderer" | head -n1 | cut -d: -f2- | tr -d '"' | xargs)
+                fi
+                [ -z "${'$'}GPU_RENDERER" ] && GPU_RENDERER="${'$'}{GALLIUM_DRIVER:-llvmpipe}"
+                cat > /tmp/snap-boot-health.json <<EOF
+                {"pulseAudioOk":${'$'}PULSE_OK,"sharedStorageWritable":${'$'}SHARED_OK,"winePrefixesMounted":${'$'}WINE_BRIDGE_OK,"clipboardToolsOk":${'$'}XCLIP_OK,"gpuRenderer":"${'$'}GPU_RENDERER","checkedAtEpoch":${'$'}(date +%s)}
+                EOF
+                cat /tmp/snap-boot-health.json
+            """.trimIndent(),
+
+            // Virtual PDF Printer to Android ~/SnapShared/Prints/
+            "snap-print-pdf" to """
+                #!/bin/sh
+                SRC="${'$'}1"
+                OUT_DIR="/root/SnapShared/Prints"
+                mkdir -p "${'$'}OUT_DIR"
+                if [ -z "${'$'}SRC" ] || [ ! -f "${'$'}SRC" ]; then
+                  echo "Usage: snap-print-pdf <file.txt|file.md|file.html|file.pdf>"
+                  exit 1
+                fi
+                BASE=${'$'}(basename "${'$'}SRC")
+                OUT="${'$'}OUT_DIR/${'$'}BASE-${'$'}(date +%Y%m%d-%H%M%S).pdf"
+                case "${'$'}SRC" in
+                  *.pdf|*.PDF) cp "${'$'}SRC" "${'$'}OUT" ;;
+                  *)
+                    if command -v libreoffice >/dev/null 2>&1; then
+                      libreoffice --headless --convert-to pdf --outdir "${'$'}OUT_DIR" "${'$'}SRC" >/dev/null 2>&1 && OUT="${'$'}OUT_DIR/${'$'}{BASE%.*}.pdf"
+                    elif command -v python3 >/dev/null 2>&1; then
+                      python3 -c 'import sys; txt=open(sys.argv[1],errors="replace").read().replace("(","[").replace(")","]"); body=f"%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>endobj\n4 0 obj<< /Length {len(txt)+32} >>stream\nBT /F1 10 Tf 36 750 Td ({txt[:1800]}) Tj ET\nendstream endobj\ntrailer<< /Root 1 0 R >>\n%%EOF"; open(sys.argv[2],"w").write(body)' "${'$'}SRC" "${'$'}OUT"
+                    else
+                      cp "${'$'}SRC" "${'$'}OUT"
+                    fi
+                    ;;
+                esac
+                snap-notify "SnapOS PDF Print" "Saved ${'$'}OUT"
+                echo "[snap-print-pdf] Saved: ${'$'}OUT"
+            """.trimIndent(),
+
+            // X11 Desktop Clip / GIF Recorder to ~/SnapShared/Captures/
+            "snap-gif-record" to """
+                #!/bin/sh
+                SECS="${'$'}{1:-6}"
+                OUT_DIR="/root/SnapShared/Captures"
+                mkdir -p "${'$'}OUT_DIR"
+                OUT="${'$'}OUT_DIR/snap_capture_${'$'}(date +%Y%m%d_%H%M%S).gif"
+                if ! command -v ffmpeg >/dev/null 2>&1; then
+                  echo "[snap-gif-record] Install Creator & Media Feature Pack (ffmpeg) first."
+                  exit 1
+                fi
+                RES=${'$'}(xrandr 2>/dev/null | awk '/\*/{print ${'$'}1; exit}')
+                RES=${'$'}{RES:-1280x720}
+                ffmpeg -y -t "${'$'}SECS" -video_size "${'$'}RES" -framerate 15 -f x11grab -i "${'$'}{DISPLAY:-127.0.0.1:0}" -vf "fps=12,scale=800:-1:flags=lanczos" "${'$'}OUT" >/tmp/snap-gif.log 2>&1
+                snap-notify "SnapCapture GIF Ready" "Saved ${'$'}OUT"
+                echo "[snap-gif-record] Saved: ${'$'}OUT"
             """.trimIndent()
         )
 
