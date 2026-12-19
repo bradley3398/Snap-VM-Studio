@@ -64,6 +64,9 @@ object SnapLinuxDesktopSessionManager {
         val screenWidth: Int = 1280,
         val screenHeight: Int = 720,
         val dpi: Int = 120,
+        val autoFitOrientation: Boolean = true,
+        val showLivePerfHud: Boolean = true,
+        val autoSyncClipboard: Boolean = true,
         val activeConfig: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
         // Section 5: 5-Stage Live Splash, X11 First-Frame Handshake & Early-Crash Watchdog
         val bootStageIndex: Int = 1,
@@ -166,7 +169,11 @@ object SnapLinuxDesktopSessionManager {
 
     fun isBenignDbusRlimitWarning(line: String): Boolean {
         val low = line.lowercase()
-        return low.contains("dbus-daemon") && low.contains("rlimit")
+        return low.contains("dbus-daemon") && (
+            low.contains("rlimit") ||
+                low.contains("oom_score_adj") ||
+                low.contains("failed to set fd limit")
+            )
     }
 
     private fun appendLog(line: String) {
@@ -481,6 +488,10 @@ object SnapLinuxDesktopSessionManager {
                 append("        sleep 0.1\n")
                 append("        _wm_wait=\$((_wm_wait + 1))\n")
                 append("    done\n")
+                append("    if command -v xfsettingsd >/dev/null 2>&1; then\n")
+                append("        xfsettingsd --sm-client-disable &\n")
+                append("        sleep 0.25\n")
+                append("    fi\n")
                 append("    PANEL_PID=\"\"\n")
                 append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
                 append("        xfce4-panel --disable-wm-check &\n")
@@ -488,9 +499,6 @@ object SnapLinuxDesktopSessionManager {
                 append("    fi\n")
                 append("    if command -v xfdesktop >/dev/null 2>&1; then\n")
                 append("        xfdesktop --disable-wm-check &\n")
-                append("    fi\n")
-                append("    if command -v xfsettingsd >/dev/null 2>&1; then\n")
-                append("        xfsettingsd --sm-client-disable &\n")
                 append("    fi\n")
                 append("    if command -v xfce4-notifyd >/dev/null 2>&1; then\n")
                 append("        xfce4-notifyd &\n")
@@ -817,6 +825,9 @@ object SnapLinuxDesktopSessionManager {
                 screenWidth = effectiveConfig.screenWidth,
                 screenHeight = effectiveConfig.screenHeight,
                 dpi = effectiveConfig.dpi,
+                autoFitOrientation = effectiveConfig.autoFitOrientation,
+                showLivePerfHud = effectiveConfig.showLivePerfHud,
+                autoSyncClipboard = effectiveConfig.autoSyncClipboard,
                 activeConfig = effectiveConfig,
                 bootStageIndex = 1,
                 bootStageLabel = "Starting SNAPVM-X11 & Audio",
@@ -1548,6 +1559,152 @@ object SnapLinuxDesktopSessionManager {
     fun toggleSafeMode(context: Context) {
         val cfg = _state.value.activeConfig ?: activeInstance?.config ?: return
         applyLiveConfigUpdate(context, cfg.copy(safeModeForced = !cfg.safeModeForced), restartNow = true)
+    }
+
+    /**
+     * Live Auto-Fit Resolution for Portrait & Landscape: resizes the running `WinlatorXServer`
+     * framebuffer and broadcasts `RANDR` `RRScreenChangeNotify` + `RRCrtcChangeNotify` so XFCE/LXQt
+     * and open Linux windows adapt seamlessly to portrait or landscape without restarting!
+     */
+    fun applyAutoFitResolution(viewportWidthPx: Int, viewportHeightPx: Int) {
+        val srv = activeXServer ?: return
+        if (!_state.value.autoFitOrientation) return
+        val (targetW, targetH) = SnapLinuxContainerConfigStore.computeAutoFitResolution(
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx
+        )
+        if (srv.screenWidth == targetW && srv.screenHeight == targetH) return
+        scope.launch {
+            val changed = srv.resizeScreen(targetW, targetH)
+            if (changed) {
+                _state.update { cur ->
+                    cur.copy(
+                        screenWidth = targetW,
+                        screenHeight = targetH,
+                        needsRestartForDisplay = false
+                    )
+                }
+                appendLog("[SNAPVM-X11] Auto-Fit live orientation -> ${targetW}×${targetH} (${if (targetH > targetW) "Portrait" else "Landscape"})")
+            }
+        }
+    }
+
+    fun setAutoFitOrientation(enabled: Boolean) {
+        _state.update { cur ->
+            cur.copy(
+                autoFitOrientation = enabled,
+                activeConfig = cur.activeConfig?.copy(autoFitOrientation = enabled)
+            )
+        }
+        persistQuickToggle { it.copy(autoFitOrientation = enabled) }
+    }
+
+    fun setShowLivePerfHud(enabled: Boolean) {
+        _state.update { cur ->
+            cur.copy(
+                showLivePerfHud = enabled,
+                activeConfig = cur.activeConfig?.copy(showLivePerfHud = enabled)
+            )
+        }
+        persistQuickToggle { it.copy(showLivePerfHud = enabled) }
+    }
+
+    fun setAutoSyncClipboard(enabled: Boolean) {
+        _state.update { cur ->
+            cur.copy(
+                autoSyncClipboard = enabled,
+                activeConfig = cur.activeConfig?.copy(autoSyncClipboard = enabled)
+            )
+        }
+        persistQuickToggle { it.copy(autoSyncClipboard = enabled) }
+    }
+
+    private fun persistQuickToggle(
+        transform: (SnapLinuxContainerConfigStore.SnapLinuxContainerConfig) -> SnapLinuxContainerConfigStore.SnapLinuxContainerConfig
+    ) {
+        val inst = activeInstance ?: return
+        val nextCfg = transform(inst.config)
+        activeInstance = inst.copy(config = nextCfg)
+        scope.launch {
+            runCatching { SnapLinuxContainerConfigStore.saveConfig(inst.containerDir, nextCfg) }
+        }
+    }
+
+    /**
+     * Persists lightweight fast-resume state (resolution, open window titles) when minimizing or pausing.
+     */
+    fun saveFastResumeStateNow() {
+        val inst = activeInstance ?: return
+        val cur = _state.value
+        val openTitles = activeXServer?.mappedWindows?.value?.map { it.title }.orEmpty()
+        scope.launch {
+            runCatching {
+                SnapLinuxFastSnapshotEngine.saveResumeState(
+                    containerDir = inst.containerDir,
+                    state = SnapLinuxFastSnapshotEngine.FastResumeState(
+                        containerId = inst.containerId,
+                        savedAtMs = System.currentTimeMillis(),
+                        screenWidth = cur.screenWidth,
+                        screenHeight = cur.screenHeight,
+                        dpi = cur.dpi,
+                        openWindows = openTitles
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Creates a 1–2 second Fast Workspace Checkpoint of the active Linux container.
+     */
+    suspend fun createFastCheckpoint(label: String = ""): Result<SnapLinuxFastSnapshotEngine.FastCheckpoint> =
+        withContext(Dispatchers.IO) {
+            val inst = activeInstance
+                ?: return@withContext Result.failure(IllegalStateException("No active Linux container"))
+            val cur = _state.value
+            val openTitles = activeXServer?.mappedWindows?.value?.map { it.title }.orEmpty()
+            val res = SnapLinuxFastSnapshotEngine.createFastCheckpoint(
+                containerDir = inst.containerDir,
+                label = label,
+                openWindowTitles = openTitles,
+                screenWidth = cur.screenWidth,
+                screenHeight = cur.screenHeight
+            )
+            res.onSuccess { chk ->
+                appendLog("[SnapLinux-Snapshot] Saved fast checkpoint '${chk.label}' (${chk.formattedSize}, ${chk.fileCount} files).")
+            }
+            res
+        }
+
+    /**
+     * Restores a Fast Checkpoint and immediately warm-resumes the Linux desktop session.
+     */
+    fun restoreCheckpointAndFastResume(
+        context: Context,
+        checkpointId: String,
+        onComplete: (Result<SnapLinuxFastSnapshotEngine.FastCheckpoint>) -> Unit = {}
+    ) {
+        val inst = activeInstance ?: run {
+            onComplete(Result.failure(IllegalStateException("No active Linux container")))
+            return
+        }
+        scope.launch {
+            val res = SnapLinuxFastSnapshotEngine.restoreFastCheckpoint(inst.containerDir, checkpointId)
+            res.onSuccess { chk ->
+                appendLog("[SnapLinux-Snapshot] Restored '${chk.label}' — triggering fast warm-resume...")
+                val freshCfg = SnapLinuxContainerConfigStore.loadConfig(inst.containerDir) ?: inst.config
+                val resumedInst = inst.copy(config = freshCfg, desktopProfile = freshCfg.desktopProfile)
+                activeInstance = resumedInst
+                deployDesktop(
+                    context = context,
+                    distro = resumedInst,
+                    forceRestart = true
+                )
+            }.onFailure { err ->
+                appendLog("[SnapLinux-Snapshot ERROR] Restore failed: ${err.message}")
+            }
+            onComplete(res)
+        }
     }
 
     /**

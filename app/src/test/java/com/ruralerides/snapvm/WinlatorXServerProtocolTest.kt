@@ -453,5 +453,480 @@ class WinlatorXServerProtocolTest {
             xServer.stop()
         }
     }
+
+    @Test
+    fun `ClearArea preserves CWBackPixmap and emits Expose, resize refreshes canvas, and popup menus stack above docks`() {
+        val displayOffset = findFreeDisplayOffset()
+        val xServer = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = displayOffset,
+            enableHostWindowDecorations = false
+        )
+        try {
+            assertTrue(xServer.start())
+
+            // Verify popup/overrideRedirect layer sits above dock (layer 2) and alwaysOnTop (layer 3)
+            val dockWin = WinlatorXServer.XWindow(
+                id = 0x60001, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 0, width = 640, height = 32, mapped = true, isDockWindow = true
+            )
+            val popupMenuWin = WinlatorXServer.XWindow(
+                id = 0x60002, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 32, width = 200, height = 300, mapped = true, overrideRedirect = true, isPopupOrMenu = true
+            )
+            assertTrue(
+                "Popup menu must layer above dock windows",
+                xServer.resolveTreeWindowLayer(popupMenuWin) > xServer.resolveTreeWindowLayer(dockWin)
+            )
+
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val setupReq = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put('l'.code.toByte()); put(0); putShort(11); putShort(0); putShort(0); putShort(0); putShort(0)
+                }
+                out.write(setupReq.array()); out.flush()
+                val head = ByteArray(8); dis.readFully(head)
+                val extraWords = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getShort(6).toInt() and 0xFFFF
+                val setupBody = ByteArray(extraWords * 4); dis.readFully(setupBody)
+                val xidBase = ByteBuffer.wrap(setupBody, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
+                val pixId = xidBase or 1
+                val gcId = xidBase or 2
+                val winId = xidBase or 3
+
+                // seq=1: CreatePixmap 64x64 depth 24
+                val cpBody = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(pixId); putInt(WinlatorXServer.ROOT_WINDOW_ID); putShort(64); putShort(64)
+                }
+                writeRequest(out, opcode = 53, dataByte = 24, body = cpBody.array())
+
+                // seq=2: CreateGC foreground = 0x0011CC88 (teal wallpaper color)
+                val gcBody = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(gcId); putInt(pixId); putInt(1 shl 2); putInt(0x0011CC88)
+                }
+                writeRequest(out, opcode = 55, dataByte = 0, body = gcBody.array())
+
+                // seq=3: PolyFillRectangle on pixmap
+                val pfBody = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(pixId); putInt(gcId); putShort(0); putShort(0); putShort(64); putShort(64)
+                }
+                writeRequest(out, opcode = 70, dataByte = 0, body = pfBody.array())
+
+                // seq=4: CreateWindow with CWBackPixmap = pixId (bit 0)
+                val cwBody = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(0); putShort(0); putShort(100); putShort(100)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                    putInt(1 shl 0); putInt(pixId)
+                }
+                writeRequest(out, opcode = 1, dataByte = 24, body = cwBody.array())
+
+                // seq=5: MapWindow
+                val mwBody = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).apply { putInt(winId) }
+                writeRequest(out, opcode = 8, dataByte = 0, body = mwBody.array())
+
+                // seq=6: ClearArea with exposures = 1 (dataByte = 1) -> must tile pixId AND emit Expose (12)
+                val caBody = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putShort(0); putShort(0); putShort(0); putShort(0)
+                }
+                writeRequest(out, opcode = 61, dataByte = 1, body = caBody.array())
+
+                // seq=7: ConfigureWindow resize to 160x120 -> must refresh cachedCanvas without recycling crash
+                val cfgBody = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putShort(0x0C); putShort(0); putInt(160); putInt(120)
+                }
+                writeRequest(out, opcode = 12, dataByte = 0, body = cfgBody.array())
+
+                // seq=8: PolyFillRectangle on resized window (would throw on stale cachedCanvas before fix)
+                val pfWinBody = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(gcId); putShort(10); putShort(10); putShort(40); putShort(40)
+                }
+                writeRequest(out, opcode = 70, dataByte = 0, body = pfWinBody.array())
+
+                // seq=9: GrabPointer (ownerEvents = 1)
+                val gpBody = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putShort(0); put(1); put(1); putInt(0); putInt(0); putInt(0)
+                }
+                writeRequest(out, opcode = 26, dataByte = 1, body = gpBody.array())
+                val gpReply = readNextReply(dis, expectedSeq = 9)
+                assertEquals(0, gpReply.dataByte) // GrabSuccess
+                assertTrue(
+                    "Expected Expose events from MapWindow/ClearArea/ConfigureWindow",
+                    gpReply.observedEvents.count { it == 12 } >= 2
+                )
+
+                // seq=10: UngrabPointer + seq=11: GetWindowAttributes barrier
+                writeRequest(out, opcode = 27, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0).array())
+                writeRequest(out, opcode = 3, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+                val gwaReply = readNextReply(dis, expectedSeq = 11)
+                assertEquals(2, gwaReply.header32[26].toInt() and 0xFF) // IsViewable
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    private fun performX11Handshake(out: OutputStream, dis: DataInputStream): Int {
+        val setupReq = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put('l'.code.toByte()); put(0); putShort(11); putShort(0); putShort(0); putShort(0); putShort(0)
+        }
+        out.write(setupReq.array())
+        out.flush()
+        val head = ByteArray(8)
+        dis.readFully(head)
+        assertEquals(1, head[0].toInt() and 0xFF)
+        val extraWords = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getShort(6).toInt() and 0xFFFF
+        val setupBody = ByteArray(extraWords * 4)
+        dis.readFully(setupBody)
+        return ByteBuffer.wrap(setupBody, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    }
+
+    @Test
+    fun `XRender 0_11 extension supports QueryVersion, QueryPictFormats, SolidFill, FillRectangles, Composite, and CompositeGlyphs8`() {
+        val xServer = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = findFreeDisplayOffset(),
+            enableHostWindowDecorations = false
+        )
+        assertTrue(xServer.start())
+        try {
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val xidBase = performX11Handshake(out, dis)
+
+                // seq=1: QueryExtension("RENDER") -> present=1, major=RENDER_OPCODE
+                writeRequest(out, opcode = 98, dataByte = 0, body = queryExtensionBody("RENDER"))
+                val r1 = readNextReply(dis, expectedSeq = 1)
+                assertEquals(1, r1.header32[8].toInt() and 0xFF)
+                assertEquals(WinlatorXServer.RENDER_OPCODE, r1.header32[9].toInt() and 0xFF)
+
+                // seq=2: RenderQueryVersion(0, 11) -> 0.11
+                val qvBody = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(0).putInt(11).array()
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 0, body = qvBody)
+                val r2 = readNextReply(dis, expectedSeq = 2)
+                val r2Hdr = ByteBuffer.wrap(r2.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(0, r2Hdr.getInt(8))
+                assertEquals(11, r2Hdr.getInt(12))
+
+                // seq=3: RenderQueryPictFormats -> 4 direct formats (ARGB32, RGB24, A8, A1)
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 1)
+                val r3 = readNextReply(dis, expectedSeq = 3)
+                val r3Hdr = ByteBuffer.wrap(r3.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(4, r3Hdr.getInt(8)) // num_formats
+                assertEquals(1, r3Hdr.getInt(12)) // num_screens
+
+                val winId = xidBase or 1
+                val dstPic = xidBase or 2
+                val solidPic = xidBase or 3
+                val glyphSetId = xidBase or 4
+
+                // seq=4: CreateWindow depth=32 (ARGB)
+                val cwBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(0); putShort(0); putShort(128); putShort(128)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.ARGB_VISUAL_ID); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 32, body = cwBody.array())
+
+                // seq=5: MapWindow
+                writeRequest(out, opcode = 8, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+
+                // seq=6: RenderCreatePicture(dstPic, winId, PICTFORMAT_ARGB32, mask=0)
+                val cpBody = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(dstPic); putInt(winId); putInt(0x00000101); putInt(0)
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 4, body = cpBody.array())
+
+                // seq=7: RenderCreateSolidFill(solidPic, red=0xFFFF, green=0x8000, blue=0x0000, alpha=0x8000)
+                val sfBody = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(solidPic); putShort(0xFFFF.toShort()); putShort(0x8000.toShort()); putShort(0); putShort(0x8000.toShort())
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 33, body = sfBody.array())
+
+                // seq=8: RenderFillRectangles(op=Over(3), dstPic, color, rect(0,0,64,64))
+                val frBody = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put(3); put(0); putShort(0) // op=Over
+                    putInt(dstPic)
+                    putShort(0x1000); putShort(0x8000.toShort()); putShort(0xFFFF.toShort()); putShort(0xFFFF.toShort())
+                    putShort(0); putShort(0); putShort(64); putShort(64)
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 26, body = frBody.array())
+
+                // seq=9: RenderComposite(op=Over(3), src=solidPic, mask=0, dst=dstPic, 32x32)
+                val compBody = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put(3); put(0); putShort(0)
+                    putInt(solidPic); putInt(0); putInt(dstPic)
+                    putShort(0); putShort(0); putShort(0); putShort(0)
+                    putShort(16); putShort(16); putShort(32); putShort(32)
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 8, body = compBody.array())
+
+                // seq=10: RenderCreateGlyphSet(glyphSetId, PICTFORMAT_A8=0x103)
+                val cgsBody = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(glyphSetId).putInt(0x00000103).array()
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 17, body = cgsBody)
+
+                // seq=11: RenderAddGlyphs (1 glyph 4x4 A8)
+                val agBody = ByteBuffer.allocate(8 + 4 + 12 + 16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(glyphSetId); putInt(1) // 1 glyph
+                    putInt(65) // glyphId 'A'
+                    putShort(4); putShort(4); putShort(0); putShort(4); putShort(5); putShort(0)
+                    repeat(16) { put(0xFF.toByte()) }
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 20, body = agBody.array())
+
+                // seq=12: RenderCompositeGlyphs8
+                val cg8Body = ByteBuffer.allocate(24 + 8 + 4).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put(3); put(0); putShort(0) // op=Over
+                    putInt(solidPic); putInt(dstPic); putInt(0x00000103); putInt(glyphSetId)
+                    putShort(0); putShort(0) // srcX, srcY
+                    // glyphElt8: len=1, pad3, deltax=10, deltay=20, glyph='A' + 3 pad bytes
+                    put(1); put(0); put(0); put(0); putShort(10); putShort(20)
+                    put(65); put(0); put(0); put(0)
+                }
+                writeRequest(out, opcode = WinlatorXServer.RENDER_OPCODE, dataByte = 23, body = cg8Body.array())
+
+                // seq=13: Barrier GetWindowAttributes
+                writeRequest(out, opcode = 3, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+                readNextReply(dis, expectedSeq = 13)
+                assertTrue("Expected XRender operations to increment live counter", xServer.totalXRenderOps() >= 3L)
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    @Test
+    fun `MIT-SHM 1_2 extension supports QueryVersion and ShmPutImage with ShmCompletion event`() {
+        val xServer = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = findFreeDisplayOffset(),
+            enableHostWindowDecorations = false
+        ).apply {
+            allowMitShmOverTcpForTest = true
+        }
+        assertTrue(xServer.start())
+        try {
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val xidBase = performX11Handshake(out, dis)
+
+                // seq=1: QueryExtension("MIT-SHM") -> present=1 when enabled
+                writeRequest(out, opcode = 98, dataByte = 0, body = queryExtensionBody("MIT-SHM"))
+                val r1 = readNextReply(dis, expectedSeq = 1)
+                assertEquals(1, r1.header32[8].toInt() and 0xFF)
+                assertEquals(WinlatorXServer.SHM_OPCODE, r1.header32[9].toInt() and 0xFF)
+                assertEquals(WinlatorXServer.SHM_EVENT_BASE, r1.header32[10].toInt() and 0xFF)
+
+                // seq=2: ShmQueryVersion -> 1.2 with sharedPixmaps=1
+                writeRequest(out, opcode = WinlatorXServer.SHM_OPCODE, dataByte = 0)
+                val r2 = readNextReply(dis, expectedSeq = 2)
+                assertEquals(1, r2.dataByte)
+                val r2Hdr = ByteBuffer.wrap(r2.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(1, r2Hdr.getShort(8).toInt())
+                assertEquals(2, r2Hdr.getShort(10).toInt())
+
+                val winId = xidBase or 1
+                val segId = xidBase or 2
+                val gcId = xidBase or 3
+
+                // seq=3: CreateWindow 64x64 + seq=4: MapWindow
+                val cwBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(0); putShort(0); putShort(64); putShort(64)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 24, body = cwBody.array())
+                writeRequest(out, opcode = 8, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+
+                // Attach an in-memory 32x32 BGRA shared-memory buffer directly for JVM test verification
+                val shmBuf = ByteBuffer.allocate(32 * 32 * 4).order(ByteOrder.LITTLE_ENDIAN)
+                repeat(32 * 32) {
+                    shmBuf.put(0xEE.toByte()) // B
+                    shmBuf.put(0x99.toByte()) // G
+                    shmBuf.put(0x22.toByte()) // R
+                    shmBuf.put(0xFF.toByte()) // A
+                }
+                xServer.attachShmBufferForTest(segId, shmBuf)
+
+                // seq=5: ShmPutImage(drawable=winId, gc=gcId, total=32x32, src=0,0,32,32, dst=8,8, depth=24, format=2, sendEvent=1, seg=segId, offset=0)
+                val putBody = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(gcId)
+                    putShort(32); putShort(32)
+                    putShort(0); putShort(0); putShort(32); putShort(32)
+                    putShort(8); putShort(8)
+                    put(24); put(2); put(1); put(0)
+                    putInt(segId); putInt(0)
+                }
+                writeRequest(out, opcode = WinlatorXServer.SHM_OPCODE, dataByte = 3, body = putBody.array())
+
+                // seq=6: Barrier GetWindowAttributes -> must observe ShmCompletion (SHM_EVENT_BASE)
+                writeRequest(out, opcode = 3, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+                val r6 = readNextReply(dis, expectedSeq = 6)
+                assertTrue(
+                    "Expected ShmCompletion event (${WinlatorXServer.SHM_EVENT_BASE}), observed=${r6.observedEvents}",
+                    r6.observedEvents.contains(WinlatorXServer.SHM_EVENT_BASE)
+                )
+                assertTrue("Expected MIT-SHM blit counter > 0", xServer.totalShmBlits() >= 1L)
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    @Test
+    fun `Two-client SubstructureRedirectMask and SubstructureNotifyMask dispatch CreateNotify, MapRequest, ConfigureRequest, and MapNotify`() {
+        val xServer = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = findFreeDisplayOffset(),
+            enableHostWindowDecorations = false
+        )
+        assertTrue(xServer.start())
+        try {
+            // Client A acts as Window Manager (xfwm4) selecting SubstructureNotifyMask (1<<19) | SubstructureRedirectMask (1<<20) on ROOT
+            Socket("127.0.0.1", xServer.tcpPort).use { wmSock ->
+                wmSock.soTimeout = 3000
+                val wmOut = wmSock.getOutputStream()
+                val wmDis = DataInputStream(BufferedInputStream(wmSock.getInputStream()))
+                performX11Handshake(wmOut, wmDis)
+
+                // WM seq=1: ChangeWindowAttributes on ROOT with EventMask = SubstructureNotify | SubstructureRedirect
+                val wmMask = (1 shl 19) or (1 shl 20)
+                val cwa = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(WinlatorXServer.ROOT_WINDOW_ID); putInt(1 shl 11); putInt(wmMask)
+                }
+                writeRequest(wmOut, opcode = 2, dataByte = 0, body = cwa.array())
+                // WM seq=2: Barrier GetInputFocus so mask registration completes before Client B connects
+                writeRequest(wmOut, opcode = 43, dataByte = 0)
+                readNextReply(wmDis, expectedSeq = 2)
+
+                // Client B acts as a normal Linux GUI app creating, configuring, and mapping a top-level window
+                Socket("127.0.0.1", xServer.tcpPort).use { appSock ->
+                    appSock.soTimeout = 3000
+                    val appOut = appSock.getOutputStream()
+                    val appDis = DataInputStream(BufferedInputStream(appSock.getInputStream()))
+                    val appXidBase = performX11Handshake(appOut, appDis)
+                    val appWinId = appXidBase or 1
+
+                    // App seq=1: CreateWindow
+                    val cwBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(appWinId); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                        putShort(50); putShort(60); putShort(400); putShort(300)
+                        putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                    }
+                    writeRequest(appOut, opcode = 1, dataByte = 24, body = cwBody.array())
+
+                    // App seq=2: ConfigureWindow (x=120, y=90) -> redirected to WM as ConfigureRequest (23)
+                    val cfgBody = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(appWinId); putShort(0x03); putShort(0); putInt(120); putInt(90)
+                    }
+                    writeRequest(appOut, opcode = 12, dataByte = 0, body = cfgBody.array())
+
+                    // App seq=3: MapWindow -> redirected to WM as MapRequest (20), NOT immediately mapped
+                    writeRequest(appOut, opcode = 8, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(appWinId).array())
+
+                    // App seq=4: GetWindowAttributes -> must still be IsUnmapped (0) until WM maps it
+                    writeRequest(appOut, opcode = 3, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(appWinId).array())
+                    val appGwaBefore = readNextReply(appDis, expectedSeq = 4)
+                    assertEquals(0, appGwaBefore.header32[26].toInt() and 0xFF) // IsUnmapped
+
+                    // WM seq=3: Barrier GetInputFocus to drain all redirected/notify events sent to WM
+                    writeRequest(wmOut, opcode = 43, dataByte = 0)
+                    val wmDrain = readNextReply(wmDis, expectedSeq = 3)
+                    assertTrue("WM must receive CreateNotify (16), got=${wmDrain.observedEvents}", wmDrain.observedEvents.contains(16))
+                    assertTrue("WM must receive ConfigureRequest (23), got=${wmDrain.observedEvents}", wmDrain.observedEvents.contains(23))
+                    assertTrue("WM must receive MapRequest (20), got=${wmDrain.observedEvents}", wmDrain.observedEvents.contains(20))
+
+                    // WM seq=4: WM calls MapWindow(appWinId) -> bypasses redirect and maps window + emits MapNotify (19)
+                    writeRequest(wmOut, opcode = 8, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(appWinId).array())
+                    writeRequest(wmOut, opcode = 43, dataByte = 0) // WM seq=5 barrier
+                    val wmAfterMap = readNextReply(wmDis, expectedSeq = 5)
+                    assertTrue("WM must receive MapNotify (19) after mapping appWin, got=${wmAfterMap.observedEvents}", wmAfterMap.observedEvents.contains(19))
+
+                    // App seq=5: Verify appWinId is now IsViewable (2)
+                    writeRequest(appOut, opcode = 3, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(appWinId).array())
+                    val appGwaAfter = readNextReply(appDis, expectedSeq = 5)
+                    assertEquals(2, appGwaAfter.header32[26].toInt() and 0xFF) // IsViewable
+                }
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
+
+    @Test
+    fun `Depth-32 alpha unpremultiplication, SetClipRectangles, and live RANDR resizeScreen work cleanly`() {
+        // Verify XRender premultiplied BGRA -> straight ARGB preserves alpha=0 and semi-transparency
+        val transparent = com.ruralerides.snapvm.engine.XRenderEngine.unpremultiplyBgraToStraightArgb(0, 0, 0, 0)
+        assertEquals(0, transparent ushr 24)
+        val halfRed = com.ruralerides.snapvm.engine.XRenderEngine.unpremultiplyBgraToStraightArgb(0, 0, 128, 128)
+        assertEquals(128, (halfRed ushr 24) and 0xFF)
+        assertEquals(255, (halfRed ushr 16) and 0xFF)
+
+        val xServer = WinlatorXServer(
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayNumber = findFreeDisplayOffset(),
+            enableHostWindowDecorations = false
+        )
+        assertTrue(xServer.start())
+        try {
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val xidBase = performX11Handshake(out, dis)
+
+                val gcId = xidBase or 1
+                // seq=1: CreateGC + seq=2: SetClipRectangles (opcode 59)
+                val gcBody = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(gcId); putInt(WinlatorXServer.ROOT_WINDOW_ID); putInt(0)
+                }
+                writeRequest(out, opcode = 55, dataByte = 0, body = gcBody.array())
+                val clipBody = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(gcId); putShort(4); putShort(4) // clipOrigin
+                    putShort(0); putShort(0); putShort(32); putShort(32) // 1 rect
+                }
+                writeRequest(out, opcode = 59, dataByte = 0, body = clipBody.array())
+
+                // seq=3: InternAtom("_NET_DESKTOP_GEOMETRY")
+                writeRequest(out, opcode = 16, dataByte = 0, body = internAtomBody("_NET_DESKTOP_GEOMETRY"))
+                val r3 = readNextReply(dis, expectedSeq = 3)
+                val geomAtom = ByteBuffer.wrap(r3.header32, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
+                // Live resize to portrait 720x1440 -> must update server geometry & broadcast RRScreenChangeNotify
+                assertTrue(xServer.resizeScreen(720, 1440))
+                assertEquals(720, xServer.screenWidth)
+                assertEquals(1440, xServer.screenHeight)
+
+                // seq=4: GetProperty(_NET_DESKTOP_GEOMETRY) -> verifies 720x1440 AND captures RRScreenChangeNotify
+                writeRequest(out, opcode = 20, dataByte = 0, body = getPropertyBody(WinlatorXServer.ROOT_WINDOW_ID, geomAtom))
+                val r4 = readNextReply(dis, expectedSeq = 4)
+                assertTrue(
+                    "Client must receive RRScreenChangeNotify (${WinlatorXServer.RANDR_EVENT_BASE}) on resizeScreen, observed=${r4.observedEvents}",
+                    r4.observedEvents.contains(WinlatorXServer.RANDR_EVENT_BASE)
+                )
+                val geomBuf = ByteBuffer.wrap(r4.payload).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(720, geomBuf.getInt(0))
+                assertEquals(1440, geomBuf.getInt(4))
+
+                // Live resize back to landscape 1600x900
+                assertTrue(xServer.resizeScreen(1600, 900))
+                assertEquals(1600, xServer.screenWidth)
+                assertEquals(900, xServer.screenHeight)
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
 }
+
+
 

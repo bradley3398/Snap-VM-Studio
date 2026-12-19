@@ -6208,6 +6208,109 @@ class SnapVmProductionAuditTest {
         )
         assertTrue(script.contains("/usr/lib/aarch64-linux-gnu/xfce4/xfconf/xfconfd"))
         assertTrue(script.contains("_NET_SUPPORTING_WM_CHECK"))
+        val xfsettingsdIdx = script.indexOf("xfsettingsd --sm-client-disable")
+        val panelIdx = script.indexOf("xfce4-panel --disable-wm-check")
+        val xfdesktopIdx = script.indexOf("xfdesktop --disable-wm-check")
+        assertTrue("xfsettingsd must launch before xfce4-panel so Xft/DPI is active on first paint", xfsettingsdIdx in 0 until panelIdx)
+        assertTrue("xfsettingsd must launch before xfdesktop to prevent mid-boot theme reload", xfsettingsdIdx in 0 until xfdesktopIdx)
+
+        val oomLine = "dbus-daemon[21655]: writing oom_score_adj error: Permission denied"
+        assertTrue(SnapLinuxDesktopSessionManager.isBenignDbusRlimitWarning(oomLine))
+        assertEquals(
+            com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore.LogSeverity.INFO,
+            com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore.detectSeverity(oomLine)
+        )
+    }
+
+    @Test
+    fun `SnapLinux auto-fit resolution, config persistence, and fast workspace checkpoints round-trip cleanly`() {
+        // 1. Portrait & Landscape auto-fit resolution produces even dimensions matching orientation
+        val (pW, pH) = SnapLinuxContainerConfigStore.computeAutoFitResolution(1080, 2400, maxLongEdge = 1600)
+        assertTrue("Portrait width ($pW) must be < height ($pH)", pW < pH)
+        assertEquals(0, pW % 2)
+        assertEquals(0, pH % 2)
+        assertEquals(1600, pH)
+
+        val (lW, lH) = SnapLinuxContainerConfigStore.computeAutoFitResolution(2400, 1080, maxLongEdge = 1600)
+        assertTrue("Landscape width ($lW) must be > height ($lH)", lW > lH)
+        assertEquals(0, lW % 2)
+        assertEquals(0, lH % 2)
+        assertEquals(1600, lW)
+
+        // 2. Config serialization preserves portrait dimensions & breakthrough toggles
+        val cfg = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+            containerId = "ubuntu_autofit_test",
+            name = "Ubuntu AutoFit",
+            distroId = "ubuntu_24_04",
+            screenWidth = 720,
+            screenHeight = 1440,
+            autoFitOrientation = false,
+            showLivePerfHud = false,
+            autoSyncClipboard = false
+        )
+        val roundTripped = SnapLinuxContainerConfigStore.deserializeJson(
+            SnapLinuxContainerConfigStore.serializeJson(cfg)
+        )
+        assertNotNull(roundTripped)
+        assertEquals(720, roundTripped!!.screenWidth)
+        assertEquals(1440, roundTripped.screenHeight)
+        assertFalse(roundTripped.autoFitOrientation)
+        assertFalse(roundTripped.showLivePerfHud)
+        assertFalse(roundTripped.autoSyncClipboard)
+
+        // 3. Fast workspace checkpoint & restore skips .cache and symlinks while restoring /root files and config
+        val tempContainer = Files.createTempDirectory("snapvm_fast_chk_test").toFile()
+        try {
+            SnapLinuxContainerConfigStore.saveConfig(tempContainer, cfg)
+            val rootHome = File(tempContainer, "rootfs/root").apply { mkdirs() }
+            val noteFile = File(rootHome, "notes.txt").apply { writeText("v1-checkpoint-state") }
+            val cacheFile = File(rootHome, ".cache/disposable.bin").apply {
+                parentFile?.mkdirs()
+                writeText("skip-me")
+            }
+            val outsideSecret = File(tempContainer, "host_outside.txt").apply { writeText("secret") }
+            val symLink = File(rootHome, "escape_link")
+            Files.createSymbolicLink(symLink.toPath(), outsideSecret.toPath())
+
+            val created = com.ruralerides.snapvm.engine.SnapLinuxFastSnapshotEngine.createFastCheckpoint(
+                containerDir = tempContainer,
+                label = "Pre-Upgrade",
+                openWindowTitles = listOf("Terminal", "Thunar"),
+                screenWidth = 720,
+                screenHeight = 1440
+            ).getOrThrow()
+
+            assertEquals("Pre-Upgrade", created.label)
+            assertEquals("720×1440", created.resolutionLabel)
+            assertEquals(listOf("Terminal", "Thunar"), created.openWindows)
+            assertFalse("Cache files must be excluded from fast checkpoint", File(created.checkpointDir, "home_root/.cache/disposable.bin").exists())
+            assertFalse("Symlinks must never be followed into fast checkpoint", File(created.checkpointDir, "home_root/escape_link").exists())
+
+            val listed = com.ruralerides.snapvm.engine.SnapLinuxFastSnapshotEngine.listFastCheckpoints(tempContainer)
+            assertEquals(1, listed.size)
+            assertEquals(created.id, listed.first().id)
+
+            val resumeState = com.ruralerides.snapvm.engine.SnapLinuxFastSnapshotEngine.loadResumeState(tempContainer)
+            assertNotNull(resumeState)
+            assertEquals(720, resumeState!!.screenWidth)
+            assertEquals(created.id, resumeState.lastCheckpointId)
+
+            // Mutate workspace and restore checkpoint
+            noteFile.writeText("v2-mutated")
+            assertTrue(cacheFile.exists())
+            com.ruralerides.snapvm.engine.SnapLinuxFastSnapshotEngine.restoreFastCheckpoint(
+                containerDir = tempContainer,
+                checkpointId = created.id
+            ).getOrThrow()
+            assertEquals("v1-checkpoint-state", noteFile.readText())
+
+            assertTrue(com.ruralerides.snapvm.engine.SnapLinuxFastSnapshotEngine.deleteFastCheckpoint(tempContainer, created.id))
+            assertTrue(com.ruralerides.snapvm.engine.SnapLinuxFastSnapshotEngine.listFastCheckpoints(tempContainer).isEmpty())
+        } finally {
+            tempContainer.deleteRecursively()
+        }
     }
 }
+
+
 

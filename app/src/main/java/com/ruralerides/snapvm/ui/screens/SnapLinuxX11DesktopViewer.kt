@@ -145,8 +145,12 @@ import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsSheet
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ruralerides.snapvm.ui.components.NativeDisplaySurfaceView
 import com.ruralerides.snapvm.ui.components.SnapLinuxBootSplashOverlay
+import com.ruralerides.snapvm.ui.components.SnapLinuxBridgeSheet
+import com.ruralerides.snapvm.ui.components.SnapLinuxBridgeTab
 import com.ruralerides.snapvm.ui.components.SnapLinuxContainerConfigSheet
 import com.ruralerides.snapvm.ui.components.SnapLinuxEarlyCrashRecoveryOverlay
+import com.ruralerides.snapvm.ui.components.SnapLinuxLivePerfHud
+import com.ruralerides.snapvm.ui.components.SnapLinuxTouchControlDock
 import com.ruralerides.snapvm.ui.components.SnapLinuxVirtualGamepadOverlay
 import com.ruralerides.snapvm.ui.components.SnapMultiSessionSwitcherStrip
 import com.ruralerides.snapvm.ui.components.SnapOsHudPillOverlay
@@ -285,6 +289,8 @@ fun SnapLinuxX11DesktopViewer(
     var showOptionsDrawer by remember { mutableStateOf(false) }
     var showFullConfigSheet by remember { mutableStateOf(false) }
     var showAdvancedLogsSheet by remember { mutableStateOf(false) }
+    var activeBridgeTab by remember { mutableStateOf<SnapLinuxBridgeTab?>(null) }
+    var viewportHostSize by remember { mutableStateOf(IntSize(0, 0)) }
     val haptics = remember(context) { TactileHapticsEngine(context) }
 
     DisposableEffect(gyroEnabled, session.screenWidth, session.screenHeight) {
@@ -336,7 +342,19 @@ fun SnapLinuxX11DesktopViewer(
     var freezeState by remember(session.activeContainerId) {
         mutableStateOf(SnapEndgameSuiteEngine.ViewerFreezeState())
     }
-    DisposableEffect(lifecycleOwner, session.activeContainerId) {
+    DisposableEffect(lifecycleOwner, session.activeContainerId, session.autoSyncClipboard) {
+        val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+            if (session.autoSyncClipboard) {
+                val txt = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
+                if (txt.isNotEmpty()) {
+                    SnapLinuxDesktopSessionManager.activeXServer?.setHostClipboardText(txt)
+                }
+            }
+        }
+        if (session.autoSyncClipboard && clipboardManager != null) {
+            runCatching { clipboardManager.addPrimaryClipChangedListener(clipListener) }
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
@@ -344,9 +362,16 @@ fun SnapLinuxX11DesktopViewer(
                 }
                 Lifecycle.Event.ON_STOP -> {
                     SnapLinuxDesktopSessionManager.releaseAllX11Modifiers()
+                    SnapLinuxDesktopSessionManager.saveFastResumeStateNow()
                     freezeState = freezeState.onEnterBackground(System.currentTimeMillis())
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    if (session.autoSyncClipboard) {
+                        val txt = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
+                        if (txt.isNotEmpty()) {
+                            SnapLinuxDesktopSessionManager.activeXServer?.setHostClipboardText(txt)
+                        }
+                    }
                     if (freezeState.isPausedByLifecycle) {
                         scope.launch {
                             val pulseOk = withContext(Dispatchers.IO) {
@@ -369,6 +394,7 @@ fun SnapLinuxX11DesktopViewer(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
             lifecycleOwner.lifecycle.removeObserver(observer)
             SnapLinuxDesktopSessionManager.releaseAllX11Modifiers()
         }
@@ -381,9 +407,9 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
-    // True Edge-to-Edge Pure Fullscreen Window (hides status & nav bars, spans punch-hole camera cutout,
-    // locks sensor landscape, and cleanly restores bars + cutout + orientation on exit/dispose).
-    DisposableEffect(isPureFullscreen) {
+    // True Edge-to-Edge Pure Fullscreen Window (supports both Portrait & Landscape when Auto-Fit is ON,
+    // or locks Sensor Landscape when Auto-Fit is OFF, cleanly restoring bars + cutout + orientation on exit).
+    DisposableEffect(isPureFullscreen, session.autoFitOrientation) {
         val activity = context.findActivity()
         val window = activity?.window
         val prevCutoutMode = if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -405,7 +431,11 @@ fun SnapLinuxX11DesktopViewer(
             }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            activity.requestedOrientation = if (session.autoFitOrientation) {
+                ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
         } else if (controller != null) {
             controller.show(WindowInsetsCompat.Type.systemBars())
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -423,13 +453,33 @@ fun SnapLinuxX11DesktopViewer(
         }
     }
 
+    // Live Auto-Fit Portrait & Landscape Resolution Engine (zero black bars, zero container restart!)
+    LaunchedEffect(viewportHostSize, session.autoFitOrientation, session.phase) {
+        if (session.autoFitOrientation &&
+            viewportHostSize.width >= 320 &&
+            viewportHostSize.height >= 320 &&
+            (session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING ||
+                session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION)
+        ) {
+            delay(220L)
+            SnapLinuxDesktopSessionManager.applyAutoFitResolution(
+                viewportWidthPx = viewportHostSize.width,
+                viewportHeightPx = viewportHostSize.height
+            )
+        }
+    }
+
     BackHandler {
         when {
+            activeBridgeTab != null -> activeBridgeTab = null
             showFullConfigSheet -> showFullConfigSheet = false
             showOptionsDrawer -> showOptionsDrawer = false
             showKeyboardBar -> showKeyboardBar = false
             session.isFullscreen -> SnapLinuxDesktopSessionManager.onPureFullscreenBackPressed()
-            else -> onMinimize()
+            else -> {
+                SnapLinuxDesktopSessionManager.saveFastResumeStateNow()
+                onMinimize()
+            }
         }
     }
 
@@ -685,11 +735,13 @@ fun SnapLinuxX11DesktopViewer(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(Color.Black),
+                    .background(Color.Black)
+                    .onSizeChanged { viewportHostSize = it },
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = frameBitmap
-                val useEdgeToEdgeFill = session.scalingMode == SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN ||
+                val useEdgeToEdgeFill = session.autoFitOrientation ||
+                    session.scalingMode == SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN ||
                     session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
                 val viewportModifier = when {
                     useEdgeToEdgeFill ->
@@ -1061,6 +1113,79 @@ fun SnapLinuxX11DesktopViewer(
                     )
                 }
 
+                // Live GPU, FPS & Thermal Performance HUD (draggable & collapsible, windowed mode)
+                if (session.showLivePerfHud &&
+                    !isPureFs &&
+                    !SnapLinuxDesktopSessionManager.shouldShowBootSplash(session) &&
+                    xServer != null
+                ) {
+                    val livePerf by xServer.livePerfMetrics.collectAsState()
+                    val gpuLabel = when {
+                        session.safeModeActive -> "llvmpipe"
+                        else -> session.activeConfig?.gpuBackend?.label?.substringBefore(" (") ?: "Auto GPU"
+                    }
+                    SnapLinuxLivePerfHud(
+                        perfMetrics = livePerf,
+                        gpuBackendLabel = gpuLabel,
+                        screenWidth = session.screenWidth,
+                        screenHeight = session.screenHeight,
+                        onDismiss = { SnapLinuxDesktopSessionManager.setShowLivePerfHud(false) },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                    )
+                }
+
+                // Draggable Floating Touch Control Dock with Live X11 Window Switcher (windowed phone mode)
+                if (!isPureFs &&
+                    !SnapLinuxDesktopSessionManager.shouldShowBootSplash(session)
+                ) {
+                    val openWins = xServer?.mappedWindows?.collectAsState()?.value.orEmpty()
+                    SnapLinuxTouchControlDock(
+                        isTrackpadMode = pointerMode == ViewerPointerMode.TRACKPAD,
+                        autoFitEnabled = session.autoFitOrientation,
+                        showPerfHud = session.showLivePerfHud,
+                        openWindows = openWins,
+                        onToggleTrackpadMode = {
+                            pointerMode = if (pointerMode == ViewerPointerMode.TRACKPAD) {
+                                ViewerPointerMode.DIRECT_TOUCH
+                            } else {
+                                ViewerPointerMode.TRACKPAD
+                            }
+                            viewerToast = "Input Mode: ${pointerMode.label}"
+                        },
+                        onInstantRightClick = {
+                            val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
+                            val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
+                            SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
+                                srv.injectPointerEvent(cx, cy, 0)
+                                srv.injectPointerEvent(cx, cy, 4)
+                                srv.injectPointerEvent(cx, cy, 0)
+                            }
+                            haptics.performKeyClick()
+                        },
+                        onToggleKeyboard = { showKeyboardBar = !showKeyboardBar },
+                        onOpenClipboardBridge = { activeBridgeTab = SnapLinuxBridgeTab.CLIPBOARD },
+                        onOpenFileBridge = { activeBridgeTab = SnapLinuxBridgeTab.FILES },
+                        onOpenSnapshots = { activeBridgeTab = SnapLinuxBridgeTab.SNAPSHOTS },
+                        onToggleAutoFit = {
+                            val next = !session.autoFitOrientation
+                            SnapLinuxDesktopSessionManager.setAutoFitOrientation(next)
+                            viewerToast = if (next) "Auto-Fit Portrait & Landscape: ON" else "Auto-Fit: OFF (Fixed Resolution)"
+                        },
+                        onTogglePerfHud = {
+                            SnapLinuxDesktopSessionManager.setShowLivePerfHud(!session.showLivePerfHud)
+                        },
+                        onFocusWindow = { wid ->
+                            SnapLinuxDesktopSessionManager.activeXServer?.focusAndRaiseWindow(wid)
+                            haptics.performKeyClick()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp, bottom = 14.dp)
+                    )
+                }
+
                 // Pure Fullscreen Translucent Quick Menu Overlay — ZERO permanent clutter;
                 // summoned ONLY by pressing Android Back, 3-finger tap, or subtle top-edge swipe!
                 if (isPureFs && session.isPureFullscreenQuickMenuOpen) {
@@ -1221,6 +1346,36 @@ fun SnapLinuxX11DesktopViewer(
                                         Icon(Icons.Default.SportsEsports, contentDescription = "Gamepad Overlay", tint = if (showGamepadOverlay) secondary else accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(if (showGamepadOverlay) "Gamepad: ON" else "Gamepad Overlay", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            activeBridgeTab = SnapLinuxBridgeTab.CLIPBOARD
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_bridge_btn")
+                                    ) {
+                                        Icon(Icons.Default.ContentPaste, contentDescription = "Clipboard & Files", tint = accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Clipboard & Files", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(false)
+                                            activeBridgeTab = SnapLinuxBridgeTab.SNAPSHOTS
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_snapshots_btn")
+                                    ) {
+                                        Text("Fast Checkpoints", fontSize = 12.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val next = !session.autoFitOrientation
+                                            SnapLinuxDesktopSessionManager.setAutoFitOrientation(next)
+                                            viewerToast = if (next) "Auto-Fit Orientation: ON" else "Auto-Fit Orientation: OFF"
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_autofit_btn")
+                                    ) {
+                                        Text(if (session.autoFitOrientation) "Auto-Fit: ON" else "Auto-Fit: OFF", fontSize = 12.sp)
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -1764,19 +1919,41 @@ fun SnapLinuxX11DesktopViewer(
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            val clip = SnapApiBridgeServer.readClipboardText(context)
-                                            if (clip.isNotEmpty()) {
-                                                sendTypedTextToX11(clip, sendEnter = false)
-                                                viewerToast = "Pasted ${clip.length} chars from Android clipboard"
-                                            } else {
-                                                viewerToast = "Android clipboard is empty"
-                                            }
+                                            showOptionsDrawer = false
+                                            activeBridgeTab = SnapLinuxBridgeTab.CLIPBOARD
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_clipboard_paste_btn")
                                     ) {
                                         Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Paste Clipboard", fontSize = 11.sp)
+                                        Text("Clipboard & Files", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            showOptionsDrawer = false
+                                            activeBridgeTab = SnapLinuxBridgeTab.SNAPSHOTS
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_fast_snapshots_btn")
+                                    ) {
+                                        Text("Fast Checkpoints", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val next = !session.autoFitOrientation
+                                            SnapLinuxDesktopSessionManager.setAutoFitOrientation(next)
+                                            viewerToast = if (next) "Auto-Fit Portrait & Landscape: ON" else "Auto-Fit: OFF"
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_autofit_toggle_btn")
+                                    ) {
+                                        Text(if (session.autoFitOrientation) "Auto-Fit: ON" else "Auto-Fit: OFF", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            SnapLinuxDesktopSessionManager.setShowLivePerfHud(!session.showLivePerfHud)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("viewer_perf_hud_toggle_btn")
+                                    ) {
+                                        Text(if (session.showLivePerfHud) "Perf HUD: ON" else "Perf HUD: OFF", fontSize = 11.sp)
                                     }
                                     OutlinedButton(
                                         onClick = { showLogsDrawer = !showLogsDrawer; showOptionsDrawer = false },
@@ -1874,6 +2051,19 @@ fun SnapLinuxX11DesktopViewer(
                     viewerToast = "Copied last ${session.logs.takeLast(80).size} log lines to clipboard."
                 },
                 onExitToStudio = onStopAndClose
+            )
+        }
+
+        // Shared Clipboard, SAF SnapShared File Bridge & Fast Checkpoints Sheet
+        val openBridgeTab = activeBridgeTab
+        if (openBridgeTab != null) {
+            SnapLinuxBridgeSheet(
+                initialTab = openBridgeTab,
+                xServer = xServer,
+                containerDir = activeContainerDir,
+                autoSyncClipboard = session.autoSyncClipboard,
+                onToggleAutoSyncClipboard = { SnapLinuxDesktopSessionManager.setAutoSyncClipboard(it) },
+                onDismiss = { activeBridgeTab = null }
             )
         }
 

@@ -191,6 +191,16 @@ object SnapLinuxContainerLogStore {
     fun detectSeverity(line: String): LogSeverity {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) return LogSeverity.INFO
+        val low = trimmed.lowercase(Locale.ROOT)
+        if (low.startsWith("[snaplinux info] (non-fatal)") ||
+            (low.contains("dbus-daemon") && (
+                low.contains("oom_score_adj") ||
+                    low.contains("failed to set fd limit") ||
+                    low.contains("rlimit")
+                ))
+        ) {
+            return LogSeverity.INFO
+        }
         val exitMatch = exitCodeRegex.find(trimmed)
         if (exitMatch != null) {
             val code = exitMatch.groupValues[1].toIntOrNull()

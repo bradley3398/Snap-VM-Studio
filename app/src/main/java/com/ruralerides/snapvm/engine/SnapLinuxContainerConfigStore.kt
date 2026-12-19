@@ -94,6 +94,26 @@ object SnapLinuxContainerConfigStore {
         }
     }
 
+    /**
+     * Computes a crisp, even-dimension X11 desktop resolution matching the live Android viewport's
+     * exact aspect ratio (portrait OR landscape) so there are zero black letterbox bars while
+     * keeping pixel fill-rate snappy for software/Zink/XRender compositing.
+     */
+    fun computeAutoFitResolution(
+        viewportWidthPx: Int,
+        viewportHeightPx: Int,
+        maxLongEdge: Int = 1600
+    ): Pair<Int, Int> {
+        val vw = viewportWidthPx.coerceAtLeast(320)
+        val vh = viewportHeightPx.coerceAtLeast(320)
+        val longEdge = maxOf(vw, vh)
+        val clampedMax = maxLongEdge.coerceIn(720, 2560)
+        val scale = if (longEdge > clampedMax) clampedMax.toFloat() / longEdge.toFloat() else 1f
+        val targetW = ((vw * scale).toInt().coerceIn(480, 3840) and 1.inv()).coerceAtLeast(480)
+        val targetH = ((vh * scale).toInt().coerceIn(480, 2160) and 1.inv()).coerceAtLeast(480)
+        return targetW to targetH
+    }
+
     @Immutable
     data class SnapLinuxContainerConfig(
         val containerId: String,
@@ -108,6 +128,9 @@ object SnapLinuxContainerConfigStore {
         val scalingMode: DisplayScalingMode = DisplayScalingMode.ASPECT_FIT,
         val vsyncEnabled: Boolean = true,
         val autoFullscreenLandscape: Boolean = false,
+        val autoFitOrientation: Boolean = true,
+        val showLivePerfHud: Boolean = true,
+        val autoSyncClipboard: Boolean = true,
         // Theme & Layout
         val desktopLayout: SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout =
             SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
@@ -155,7 +178,7 @@ object SnapLinuxContainerConfigStore {
             get() = (dpi.coerceIn(96, 240) / 96f).coerceIn(1.0f, 2.5f)
 
         val resolutionLabel: String
-            get() = "${screenWidth.coerceIn(640, 4096)}×${screenHeight.coerceIn(480, 2160)}"
+            get() = "${screenWidth.coerceIn(480, 4096)}×${screenHeight.coerceIn(480, 2160)}"
     }
 
     /**
@@ -274,12 +297,15 @@ object SnapLinuxContainerConfigStore {
         appendLine("  \"distroId\": \"${esc(c.distroId)}\",")
         appendLine("  \"desktopProfileId\": \"${esc(c.desktopProfileId)}\",")
         appendLine("  \"resolutionPresetId\": \"${esc(c.resolutionPresetId)}\",")
-        appendLine("  \"screenWidth\": ${c.screenWidth.coerceIn(640, 4096)},")
+        appendLine("  \"screenWidth\": ${c.screenWidth.coerceIn(480, 4096)},")
         appendLine("  \"screenHeight\": ${c.screenHeight.coerceIn(480, 2160)},")
         appendLine("  \"dpi\": ${c.dpi.coerceIn(96, 240)},")
         appendLine("  \"scalingMode\": \"${esc(c.scalingMode.id)}\",")
         appendLine("  \"vsyncEnabled\": ${c.vsyncEnabled},")
         appendLine("  \"autoFullscreenLandscape\": ${c.autoFullscreenLandscape},")
+        appendLine("  \"autoFitOrientation\": ${c.autoFitOrientation},")
+        appendLine("  \"showLivePerfHud\": ${c.showLivePerfHud},")
+        appendLine("  \"autoSyncClipboard\": ${c.autoSyncClipboard},")
         appendLine("  \"desktopLayout\": \"${esc(c.desktopLayout.id)}\",")
         appendLine("  \"themeId\": \"${esc(c.themeId.id)}\",")
         appendLine("  \"accentColorHex\": \"${esc(c.accentColorHex)}\",")
@@ -337,12 +363,15 @@ object SnapLinuxContainerConfigStore {
             distroId = str("distroId", "alpine_3_21"),
             desktopProfileId = str("desktopProfileId", SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20.id),
             resolutionPresetId = str("resolutionPresetId", ResolutionPreset.HD_720P.id),
-            screenWidth = intVal("screenWidth", 1280).coerceIn(640, 4096),
+            screenWidth = intVal("screenWidth", 1280).coerceIn(480, 4096),
             screenHeight = intVal("screenHeight", 720).coerceIn(480, 2160),
             dpi = intVal("dpi", 120).coerceIn(96, 240),
             scalingMode = DisplayScalingMode.fromId(str("scalingMode", DisplayScalingMode.ASPECT_FIT.id)),
             vsyncEnabled = boolVal("vsyncEnabled", true),
             autoFullscreenLandscape = boolVal("autoFullscreenLandscape", false),
+            autoFitOrientation = boolVal("autoFitOrientation", true),
+            showLivePerfHud = boolVal("showLivePerfHud", true),
+            autoSyncClipboard = boolVal("autoSyncClipboard", true),
             desktopLayout = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.fromId(str("desktopLayout", "win11_centered")),
             themeId = theme,
             accentColorHex = str("accentColorHex", "#0EA5E9"),
