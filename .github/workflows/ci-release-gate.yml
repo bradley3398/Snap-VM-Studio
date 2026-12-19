@@ -103,23 +103,35 @@ jobs:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
-        run: "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+        run: |
+          set -o pipefail
+          if ! "$GRADLE_CMD" :app:verifyPermanentSigningKey :app:testDebugUnitTest --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace 2>&1 | tee build-unit-test.log; then
+            echo "=== CONCISE FAILURE SUMMARY ==="
+            grep -nE "^(> Task .* FAILED|FAILURE:|\* What went wrong:|Caused by:|e: |.* > .* FAILED|.*GradleException)" build-unit-test.log | tail -n 40 || tail -n 40 build-unit-test.log
+            exit 1
+          fi
 
       - name: Print JUnit Test Failure Details
         if: failure()
         run: |
           python3 - <<'PYEOF'
-          import glob, xml.etree.ElementTree as ET
+          import glob, os, xml.etree.ElementTree as ET
           files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          found = False
           for path in files:
               root = ET.parse(path).getroot()
               for tc in root.findall("testcase"):
                   for tag in ("failure", "error"):
                       node = tc.find(tag)
                       if node is not None:
+                          found = True
                           print(f"=== FAILED: {tc.attrib.get('classname')}.{tc.attrib.get('name')} ===")
                           print((node.attrib.get("message") or "")[:400])
                           print((node.text or "")[:1200])
+          if not found and os.path.isfile("build-unit-test.log"):
+              with open("build-unit-test.log", "r", encoding="utf-8", errors="replace") as f:
+                  print("=== GRADLE LOG EXCERPT ===")
+                  print("".join(f.readlines()[-100:]))
           PYEOF
 
       - name: Upload JUnit Test Reports
@@ -135,7 +147,8 @@ jobs:
           SNAPPY_API_KEY: ${{ secrets.SNAPPY_API_KEY }}
           SNAPPY_API_KEY_BACKUP: ${{ secrets.SNAPPY_API_KEY_BACKUP }}
           SNAPPY_API_KEY_TERTIARY: ${{ secrets.SNAPPY_API_KEY_TERTIARY }}
-        run: "$GRADLE_CMD" :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
+        run: |
+          "$GRADLE_CMD" :app:assembleDebug --no-configuration-cache --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --console=plain --stacktrace
 
       - name: Verify 16 KB ELF Segment Alignment (0x4000) & Permanent Cert in Built APK
         run: |
