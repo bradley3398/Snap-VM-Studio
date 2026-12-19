@@ -772,14 +772,14 @@ object UniversalAutoConfigEngine {
             wineConfig = defaultWineConfig
         )
 
-        val nativeLibDir = context.applicationInfo.nativeLibraryDir
+        val nativeLibDir = context.applicationInfo?.nativeLibraryDir.orEmpty()
         val (_, fexInterpOk) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
             nativeLibDir, filesDir, "libFEXInterpreter.so"
         )
         val (_, fexEmuOk) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(
             nativeLibDir, filesDir, "libfex_emu.so"
         )
-        val box64Bin = File(nativeLibDir, "libbox64.so").takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
+        val box64Bin = nativeLibDir.takeIf { it.isNotBlank() }?.let { File(it, "libbox64.so") }?.takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
             ?: File(filesDir, "engines/libbox64.so").takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
             ?: File(filesDir, "engines/libwowbox64.so").takeIf { QemuVirtualizationEngine.isValidElfBinary(it) }
         val activeTrans = when {
@@ -791,7 +791,7 @@ object UniversalAutoConfigEngine {
 
         val isInstalled = wineRootfs != null && Box64WineRootfsHelper.hasRealWineElfBinaries(wineRootfs)
         val summary = if (isInstalled) {
-            "${wineCfg.presetTitle} auto-configured! Proton 11 / 10 ready (${wineRootfs?.name}), GPU: ${wineCfg.gpuDriverRoute.displayName}, Translator: $activeTrans."
+            "${wineCfg.presetTitle} auto-configured! Proton 11 / 10 ready (${wineRootfs.name}), GPU: ${wineCfg.gpuDriverRoute.displayName}, Translator: $activeTrans."
         } else {
             "${wineCfg.presetTitle} thin prefix staged. Download Android Bionic Proton 11 / 10 Runtime Pack to execute Windows binaries."
         }

@@ -1567,10 +1567,14 @@ data class WineContainerConfig(
                 // LIBGL_ALWAYS_SOFTWARE is gated dynamically by WineLaunchSpecBuilder only if libGL.so.1 exists
             }
         }
+        val shaderCacheKey = "${graphicsDriver.name}_${customTurnipDriverId.orEmpty().ifBlank { "builtin" }}_${dxWrapper.name}"
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_-]"), "_")
+            .take(64)
         if (mesaShaderCacheEnabled) {
             env["MESA_SHADER_CACHE_DISABLE"] = "false"
             env["MESA_SHADER_CACHE_MAX_SIZE"] = SnapVmUserspaceContainerTuner.UFS4_SHADER_CACHE_MAX_SIZE_GIB
-            env["MESA_SHADER_CACHE_DIR"] = File(cacheDir, "mesa_shader_cache").apply { mkdirs() }.absolutePath
+            env["MESA_SHADER_CACHE_DIR"] = File(cacheDir, "mesa_shader_cache/$shaderCacheKey").apply { mkdirs() }.absolutePath
         } else {
             env["MESA_SHADER_CACHE_DISABLE"] = "true"
         }
@@ -1667,21 +1671,29 @@ data class WineContainerConfig(
         }
         env["WINEDLLOVERRIDES"] = overrideParts.joinToString(";")
 
-        // DXVK / VKD3D / WineD3D-Vulkan cache & async tuning
+        // DXVK / VKD3D / WineD3D-Vulkan cache & async tuning (isolated per driver + wrapper)
         val isDxvkFamily = dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC ||
             dxWrapper == WineDxWrapperOption.DXVK_SAREK ||
             dxWrapper == WineDxWrapperOption.DXVK_STANDARD ||
             dxWrapper == WineDxWrapperOption.VKD3D_PROTON
         if (isDxvkFamily) {
-            env["DXVK_ASYNC"] = if (dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC || dxWrapper == WineDxWrapperOption.DXVK_SAREK) "1" else "0"
+            val useAsync = dxvkAsyncEnabled ||
+                dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC ||
+                dxWrapper == WineDxWrapperOption.DXVK_SAREK
+            env["DXVK_ASYNC"] = if (useAsync) "1" else "0"
             env["DXVK_GPLASYNCCACHE"] = if (dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC) "1" else "0"
             env["DXVK_STATE_CACHE"] = "1"
-            env["DXVK_STATE_CACHE_PATH"] = File(cacheDir, "dxvk_cache").apply { mkdirs() }.absolutePath
+            env["DXVK_STATE_CACHE_PATH"] = File(cacheDir, "dxvk_cache/$shaderCacheKey").apply { mkdirs() }.absolutePath
             if (dxWrapper == WineDxWrapperOption.VKD3D_PROTON) {
-                env["VKD3D_CONFIG"] = "dxr11,force_static_cbv"
-                env["VKD3D_SHADER_CACHE_PATH"] = File(cacheDir, "vkd3d_cache").apply { mkdirs() }.absolutePath
+                val baseVkd3d = if (vkd3dConfigMode != "default" && vkd3dConfigMode.isNotBlank()) {
+                    vkd3dConfigMode
+                } else {
+                    "dxr11,force_static_cbv"
+                }
+                env["VKD3D_CONFIG"] = baseVkd3d
+                env["VKD3D_SHADER_CACHE_PATH"] = File(cacheDir, "vkd3d_cache/$shaderCacheKey").apply { mkdirs() }.absolutePath
             }
-            if (showFpsOverlay) {
+            if (showFpsOverlay && env["DXVK_HUD"].isNullOrBlank()) {
                 env["DXVK_HUD"] = "fps,gpuload,frametimes,api,version"
             }
         } else {

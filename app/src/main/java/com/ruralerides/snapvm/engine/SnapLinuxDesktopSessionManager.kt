@@ -1703,7 +1703,9 @@ object SnapLinuxDesktopSessionManager {
             }.onFailure { err ->
                 appendLog("[SnapLinux-Snapshot ERROR] Restore failed: ${err.message}")
             }
-            onComplete(res)
+            withContext(Dispatchers.Main) {
+                onComplete(res)
+            }
         }
     }
 
@@ -1712,12 +1714,15 @@ object SnapLinuxDesktopSessionManager {
      */
     fun restartActiveSession(context: Context) {
         val inst = activeInstance ?: return
-        val freshCfg = SnapLinuxContainerConfigStore.loadConfig(inst.containerDir) ?: inst.config
-        deployDesktop(
-            context = context,
-            distro = inst.copy(config = freshCfg, desktopProfile = freshCfg.desktopProfile),
-            forceRestart = true
-        )
+        val appCtx = context.applicationContext
+        scope.launch {
+            val freshCfg = SnapLinuxContainerConfigStore.loadConfig(inst.containerDir) ?: inst.config
+            deployDesktop(
+                context = appCtx,
+                distro = inst.copy(config = freshCfg, desktopProfile = freshCfg.desktopProfile),
+                forceRestart = true
+            )
+        }
     }
 
     suspend fun stopDesktop() = withContext(Dispatchers.IO) {

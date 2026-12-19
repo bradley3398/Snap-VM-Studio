@@ -944,8 +944,11 @@ fun WineContainerViewerScreen(
                                         onDrag = { change, dragAmount ->
                                             change.consume()
                                             if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
-                                                cursorX = (cursorX + dragAmount.x * pointerSpeedScale).coerceIn(0f, (frameWidth - 1).toFloat())
-                                                cursorY = (cursorY + dragAmount.y * pointerSpeedScale).coerceIn(0f, (frameHeight - 1).toFloat())
+                                                // Smooth quadratic acceleration: slow drags stay pixel-accurate, fast swipes glide across 1080p
+                                                val dist = kotlin.math.hypot(dragAmount.x, dragAmount.y)
+                                                val accel = (1.0f + (dist / 24f).coerceIn(0f, 1.4f)) * pointerSpeedScale
+                                                cursorX = (cursorX + dragAmount.x * accel).coerceIn(0f, (frameWidth - 1).toFloat())
+                                                cursorY = (cursorY + dragAmount.y * accel).coerceIn(0f, (frameHeight - 1).toFloat())
                                                 onSendPointer(0, cursorX.toInt(), cursorY.toInt())
                                             } else {
                                                 val (gx, gy) = mapTouchToWineCoords(
@@ -960,13 +963,23 @@ fun WineContainerViewerScreen(
                                             if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
                                                 onSendPointer(0, cursorX.toInt(), cursorY.toInt())
                                             }
+                                        },
+                                        onDragCancel = {
+                                            // Always release left button so interrupted drags never leave X11 button stuck DOWN
+                                            onSendPointer(0, cursorX.toInt(), cursorY.toInt())
                                         }
                                     )
                                 }
                                 .pointerInput(frameWidth, frameHeight, scalingMode, canvasSize) {
                                     awaitPointerEventScope {
+                                        var prevTwoFingerY = 0f
+                                        var twoFingerActive = false
+                                        var twoFingerAccumScroll = 0f
+                                        var twoFingerMoved = false
+                                        var twoFingerDownTimeMs = 0L
                                         while (true) {
                                             val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            val active = event.changes.filter { it.pressed }
                                             if (event.changes.size >= 2) {
                                                 val samples = event.changes.map { change ->
                                                     val (gx, gy) = mapTouchToWineCoords(
@@ -980,6 +993,50 @@ fun WineContainerViewerScreen(
                                                     )
                                                 }
                                                 onSendMultiTouch(samples)
+                                            }
+                                            if (active.size == 2) {
+                                                val avgY = (active[0].position.y + active[1].position.y) * 0.5f
+                                                if (!twoFingerActive) {
+                                                    twoFingerActive = true
+                                                    prevTwoFingerY = avgY
+                                                    twoFingerAccumScroll = 0f
+                                                    twoFingerMoved = false
+                                                    twoFingerDownTimeMs = System.currentTimeMillis()
+                                                } else {
+                                                    val dy = avgY - prevTwoFingerY
+                                                    prevTwoFingerY = avgY
+                                                    if (kotlin.math.abs(dy) > 2f) {
+                                                        twoFingerMoved = true
+                                                    }
+                                                    twoFingerAccumScroll += dy
+                                                    val stepPx = 28f
+                                                    if (kotlin.math.abs(twoFingerAccumScroll) >= stepPx) {
+                                                        val wheelMask = if (twoFingerAccumScroll > 0f) 8 else 16 // X11 button 4 (Up) / 5 (Down)
+                                                        twoFingerAccumScroll = 0f
+                                                        val sx = cursorX.toInt().coerceIn(0, frameWidth - 1)
+                                                        val sy = cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                        scope.launch {
+                                                            onSendPointer(wheelMask, sx, sy)
+                                                            delay(16L)
+                                                            onSendPointer(0, sx, sy)
+                                                        }
+                                                    }
+                                                }
+                                            } else if (twoFingerActive && active.isEmpty()) {
+                                                val elapsed = System.currentTimeMillis() - twoFingerDownTimeMs
+                                                if (!twoFingerMoved && elapsed in 1L..320L) {
+                                                    // Two-finger quick tap -> Right-Click context menu
+                                                    val rx = cursorX.toInt().coerceIn(0, frameWidth - 1)
+                                                    val ry = cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                    scope.launch {
+                                                        onSendPointer(4, rx, ry)
+                                                        delay(55L)
+                                                        onSendPointer(0, rx, ry)
+                                                    }
+                                                }
+                                                twoFingerActive = false
+                                                twoFingerAccumScroll = 0f
+                                                twoFingerMoved = false
                                             }
                                         }
                                     }
@@ -1139,7 +1196,7 @@ fun WineContainerViewerScreen(
                                                     onEnterPipMode = onEnterPipMode,
                                                     onOpenPowerInspector = onOpenPowerInspector,
                                                     onCaptureScreenshot = {
-                                                        val bmp = runCatching { wineX11Frame?.asAndroidBitmap() }.getOrNull()
+                                                        val bmp = runCatching { wineX11Frame.asAndroidBitmap() }.getOrNull()
                                                         onCaptureScreenshotPng(bmp)
                                                     }
                                                 )

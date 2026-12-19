@@ -338,13 +338,14 @@ object WinlatorSysrootProvisioner {
     ): RequiredLibrariesAudit {
         val filesDir = context.filesDir
         val assetsDir = File(filesDir, "assets")
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val nativeDirPath = context.applicationInfo?.nativeLibraryDir.orEmpty()
+        val nativeDir = if (nativeDirPath.isNotBlank()) File(nativeDirPath) else null
 
         // ── 1. QEMU VM Runtime & Firmware ───────────────────────────────────────────────────────
-        val aarch64So = File(nativeDir, "libqemu-system-aarch64.so")
-        val hasAarch64So = (aarch64So.exists() && aarch64So.length() > 100_000L) || preFlight.aarch64BinaryExists
-        val x8664So = File(nativeDir, "libqemu-system-x86_64.so")
-        val hasX8664So = (x8664So.exists() && x8664So.length() > 100_000L) || preFlight.x8664BinaryExists
+        val aarch64So = nativeDir?.let { File(it, "libqemu-system-aarch64.so") }
+        val hasAarch64So = (aarch64So != null && aarch64So.exists() && aarch64So.length() > 100_000L) || preFlight.aarch64BinaryExists
+        val x8664So = nativeDir?.let { File(it, "libqemu-system-x86_64.so") }
+        val hasX8664So = (x8664So != null && x8664So.exists() && x8664So.length() > 100_000L) || preFlight.x8664BinaryExists
 
         val edk2Candidates = listOf(
             File(assetsDir, "QEMU_EFI.fd"),
@@ -365,7 +366,7 @@ object WinlatorSysrootProvisioner {
                 stack = "VM",
                 title = "QEMU ARM64 Engine (libqemu-system-aarch64.so)",
                 detail = if (hasAarch64So) {
-                    val mb = String.format(java.util.Locale.US, "%.1f MB", aarch64So.length() / (1024.0 * 1024.0))
+                    val mb = String.format(java.util.Locale.US, "%.1f MB", (aarch64So?.length() ?: 0L) / (1024.0 * 1024.0))
                     "Installed in nativeLibraryDir ($mb • ${preFlight.installedNativeSoFiles.size} 16KB-safe ELF libs, ${preFlight.missingTermuxSharedLibs.size} missing)"
                 } else {
                     "Missing from nativeLibraryDir — install via Play Feature Delivery / APK jniLibs"
@@ -377,7 +378,7 @@ object WinlatorSysrootProvisioner {
                 stack = "VM",
                 title = "QEMU x86_64 Engine (libqemu-system-x86_64.so)",
                 detail = if (hasX8664So) {
-                    val mb = String.format(java.util.Locale.US, "%.1f MB", x8664So.length() / (1024.0 * 1024.0))
+                    val mb = String.format(java.util.Locale.US, "%.1f MB", (x8664So?.length() ?: 0L) / (1024.0 * 1024.0))
                     "Installed in nativeLibraryDir ($mb • VirGL 3D=${if (preFlight.virglServerExists) "READY" else "OFF"})"
                 } else {
                     "Missing from nativeLibraryDir — install via Play Feature Delivery / APK jniLibs"

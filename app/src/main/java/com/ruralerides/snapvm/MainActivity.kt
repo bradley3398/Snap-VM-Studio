@@ -19,8 +19,13 @@ import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -151,8 +156,12 @@ import com.ruralerides.snapvm.ui.screens.SnapQemuVmViewer
 import com.ruralerides.snapvm.ui.screens.SnapWineDesktopViewer
 import com.ruralerides.snapvm.ui.screens.snapcore.SnapUefiStudioSheet
 import com.ruralerides.snapvm.ui.components.AiVmAdvisorDialog
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
+import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
 import com.ruralerides.snapvm.ui.components.SnapOsHudPillOverlay
 import com.ruralerides.snapvm.ui.components.SnapSpotlightOverlay
+import com.ruralerides.snapvm.ui.components.SnapStartupSplashScreen
 import com.ruralerides.snapvm.ui.components.StudioCommandPaletteDialog
 import com.ruralerides.snapvm.ui.components.VmDeepInspectorDialog
 import androidx.compose.ui.graphics.Brush
@@ -231,7 +240,9 @@ class MainActivity : FragmentActivity() {
         if (incoming == null) return
         val action = incoming.action ?: return
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) return
-        val uri = incoming.data ?: @Suppress("DEPRECATION") incoming.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM) ?: return
+        val uri = incoming.data ?: runCatching {
+            androidx.core.content.IntentCompat.getParcelableExtra(incoming, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+        }.getOrNull() ?: return
         val appCtx = applicationContext
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
@@ -305,8 +316,25 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { splashProvider ->
+            val splashView = splashProvider.view
+            splashView.animate()
+                .alpha(0f)
+                .scaleX(1.04f)
+                .scaleY(1.04f)
+                .setDuration(220L)
+                .withEndAction { splashProvider.remove() }
+                .start()
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Cold-start-only splash gate: never replay on Activity recreation/rotation/resume
+        if (savedInstanceState != null) {
+            vmViewModel.completeStartupSplashTransition()
+        } else {
+            vmViewModel.startColdStartupScanIfNeeded()
+        }
         // Automatically sweep orphaned <cacheDir>/sandbox_* folders left behind by a force-close
         val appCacheDir = cacheDir
         lifecycleScope.launch(Dispatchers.IO) {
@@ -316,13 +344,26 @@ class MainActivity : FragmentActivity() {
         handleIncomingWindowsFileIntent(intent)
         setContent {
             val osTheme by vmViewModel.osTheme.collectAsStateWithLifecycle()
+            val startupScanState by vmViewModel.startupScanState.collectAsStateWithLifecycle()
             MyApplicationTheme(osTheme = osTheme) {
-                SnapVmStudioApp(
-                    vmViewModel = vmViewModel,
-                    isInPipMode = isInPipMode,
-                    onEnterPipMode = { enterVmPictureInPictureMode() },
-                    onAuthenticateBiometric = { title, ok -> authenticateBiometric(title, ok) }
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    SnapVmStudioApp(
+                        vmViewModel = vmViewModel,
+                        isInPipMode = isInPipMode,
+                        onEnterPipMode = { enterVmPictureInPictureMode() },
+                        onAuthenticateBiometric = { title, ok -> authenticateBiometric(title, ok) }
+                    )
+                    AnimatedVisibility(
+                        visible = startupScanState.shouldShowSplash,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(340)) + scaleOut(targetScale = 1.03f, animationSpec = tween(340))
+                    ) {
+                        SnapStartupSplashScreen(
+                            scanState = startupScanState,
+                            onEnterWorkspace = { vmViewModel.completeStartupSplashTransition() }
+                        )
+                    }
+                }
             }
         }
     }
@@ -2835,15 +2876,14 @@ private fun SnapVmTopAppBar(
                         if (tokens.hasTrafficLights) {
                             MacTrafficLightDots(dotSize = 10.dp)
                             Spacer(modifier = Modifier.width(8.dp))
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.DeveloperBoard,
-                                contentDescription = "SnapVM Studio Logo",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
                         }
+                        SnapEcosystemLogo(
+                            kind = SnapEcosystemLogoKind.SNAPVM_STUDIO,
+                            size = 24.dp,
+                            style = SnapLogoBadgeStyle.ROUNDED_BADGE,
+                            contentDescription = "SnapVM Studio Logo"
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "SnapVM Studio",
                             style = if (tokens.useMonospaceHeaders) {
@@ -3017,12 +3057,13 @@ private fun SnapVmTopAppBar(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Computer,
-                                    contentDescription = "Virtual Machines Mode",
-                                    modifier = Modifier.size(16.dp)
+                                SnapEcosystemLogo(
+                                    kind = SnapEcosystemLogoKind.QEMU,
+                                    size = 18.dp,
+                                    style = SnapLogoBadgeStyle.NONE,
+                                    contentDescription = "Virtual Machines Mode"
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = vmLabel,
                                     style = MaterialTheme.typography.labelMedium,
@@ -3051,12 +3092,13 @@ private fun SnapVmTopAppBar(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Apps,
-                                    contentDescription = "Wine Containers Mode",
-                                    modifier = Modifier.size(16.dp)
+                                SnapEcosystemLogo(
+                                    kind = SnapEcosystemLogoKind.WINE,
+                                    size = 18.dp,
+                                    style = SnapLogoBadgeStyle.NONE,
+                                    contentDescription = "Wine Containers Mode"
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = wineLabel,
                                     style = MaterialTheme.typography.labelMedium,
@@ -3071,8 +3113,8 @@ private fun SnapVmTopAppBar(
                         Surface(
                             onClick = onOpenSnapOsV2Hub,
                             shape = RoundedCornerShape(11.dp),
-                            color = if (snapOsSelected) Color(0xFF00D4FF) else Color.Transparent,
-                            contentColor = if (snapOsSelected) Color(0xFF0B0F14) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (snapOsSelected) MaterialTheme.colorScheme.tertiary else Color.Transparent,
+                            contentColor = if (snapOsSelected) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -3085,12 +3127,13 @@ private fun SnapVmTopAppBar(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeveloperBoard,
-                                    contentDescription = "SnapOS v2 Suite",
-                                    modifier = Modifier.size(16.dp)
+                                SnapEcosystemLogo(
+                                    kind = SnapEcosystemLogoKind.LINUX,
+                                    size = 18.dp,
+                                    style = SnapLogoBadgeStyle.NONE,
+                                    contentDescription = "SnapOS v2 Suite"
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = "SnapOS v2",
                                     style = MaterialTheme.typography.labelMedium,

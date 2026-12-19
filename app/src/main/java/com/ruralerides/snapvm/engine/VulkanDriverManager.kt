@@ -211,13 +211,18 @@ object VulkanDriverManager {
             ?.takeIf { it.isNotBlank() }
 
     fun setActiveDriverId(context: Context, driverId: String?) {
+        val prevId = getActiveDriverId(context)
+        val normalizedNext = driverId?.takeIf { it.isNotBlank() }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .apply {
-                if (driverId.isNullOrBlank()) remove(KEY_ACTIVE_DRIVER_ID)
-                else putString(KEY_ACTIVE_DRIVER_ID, driverId)
+                if (normalizedNext == null) remove(KEY_ACTIVE_DRIVER_ID)
+                else putString(KEY_ACTIVE_DRIVER_ID, normalizedNext)
             }
             .apply()
+        if (prevId != normalizedNext) {
+            runCatching { clearShaderCache(context) }
+        }
     }
 
     fun getActiveDriver(context: Context): InstalledTurnipDriver? {
@@ -613,17 +618,30 @@ object VulkanDriverManager {
 
     private fun extractArchiveToDriverDir(inputStream: InputStream, destDir: File): Int {
         var count = 0
+        val canonicalDest = destDir.canonicalFile
         ZipInputStream(inputStream).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                val normEntry = entry.name.replace('\\', '/')
+                if (normEntry.split('/').any { it == ".." }) {
+                    throw SecurityException("Blocked unsafe path traversal entry in driver archive: ${entry.name}")
+                }
                 if (!entry.isDirectory) {
-                    val fileName = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                    val fileName = normEntry.substringAfterLast('/')
                     if (fileName.endsWith(".so", ignoreCase = true) || fileName.equals("meta.json", ignoreCase = true)) {
-                        val outFile = File(destDir, fileName)
+                        val outFile = File(canonicalDest, fileName)
+                        if (!outFile.canonicalFile.path.startsWith(canonicalDest.path + File.separator)) {
+                            throw SecurityException("Driver archive entry escaped destination directory: ${entry.name}")
+                        }
                         FileOutputStream(outFile).use { fos ->
                             zis.copyTo(fos, 32768)
                         }
                         if (fileName.endsWith(".so", ignoreCase = true)) {
+                            val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(outFile)
+                            if (!soAudit.isValid) {
+                                runCatching { outFile.delete() }
+                                throw IllegalArgumentException(soAudit.reason)
+                            }
                             outFile.setReadable(true, false)
                             outFile.setExecutable(true, false)
                             count++

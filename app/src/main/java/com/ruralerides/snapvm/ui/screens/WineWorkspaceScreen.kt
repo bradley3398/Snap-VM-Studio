@@ -122,6 +122,9 @@ import com.ruralerides.snapvm.ui.components.WinePowerInspectorSheet
 import com.ruralerides.snapvm.ui.components.WinePrefixFileBrowserSheet
 import com.ruralerides.snapvm.ui.components.WineSmokeTestCard
 import com.ruralerides.snapvm.ui.components.WineSnapshotsAndCloneSheet
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
+import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
 import com.ruralerides.snapvm.ui.components.WineSoLibrariesLinkerSheet
 import com.ruralerides.snapvm.ui.components.WineToolsPanelSheet
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
@@ -1105,12 +1108,20 @@ private fun WineContainerCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(if (isRunning) Color(0xFF10B981) else Color(0xFF38BDF8))
-                )
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    SnapEcosystemLogo(
+                        kind = SnapEcosystemLogoKind.WINE,
+                        size = 34.dp,
+                        style = SnapLogoBadgeStyle.ROUNDED_BADGE,
+                        contentDescription = "Wine Container Logo"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (isRunning) Color(0xFF10B981) else MaterialTheme.colorScheme.secondary)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = vm.name,
@@ -1573,141 +1584,101 @@ private fun WineBinariesTab(
     val fexOk = fexAudit.second
     val fexDiag = fexAudit.third
 
-    val vanillaWineReady = remember(vanillaWineState?.phase, vanillaWineState?.downloadedBytes, context) {
-        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.VANILLA_WINE)
-    }
-    val protonReady = remember(wineState?.phase, wineState?.downloadedBytes, context) {
-        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_9_0)
-    }
-    val proton11X64Ready = remember(proton11X64State?.phase, proton11X64State?.downloadedBytes, context) {
-        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_11_X64)
-    }
-    val proton11Arm64EcReady = remember(proton11Arm64EcState?.phase, proton11Arm64EcState?.downloadedBytes, context) {
-        Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC)
-    }
-    val wineReady = vanillaWineReady || protonReady || proton11X64Ready || proton11Arm64EcReady
-    val sysrootReady = remember(sysrootState?.phase, sysrootState?.downloadedBytes, sysrootState?.statusMessage, context) {
-        WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(context.filesDir)
-    }
-
-    val box86File = remember(nativeLibraryDir) {
-        listOf(File(context.filesDir, "engines/libbox86.so"), File(context.filesDir, "bin/libbox86.so"))
-            .firstOrNull { it.exists() } ?: File(context.filesDir, "engines/libbox86.so")
-    }
-    val box86Ok = remember(box86File, box86State?.phase) { box86File.exists() && box86File.length() > 0L }
-
-    val monoInstalled = remember(monoState?.phase, monoState?.downloadedBytes, context) {
-        monoState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.isMonoInstalled(context.filesDir)
-    }
-    val geckoInstalled = remember(geckoState?.phase, geckoState?.downloadedBytes, context) {
-        geckoState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.isGeckoInstalled(context.filesDir)
-    }
-    val gstreamerInstalled = remember(gstreamerState?.phase, gstreamerState?.downloadedBytes, context) {
-        gstreamerState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            WinlatorSysrootProvisioner.areWineCodecsAndDriversInstalled(File(context.filesDir, "bionic_arm64_sysroot"))
-    }
-    val dxvkInstalled = remember(dxvkState?.phase, dxvkState?.downloadedBytes, context) {
-        dxvkState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_dxvk").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
-            }
-    }
-    val vkd3dInstalled = remember(vkd3dState?.phase, vkd3dState?.downloadedBytes, context) {
-        vkd3dState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_vkd3d").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d12.dll", ignoreCase = true) || it.name.equals("d3d12core.dll", ignoreCase = true)) }
-            }
-    }
-    val dxvkGplAsyncInstalled = remember(dxvkGplAsyncState?.phase, dxvkGplAsyncState?.downloadedBytes, context) {
-        dxvkGplAsyncState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_dxvk_gplasync").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
-            }
-    }
-    val dxvkLegacyInstalled = remember(dxvkLegacyState?.phase, dxvkLegacyState?.downloadedBytes, context) {
-        dxvkLegacyState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_dxvk_legacy").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("d3d11.dll", ignoreCase = true) || it.name.equals("d3d9.dll", ignoreCase = true)) }
-            }
-    }
-    val dxvkNvapiInstalled = remember(dxvkNvapiState?.phase, dxvkNvapiState?.downloadedBytes, context) {
-        dxvkNvapiState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_dxvk_nvapi").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.equals("nvapi64.dll", ignoreCase = true) || it.name.equals("nvapi.dll", ignoreCase = true)) }
-            }
-    }
-    val d8vkDdrawInstalled = remember(d8vkDdrawState?.phase, d8vkDdrawState?.downloadedBytes, context) {
-        d8vkDdrawState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_d8vk_ddraw").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.equals("ddraw.dll", ignoreCase = true) }
-            }
-    }
-    val faudioOpenalInstalled = remember(faudioOpenalState?.phase, faudioOpenalState?.downloadedBytes, context) {
-        faudioOpenalState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_faudio_openal").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }
-            }
-    }
-    val turnipVkInstalled = remember(turnipVkState?.phase, turnipVkState?.downloadedBytes, context) {
-        turnipVkState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_turnip_vk").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".so", ignoreCase = true) || it.name.endsWith(".json", ignoreCase = true)) }
-            }
-    }
-    val zinkMesaGlInstalled = remember(zinkMesaGlState?.phase, zinkMesaGlState?.downloadedBytes, context) {
-        zinkMesaGlState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_zink_mesa").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.length() > 1024L }
-            }
-    }
-    val geckoX86Installed = remember(geckoX86State?.phase, geckoX86State?.downloadedBytes, context) {
-        geckoX86State?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_rootfs/share/wine/gecko").let { dir ->
-                dir.isDirectory && dir.listFiles()?.any { it.name.contains("x86", true) && !it.name.contains("x86_64", true) && it.length() > 1024L } == true
-            }
-    }
-    val fexcoreDllInstalled = remember(fexcoreDllState?.phase, fexcoreDllState?.downloadedBytes, context) {
-        fexcoreDllState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_fexcore_dlls").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".dll", true) || it.name.endsWith(".so", true)) }
-            }
-    }
-    val dxvkSarekInstalled = remember(dxvkSarekState?.phase, dxvkSarekState?.downloadedBytes, context) {
-        dxvkSarekState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_dxvk_sarek").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".dll", true) }
-            }
-    }
-    val d7vkInstalled = remember(d7vkState?.phase, d7vkState?.downloadedBytes, context) {
-        d7vkState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_d7vk").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".dll", true) }
-            }
-    }
-    val turnipA8xxInstalled = remember(turnipA8xxState?.phase, turnipA8xxState?.downloadedBytes, context) {
-        turnipA8xxState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_turnip_a8xx").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && it.name.endsWith(".so", true) }
-            }
-    }
-    val coreFontsInstalled = remember(coreFontsState?.phase, coreFontsState?.downloadedBytes, context) {
-        coreFontsState?.phase == AssetDownloadPhase.VERIFIED_READY ||
-            File(context.filesDir, "wine_core_fonts").let { dir ->
-                dir.isDirectory && dir.walkTopDown().any { it.isFile && (it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true)) }
-            }
-    }
-
-    val wineBinaryInventory = remember(
-        nativeLibraryDir, box64Ok, fexOk, box86Ok, wineReady, vanillaWineReady, protonReady,
-        sysrootReady, monoInstalled, geckoInstalled, geckoX86Installed, fexcoreDllInstalled,
-        dxvkInstalled, dxvkSarekInstalled, d7vkInstalled, gstreamerInstalled, vkd3dInstalled,
-        dxvkGplAsyncInstalled, dxvkLegacyInstalled, dxvkNvapiInstalled, d8vkDdrawInstalled,
-        faudioOpenalInstalled, turnipVkInstalled, turnipA8xxInstalled, zinkMesaGlInstalled, coreFontsInstalled
+    val phaseSignature = remember(
+        nativeLibraryDir,
+        vanillaWineState?.phase, wineState?.phase, proton11X64State?.phase, proton11Arm64EcState?.phase,
+        sysrootState?.phase, box86State?.phase, monoState?.phase, geckoState?.phase, gstreamerState?.phase,
+        dxvkState?.phase, vkd3dState?.phase, dxvkGplAsyncState?.phase, dxvkLegacyState?.phase,
+        dxvkNvapiState?.phase, d8vkDdrawState?.phase, faudioOpenalState?.phase, turnipVkState?.phase,
+        zinkMesaGlState?.phase, geckoX86State?.phase, fexcoreDllState?.phase, dxvkSarekState?.phase,
+        d7vkState?.phase, turnipA8xxState?.phase, coreFontsState?.phase, box64Ok, fexOk
     ) {
-        scanWineOnlyBinaryInventory(context.filesDir, nativeLibraryDir)
+        listOf(
+            nativeLibraryDir,
+            vanillaWineState?.phase, wineState?.phase, proton11X64State?.phase, proton11Arm64EcState?.phase,
+            sysrootState?.phase, box86State?.phase, monoState?.phase, geckoState?.phase, gstreamerState?.phase,
+            dxvkState?.phase, vkd3dState?.phase, dxvkGplAsyncState?.phase, dxvkLegacyState?.phase,
+            dxvkNvapiState?.phase, d8vkDdrawState?.phase, faudioOpenalState?.phase, turnipVkState?.phase,
+            zinkMesaGlState?.phase, geckoX86State?.phase, fexcoreDllState?.phase, dxvkSarekState?.phase,
+            d7vkState?.phase, turnipA8xxState?.phase, coreFontsState?.phase, box64Ok, fexOk
+        ).hashCode()
     }
+
+    val box86File = remember(context) {
+        File(context.filesDir, "engines/libbox86.so")
+    }
+
+    val diskScan by produceState(
+        initialValue = WineBinariesDiskScanState(),
+        key1 = phaseSignature,
+        key2 = context
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val filesDir = context.filesDir
+            fun hasMatchingFile(subDir: String, predicate: (File) -> Boolean): Boolean {
+                val dir = File(filesDir, subDir)
+                return dir.isDirectory && dir.walkTopDown().any { it.isFile && predicate(it) }
+            }
+            val b86 = listOf(File(filesDir, "engines/libbox86.so"), File(filesDir, "bin/libbox86.so"))
+                .firstOrNull { it.exists() && it.length() > 0L } != null
+            WineBinariesDiskScanState(
+                vanillaWineReady = Box64WineRootfsHelper.isRuntimeInstalled(filesDir, BionicWineRuntimeOption.VANILLA_WINE),
+                protonReady = Box64WineRootfsHelper.isRuntimeInstalled(filesDir, BionicWineRuntimeOption.PROTON_9_0),
+                proton11X64Ready = Box64WineRootfsHelper.isRuntimeInstalled(filesDir, BionicWineRuntimeOption.PROTON_11_X64),
+                proton11Arm64EcReady = Box64WineRootfsHelper.isRuntimeInstalled(filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC),
+                sysrootReady = WinlatorSysrootProvisioner.isBionicArm64SysrootInstalled(filesDir),
+                box86Ok = b86,
+                monoInstalled = com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.isMonoInstalled(filesDir),
+                geckoInstalled = com.ruralerides.snapvm.engine.WineMonoGeckoProvisioner.isGeckoInstalled(filesDir),
+                gstreamerInstalled = WinlatorSysrootProvisioner.areWineCodecsAndDriversInstalled(File(filesDir, "bionic_arm64_sysroot")),
+                dxvkInstalled = hasMatchingFile("wine_dxvk") { it.name.equals("d3d11.dll", true) || it.name.equals("d3d9.dll", true) },
+                vkd3dInstalled = hasMatchingFile("wine_vkd3d") { it.name.equals("d3d12.dll", true) || it.name.equals("d3d12core.dll", true) },
+                dxvkGplAsyncInstalled = hasMatchingFile("wine_dxvk_gplasync") { it.name.equals("d3d11.dll", true) || it.name.equals("d3d9.dll", true) },
+                dxvkLegacyInstalled = hasMatchingFile("wine_dxvk_legacy") { it.name.equals("d3d11.dll", true) || it.name.equals("d3d9.dll", true) },
+                dxvkNvapiInstalled = hasMatchingFile("wine_dxvk_nvapi") { it.name.equals("nvapi64.dll", true) || it.name.equals("nvapi.dll", true) },
+                d8vkDdrawInstalled = hasMatchingFile("wine_d8vk_ddraw") { it.name.equals("ddraw.dll", true) },
+                faudioOpenalInstalled = hasMatchingFile("wine_faudio_openal") { it.name.endsWith(".dll", true) },
+                turnipVkInstalled = hasMatchingFile("wine_turnip_vk") { it.name.endsWith(".so", true) || it.name.endsWith(".json", true) },
+                zinkMesaGlInstalled = hasMatchingFile("wine_zink_mesa") { it.length() > 1024L },
+                geckoX86Installed = File(filesDir, "wine_rootfs/share/wine/gecko").let { dir ->
+                    dir.isDirectory && dir.listFiles()?.any { it.name.contains("x86", true) && !it.name.contains("x86_64", true) && it.length() > 1024L } == true
+                },
+                fexcoreDllInstalled = hasMatchingFile("wine_fexcore_dlls") { it.name.endsWith(".dll", true) || it.name.endsWith(".so", true) },
+                dxvkSarekInstalled = hasMatchingFile("wine_dxvk_sarek") { it.name.endsWith(".dll", true) },
+                d7vkInstalled = hasMatchingFile("wine_d7vk") { it.name.endsWith(".dll", true) },
+                turnipA8xxInstalled = hasMatchingFile("wine_turnip_a8xx") { it.name.endsWith(".so", true) },
+                coreFontsInstalled = hasMatchingFile("wine_core_fonts") { it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true) },
+                wineBinaryInventory = scanWineOnlyBinaryInventory(filesDir, nativeLibraryDir)
+            )
+        }
+    }
+
+    val vanillaWineReady = diskScan.vanillaWineReady
+    val protonReady = diskScan.protonReady
+    val proton11X64Ready = diskScan.proton11X64Ready
+    val proton11Arm64EcReady = diskScan.proton11Arm64EcReady
+    val wineReady = vanillaWineReady || protonReady || proton11X64Ready || proton11Arm64EcReady
+    val sysrootReady = diskScan.sysrootReady
+    val box86Ok = diskScan.box86Ok
+    val monoInstalled = monoState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.monoInstalled
+    val geckoInstalled = geckoState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.geckoInstalled
+    val gstreamerInstalled = gstreamerState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.gstreamerInstalled
+    val dxvkInstalled = dxvkState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.dxvkInstalled
+    val vkd3dInstalled = vkd3dState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.vkd3dInstalled
+    val dxvkGplAsyncInstalled = dxvkGplAsyncState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.dxvkGplAsyncInstalled
+    val dxvkLegacyInstalled = dxvkLegacyState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.dxvkLegacyInstalled
+    val dxvkNvapiInstalled = dxvkNvapiState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.dxvkNvapiInstalled
+    val d8vkDdrawInstalled = d8vkDdrawState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.d8vkDdrawInstalled
+    val faudioOpenalInstalled = faudioOpenalState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.faudioOpenalInstalled
+    val turnipVkInstalled = turnipVkState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.turnipVkInstalled
+    val zinkMesaGlInstalled = zinkMesaGlState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.zinkMesaGlInstalled
+    val geckoX86Installed = geckoX86State?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.geckoX86Installed
+    val fexcoreDllInstalled = fexcoreDllState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.fexcoreDllInstalled
+    val dxvkSarekInstalled = dxvkSarekState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.dxvkSarekInstalled
+    val d7vkInstalled = d7vkState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.d7vkInstalled
+    val turnipA8xxInstalled = turnipA8xxState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.turnipA8xxInstalled
+    val coreFontsInstalled = coreFontsState?.phase == AssetDownloadPhase.VERIFIED_READY || diskScan.coreFontsInstalled
+    val wineBinaryInventory = diskScan.wineBinaryInventory
 
     Column(
         modifier = Modifier
@@ -2683,6 +2654,34 @@ private data class WineInventoryEntry(
     val name: String,
     val location: String,
     val sizeLabel: String
+)
+
+private data class WineBinariesDiskScanState(
+    val vanillaWineReady: Boolean = false,
+    val protonReady: Boolean = false,
+    val proton11X64Ready: Boolean = false,
+    val proton11Arm64EcReady: Boolean = false,
+    val sysrootReady: Boolean = false,
+    val box86Ok: Boolean = false,
+    val monoInstalled: Boolean = false,
+    val geckoInstalled: Boolean = false,
+    val gstreamerInstalled: Boolean = false,
+    val dxvkInstalled: Boolean = false,
+    val vkd3dInstalled: Boolean = false,
+    val dxvkGplAsyncInstalled: Boolean = false,
+    val dxvkLegacyInstalled: Boolean = false,
+    val dxvkNvapiInstalled: Boolean = false,
+    val d8vkDdrawInstalled: Boolean = false,
+    val faudioOpenalInstalled: Boolean = false,
+    val turnipVkInstalled: Boolean = false,
+    val zinkMesaGlInstalled: Boolean = false,
+    val geckoX86Installed: Boolean = false,
+    val fexcoreDllInstalled: Boolean = false,
+    val dxvkSarekInstalled: Boolean = false,
+    val d7vkInstalled: Boolean = false,
+    val turnipA8xxInstalled: Boolean = false,
+    val coreFontsInstalled: Boolean = false,
+    val wineBinaryInventory: List<WineInventoryEntry> = emptyList()
 )
 
 private fun scanWineOnlyBinaryInventory(filesDir: File, nativeLibraryDir: String): List<WineInventoryEntry> {

@@ -272,6 +272,7 @@ object WineAudioBridgeServer {
         activeClients.clear()
         acceptThread?.interrupt()
         acceptThread = null
+        resetAudioUnderrunCounter()
     }
 
     /**
@@ -297,8 +298,8 @@ object WineAudioBridgeServer {
                 syncWineAudioDriverRegistry(
                     prefixDir = prefixDir,
                     driver = "",
-                    sampleRateHz = config?.audioSampleRateHz ?: DEFAULT_SAMPLE_RATE_HZ,
-                    speakerConfig = config?.audioChannels ?: "2ch"
+                    sampleRateHz = config.audioSampleRateHz,
+                    speakerConfig = config.audioChannels
                 )
             }
             val logLine = "[WINE-AUDIO] driver=disabled server=none status=DISABLED"
@@ -561,9 +562,15 @@ object WineAudioBridgeServer {
             audioTrack = createPcmAudioTrack(DEFAULT_SAMPLE_RATE_HZ, DEFAULT_CHANNELS)
             audioTrack?.play()
 
+            val scaledScratch = ThreadLocal<ByteArray>()
             if (!looksLikePulseFrame) {
                 // Direct raw PCM 48kHz stereo S16LE stream — survive silent intervals cleanly
                 val buf = ByteArray(8192)
+                var lastUnderrunSnapshot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    audioTrack?.underrunCount ?: 0
+                } else {
+                    0
+                }
                 while (running.get() && !client.isClosed) {
                     val n = try {
                         inp.read(buf)
@@ -572,12 +579,18 @@ object WineAudioBridgeServer {
                     }
                     if (n < 0) break
                     if (n > 0 && audioTrack != null && !isMuted) {
-                        writeScaledPcm(audioTrack, buf, n)
+                        lastUnderrunSnapshot = writeScaledPcm(audioTrack, buf, n, scaledScratch, lastUnderrunSnapshot)
                     }
                 }
             } else {
-                // Handle PulseAudio native TCP frames cleanly (control packets on channel -1, audio data on channel >= 0)
+                // Handle PulseAudio native TCP frames cleanly with reusable frame buffer (zero per-packet GC stalls)
                 val nextStreamChannel = AtomicInteger(0)
+                var payloadBuf = ByteArray(16384)
+                var lastUnderrunSnapshot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    audioTrack?.underrunCount ?: 0
+                } else {
+                    0
+                }
                 while (running.get() && !client.isClosed) {
                     val len = try {
                         dis.readInt()
@@ -591,12 +604,14 @@ object WineAudioBridgeServer {
                     dis.readInt() // offset hi
                     dis.readInt() // offset lo
                     dis.readInt() // flags
-                    val payload = ByteArray(len)
-                    dis.readFully(payload)
+                    if (payloadBuf.size < len) {
+                        payloadBuf = ByteArray(len)
+                    }
+                    dis.readFully(payloadBuf, 0, len)
                     if (channel == -1) {
-                        parseAndReplyPulseControl(payload, out, nextStreamChannel)
+                        parseAndReplyPulseControl(payloadBuf, len, out, nextStreamChannel)
                     } else if (audioTrack != null && !isMuted) {
-                        writeScaledPcm(audioTrack, payload, payload.size)
+                        lastUnderrunSnapshot = writeScaledPcm(audioTrack, payloadBuf, len, scaledScratch, lastUnderrunSnapshot)
                     }
                 }
             }
@@ -691,10 +706,11 @@ object WineAudioBridgeServer {
 
     private fun parseAndReplyPulseControl(
         payload: ByteArray,
+        payloadLen: Int = payload.size,
         out: DataOutputStream,
         nextStreamChannel: AtomicInteger = AtomicInteger(0)
     ) {
-        if (payload.size < 10) return
+        if (payloadLen < 10) return
         val command = if (payload[0] == 'L'.code.toByte()) {
             ((payload[1].toInt() and 0xFF) shl 24) or
                 ((payload[2].toInt() and 0xFF) shl 16) or
@@ -712,7 +728,7 @@ object WineAudioBridgeServer {
             0
         }
 
-        // Negotiated PulseAudio protocol version 31 (matches libpulse 12..16 without srbchannel)
+        val activeLatencyUsec = (latencyPreset.latencyMs.coerceIn(20, 200) * 1000L)
         val negotiatedVersion = 31
         val reply = ByteArrayOutputStream().apply {
             // Header: Command = 2 (PA_COMMAND_REPLY), matching Tag
@@ -728,19 +744,24 @@ object WineAudioBridgeServer {
                 3 -> { // PA_COMMAND_CREATE_PLAYBACK_STREAM
                     val channelId = nextStreamChannel.getAndIncrement()
                     val sinkInputIdx = channelId + 1
+                    val targetBytes = when (latencyPreset) {
+                        AudioLatencyPreset.GAMING_LOW_40MS -> 8192
+                        AudioLatencyPreset.BALANCED_80MS -> 16384
+                        AudioLatencyPreset.BLUETOOTH_SAFE_150MS -> 28672
+                    }
                     writePaU32(channelId) // stream channel
                     writePaU32(sinkInputIdx) // sink_input_index
-                    writePaU32(16384) // missing bytes requested
-                    writePaU32(32768) // maxlength
-                    writePaU32(8192) // tlength
-                    writePaU32(4096) // prebuf
+                    writePaU32(targetBytes) // missing bytes requested
+                    writePaU32(targetBytes * 2) // maxlength
+                    writePaU32(targetBytes / 2) // tlength
+                    writePaU32(targetBytes / 4) // prebuf
                     writePaU32(1024) // minreq
                     writePaSampleSpec()
                     writePaChannelMap()
                     writePaU32(0) // sink_index
                     writePaString("snapvm_android_sink")
                     writePaBool(false) // suspended
-                    writePaUsec(20_000L) // configured_latency_usec
+                    writePaUsec(activeLatencyUsec) // configured_latency_usec matches real AudioTrack buffer
                     writePaFormatInfo()
                 }
                 20 -> { // PA_COMMAND_GET_SERVER_INFO
@@ -765,11 +786,11 @@ object WineAudioBridgeServer {
                     writePaBool(isMuted)
                     writePaU32(0) // monitor source
                     writePaString("snapvm_android_sink.monitor")
-                    writePaUsec(20_000L) // latency
+                    writePaUsec(activeLatencyUsec) // latency
                     writePaString("module-snapvm-audiotrack")
                     writePaU32(0) // flags
                     writePaEmptyPropList()
-                    writePaUsec(20_000L) // configured latency
+                    writePaUsec(activeLatencyUsec) // configured latency
                     writePaU32(0x10000) // base_volume
                     writePaU32(0) // state = PA_SINK_RUNNING
                     writePaU32(65536) // n_volume_steps
@@ -780,11 +801,12 @@ object WineAudioBridgeServer {
                     writePaFormatInfo()
                 }
                 11 -> { // PA_COMMAND_GET_PLAYBACK_LATENCY
-                    writePaUsec(20_000L) // sink_usec
+                    val nowUsec = System.nanoTime() / 1000L
+                    writePaUsec(activeLatencyUsec) // sink_usec matches real active buffer preset
                     writePaUsec(0L) // source_usec
                     writePaBool(true) // playing
-                    writePaUsec(System.nanoTime() / 1000L) // local_time
-                    writePaUsec(System.nanoTime() / 1000L) // remote_time
+                    writePaUsec(nowUsec) // local_time
+                    writePaUsec(nowUsec) // remote_time
                     writePaUsec(0L) // write_index
                     writePaUsec(0L) // read_index
                     writePaUsec(0L) // underrun_for
@@ -809,25 +831,54 @@ object WineAudioBridgeServer {
         out.flush()
     }
 
-    private fun writeScaledPcm(track: AudioTrack, data: ByteArray, length: Int) {
-        val gain = volumeGain.coerceIn(0f, 1f)
-        val written = if (gain >= 0.99f) {
+    internal fun scalePcm16LeInto(
+        src: ByteArray,
+        dst: ByteArray,
+        length: Int,
+        gain: Float
+    ) {
+        val clampedGain = gain.coerceIn(0f, 1.5f)
+        var i = 0
+        while (i + 1 < length) {
+            val sample = ((src[i + 1].toInt() shl 8) or (src[i].toInt() and 0xFF)).toShort()
+            val outSample = (sample * clampedGain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            dst[i] = (outSample and 0xFF).toByte()
+            dst[i + 1] = ((outSample shr 8) and 0xFF).toByte()
+            i += 2
+        }
+    }
+
+    private fun writeScaledPcm(
+        track: AudioTrack,
+        data: ByteArray,
+        length: Int,
+        scratchLocal: ThreadLocal<ByteArray>,
+        prevUnderrunCount: Int
+    ): Int {
+        val gain = volumeGain.coerceIn(0f, 1.5f)
+        val written = if (gain in 0.99f..1.01f) {
             track.write(data, 0, length)
         } else {
-            val scaled = ByteArray(length)
-            var i = 0
-            while (i + 1 < length) {
-                val sample = ((data[i + 1].toInt() shl 8) or (data[i].toInt() and 0xFF)).toShort()
-                val outSample = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                scaled[i] = (outSample and 0xFF).toByte()
-                scaled[i + 1] = ((outSample shr 8) and 0xFF).toByte()
-                i += 2
+            var scratch = scratchLocal.get()
+            if (scratch == null || scratch.size < length) {
+                scratch = ByteArray(length)
+                scratchLocal.set(scratch)
             }
-            track.write(scaled, 0, length)
+            scalePcm16LeInto(data, scratch, length, gain)
+            track.write(scratch, 0, length)
         }
+        var currentUnderrun = prevUnderrunCount
         if (written < 0) {
             recordAudioUnderrun()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            currentUnderrun = runCatching { track.underrunCount }.getOrDefault(prevUnderrunCount)
+            if (currentUnderrun > prevUnderrunCount) {
+                repeat((currentUnderrun - prevUnderrunCount).coerceAtMost(4)) {
+                    recordAudioUnderrun()
+                }
+            }
         }
+        return currentUnderrun
     }
 
     private fun createPcmAudioTrack(sampleRateHz: Int, channels: Int): AudioTrack? {

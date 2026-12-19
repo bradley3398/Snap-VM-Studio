@@ -116,6 +116,9 @@ import com.ruralerides.snapvm.engine.QemuProcessState
 import com.ruralerides.snapvm.engine.VmAssetId
 import com.ruralerides.snapvm.engine.VmBootHealthAdvisor
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
+import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
 import com.ruralerides.snapvm.ui.theme.LocalOsVisualTheme
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.OsVisualTheme
@@ -1679,12 +1682,21 @@ private fun VmConfigCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Clean Header: Title + Status Pills + Edit & Overflow Menu (replaces 11 scattered buttons)
+            // 1. Clean Header: Custom-Themed OS/Engine Emblem + Title + Status Pills + Edit & Overflow Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.Top
             ) {
+                val vmLogoKind = remember(vm.osFamily, vm.name, vm.engineType) {
+                    SnapEcosystemLogoKind.forVm(vm.osFamily, vm.name, vm.engineType)
+                }
+                SnapEcosystemLogo(
+                    kind = vmLogoKind,
+                    size = 38.dp,
+                    style = SnapLogoBadgeStyle.ROUNDED_BADGE,
+                    contentDescription = "${vm.name} ${vmLogoKind.displayName} logo"
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)

@@ -86,6 +86,13 @@ fun SnapLinuxLivePerfHud(
     var expanded by remember { mutableStateOf(false) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val isPortrait = screenHeight > screenWidth
+    LaunchedEffect(isPortrait) {
+        dragOffsetX = 0f
+        dragOffsetY = 0f
+    }
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
 
     var powerTelemetry by remember { mutableStateOf<SnapPowerAndStorageSuiteEngine.LivePowerTelemetry?>(null) }
     var usedRamGb by remember { mutableFloatStateOf(0f) }
@@ -320,8 +327,8 @@ fun SnapLinuxLivePerfHud(
                         )
                         if (samples.size >= 2) {
                             val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
-                            val linePath = Path()
-                            val fillPath = Path()
+                            linePath.reset()
+                            fillPath.reset()
                             samples.forEachIndexed { idx, v ->
                                 val px = idx * stepX
                                 val py = size.height - ((v / maxVal).coerceIn(0f, 1f) * (size.height - 6f)) - 3f

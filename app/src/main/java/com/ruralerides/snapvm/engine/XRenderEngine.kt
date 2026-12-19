@@ -88,6 +88,19 @@ internal class XRenderEngine(
     private val glyphSets = ConcurrentHashMap<Int, XGlyphSet>()
     private val renderOpsCounter = AtomicLong(0L)
 
+    private val xfermodeCache: java.util.EnumMap<PorterDuff.Mode, PorterDuffXfermode> =
+        java.util.EnumMap<PorterDuff.Mode, PorterDuffXfermode>(PorterDuff.Mode::class.java).apply {
+            PorterDuff.Mode.entries.forEach { mode -> put(mode, PorterDuffXfermode(mode)) }
+        }
+
+    private fun cachedXfermode(mode: PorterDuff.Mode): PorterDuffXfermode =
+        xfermodeCache[mode] ?: PorterDuffXfermode(mode)
+
+    private val scratchPaint: ThreadLocal<Paint> = ThreadLocal.withInitial { Paint() }
+    private val scratchSrcRect: ThreadLocal<Rect> = ThreadLocal.withInitial { Rect() }
+    private val scratchDstRect: ThreadLocal<Rect> = ThreadLocal.withInitial { Rect() }
+    private val scratchLayerRectF: ThreadLocal<RectF> = ThreadLocal.withInitial { RectF() }
+
     fun totalRenderOps(): Long = renderOpsCounter.get()
 
     fun clear() {
@@ -200,9 +213,6 @@ internal class XRenderEngine(
                 if (body.size >= 4) {
                     val removed = glyphSets.remove(bb.int)
                     if (removed != null && glyphSets.values.none { it.glyphs === removed.glyphs }) {
-                        removed.glyphs.values.forEach { g ->
-                            g.bitmap?.let { if (!it.isRecycled) it.recycle() }
-                        }
                         removed.glyphs.clear()
                     }
                 }
@@ -218,10 +228,7 @@ internal class XRenderEngine(
                     val set = glyphSets[gsid]
                     if (set != null) {
                         while (bb.remaining() >= 4) {
-                            val gid = bb.int
-                            set.glyphs.remove(gid)?.bitmap?.let { bmp ->
-                                if (!bmp.isRecycled) bmp.recycle()
-                            }
+                            set.glyphs.remove(bb.int)
                         }
                     }
                 }
@@ -387,10 +394,11 @@ internal class XRenderEngine(
         if (rects.isEmpty()) return
 
         renderOpsCounter.incrementAndGet()
-        val paint = Paint().apply {
+        val paint = scratchPaint.get()!!.apply {
+            reset()
             style = Paint.Style.FILL
             this.color = color
-            xfermode = PorterDuffXfermode(renderOpToPorterDuff(op))
+            xfermode = cachedXfermode(renderOpToPorterDuff(op))
         }
         drawToDrawable(dstPic.drawableId) { canvas ->
             val saveCount = applyPictureClip(canvas, dstPic)
@@ -428,13 +436,15 @@ internal class XRenderEngine(
 
         renderOpsCounter.incrementAndGet()
         val porterDuff = renderOpToPorterDuff(op)
+        val xfer = cachedXfermode(porterDuff)
 
         // Fast path: Solid fill without mask
         if (maskPic == null && srcPic.kind == PictureKind.SOLID_FILL) {
-            val paint = Paint().apply {
+            val paint = scratchPaint.get()!!.apply {
+                reset()
                 style = Paint.Style.FILL
                 color = srcPic.solidColor
-                xfermode = PorterDuffXfermode(porterDuff)
+                xfermode = xfer
             }
             drawToDrawable(dstPic.drawableId) { canvas ->
                 val save = applyPictureClip(canvas, dstPic)
@@ -453,10 +463,11 @@ internal class XRenderEngine(
                 val maskAlpha = Color.alpha(maskPic.solidColor)
                 val srcAlpha = (Color.alpha(srcPic.solidColor) * maskAlpha) / 255
                 val modulated = Color.argb(srcAlpha, Color.red(srcPic.solidColor), Color.green(srcPic.solidColor), Color.blue(srcPic.solidColor))
-                val paint = Paint().apply {
+                val paint = scratchPaint.get()!!.apply {
+                    reset()
                     style = Paint.Style.FILL
                     color = modulated
-                    xfermode = PorterDuffXfermode(porterDuff)
+                    xfermode = xfer
                 }
                 drawToDrawable(dstPic.drawableId) { canvas ->
                     val save = applyPictureClip(canvas, dstPic)
@@ -470,16 +481,18 @@ internal class XRenderEngine(
             }
             val maskBmp = if (maskPic.kind == PictureKind.DRAWABLE) resolveDrawableBitmap(maskPic.drawableId) else null
             if (maskBmp != null && !maskBmp.isRecycled) {
-                val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                val paint = scratchPaint.get()!!.apply {
+                    reset()
+                    isFilterBitmap = true
                     colorFilter = PorterDuffColorFilter(srcPic.solidColor, PorterDuff.Mode.SRC_IN)
-                    xfermode = PorterDuffXfermode(porterDuff)
+                    xfermode = xfer
                 }
                 drawToDrawable(dstPic.drawableId) { canvas ->
                     if (!maskBmp.isRecycled) {
                         val save = applyPictureClip(canvas, dstPic)
                         try {
-                            val srcRect = Rect(maskX, maskY, maskX + w, maskY + h)
-                            val dstRect = Rect(dstX, dstY, dstX + w, dstY + h)
+                            val srcRect = scratchSrcRect.get()!!.apply { set(maskX, maskY, maskX + w, maskY + h) }
+                            val dstRect = scratchDstRect.get()!!.apply { set(dstX, dstY, dstX + w, dstY + h) }
                             canvas.drawBitmap(maskBmp, srcRect, dstRect, paint)
                         } finally {
                             canvas.restoreToCount(save)
@@ -493,10 +506,12 @@ internal class XRenderEngine(
         // Gradient source without mask
         if (maskPic == null && (srcPic.kind == PictureKind.LINEAR_GRADIENT || srcPic.kind == PictureKind.RADIAL_GRADIENT)) {
             val shader = buildGradientShader(srcPic, (dstX - srcX).toFloat(), (dstY - srcY).toFloat()) ?: return
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val paint = scratchPaint.get()!!.apply {
+                reset()
+                isAntiAlias = true
                 this.shader = shader
                 style = Paint.Style.FILL
-                xfermode = PorterDuffXfermode(porterDuff)
+                xfermode = xfer
             }
             drawToDrawable(dstPic.drawableId) { canvas ->
                 val save = applyPictureClip(canvas, dstPic)
@@ -515,10 +530,11 @@ internal class XRenderEngine(
             if (srcBmp.isRecycled) return
             val maskBmp = if (maskPic?.kind == PictureKind.DRAWABLE) resolveDrawableBitmap(maskPic.drawableId) else null
             val maskSolidAlpha = if (maskPic?.kind == PictureKind.SOLID_FILL) Color.alpha(maskPic.solidColor) else 255
-            val paint = Paint().apply {
+            val paint = scratchPaint.get()!!.apply {
+                reset()
                 isFilterBitmap = srcPic.filterName != "nearest"
                 alpha = maskSolidAlpha
-                xfermode = PorterDuffXfermode(porterDuff)
+                xfermode = xfer
             }
             drawToDrawable(dstPic.drawableId) { canvas ->
                 if (srcBmp.isRecycled) return@drawToDrawable
@@ -526,20 +542,19 @@ internal class XRenderEngine(
                 try {
                     canvas.clipRect(dstX, dstY, dstX + w, dstY + h)
                     if (maskBmp != null && !maskBmp.isRecycled) {
-                        val layerRect = RectF(dstX.toFloat(), dstY.toFloat(), (dstX + w).toFloat(), (dstY + h).toFloat())
-                        val layerSave = canvas.saveLayer(layerRect, Paint().apply { xfermode = PorterDuffXfermode(porterDuff) })
+                        val layerRect = scratchLayerRectF.get()!!.apply {
+                            set(dstX.toFloat(), dstY.toFloat(), (dstX + w).toFloat(), (dstY + h).toFloat())
+                        }
+                        val layerSave = canvas.saveLayer(layerRect, paint)
                         try {
                             val drawPaint = Paint(Paint.FILTER_BITMAP_FLAG)
                             drawSourceBitmapWithRepeat(canvas, srcPic, srcBmp, srcX, srcY, dstX, dstY, w, h, drawPaint)
                             val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                                xfermode = cachedXfermode(PorterDuff.Mode.DST_IN)
                             }
-                            canvas.drawBitmap(
-                                maskBmp,
-                                Rect(maskX, maskY, maskX + w, maskY + h),
-                                Rect(dstX, dstY, dstX + w, dstY + h),
-                                maskPaint
-                            )
+                            val srcRect = scratchSrcRect.get()!!.apply { set(maskX, maskY, maskX + w, maskY + h) }
+                            val dstRect = scratchDstRect.get()!!.apply { set(dstX, dstY, dstX + w, dstY + h) }
+                            canvas.drawBitmap(maskBmp, srcRect, dstRect, maskPaint)
                         } finally {
                             canvas.restoreToCount(layerSave)
                         }
@@ -700,11 +715,7 @@ internal class XRenderEngine(
         for (i in 0 until numGlyphs) {
             val h = headers[i]
             val bmp = decodeGlyphBitmap(set.formatId, h.w, h.h, bb)
-            val old = set.glyphs.put(
-                ids[i],
-                XGlyph(ids[i], h.w, h.h, h.x, h.y, h.xOff, h.yOff, bmp)
-            )
-            old?.bitmap?.let { if (!it.isRecycled) it.recycle() }
+            set.glyphs[ids[i]] = XGlyph(ids[i], h.w, h.h, h.x, h.y, h.xOff, h.yOff, bmp)
         }
     }
 
@@ -771,7 +782,8 @@ internal class XRenderEngine(
         val dstId = bb.int
         bb.int // maskFormat
         var currentGsId = bb.int
-        bb.short; bb.short // xSrc, ySrc
+        val srcX = bb.short.toInt()
+        val srcY = bb.short.toInt()
 
         val srcPic = pictures[srcId] ?: return
         val dstPic = pictures[dstId] ?: return
@@ -779,15 +791,31 @@ internal class XRenderEngine(
 
         val srcColor = when (srcPic.kind) {
             PictureKind.SOLID_FILL -> srcPic.solidColor
-            else -> Color.WHITE
+            PictureKind.DRAWABLE -> {
+                // Cairo/GTK3/Xft commonly passes a 1x1 repeated Pixmap picture as the text foreground color
+                val srcBmp = resolveDrawableBitmap(srcPic.drawableId)?.takeUnless { it.isRecycled }
+                if (srcBmp != null && srcBmp.width > 0 && srcBmp.height > 0) {
+                    val sx = if (srcBmp.width == 1) 0 else srcX.coerceIn(0, srcBmp.width - 1)
+                    val sy = if (srcBmp.height == 1) 0 else srcY.coerceIn(0, srcBmp.height - 1)
+                    runCatching { srcBmp.getPixel(sx, sy) }.getOrDefault(Color.WHITE)
+                } else {
+                    Color.WHITE
+                }
+            }
+            PictureKind.LINEAR_GRADIENT, PictureKind.RADIAL_GRADIENT ->
+                srcPic.gradientColors?.firstOrNull() ?: Color.WHITE
         }
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        val pdMode = renderOpToPorterDuff(op)
+        val tintedPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = PorterDuffColorFilter(srcColor, PorterDuff.Mode.SRC_IN)
-            xfermode = PorterDuffXfermode(renderOpToPorterDuff(op))
+            xfermode = PorterDuffXfermode(pdMode)
+        }
+        val colorGlyphPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(pdMode)
         }
 
         // Parse glyph elements ahead of acquiring fbLock
-        data class DrawableGlyph(val bmp: Bitmap, val x: Int, val y: Int)
+        data class DrawableGlyph(val bmp: Bitmap, val x: Int, val y: Int, val isColorGlyph: Boolean)
         val drawList = ArrayList<DrawableGlyph>()
         var curX = 0
         var curY = 0
@@ -811,6 +839,7 @@ internal class XRenderEngine(
                 val pad = (4 - (byteCount and 3)) and 3
                 if (bb.remaining() < byteCount) break
                 val set = glyphSets[currentGsId]
+                val isColorSet = set?.formatId == PICTFORMAT_ARGB32 || set?.formatId == PICTFORMAT_RGB24
                 for (i in 0 until len) {
                     val gid = when (elementBytes) {
                         1 -> bb.get().toInt() and 0xFF
@@ -821,7 +850,7 @@ internal class XRenderEngine(
                     if (g != null) {
                         val bmp = g.bitmap
                         if (bmp != null && !bmp.isRecycled) {
-                            drawList.add(DrawableGlyph(bmp, curX - g.xOrigin, curY - g.yOrigin))
+                            drawList.add(DrawableGlyph(bmp, curX - g.xOrigin, curY - g.yOrigin, isColorSet))
                         }
                         curX += g.xOff
                         curY += g.yOff
@@ -840,7 +869,12 @@ internal class XRenderEngine(
             try {
                 for (dg in drawList) {
                     if (!dg.bmp.isRecycled) {
-                        canvas.drawBitmap(dg.bmp, dg.x.toFloat(), dg.y.toFloat(), paint)
+                        canvas.drawBitmap(
+                            dg.bmp,
+                            dg.x.toFloat(),
+                            dg.y.toFloat(),
+                            if (dg.isColorGlyph) colorGlyphPaint else tintedPaint
+                        )
                     }
                 }
             } finally {

@@ -77,24 +77,34 @@ object SnapApiBridgeServer {
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    private val activeClients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+
     @Synchronized
     fun start(context: Context, preferredPort: Int = DEFAULT_PORT): Int {
         if (isRunning()) return activePort
         val appCtx = context.applicationContext
+        val sock = runCatching {
+            ServerSocket(preferredPort, 16, InetAddress.getByName("127.0.0.1"))
+        }.getOrElse {
+            runCatching { ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")) }.getOrNull()
+        } ?: return activePort
+
         sessionToken = generateSessionToken()
+        serverSocket = sock
+        activePort = sock.localPort
+
         serverJob = scope.launch {
-            val sock = runCatching {
-                ServerSocket(preferredPort, 16, InetAddress.getByName("127.0.0.1"))
-            }.getOrElse {
-                runCatching { ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")) }.getOrNull()
-            } ?: return@launch
-
-            serverSocket = sock
-            activePort = sock.localPort
-
             while (isActive && !sock.isClosed) {
                 val client = runCatching { sock.accept() }.getOrNull() ?: break
-                launch { handleClient(appCtx, client) }
+                activeClients.add(client)
+                launch {
+                    try {
+                        handleClient(appCtx, client)
+                    } finally {
+                        activeClients.remove(client)
+                        runCatching { client.close() }
+                    }
+                }
             }
         }
         return activePort
@@ -104,6 +114,8 @@ object SnapApiBridgeServer {
     fun stop() {
         runCatching { serverSocket?.close() }
         serverSocket = null
+        activeClients.forEach { s -> runCatching { s.close() } }
+        activeClients.clear()
         serverJob?.cancel()
         serverJob = null
     }

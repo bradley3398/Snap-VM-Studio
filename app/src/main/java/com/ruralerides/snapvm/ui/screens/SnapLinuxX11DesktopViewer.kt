@@ -1146,6 +1146,7 @@ fun SnapLinuxX11DesktopViewer(
                         autoFitEnabled = session.autoFitOrientation,
                         showPerfHud = session.showLivePerfHud,
                         openWindows = openWins,
+                        isPortrait = session.screenHeight > session.screenWidth,
                         onToggleTrackpadMode = {
                             pointerMode = if (pointerMode == ViewerPointerMode.TRACKPAD) {
                                 ViewerPointerMode.DIRECT_TOUCH

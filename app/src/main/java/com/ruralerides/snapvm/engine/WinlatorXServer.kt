@@ -108,6 +108,7 @@ class WinlatorXServer(
 
     val tcpPort: Int = 6000 + displayNumber
     val displayEnvValue: String = "127.0.0.1:$displayNumber"
+    @Volatile var targetFpsCap: Int = 0
 
     internal interface AbstractUnixX11Handle : java.io.Closeable {
         val localServerSocket: LocalServerSocket?
@@ -559,7 +560,7 @@ class WinlatorXServer(
         val slot = presentIdx
         var dst = presentRing[slot]
         if (dst == null || dst.isRecycled || dst.width != w || dst.height != h) {
-            if (dst != null && !dst.isRecycled) dst.recycle()
+            // Detach old present bitmap for GC rather than recycling while Compose/RenderThread may draw it
             dst = safeCreateBitmap(w, h) ?: return@synchronized null
             presentRing[slot] = dst
             presentRingCanvases[slot] = Canvas(dst)
@@ -586,8 +587,15 @@ class WinlatorXServer(
      * `RRCrtcChangeNotify` + root `ConfigureNotify` to all connected clients.
      */
     fun resizeScreen(newWidth: Int, newHeight: Int): Boolean {
-        val targetW = (newWidth.coerceIn(320, 3840) and 1.inv()).coerceAtLeast(320)
-        val targetH = (newHeight.coerceIn(240, 2160) and 1.inv()).coerceAtLeast(240)
+        var targetW = (newWidth.coerceIn(320, 3840) and 1.inv()).coerceAtLeast(320)
+        var targetH = (newHeight.coerceIn(240, 3840) and 1.inv()).coerceAtLeast(240)
+        // Enforce 4K pixel budget (3840x2160) while preserving portrait OR landscape aspect ratio
+        val maxPixels = 3840L * 2160L
+        if (targetW.toLong() * targetH.toLong() > maxPixels) {
+            val scale = kotlin.math.sqrt(maxPixels.toDouble() / (targetW.toDouble() * targetH.toDouble()))
+            targetW = ((targetW * scale).toInt() and 1.inv()).coerceAtLeast(320)
+            targetH = ((targetH * scale).toInt() and 1.inv()).coerceAtLeast(240)
+        }
         var resized = false
         synchronized(fbLock) {
             if (!framebuffer.isRecycled && framebuffer.width == targetW && framebuffer.height == targetH) {
@@ -605,8 +613,8 @@ class WinlatorXServer(
                 if (!bmp.isRecycled) bmp.recycle()
             }
             cachedWallpaperBitmap = null
+            // Detach presentRing slots without explicit .recycle() so RenderThread never draws a recycled frame mid-rotation
             for (i in presentRing.indices) {
-                presentRing[i]?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() }
                 presentRing[i] = null
                 presentRingCanvases[i] = null
             }
@@ -627,7 +635,7 @@ class WinlatorXServer(
                 root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(targetW, targetH))
             }
             recomputeRootWorkArea()
-            for (cid in root.children) {
+            for (cid in root.children.toList()) {
                 val child = windows[cid] ?: continue
                 val prevW = child.width
                 val prevH = child.height
@@ -718,7 +726,7 @@ class WinlatorXServer(
         compositorJob = scope.launch(Dispatchers.IO) {
             for (sig in compCh) {
                 if (!running.get()) break
-                val intervalNs = resolveAdaptiveFrameIntervalNs()
+                val intervalNs = resolveAdaptiveFrameIntervalNs(fpsCapOverride = targetFpsCap)
                 val elapsedNs = System.nanoTime() - lastFrameTimeNs
                 if (elapsedNs in 0 until intervalNs) {
                     val waitMs = ((intervalNs - elapsedNs) / 1_000_000L).coerceIn(1L, 50L)
@@ -2244,7 +2252,7 @@ class WinlatorXServer(
         if (!hasLegacyListeners && !hasNativeListeners) return
 
         val now = System.nanoTime()
-        val minIntervalNs = resolveAdaptiveFrameIntervalNs()
+        val minIntervalNs = resolveAdaptiveFrameIntervalNs(fpsCapOverride = targetFpsCap)
         if (!force && (now - lastFrameTimeNs) < minIntervalNs) {
             if (!pendingFrameDispatch) {
                 pendingFrameDispatch = true
@@ -6629,12 +6637,20 @@ class WinlatorXServer(
             if (xi2Available && hasZenity) "zenity" else "cli"
 
         fun resolveAdaptiveFrameIntervalNs(
-            state: SnapVmAdaptiveGovernor.GovernorState = SnapVmAdaptiveGovernor.currentDecision.value.state
-        ): Long = when (state) {
-            SnapVmAdaptiveGovernor.GovernorState.BURST -> 8_333_333L          // ~120 Hz snappy burst
-            SnapVmAdaptiveGovernor.GovernorState.BALANCED -> 12_500_000L      // ~80 Hz fluid interactive
-            SnapVmAdaptiveGovernor.GovernorState.THERMAL_SHIELD -> 33_333_333L // 30 Hz thermal cool
-            SnapVmAdaptiveGovernor.GovernorState.ECO_IDLE -> 50_000_000L      // 20 Hz idle battery save
+            state: SnapVmAdaptiveGovernor.GovernorState = SnapVmAdaptiveGovernor.currentDecision.value.state,
+            fpsCapOverride: Int = 0
+        ): Long {
+            val baseNs = when (state) {
+                SnapVmAdaptiveGovernor.GovernorState.BURST -> 8_333_333L          // ~120 Hz snappy burst
+                SnapVmAdaptiveGovernor.GovernorState.BALANCED -> 12_500_000L      // ~80 Hz fluid interactive
+                SnapVmAdaptiveGovernor.GovernorState.THERMAL_SHIELD -> 33_333_333L // 30 Hz thermal cool
+                SnapVmAdaptiveGovernor.GovernorState.ECO_IDLE -> 50_000_000L      // 20 Hz idle battery save
+            }
+            if (fpsCapOverride in 15..240) {
+                val capNs = (1_000_000_000L / fpsCapOverride.toLong()).coerceIn(4_166_666L, 66_666_666L)
+                return maxOf(baseNs, capNs)
+            }
+            return baseNs
         }
 
         fun computeFrameTimeMs(fps: Float, nowNs: Long, prevFrameNs: Long): Float = when {

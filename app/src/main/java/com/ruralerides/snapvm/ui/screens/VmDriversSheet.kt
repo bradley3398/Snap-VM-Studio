@@ -64,6 +64,9 @@ import com.ruralerides.snapvm.engine.VmDriverCategory
 import com.ruralerides.snapvm.engine.VmDriverDownloadState
 import com.ruralerides.snapvm.engine.VmDriverPackageId
 import com.ruralerides.snapvm.engine.VmPackagedDriverIsoInfo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
+import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,8 +125,14 @@ fun VmDriversBottomSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                SnapEcosystemLogo(
+                    kind = SnapEcosystemLogoKind.forVm(vm.osFamily, vm.name, vm.engineType),
+                    size = 36.dp,
+                    style = SnapLogoBadgeStyle.ROUNDED_BADGE,
+                    contentDescription = "${vm.name} Drivers Logo"
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "VM Drivers & Auto-ISO Packager",

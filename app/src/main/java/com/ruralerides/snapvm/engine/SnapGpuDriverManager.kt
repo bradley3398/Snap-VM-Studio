@@ -151,9 +151,8 @@ object SnapGpuDriverManager {
                 val libName = meta?.optString("libraryName")?.ifBlank { null } ?: soFiles.first().name
                 val mainSo = soFiles.firstOrNull { it.name == libName } ?: soFiles.first()
 
-                require(isElf64Arm64Binary(mainSo)) {
-                    "Driver library '${mainSo.name}' is not a valid ELF64 ARM64 (EM_AARCH64) binary."
-                }
+                val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(mainSo)
+                require(soAudit.isValid) { soAudit.reason }
 
                 val name = meta?.optString("name")?.ifBlank { null } ?: safeFallback
                 val version = meta?.optString("driverVersion")?.ifBlank { null } ?: "custom"
@@ -279,7 +278,11 @@ object SnapGpuDriverManager {
                 put("VK_DRIVER_FILES", icd.absolutePath)
             }
             if (driver.family == OpenSourceDriverFamily.MESA_TURNIP) {
-                put("TU_DEBUG", "noconform")
+                val hint = "${driver.name} ${driver.version} ${driver.id}".lowercase(Locale.ROOT)
+                val isA8xxBuild = hint.contains("830") || hint.contains("a8xx") ||
+                    hint.contains("8xx") || hint.contains("gen8") ||
+                    hint.contains("gen 8") || hint.contains("v26") || hint.contains("26.")
+                put("TU_DEBUG", if (isA8xxBuild) "sysmem,noconform" else "noconform")
             }
         }
         // Automatically disable software BCn texture emulation when driver handles BCn natively

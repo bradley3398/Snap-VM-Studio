@@ -146,8 +146,9 @@ object SnapSystemReadinessAndSelfCheckEngine {
         }.getOrDefault(0)
         val signal9 = SnapDeckAndSiliconEngine.inspectPhantomProcessStatus(context)
         val prootExists = runCatching {
-            val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-            nativeDir.listFiles()?.any { it.name.contains("proot", ignoreCase = true) } == true
+            val nativePath = context.applicationInfo?.nativeLibraryDir
+            if (nativePath.isNullOrBlank()) false
+            else File(nativePath).listFiles()?.any { it.name.contains("proot", ignoreCase = true) } == true
         }.getOrDefault(false)
         val pageSize = runCatching {
             android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE)

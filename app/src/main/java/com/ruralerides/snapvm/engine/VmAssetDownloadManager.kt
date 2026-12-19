@@ -1197,14 +1197,14 @@ class VmAssetDownloadManager(
                 VmAssetId.PROTON_11_ARM64EC_ROOTFS ->
                     Box64WineRootfsHelper.isRuntimeInstalled(context.filesDir, BionicWineRuntimeOption.PROTON_11_ARM64EC)
                 VmAssetId.BOX64_ARM64_BINARY -> {
-                    val nativeDir = context.applicationInfo.nativeLibraryDir
+                    val nativeDir = context.applicationInfo?.nativeLibraryDir.orEmpty()
                     val (b1, ok1) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libbox64.so")
                     val (b2, ok2) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libwowbox64.so")
                     (ok1 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(b1)) ||
                         (ok2 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(b2))
                 }
                 VmAssetId.FEX_EMU_ARM64_BINARY -> {
-                    val nativeDir = context.applicationInfo.nativeLibraryDir
+                    val nativeDir = context.applicationInfo?.nativeLibraryDir.orEmpty()
                     val (f1, ok1) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libFEXInterpreter.so")
                     val (f2, ok2) = ExternalEngineBinaryLocator.resolveOrDefaultBinaryPath(nativeDir, context.filesDir, "libfex_emu.so")
                     (ok1 && ExternalEngineBinaryLocator.isRunnableAndroidArm64Executable(f1)) ||
@@ -1437,7 +1437,7 @@ class VmAssetDownloadManager(
                     if (provRes.isSuccess) {
                         WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
                             context.filesDir,
-                            context.applicationInfo.nativeLibraryDir
+                            context.applicationInfo?.nativeLibraryDir.orEmpty()
                         )
                         val fileCount = provRes.getOrDefault(0)
                         runCatching {
@@ -2915,14 +2915,15 @@ class VmAssetDownloadManager(
     }
 
     fun refreshOnDemandModuleStatuses() {
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val nativeDirPath = context.applicationInfo?.nativeLibraryDir.orEmpty()
+        val nativeDir = if (nativeDirPath.isNotBlank()) File(nativeDirPath) else null
         val specs = listOf(
             Triple("qemu_aarch64", "QEMU ARM64 Engine", "libqemu-system-aarch64.so"),
             Triple("qemu_x86_64", "QEMU x86_64 Engine", "libqemu-system-x86_64.so"),
             Triple("virgl_renderer", "VirGL 3D Renderer Server", "libvirgl_test_server.so")
         )
         _onDemandModules.value = specs.map { (mod, title, bin) ->
-            val exists = File(nativeDir, bin).let { it.exists() && it.length() > 4096L }
+            val exists = nativeDir != null && File(nativeDir, bin).let { it.exists() && it.length() > 4096L }
             OnDemandEngineModuleStatus(
                 moduleName = mod,
                 displayTitle = title,

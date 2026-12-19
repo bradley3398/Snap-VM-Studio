@@ -141,7 +141,7 @@ fun RequiredLibrariesHub(
                 }.also {
                     WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(
                         filesDir = filesDir,
-                        nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+                        nativeLibraryDir = context.applicationInfo?.nativeLibraryDir.orEmpty()
                     )
                 }
             }

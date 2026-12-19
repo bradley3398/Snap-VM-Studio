@@ -83,6 +83,7 @@ class HostGuestShareServer(
 
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private val activeClients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
     private var backingDir: File? = null
     private var backingTreeUri: Uri? = null
     private var configuredToken: String? = null
@@ -171,8 +172,14 @@ class HostGuestShareServer(
                 } catch (_: Exception) {
                     break
                 }
+                activeClients.add(client)
                 launch {
-                    handleClient(client)
+                    try {
+                        handleClient(client)
+                    } finally {
+                        activeClients.remove(client)
+                        runCatching { client.close() }
+                    }
                 }
             }
         }
@@ -187,6 +194,8 @@ class HostGuestShareServer(
         } catch (_: Exception) {
         }
         serverSocket = null
+        activeClients.forEach { s -> runCatching { s.close() } }
+        activeClients.clear()
         configuredToken = null
         _isRunning.value = false
         _isLanMode.value = false

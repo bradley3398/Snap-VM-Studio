@@ -109,11 +109,15 @@ class PhoneCameraWebcamBridge(
         } catch (_: Exception) {
         }
         serverSocket = null
+        activeClientSockets.forEach { s -> runCatching { s.close() } }
+        activeClientSockets.clear()
         synchronized(clientLock) {
             activeClientOutputs.clear()
         }
         _state.value = _state.value.copy(isStreaming = false, connectedClients = 0)
     }
+
+    private val activeClientSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
 
     private fun startHttpMjpegServer(preferredPort: Int = 8095): Int? {
         var boundSocket: ServerSocket? = null
@@ -137,7 +141,15 @@ class PhoneCameraWebcamBridge(
             while (!ss.isClosed) {
                 try {
                     val client = ss.accept()
-                    launch(Dispatchers.IO) { handleMjpegClient(client) }
+                    activeClientSockets.add(client)
+                    launch(Dispatchers.IO) {
+                        try {
+                            handleMjpegClient(client)
+                        } finally {
+                            activeClientSockets.remove(client)
+                            runCatching { client.close() }
+                        }
+                    }
                 } catch (_: Exception) {
                     break
                 }

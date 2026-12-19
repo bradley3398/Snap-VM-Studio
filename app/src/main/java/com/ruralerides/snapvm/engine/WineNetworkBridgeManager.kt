@@ -47,7 +47,7 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
             systemReg.bufferedReader(Charsets.UTF_8).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
-                    if (line!!.contains(CLSID_SHELL_LINK, ignoreCase = true)) {
+                    if (line?.contains(CLSID_SHELL_LINK, ignoreCase = true) == true) {
                         return@use true
                     }
                 }

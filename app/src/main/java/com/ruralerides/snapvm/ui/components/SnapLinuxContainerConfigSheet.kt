@@ -515,6 +515,14 @@ fun SnapLinuxContainerConfigSheet(
                                         FilterChip(
                                             selected = selected,
                                             onClick = { distroId = spec.id },
+                                            leadingIcon = {
+                                                SnapEcosystemLogo(
+                                                    kind = SnapEcosystemLogoKind.forDistroId(spec.id),
+                                                    size = 18.dp,
+                                                    style = SnapLogoBadgeStyle.NONE,
+                                                    contentDescription = spec.displayName
+                                                )
+                                            },
                                             label = { Text(spec.displayName, fontSize = 11.sp) },
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)

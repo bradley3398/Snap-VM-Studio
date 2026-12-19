@@ -525,8 +525,8 @@ private fun FilesTabContent(
 
     LaunchedEffect(rootfsDir.absolutePath) { loadDir("") }
 
-    if (editingRelPath != null) {
-        val rel = editingRelPath!!
+    val rel = editingRelPath
+    if (rel != null) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 IconButton(onClick = { editingRelPath = null; shaDigest = null }) {

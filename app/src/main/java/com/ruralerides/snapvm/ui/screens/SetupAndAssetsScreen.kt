@@ -87,6 +87,9 @@ import com.ruralerides.snapvm.engine.OpenSourceCredits
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.UpstreamCreditEntry
 import com.ruralerides.snapvm.engine.VmAssetId
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
+import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1005,16 +1008,13 @@ private fun EngineAvailabilityCard(report: EngineAvailabilityReport) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.DeveloperBoard,
-                        contentDescription = null,
-                        tint = if (report.isInstalled) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
+                    SnapEcosystemLogo(
+                        kind = SnapEcosystemLogoKind.forEngineName(report.displayName),
+                        size = 28.dp,
+                        style = SnapLogoBadgeStyle.CIRCLE_GLOW,
+                        contentDescription = report.displayName
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
                             text = report.displayName,

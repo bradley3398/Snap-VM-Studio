@@ -136,6 +136,9 @@ import com.ruralerides.snapvm.ui.components.SnapCommandPaletteDialog
 import com.ruralerides.snapvm.ui.components.SnapLinuxContainerConfigSheet
 import com.ruralerides.snapvm.ui.components.SnapOnboardingWizardDialog
 import com.ruralerides.snapvm.ui.components.SnapShellTerminalPanel
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
+import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
 import com.ruralerides.snapvm.ui.components.SnapSuiteDashboardSheet
 import com.ruralerides.snapvm.ui.components.SnapSuiteTab
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -789,9 +792,12 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
                     SnapLinuxContainerLogStore.AutoFixActionId.CLEAN_CACHE -> {
                         scope.launch {
-                            SnapLinuxHardeningAndProvisionEngine.scrubStartupOrphans(context.filesDir, context.cacheDir)
+                            val refreshedStorage = withContext(Dispatchers.IO) {
+                                SnapLinuxHardeningAndProvisionEngine.scrubStartupOrphans(context.filesDir, context.cacheDir)
+                                SnapStorageManager.auditAppStorage(context)
+                            }
                             statusNotice = "Cleaned orphaned downloads & temporary caches."
-                            storageSummary = SnapStorageManager.auditAppStorage(context)
+                            storageSummary = refreshedStorage
                         }
                     }
                 }
@@ -1460,8 +1466,12 @@ fun SnapOsUnifiedWorkspaceScreen(
                                                         provisionLogs.add("[${step.stepIndex}/${step.totalSteps}] ${step.stepTitle}: ${step.logLine}")
                                                     }
                                                     isProvisioning = false
-                                                    installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-                                                    storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                    val (refreshedLinux, refreshedStorage) = withContext(Dispatchers.IO) {
+                                                        SnapLinuxContainerEngine.listInstalledDistros(context.filesDir) to
+                                                            SnapStorageManager.auditAppStorage(context)
+                                                    }
+                                                    installedLinux = refreshedLinux
+                                                    storageSummary = refreshedStorage
                                                     statusNotice = res.fold(
                                                         onSuccess = { "Imported ${cand.file.name} (${formatStorageSize(it.diskBytes)})" },
                                                         onFailure = { "Import failed: ${it.message}" }
@@ -1502,7 +1512,8 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 icon = Icons.Default.Dns,
                                 cardBg = cardBg,
                                 border = border,
-                                accent = secondary
+                                accent = secondary,
+                                logoKind = SnapEcosystemLogoKind.forDistroId(inst.distro.id)
                             ) {
                                 // Live Container Health Badges
                                 FlowRow(
@@ -1644,8 +1655,12 @@ fun SnapOsUnifiedWorkspaceScreen(
                                                     isAdrenoGpu = isAdreno
                                                 )
                                                 isProvisioning = false
-                                                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-                                                storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                val (refreshedLinux, refreshedStorage) = withContext(Dispatchers.IO) {
+                                                    SnapLinuxContainerEngine.listInstalledDistros(context.filesDir) to
+                                                        SnapStorageManager.auditAppStorage(context)
+                                                }
+                                                installedLinux = refreshedLinux
+                                                storageSummary = refreshedStorage
                                                 statusNotice = cloned.fold(
                                                     onSuccess = { "Cloned '${inst.displayTitle}' -> '${it.displayTitle}'" },
                                                     onFailure = { "Clone failed: ${it.message}" }
@@ -1807,9 +1822,13 @@ fun SnapOsUnifiedWorkspaceScreen(
                                         enabled = !isProvisioning,
                                         onClick = {
                                             scope.launch {
-                                                SnapLinuxContainerEngine.deleteContainer(context.filesDir, inst)
-                                                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-                                                storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                val (refreshedLinux, refreshedStorage) = withContext(Dispatchers.IO) {
+                                                    SnapLinuxContainerEngine.deleteContainer(context.filesDir, inst)
+                                                    SnapLinuxContainerEngine.listInstalledDistros(context.filesDir) to
+                                                        SnapStorageManager.auditAppStorage(context)
+                                                }
+                                                installedLinux = refreshedLinux
+                                                storageSummary = refreshedStorage
                                                 statusNotice = "Deleted container '${inst.displayTitle}'"
                                             }
                                         },
@@ -1857,7 +1876,9 @@ fun SnapOsUnifiedWorkspaceScreen(
                                                             isAdrenoGpu = isAdreno
                                                         )
                                                         isProvisioning = false
-                                                        installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                                        installedLinux = withContext(Dispatchers.IO) {
+                                                            SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                                                        }
                                                         statusNotice = spawned.fold(
                                                             onSuccess = { "Spawned '${it.displayTitle}' from Master Template!" },
                                                             onFailure = { "Spawn failed: ${it.message}" }
@@ -1902,7 +1923,8 @@ fun SnapOsUnifiedWorkspaceScreen(
                             icon = Icons.Default.CloudDownload,
                             cardBg = cardBg,
                             border = border,
-                            accent = accent
+                            accent = accent,
+                            logoKind = SnapEcosystemLogoKind.forDistroId(distro.id)
                         ) {
                             Text(distro.description, color = Color(0xFFCBD5E1), fontSize = 12.sp)
                             Spacer(Modifier.height(8.dp))
@@ -1950,12 +1972,19 @@ fun SnapOsUnifiedWorkspaceScreen(
                                                 provisionLogs.add("[${step.stepIndex}/${step.totalSteps}] ${step.stepTitle}: ${step.logLine}")
                                             }
                                             isProvisioning = false
-                                            installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-                                            storageSummary = SnapStorageManager.auditAppStorage(context)
+                                            val (refreshedLinux, refreshedStorage, refreshedApps) = withContext(Dispatchers.IO) {
+                                                Triple(
+                                                    SnapLinuxContainerEngine.listInstalledDistros(context.filesDir),
+                                                    SnapStorageManager.auditAppStorage(context),
+                                                    SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                                                )
+                                            }
+                                            installedLinux = refreshedLinux
+                                            storageSummary = refreshedStorage
                                             if (storeTargetDistroId == null) {
                                                 storeTargetDistroId = installedLinux.firstOrNull()?.containerId
                                             }
-                                            unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                                            unifiedApps = refreshedApps
                                             statusNotice = result.fold(
                                                 onSuccess = { "Created '${it.displayTitle}' (${formatStorageSize(it.diskBytes)}, ${it.fileCount} files)" },
                                                 onFailure = { "Provisioning failed: ${it.message}" }
@@ -2187,7 +2216,9 @@ fun SnapOsUnifiedWorkspaceScreen(
                                                     itemTitle = stack.title
                                                 ) { line -> storeInstallLogs.add(line) }
                                                 isInstallingPackage = false
-                                                storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                storageSummary = withContext(Dispatchers.IO) {
+                                                    SnapStorageManager.auditAppStorage(context)
+                                                }
                                                 statusNotice = if (res.exitCode == 0) "Installed ${stack.title} in ${target.displayTitle}" else "Install ${stack.title} failed (code ${res.exitCode})"
                                             }
                                         },
@@ -2266,8 +2297,12 @@ fun SnapOsUnifiedWorkspaceScreen(
                                                         ) { line -> storeInstallLogs.add(line) }
                                                     }
                                                     isInstallingPackage = false
-                                                    unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
-                                                    storageSummary = SnapStorageManager.auditAppStorage(context)
+                                                    val (refreshedApps, refreshedStorage) = withContext(Dispatchers.IO) {
+                                                        SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir) to
+                                                            SnapStorageManager.auditAppStorage(context)
+                                                    }
+                                                    unifiedApps = refreshedApps
+                                                    storageSummary = refreshedStorage
                                                     statusNotice = if (res.exitCode == 0) "Installed ${app.name} in ${target.displayTitle}" else "Install ${app.name} failed (code ${res.exitCode})"
                                                 }
                                             },
@@ -2572,8 +2607,11 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 Button(
                                     onClick = {
                                         scope.launch {
-                                            val freed = SnapStorageManager.compactCachesAndTemp(context)
-                                            storageSummary = SnapStorageManager.auditAppStorage(context)
+                                            val (freed, refreshedStorage) = withContext(Dispatchers.IO) {
+                                                val bytesFreed = SnapStorageManager.compactCachesAndTemp(context)
+                                                bytesFreed to SnapStorageManager.auditAppStorage(context)
+                                            }
+                                            storageSummary = refreshedStorage
                                             statusNotice = "Reclaimed ${freed / 1024} KB of cache & temp files."
                                         }
                                     },
@@ -2904,6 +2942,7 @@ private fun SharpSectionCard(
     cardBg: Color,
     border: Color,
     accent: Color,
+    logoKind: SnapEcosystemLogoKind? = null,
     content: @Composable () -> Unit
 ) {
     Card(
@@ -2914,7 +2953,16 @@ private fun SharpSectionCard(
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(18.dp))
+                if (logoKind != null) {
+                    SnapEcosystemLogo(
+                        kind = logoKind,
+                        size = 24.dp,
+                        style = SnapLogoBadgeStyle.CIRCLE_GLOW,
+                        contentDescription = title
+                    )
+                } else {
+                    Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(18.dp))
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFFF8FAFC))
             }

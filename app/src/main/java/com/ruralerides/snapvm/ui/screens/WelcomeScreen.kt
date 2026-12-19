@@ -82,6 +82,12 @@ import androidx.core.content.ContextCompat
 import com.ruralerides.snapvm.engine.HostSystemSpecs
 import com.ruralerides.snapvm.engine.QemuPreFlightStatus
 import com.ruralerides.snapvm.engine.SnapSystemReadinessAndSelfCheckEngine
+import com.ruralerides.snapvm.ui.components.SnapEcosystemBadgePill
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogo
+import com.ruralerides.snapvm.ui.components.SnapEcosystemLogoKind
+import com.ruralerides.snapvm.ui.components.SnapLogoBadgeStyle
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 
 @Composable
 fun WelcomeScreen(
@@ -244,28 +250,12 @@ fun WelcomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            primaryColor.copy(alpha = 0.25f),
-                                            secondaryColor.copy(alpha = 0.25f)
-                                        )
-                                    )
-                                )
-                                .border(1.5.dp, primaryColor.copy(alpha = 0.7f), RoundedCornerShape(18.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeveloperBoard,
-                                contentDescription = "SnapVM Studio",
-                                tint = primaryColor,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
+                        SnapEcosystemLogo(
+                            kind = SnapEcosystemLogoKind.SNAPVM_STUDIO,
+                            size = 60.dp,
+                            style = SnapLogoBadgeStyle.ROUNDED_BADGE,
+                            contentDescription = "SnapVM Studio"
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "SnapVM Studio",
@@ -284,6 +274,23 @@ fun WelcomeScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    // Custom-Themed Ecosystem Engine & Distro Badges
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("welcome_ecosystem_logo_strip"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SnapEcosystemLogoKind.coreEngineLogos.forEach { engineLogo ->
+                            SnapEcosystemBadgePill(kind = engineLogo)
+                        }
+                        SnapEcosystemLogoKind.distroOrbitLogos.take(4).forEach { distroLogo ->
+                            SnapEcosystemBadgePill(kind = distroLogo)
                         }
                     }
 

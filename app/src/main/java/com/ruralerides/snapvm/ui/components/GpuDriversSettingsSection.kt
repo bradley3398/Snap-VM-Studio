@@ -86,11 +86,11 @@ fun GpuDriversSettingsSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Memory,
-                contentDescription = "GPU Drivers",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
+            SnapEcosystemLogo(
+                kind = SnapEcosystemLogoKind.SNAPVM_STUDIO,
+                size = 30.dp,
+                style = SnapLogoBadgeStyle.CIRCLE_GLOW,
+                contentDescription = "GPU Drivers"
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(

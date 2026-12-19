@@ -45,18 +45,23 @@ object SnapLinuxWorkstationToolsEngine {
             extraEnv: Map<String, String> = emptyMap(),
             displayEnv: String = "127.0.0.1:10"
         ): String {
+            fun shSingleQuote(raw: String): String = "'" + raw.replace("'", "'\"'\"'") + "'"
+            val validEnvKeyRegex = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
             // Strip freedesktop field codes (%u, %U, %f, %F, etc.)
             var cleaned = execRaw.replace(Regex("""\s+%[fFuUdDnNickvm]"""), "").trim()
             if (noSandbox && !cleaned.contains("--no-sandbox")) {
                 cleaned = "$cleaned --no-sandbox"
             }
             val envPrefix = buildString {
-                append("export DISPLAY=\"$displayEnv\"; ")
+                append("export DISPLAY=${shSingleQuote(displayEnv)}; ")
                 extraEnv.forEach { (k, v) ->
-                    if (k.isNotBlank()) append("export ${k.trim()}=\"${v.replace("\"", "\\\"")}\"; ")
+                    val trimmedKey = k.trim()
+                    if (validEnvKeyRegex.matches(trimmedKey)) {
+                        append("export $trimmedKey=${shSingleQuote(v)}; ")
+                    }
                 }
             }
-            return "$envPrefix cd \"$workingDir\" 2>/dev/null || true; exec $cleaned"
+            return "$envPrefix cd ${shSingleQuote(workingDir)} 2>/dev/null || true; exec $cleaned"
         }
     }
 
@@ -320,11 +325,11 @@ object SnapLinuxWorkstationToolsEngine {
 
     fun buildEd25519KeygenScript(linuxUser: String = "root", comment: String = "snapvm@android"): String {
         val sshRel = "/${sshDirRelative(linuxUser)}"
-        val safeComment = comment.replace("\"", "")
+        val safeComment = comment.replace("'", "'\"'\"'")
         return buildString {
             appendLine("mkdir -p \"$sshRel\" && chmod 700 \"$sshRel\"")
             appendLine("if [ ! -f \"$sshRel/id_ed25519\" ]; then")
-            appendLine("  ssh-keygen -t ed25519 -C \"$safeComment\" -f \"$sshRel/id_ed25519\" -N \"\"")
+            appendLine("  ssh-keygen -t ed25519 -C '$safeComment' -f \"$sshRel/id_ed25519\" -N \"\"")
             appendLine("fi")
             appendLine("chmod 600 \"$sshRel/id_ed25519\"")
             appendLine("chmod 644 \"$sshRel/id_ed25519.pub\"")

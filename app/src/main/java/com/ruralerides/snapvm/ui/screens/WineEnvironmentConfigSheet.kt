@@ -2566,7 +2566,7 @@ internal fun WineEnvVarsPreviewTab(
         config.buildRuntimeEnvironment(
             baseEnv = linkedMapOf(),
             cacheDir = context.cacheDir,
-            nativeLibraryDir = context.applicationInfo.nativeLibraryDir
+            nativeLibraryDir = context.applicationInfo?.nativeLibraryDir.orEmpty()
         )
     }
     WineSectionCard(title = "Live Launch Environment Preview (${generatedEnv.size} vars)") {

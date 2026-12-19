@@ -2289,15 +2289,14 @@ object SnapLinuxContainerEngine {
                 }
 
                 onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Streaming $displayName into ${rootDir.name}...", 0.40f))
-                if (rootDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(rootDir)
-                rootDir.mkdirs()
-
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Cannot open selected archive URI")
-                val stats = input.use { stream ->
-                    extractRootfsTarArchive(stream, displayName, rootDir) { count, bytes ->
-                        val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
-                        onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Extracted $count files ($mb MB)...", 0.72f))
+                val stats = extractRootfsAtomicallyWithRollback(rootDir) { stagingDir ->
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Cannot open selected archive URI")
+                    input.use { stream ->
+                        extractRootfsTarArchive(stream, displayName, stagingDir) { count, bytes ->
+                            val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                            onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Extracted $count files ($mb MB)...", 0.72f))
+                        }
                     }
                 }
 
@@ -2362,13 +2361,12 @@ object SnapLinuxContainerEngine {
                 }
 
                 onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Extracting ${archiveFile.name}...", 0.45f))
-                if (rootDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(rootDir)
-                rootDir.mkdirs()
-
-                val stats = FileInputStream(archiveFile).use { fis ->
-                    extractRootfsTarArchive(fis, archiveFile.name, rootDir) { count, bytes ->
-                        val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
-                        onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Extracted $count files ($mb MB)...", 0.72f))
+                val stats = extractRootfsAtomicallyWithRollback(rootDir) { stagingDir ->
+                    FileInputStream(archiveFile).use { fis ->
+                        extractRootfsTarArchive(fis, archiveFile.name, stagingDir) { count, bytes ->
+                            val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                            onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Local Archive", "Extracted $count files ($mb MB)...", 0.72f))
+                        }
                     }
                 }
 
@@ -2577,12 +2575,12 @@ object SnapLinuxContainerEngine {
                 }
 
                 onStep(ProvisionStepUpdate(4, totalSteps, "Extracting Container", "Extracting into snaplinux_containers/$uniqueId/rootfs...", 0.65f))
-                if (cDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(cDir)
-                rootfsDir.mkdirs()
-                val stats = FileInputStream(archiveToExtract).use { fis ->
-                    extractRootfsTarArchive(fis, sourceHint, rootfsDir) { count, bytes ->
-                        val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
-                        onStep(ProvisionStepUpdate(4, totalSteps, "Extracting Container", "Extracted $count files ($mb MB)...", 0.82f))
+                val stats = extractRootfsAtomicallyWithRollback(rootfsDir) { stagingDir ->
+                    FileInputStream(archiveToExtract).use { fis ->
+                        extractRootfsTarArchive(fis, sourceHint, stagingDir) { count, bytes ->
+                            val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                            onStep(ProvisionStepUpdate(4, totalSteps, "Extracting Container", "Extracted $count files ($mb MB)...", 0.82f))
+                        }
                     }
                 }
 
@@ -2626,15 +2624,14 @@ object SnapLinuxContainerEngine {
                     onStep(ProvisionStepUpdate(2, totalSteps, "ARM64 PRoot Binary", line, 0.25f))
                 }
                 onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Archive", "Streaming $displayName into snaplinux_containers/$uniqueId/rootfs...", 0.42f))
-                if (cDir.exists()) RootfsSafeIo.deleteDirectoryNoFollow(cDir)
-                rootfsDir.mkdirs()
-
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Cannot open selected archive URI")
-                val stats = input.use { stream ->
-                    extractRootfsTarArchive(stream, displayName, rootfsDir) { count, bytes ->
-                        val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
-                        onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Archive", "Extracted $count files ($mb MB)...", 0.74f))
+                val stats = extractRootfsAtomicallyWithRollback(rootfsDir) { stagingDir ->
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Cannot open selected archive URI")
+                    input.use { stream ->
+                        extractRootfsTarArchive(stream, displayName, stagingDir) { count, bytes ->
+                            val mb = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+                            onStep(ProvisionStepUpdate(3, totalSteps, "Extracting Archive", "Extracted $count files ($mb MB)...", 0.74f))
+                        }
                     }
                 }
                 val detectedPm = detectPackageManager(rootfsDir)
@@ -2857,13 +2854,59 @@ object SnapLinuxContainerEngine {
     }
 
     /**
+     * Stages rootfs extraction into a sibling temporary directory and commits atomically on success.
+     * On any corrupt/truncated tarball or I/O error, rolls back the staging directory cleanly
+     * without wiping or corrupting any existing installed container at [targetDir].
+     */
+    private suspend fun extractRootfsAtomicallyWithRollback(
+        targetDir: File,
+        extractBlock: suspend (stagingDir: File) -> RootfsExtractionStats
+    ): RootfsExtractionStats {
+        val parent = targetDir.parentFile ?: throw IllegalStateException("Invalid target rootfs parent")
+        parent.mkdirs()
+        val stagingDir = File(parent, ".stage_${targetDir.name}_${System.nanoTime()}").apply { mkdirs() }
+        val backupDir = File(parent, ".backup_${targetDir.name}_${System.nanoTime()}")
+        var movedOldToBackup = false
+        try {
+            val stats = extractBlock(stagingDir)
+            if (targetDir.exists()) {
+                if (targetDir.renameTo(backupDir)) {
+                    movedOldToBackup = true
+                } else {
+                    RootfsSafeIo.deleteDirectoryNoFollow(targetDir)
+                }
+            }
+            if (!stagingDir.renameTo(targetDir)) {
+                RootfsSafeIo.copyDirectoryPreservingSymlinksNoFollow(stagingDir, targetDir)
+                RootfsSafeIo.deleteDirectoryNoFollow(stagingDir)
+            }
+            if (movedOldToBackup) {
+                runCatching { RootfsSafeIo.deleteDirectoryNoFollow(backupDir) }
+            }
+            return stats
+        } catch (t: Throwable) {
+            runCatching { RootfsSafeIo.deleteDirectoryNoFollow(stagingDir) }
+            if (movedOldToBackup && backupDir.exists() && !targetDir.exists()) {
+                runCatching { backupDir.renameTo(targetDir) }
+            }
+            throw t
+        }
+    }
+
+    /**
      * Permanently deletes a SnapLinux container directory on `Dispatchers.IO`.
+     * Stops any active desktop session for this container and releases its X11 display port lease first.
      */
     suspend fun deleteContainer(
         filesDir: File,
         instance: InstalledSnapLinuxInstance
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
+            val activeState = SnapLinuxDesktopSessionManager.state.value
+            if (activeState.activeContainerId == instance.containerId || activeState.activeDistroId == instance.distro.id) {
+                runCatching { SnapLinuxDesktopSessionManager.stopDesktop() }
+            }
+            SnapDisplayPortPool.releaseLinuxDisplay(instance.containerId)
             val target = if (instance.isMultiContainer) instance.containerDir else instance.rootDir
             val ok = RootfsSafeIo.deleteDirectoryNoFollow(target)
             val shmDir = File(filesDir.parentFile?.let { File(it, "cache") } ?: filesDir, "$PROOT_SHM_SUBDIR/${sanitizeContainerId(instance.containerId)}")

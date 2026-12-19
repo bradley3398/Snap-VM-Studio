@@ -2599,9 +2599,21 @@ class WineContainerProcessManager(
             val appProfiles = WineAppProfileStore.loadProfiles(context.filesDir, vm.id)
             WineAppProfileStore.findOverrideForCommand(appProfiles, guestExecutable)?.let { overrideProfile ->
                 WineAppProfileStore.applyProfileToLaunchEnv(builtEnv, overrideProfile)
-                if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+                overrideProfile.audioLatencyPresetId?.takeIf { it.isNotBlank() }?.let { presetId ->
+                    val preset = WineAudioBridgeServer.AudioLatencyPreset.fromId(presetId)
+                    WineAudioBridgeServer.applyLatencyPreset(preset)
+                    appendLog("SYSTEM", "[WINE-APP-PROFILE] Applied audio latency preset ${preset.label} for ${overrideProfile.normalizedKey()}")
+                }
+                val effectiveFpsCap = overrideProfile.fpsLimit ?: wineCfg.fpsLimit
+                activeXServer?.targetFpsCap = effectiveFpsCap.coerceAtLeast(0)
+                if (effectiveFpsCap > 0) {
+                    appendLog("SYSTEM", "[WINE-APP-PROFILE] X11 + DXVK frame pacing capped at ${effectiveFpsCap} FPS for ${overrideProfile.normalizedKey()}")
+                }
+                if (!overrideProfile.bypassAllShims && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
                     WineAppProfileStore.applyProfilesToUserReg(prefixDir, appProfiles)
                 }
+            } ?: run {
+                activeXServer?.targetFpsCap = wineCfg.fpsLimit.coerceAtLeast(0)
             }
             if (forceSafeMode) {
                 builtEnv.putAll(WineAppProfileStore.SAFE_MODE_ENV_VARS)
@@ -2899,6 +2911,7 @@ class WineContainerProcessManager(
         wineMappedWindowObserverJob = null
         _activeXServerFlow.value = null
         activeXServer?.let { xServer ->
+            xServer.targetFpsCap = 0
             activeXServer = null
             runCatching { xServer.stop() }
         }
@@ -3458,9 +3471,17 @@ class WineContainerProcessManager(
             "rpcss.exe",
             "plugplay.exe",
             "svchost.exe",
+            "conhost.exe",
+            "tabtip.exe",
+            "steamwebhelper.exe",
+            "wine64-preloader",
+            "wine-preloader",
             "wine64",
             "/bin/wine",
-            "libbox64.so"
+            "libbox64.so",
+            "box64",
+            "fex-emu",
+            "libfex"
         )
 
         private fun containsExactPrefixPath(haystack: String, prefixPath: String): Boolean {

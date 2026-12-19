@@ -142,9 +142,12 @@ class ProcTelemetryReader(private val context: Context) {
         }
 
         val vulkanFeature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            pm.systemAvailableFeatures.firstOrNull {
-                it.name == PackageManager.FEATURE_VULKAN_HARDWARE_VERSION
-            }
+            runCatching {
+                val features: Array<android.content.pm.FeatureInfo>? = pm.systemAvailableFeatures
+                features?.firstOrNull {
+                    it.name == PackageManager.FEATURE_VULKAN_HARDWARE_VERSION
+                }
+            }.getOrNull()
         } else {
             null
         }

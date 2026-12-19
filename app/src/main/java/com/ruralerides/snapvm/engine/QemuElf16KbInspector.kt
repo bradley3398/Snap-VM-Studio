@@ -183,4 +183,149 @@ object QemuElf16KbInspector {
         }
         return candidates.firstOrNull { it.exists() && it.canExecute() }
     }
+
+    data class AndroidVulkanDriverAudit(
+        val isValid: Boolean,
+        val isElf64: Boolean,
+        val isArm64: Boolean,
+        val is16KbAligned: Boolean,
+        val hasForbiddenDesktopLibc: Boolean,
+        val detectedForbiddenLib: String?,
+        val reason: String
+    )
+
+    private val FORBIDDEN_DESKTOP_LIBC_MARKERS = listOf(
+        "libc.so.6",
+        "ld-linux-aarch64.so.1",
+        "ld-linux-x86-64.so.2",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "libm.so.6",
+        "librt.so.1",
+        "ld-musl-"
+    )
+
+    /**
+     * Validates an Android custom Vulkan/Turnip `.so` driver library before installing/loading:
+     * 1. Valid ELF64 magic + `EM_AARCH64` (183) architecture (rejects x86_64, 32-bit, or corrupt files)
+     * 2. Rejects desktop Linux glibc/musl Vulkan drivers (e.g. `libc.so.6`, `ld-linux-aarch64.so.1`)
+     * 3. Rejects 4 KB-aligned ELF binaries (`p_align < 0x4000`) when `PT_LOAD` headers are present
+     */
+    fun validateAndroidVulkanDriverSo(soFile: File): AndroidVulkanDriverAudit {
+        if (!soFile.isFile || soFile.length() < 20L) {
+            return AndroidVulkanDriverAudit(
+                isValid = false,
+                isElf64 = false,
+                isArm64 = false,
+                is16KbAligned = false,
+                hasForbiddenDesktopLibc = false,
+                detectedForbiddenLib = null,
+                reason = "Driver file '${soFile.name}' is missing or truncated (<20 bytes)."
+            )
+        }
+
+        val header = ByteArray(20)
+        val readLen = runCatching {
+            soFile.inputStream().use { it.read(header) }
+        }.getOrDefault(0)
+        if (readLen < 20) {
+            return AndroidVulkanDriverAudit(
+                isValid = false,
+                isElf64 = false,
+                isArm64 = false,
+                is16KbAligned = false,
+                hasForbiddenDesktopLibc = false,
+                detectedForbiddenLib = null,
+                reason = "Failed to read ELF header from '${soFile.name}'."
+            )
+        }
+
+        val isElf = header[0] == 0x7F.toByte() &&
+            header[1] == 'E'.code.toByte() &&
+            header[2] == 'L'.code.toByte() &&
+            header[3] == 'F'.code.toByte()
+        if (!isElf) {
+            return AndroidVulkanDriverAudit(
+                isValid = false,
+                isElf64 = false,
+                isArm64 = false,
+                is16KbAligned = false,
+                hasForbiddenDesktopLibc = false,
+                detectedForbiddenLib = null,
+                reason = "Driver '${soFile.name}' is not a valid ELF binary."
+            )
+        }
+
+        val isElf64 = header[4].toInt() == 2
+        val eMachine = (header[18].toInt() and 0xFF) or ((header[19].toInt() and 0xFF) shl 8)
+        val isArm64 = eMachine == 183 // EM_AARCH64
+        if (!isElf64 || !isArm64) {
+            val archLabel = when (eMachine) {
+                62 -> "x86_64"
+                3 -> "x86 (32-bit)"
+                40 -> "ARM32 (armeabi-v7a)"
+                else -> "e_machine=$eMachine"
+            }
+            return AndroidVulkanDriverAudit(
+                isValid = false,
+                isElf64 = isElf64,
+                isArm64 = isArm64,
+                is16KbAligned = false,
+                hasForbiddenDesktopLibc = false,
+                detectedForbiddenLib = null,
+                reason = "Incompatible ABI in '${soFile.name}' ($archLabel); Android arm64-v8a (EM_AARCH64) is required."
+            )
+        }
+
+        // Scan up to 512 KB for desktop Linux glibc/musl dynamic linker/libc dependencies
+        val scanBytes = minOf(soFile.length(), 512L * 1024L).toInt()
+        val forbiddenMarker = runCatching {
+            val buf = ByteArray(scanBytes)
+            soFile.inputStream().use { inp ->
+                var off = 0
+                while (off < scanBytes) {
+                    val n = inp.read(buf, off, scanBytes - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                val ascii = String(buf, 0, off, Charsets.ISO_8859_1)
+                FORBIDDEN_DESKTOP_LIBC_MARKERS.firstOrNull { ascii.contains(it) }
+            }
+        }.getOrNull()
+
+        if (forbiddenMarker != null) {
+            return AndroidVulkanDriverAudit(
+                isValid = false,
+                isElf64 = true,
+                isArm64 = true,
+                is16KbAligned = false,
+                hasForbiddenDesktopLibc = true,
+                detectedForbiddenLib = forbiddenMarker,
+                reason = "Rejected desktop Linux driver '${soFile.name}' (links against $forbiddenMarker instead of Android Bionic libc)."
+            )
+        }
+
+        val alignCheck = if (soFile.length() >= 64L) inspectElfLoadAlignment(soFile) else null
+        if (alignCheck != null && alignCheck.segmentCount > 0 && !alignCheck.is16KbAligned) {
+            return AndroidVulkanDriverAudit(
+                isValid = false,
+                isElf64 = true,
+                isArm64 = true,
+                is16KbAligned = false,
+                hasForbiddenDesktopLibc = false,
+                detectedForbiddenLib = null,
+                reason = "Rejected '${soFile.name}': ${alignCheck.diagnosticSummary}."
+            )
+        }
+
+        return AndroidVulkanDriverAudit(
+            isValid = true,
+            isElf64 = true,
+            isArm64 = true,
+            is16KbAligned = alignCheck?.is16KbAligned ?: true,
+            hasForbiddenDesktopLibc = false,
+            detectedForbiddenLib = null,
+            reason = "Verified Android ARM64 Bionic Vulkan driver (${alignCheck?.diagnosticSummary ?: "header ok"})."
+        )
+    }
 }

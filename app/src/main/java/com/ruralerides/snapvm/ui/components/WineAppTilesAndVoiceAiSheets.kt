@@ -330,8 +330,9 @@ fun SnappyVoiceAndVisionSheet(
                         }
                     }
 
-                    if (micPermissionNotice != null) {
-                        Text(micPermissionNotice!!, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                    val notice = micPermissionNotice
+                    if (notice != null) {
+                        Text(notice, style = MaterialTheme.typography.bodySmall, color = scheme.error)
                     } else if (!voiceState.lastError.isNullOrBlank()) {
                         Text(voiceState.lastError, style = MaterialTheme.typography.bodySmall, color = scheme.error)
                     } else if (voiceState.partialTranscript.isNotBlank()) {

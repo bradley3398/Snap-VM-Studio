@@ -67,23 +67,16 @@ fun SnapMultiSessionSwitcherStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val palette = resolveSnapLogoPalette()
         sessions.forEach { entry ->
             val isCurrent = entry.sessionKey == currentSessionKey
-            val accent = when (entry.engine) {
-                SnapDisplayPortPool.EngineKind.QEMU -> Color(0xFFF59E0B)
-                SnapDisplayPortPool.EngineKind.WINE -> Color(0xFF38BDF8)
-                SnapDisplayPortPool.EngineKind.LINUX -> Color(0xFF34D399)
-            }
-            val icon = when (entry.engine) {
-                SnapDisplayPortPool.EngineKind.QEMU -> Icons.Default.Memory
-                SnapDisplayPortPool.EngineKind.WINE -> Icons.Default.DesktopWindows
-                SnapDisplayPortPool.EngineKind.LINUX -> Icons.Default.Computer
-            }
+            val logoKind = SnapEcosystemLogoKind.forSessionEngine(entry.engine, entry.title)
+            val accent = primaryTintForLogo(logoKind, palette)
             Surface(
                 onClick = { onSelectSession(entry) },
-                color = if (isCurrent) accent.copy(alpha = 0.22f) else Color(0xFF0F172A),
+                color = if (isCurrent) accent.copy(alpha = 0.22f) else palette.surface.copy(alpha = 0.92f),
                 shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, if (isCurrent) accent else Color(0xFF334155)),
+                border = BorderStroke(1.dp, if (isCurrent) accent else palette.border),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("session_pill_${entry.engine.name.lowercase()}_${entry.ownerId}")
@@ -91,13 +84,19 @@ fun SnapMultiSessionSwitcherStrip(
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(icon, contentDescription = entry.engine.label, tint = accent, modifier = Modifier.size(16.dp))
+                    SnapEcosystemLogo(
+                        kind = logoKind,
+                        size = 24.dp,
+                        style = SnapLogoBadgeStyle.CIRCLE_GLOW,
+                        palette = palette,
+                        contentDescription = entry.engine.label
+                    )
                     Column {
                         Text(
                             text = entry.title,
-                            color = Color(0xFFF1F5F9),
+                            color = palette.onSurface,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -162,9 +161,11 @@ fun SnapPerEngineAudioMixerCard(
                     )
                 }
             }
+            val palette = resolveSnapLogoPalette()
             AudioMixerRow(
                 label = "Linux",
-                accent = Color(0xFF34D399),
+                logoKind = SnapEcosystemLogoKind.LINUX,
+                accent = primaryTintForLogo(SnapEcosystemLogoKind.LINUX, palette),
                 volume = mixer.linuxVolume,
                 muted = mixer.linuxMuted,
                 onVolumeChange = { WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.LINUX, it) },
@@ -172,7 +173,8 @@ fun SnapPerEngineAudioMixerCard(
             )
             AudioMixerRow(
                 label = "Wine",
-                accent = Color(0xFF38BDF8),
+                logoKind = SnapEcosystemLogoKind.WINE,
+                accent = primaryTintForLogo(SnapEcosystemLogoKind.WINE, palette),
                 volume = mixer.wineVolume,
                 muted = mixer.wineMuted,
                 onVolumeChange = { WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.WINE, it) },
@@ -180,7 +182,8 @@ fun SnapPerEngineAudioMixerCard(
             )
             AudioMixerRow(
                 label = "QEMU",
-                accent = Color(0xFFF59E0B),
+                logoKind = SnapEcosystemLogoKind.QEMU,
+                accent = primaryTintForLogo(SnapEcosystemLogoKind.QEMU, palette),
                 volume = mixer.qemuVolume,
                 muted = mixer.qemuMuted,
                 onVolumeChange = { WineAudioBridgeServer.setEngineVolume(SnapDisplayPortPool.EngineKind.QEMU, it) },
@@ -193,6 +196,7 @@ fun SnapPerEngineAudioMixerCard(
 @Composable
 private fun AudioMixerRow(
     label: String,
+    logoKind: SnapEcosystemLogoKind,
     accent: Color,
     volume: Float,
     muted: Boolean,
@@ -203,6 +207,13 @@ private fun AudioMixerRow(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        SnapEcosystemLogo(
+            kind = logoKind,
+            size = 20.dp,
+            style = SnapLogoBadgeStyle.CIRCLE_GLOW,
+            contentDescription = label
+        )
+        Spacer(Modifier.width(4.dp))
         IconButton(
             onClick = onToggleMute,
             modifier = Modifier.testTag("mixer_mute_${label.lowercase()}")

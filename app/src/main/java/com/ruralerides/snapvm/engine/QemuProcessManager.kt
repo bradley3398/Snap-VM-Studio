@@ -49,7 +49,12 @@ class QemuProcessManager(
     private val safHelper: SafStorageHelper,
     private val scope: CoroutineScope
 ) {
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val timeFormat: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+        SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
+    private val logLock = Any()
+    private val consoleLogRing = ArrayDeque<ConsoleLogLine>(404)
+    private val milestoneRing = ArrayDeque<ConsoleLogLine>(28)
     private val qmpClient = QmpClient()
     private val audioBridge = AndroidAudioStreamBridge(scope)
     private val batteryBridge = HostBatteryAndPowerBridge(context)
@@ -105,6 +110,7 @@ class QemuProcessManager(
     private var vncTcpBridgeServer: java.net.ServerSocket? = null
     private var vncTcpBridgeJob: Job? = null
     private var vncTcpBridgePort: Int = -1
+    private val vncTcpBridgeClients = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
 
     private val _activeQgaSocketPath = MutableStateFlow<String?>(null)
     val activeQgaSocketPath: StateFlow<String?> = _activeQgaSocketPath.asStateFlow()
@@ -2581,8 +2587,12 @@ class QemuProcessManager(
     }
 
     fun clearLogs() {
-        _consoleLogs.value = emptyList()
-        _startupMilestones.value = emptyList()
+        synchronized(logLock) {
+            consoleLogRing.clear()
+            milestoneRing.clear()
+            _consoleLogs.value = emptyList()
+            _startupMilestones.value = emptyList()
+        }
         _serialConsoleText.value = ""
         logPreFlightSummary(_preFlightStatus.value)
     }
@@ -2647,6 +2657,7 @@ class QemuProcessManager(
         if (!preserveActiveStateForRecovery) {
             _activeVmId.value = null
             _activeVmName.value = null
+            exitedVmId?.let { SnapDisplayPortPool.releaseQemuVncPort(it.toString()) }
         }
         _lanStreamState.value = LanRemoteSessionState(enabled = false)
         _hotPluggedUsbId.value = null
@@ -2744,6 +2755,7 @@ class QemuProcessManager(
                     } catch (_: Exception) {
                         break
                     }
+                    vncTcpBridgeClients.add(client)
                     launch(Dispatchers.IO) {
                         val localSock = android.net.LocalSocket(android.net.LocalSocket.SOCKET_STREAM)
                         try {
@@ -2766,6 +2778,7 @@ class QemuProcessManager(
                             u2c.join()
                         } catch (_: Exception) {
                         } finally {
+                            vncTcpBridgeClients.remove(client)
                             runCatching { localSock.close() }
                             runCatching { client.close() }
                         }
@@ -2783,6 +2796,8 @@ class QemuProcessManager(
         runCatching { vncTcpBridgeServer?.close() }
         vncTcpBridgeServer = null
         vncTcpBridgePort = -1
+        vncTcpBridgeClients.forEach { s -> runCatching { s.close() } }
+        vncTcpBridgeClients.clear()
         vncTcpBridgeJob?.cancel()
         vncTcpBridgeJob = null
     }
@@ -3006,28 +3021,41 @@ class QemuProcessManager(
 
     fun appendLog(stream: String, text: String) {
         if (WineContainerProcessManager.isBox64DynarecNoise(text)) return
+        val formattedTime = timeFormat.get()?.format(Date()) ?: ""
         val entry = ConsoleLogLine(
-            timestamp = timeFormat.format(Date()),
+            timestamp = formattedTime,
             stream = stream,
             text = text
         )
-        if (isPinnedMilestone(stream, text)) {
-            _startupMilestones.value = (_startupMilestones.value + entry).takeLast(24)
-        }
-        val updated = _consoleLogs.value + entry
-        _consoleLogs.value = if (updated.size > 400) {
-            val overflow = updated.size - 400
-            val headPinned = updated.take(overflow).filter { it.stream == "PREFLIGHT" }
-            val tail = updated.takeLast((400 - headPinned.size).coerceAtLeast(350))
-            (headPinned + tail).takeLast(400)
-        } else {
-            updated
-        }
+        synchronized(logLock) {
+            if (isPinnedMilestone(stream, text)) {
+                milestoneRing.addLast(entry)
+                while (milestoneRing.size > 24) milestoneRing.removeFirst()
+                _startupMilestones.value = milestoneRing.toList()
+            }
+            consoleLogRing.addLast(entry)
+            if (consoleLogRing.size > 400) {
+                val overflow = consoleLogRing.size - 400
+                val dropped = ArrayList<ConsoleLogLine>(overflow)
+                repeat(overflow) { dropped.add(consoleLogRing.removeFirst()) }
+                val pinnedPreflight = dropped.filter { it.stream == "PREFLIGHT" }
+                if (pinnedPreflight.isNotEmpty()) {
+                    // Re-insert pinned PREFLIGHT lines at head while trimming oldest non-pinned lines
+                    val keepTailCount = (400 - pinnedPreflight.size).coerceAtLeast(350)
+                    while (consoleLogRing.size > keepTailCount) consoleLogRing.removeFirst()
+                    for (i in pinnedPreflight.lastIndex downTo 0) {
+                        consoleLogRing.addFirst(pinnedPreflight[i])
+                    }
+                    while (consoleLogRing.size > 400) consoleLogRing.removeFirst()
+                }
+            }
+            _consoleLogs.value = consoleLogRing.toList()
 
-        val currentVmId = _activeVmId.value
-        if (currentVmId != null && isRuntimeErrorOrWarning(stream, text)) {
-            val prev = _vmRuntimeErrors.value[currentVmId].orEmpty()
-            _vmRuntimeErrors.value = _vmRuntimeErrors.value + (currentVmId to (prev + entry).takeLast(150))
+            val currentVmId = _activeVmId.value
+            if (currentVmId != null && isRuntimeErrorOrWarning(stream, text)) {
+                val prev = _vmRuntimeErrors.value[currentVmId].orEmpty()
+                _vmRuntimeErrors.value = _vmRuntimeErrors.value + (currentVmId to (prev + entry).takeLast(150))
+            }
         }
     }
 

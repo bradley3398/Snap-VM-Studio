@@ -41,7 +41,7 @@ object AdrenoToolsDriverManager {
         val errorMessage: String? = null
     )
 
-    private val REGEX_GEN_8XX = Regex("""(?<![0-9])(a8xx|8xx|830|8\s*elite|gen\s*4|v26)(?![0-9])""")
+    private val REGEX_GEN_8XX = Regex("""(?<![0-9])(a8xx|8xx|830|8\s*elite|gen\s*8|gen\s*4|v26|mesa\s*26|26\.[0-9])(?![0-9])""")
     private val REGEX_GEN_7XX = Regex("""(?<![0-9])(a7xx|7xx|740|750)(?![0-9])""")
     private val REGEX_GEN_6XX = Regex("""(?<![0-9])(a6xx|6xx|650|660)(?![0-9])""")
 
@@ -146,24 +146,41 @@ object AdrenoToolsDriverManager {
             var metaJsonText: String? = null
             var extractedSo: File? = null
 
-            ZipInputStream(FileInputStream(zipFile)).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val safeName = File(entry.name).name
-                        if (safeName.equals("meta.json", ignoreCase = true)) {
-                            metaJsonText = zis.readBytes().toString(StandardCharsets.UTF_8)
-                        } else if (safeName.endsWith(".so", ignoreCase = true)) {
-                            val outFile = File(stageDir, safeName)
-                            outFile.outputStream().use { fos -> zis.copyTo(fos) }
-                            if (extractedSo == null || safeName.contains("freedreno", ignoreCase = true) || safeName.startsWith("vulkan.")) {
-                                extractedSo = outFile
+            val zipOk = runCatching {
+                ZipInputStream(FileInputStream(zipFile)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val rawEntry = entry.name.replace('\\', '/')
+                        if (rawEntry.split('/').any { it == ".." }) {
+                            throw SecurityException("Blocked unsafe path traversal entry: ${entry.name}")
+                        }
+                        if (!entry.isDirectory) {
+                            val safeName = File(rawEntry).name
+                            if (safeName.equals("meta.json", ignoreCase = true)) {
+                                metaJsonText = zis.readBytes().toString(StandardCharsets.UTF_8)
+                            } else if (safeName.endsWith(".so", ignoreCase = true)) {
+                                val outFile = File(stageDir, safeName)
+                                outFile.outputStream().use { fos -> zis.copyTo(fos) }
+                                if (extractedSo == null || safeName.contains("freedreno", ignoreCase = true) || safeName.startsWith("vulkan.")) {
+                                    extractedSo = outFile
+                                }
                             }
                         }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
                     }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
                 }
+            }
+            if (zipOk.isFailure) {
+                return ImportedDriverResult(
+                    success = false,
+                    driverId = null,
+                    name = zipFile.name,
+                    targetGeneration = DriverTargetGeneration.NON_ADRENO,
+                    icdJsonFile = null,
+                    soFile = null,
+                    errorMessage = "Corrupt or unsafe driver ZIP: ${zipOk.exceptionOrNull()?.message ?: "unreadable archive"}"
+                )
             }
 
             val soFile = extractedSo
@@ -177,7 +194,8 @@ object AdrenoToolsDriverManager {
                     errorMessage = "No Vulkan .so library found inside AdrenoTools zip."
                 )
 
-            if (!WineEngineFutureGuard.isValidElfMagic(soFile)) {
+            val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(soFile)
+            if (!soAudit.isValid) {
                 return ImportedDriverResult(
                     success = false,
                     driverId = null,
@@ -185,7 +203,7 @@ object AdrenoToolsDriverManager {
                     targetGeneration = DriverTargetGeneration.NON_ADRENO,
                     icdJsonFile = null,
                     soFile = null,
-                    errorMessage = "Driver library ${soFile.name} is not a valid ELF binary."
+                    errorMessage = soAudit.reason
                 )
             }
 

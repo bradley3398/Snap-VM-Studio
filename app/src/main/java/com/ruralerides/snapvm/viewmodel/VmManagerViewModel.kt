@@ -10,6 +10,7 @@ import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.update
 import com.ruralerides.snapvm.data.AppDatabase
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.data.VirtualMachineRepository
@@ -97,6 +98,9 @@ import com.ruralerides.snapvm.engine.SafStorageHelper
 import com.ruralerides.snapvm.engine.SharedFolderFileItem
 import com.ruralerides.snapvm.engine.SnapVmPackageManager
 import com.ruralerides.snapvm.engine.SnapVmRuntimeHost
+import com.ruralerides.snapvm.engine.StartupScanStage
+import com.ruralerides.snapvm.engine.StartupScanUiState
+import com.ruralerides.snapvm.engine.StartupSystemScanner
 import com.ruralerides.snapvm.engine.SystemToolsRunner
 import com.ruralerides.snapvm.engine.TactileHapticsEngine
 import com.ruralerides.snapvm.engine.PointerAcceleration
@@ -463,7 +467,7 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _snapWin11Readiness = MutableStateFlow(
         SnapWin11ReadinessChecker.evaluate(
-            architecture = if (SnapNativeLauncherExporter.probeHostAcceleration(application).isArm64Host) "aarch64" else "x86_64",
+            architecture = if (_snapAccelHostCaps.value.isArm64Host) "aarch64" else "x86_64",
             vcpuCores = snapUefiController.uiState.value.committedConfig.smpVcpuCount,
             ramMb = snapUefiController.uiState.value.committedConfig.ramMb,
             secureBootState = snapSecurity.secureBootState.value,
@@ -473,10 +477,65 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val snapWin11Readiness: StateFlow<Win11ReadinessReport> = _snapWin11Readiness.asStateFlow()
 
-    private val _snapDriverSourceFiles = MutableStateFlow(SnapDriversSourceSuite.generateAllSourceFiles())
+    private val _snapDriverSourceFiles = MutableStateFlow<List<SnapDriverSourceFile>>(emptyList())
     val snapDriverSourceFilesFlow: StateFlow<List<SnapDriverSourceFile>> = _snapDriverSourceFiles.asStateFlow()
     val snapDriverSourceFiles: List<SnapDriverSourceFile>
-        get() = _snapDriverSourceFiles.value
+        get() {
+            val current = _snapDriverSourceFiles.value
+            if (current.isNotEmpty()) return current
+            val generated = SnapDriversSourceSuite.generateAllSourceFiles()
+            _snapDriverSourceFiles.value = generated
+            return generated
+        }
+
+    // Cold-start-only animated splash screen state driven by real concurrent Dispatchers.IO probes
+    private val _startupScanState = MutableStateFlow(StartupScanUiState.initial())
+    val startupScanState: StateFlow<StartupScanUiState> = _startupScanState.asStateFlow()
+    private val startupScanStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun startColdStartupScanIfNeeded() {
+        if (!startupScanStarted.compareAndSet(false, true)) return
+        _startupScanState.value = _startupScanState.value.copy(
+            isScanning = true,
+            hasRunColdStartScan = true
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = StartupSystemScanner.runLiveScan(
+                context = getApplication<Application>(),
+                ioDispatcher = Dispatchers.IO,
+                onStageUpdate = { updatedStage ->
+                    _startupScanState.update { current ->
+                        val nextStages = current.stages.map { existing ->
+                            if (existing.id == updatedStage.id) updatedStage else existing
+                        }
+                        current.copy(stages = nextStages)
+                    }
+                }
+            )
+            _startupScanState.update { current ->
+                current.copy(
+                    isScanning = false,
+                    isCompleted = true,
+                    hasRunColdStartScan = true,
+                    stages = result.stages,
+                    totalDurationMs = result.totalDurationMs,
+                    ranEntirelyOffMainThread = result.ranEntirelyOffMainThread
+                )
+            }
+        }
+    }
+
+    fun completeStartupSplashTransition() {
+        startupScanStarted.set(true)
+        _startupScanState.update { current ->
+            current.copy(
+                shouldShowSplash = false,
+                isScanning = false,
+                isCompleted = true,
+                hasRunColdStartScan = true
+            )
+        }
+    }
 
     private val _snapDriversValidation = MutableStateFlow<SnapDriversFullValidationReport?>(null)
     val snapDriversValidation: StateFlow<SnapDriversFullValidationReport?> = _snapDriversValidation.asStateFlow()
@@ -938,8 +997,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun copyWineCrashLogsToClipboard(context: Context) {
         val report = wineProcessManager.buildExportableWineCrashReport()
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("SnapVM Wine Diagnostic Report", report))
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Wine Diagnostic Report", report))
         _statusBanner.value = "Copied Wine diagnostic & crash report to clipboard"
     }
 
@@ -951,9 +1010,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             putExtra(Intent.EXTRA_TEXT, report)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Export Wine Logs").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Export Wine Logs").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }.onFailure { err ->
+            _statusBanner.value = "Unable to open share sheet: ${err.message}"
+        }
     }
 
     fun refreshCompatibilityReport(
@@ -2334,6 +2397,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         refreshExternalDisplays()
         refreshUsbDevices()
         registerDisplayListener()
+        viewModelScope.launch(Dispatchers.Default) {
+            if (_snapDriverSourceFiles.value.isEmpty()) {
+                _snapDriverSourceFiles.value = SnapDriversSourceSuite.generateAllSourceFiles()
+            }
+        }
 
         // Zero-Drop Auto-Reconnecting VNC Watchdog: recovers cleanly from transient Android socket glitches while QEMU is still running.
         viewModelScope.launch {
@@ -3629,7 +3697,11 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             appendLine()
             append(processManager.buildExportableCrashReport())
         }
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (cm == null) {
+            _statusBanner.value = "Clipboard service unavailable on this device"
+            return
+        }
         cm.setPrimaryClip(ClipData.newPlainText("SnapVM Full Diagnostic", report))
         _statusBanner.value = "Copied full Device & QEMU diagnostic bundle to clipboard"
     }
@@ -5414,8 +5486,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun pasteAndroidClipboardToVm(context: Context) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = runCatching { cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull()
         if (text.isNullOrEmpty()) {
             _statusBanner.value = "Android clipboard is empty"
             return
@@ -5425,8 +5497,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun typeClipboardViaQmp(context: Context) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = runCatching { cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull()
         if (text.isNullOrEmpty()) {
             _statusBanner.value = "Android clipboard is empty"
             return
@@ -6980,8 +7052,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun copyCrashLogsToClipboard(context: Context) {
         val report = processManager.buildExportableCrashReport()
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("SnapVM QEMU Diagnostic Report", report))
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("SnapVM QEMU Diagnostic Report", report))
         _statusBanner.value = "Copied QEMU diagnostic & crash report to clipboard"
     }
 
@@ -6993,9 +7065,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
             putExtra(Intent.EXTRA_TEXT, report)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Export QEMU Logs").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Export QEMU Logs").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        }.onFailure { err ->
+            _statusBanner.value = "Unable to open share sheet: ${err.message}"
+        }
     }
 
     // ==================== v2.0 Power Tools, Warm-Boot, Share Server, USB/Mic, External Display ====================
@@ -8823,9 +8899,13 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val received = snapGuestAgent.receiveGuestClipboardUpdate(text)
         try {
-            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("SnapVM Guest Clipboard", received))
-            _statusBanner.value = "Synced Guest clipboard -> Android Host (${received.length} chars)"
+            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("SnapVM Guest Clipboard", received))
+                _statusBanner.value = "Synced Guest clipboard -> Android Host (${received.length} chars)"
+            } else {
+                _statusBanner.value = "Clipboard service unavailable"
+            }
         } catch (e: Exception) {
             _statusBanner.value = "Clipboard sync error: ${e.message}"
         }

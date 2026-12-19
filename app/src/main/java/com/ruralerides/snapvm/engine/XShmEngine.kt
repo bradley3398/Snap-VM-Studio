@@ -188,7 +188,7 @@ internal class XShmEngine(
             segments[segId] = ShmSegment(
                 segId = segId,
                 sizeBytes = size.toInt(),
-                readOnly = readOnly,
+                readOnly = true, // FileInputStream always maps READ_ONLY
                 buffer = mapped
             )
             stream.close()
@@ -236,28 +236,63 @@ internal class XShmEngine(
 
         val seg = segments[segId]
         if (seg != null && format == 2 && (depth == 24 || depth == 32)) {
-            val strideBytes = totalW * 4
-            val neededEnd = offset + (srcY + srcH - 1) * strideBytes + (srcX + srcW) * 4
-            if (neededEnd <= seg.sizeBytes) {
+            val strideBytes = totalW.toLong() * 4L
+            val neededEnd = offset.toLong() + (srcY + srcH - 1).toLong() * strideBytes + (srcX + srcW).toLong() * 4L
+            if (neededEnd in 1L..seg.sizeBytes.toLong()) {
                 val pixels = client.acquirePutImageBuffer(srcW * srcH)
-                val dup = seg.buffer.duplicate()
-                val le = client.byteOrder == ByteOrder.LITTLE_ENDIAN
+                val dup = seg.buffer.duplicate().order(client.byteOrder)
                 var outIdx = 0
-                for (row in 0 until srcH) {
-                    var pos = offset + (srcY + row) * strideBytes + srcX * 4
-                    for (col in 0 until srcW) {
-                        val b0 = dup.get(pos).toInt() and 0xFF
-                        val b1 = dup.get(pos + 1).toInt() and 0xFF
-                        val b2 = dup.get(pos + 2).toInt() and 0xFF
-                        val b3 = dup.get(pos + 3).toInt() and 0xFF
-                        pixels[outIdx++] = if (depth == 32) {
-                            if (le) XRenderEngine.unpremultiplyBgraToStraightArgb(b0, b1, b2, b3)
-                            else XRenderEngine.unpremultiplyBgraToStraightArgb(b3, b2, b1, b0)
-                        } else {
-                            if (le) (0xFF shl 24) or (b2 shl 16) or (b1 shl 8) or b0
-                            else (0xFF shl 24) or (b0 shl 16) or (b1 shl 8) or b2
+                if (depth == 24 && client.byteOrder == ByteOrder.LITTLE_ENDIAN) {
+                    if ((offset and 3) == 0) {
+                        dup.position(offset)
+                        val intBuf = dup.asIntBuffer()
+                        for (row in 0 until srcH) {
+                            intBuf.position((srcY + row) * totalW + srcX)
+                            intBuf.get(pixels, outIdx, srcW)
+                            val rowEnd = outIdx + srcW
+                            var i = outIdx
+                            while (i < rowEnd) {
+                                pixels[i] = pixels[i] or (0xFF shl 24)
+                                i++
+                            }
+                            outIdx = rowEnd
                         }
-                        pos += 4
+                    } else {
+                        for (row in 0 until srcH) {
+                            var pos = offset + (srcY + row) * (totalW * 4) + srcX * 4
+                            for (col in 0 until srcW) {
+                                pixels[outIdx++] = dup.getInt(pos) or (0xFF shl 24)
+                                pos += 4
+                            }
+                        }
+                    }
+                } else {
+                    val le = client.byteOrder == ByteOrder.LITTLE_ENDIAN
+                    for (row in 0 until srcH) {
+                        var pos = offset + (srcY + row) * (totalW * 4) + srcX * 4
+                        for (col in 0 until srcW) {
+                            val word = dup.getInt(pos)
+                            pixels[outIdx++] = if (depth == 32) {
+                                if (le) {
+                                    XRenderEngine.unpremultiplyBgraToStraightArgb(
+                                        word and 0xFF,
+                                        (word ushr 8) and 0xFF,
+                                        (word ushr 16) and 0xFF,
+                                        (word ushr 24) and 0xFF
+                                    )
+                                } else {
+                                    XRenderEngine.unpremultiplyBgraToStraightArgb(
+                                        (word ushr 24) and 0xFF,
+                                        (word ushr 16) and 0xFF,
+                                        (word ushr 8) and 0xFF,
+                                        word and 0xFF
+                                    )
+                                }
+                            } else {
+                                (0xFF shl 24) or ((word ushr 24) and 0xFF shl 16) or (((word ushr 16) and 0xFF) shl 8) or ((word ushr 8) and 0xFF)
+                            }
+                            pos += 4
+                        }
                     }
                 }
                 shmBlitsCounter.incrementAndGet()
@@ -298,22 +333,21 @@ internal class XShmEngine(
         val seg = segments[segId]
         val srcBmp = resolveDrawableBitmap(drawableId)?.takeUnless { it.isRecycled }
         var writtenBytes = 0
-        if (seg != null && !seg.readOnly && srcBmp != null && offset + w * h * 4 <= seg.sizeBytes) {
-            val pixels = IntArray(w * h)
+        val neededBytes = w.toLong() * h.toLong() * 4L
+        if (seg != null && !seg.readOnly && srcBmp != null && offset.toLong() + neededBytes <= seg.sizeBytes.toLong()) {
+            val count = w * h
+            val pixels = client.acquirePutImageBuffer(count)
             val safeX = x.coerceIn(0, (srcBmp.width - 1).coerceAtLeast(0))
             val safeY = y.coerceIn(0, (srcBmp.height - 1).coerceAtLeast(0))
             val safeW = w.coerceAtMost(srcBmp.width - safeX).coerceAtLeast(1)
             val safeH = h.coerceAtMost(srcBmp.height - safeY).coerceAtLeast(1)
             runCatching { srcBmp.getPixels(pixels, 0, w, safeX, safeY, safeW, safeH) }
-            val dup = seg.buffer.duplicate()
+            val dup = seg.buffer.duplicate().order(order)
             dup.position(offset)
-            for (px in pixels) {
-                dup.put((px and 0xFF).toByte())
-                dup.put(((px ushr 8) and 0xFF).toByte())
-                dup.put(((px ushr 16) and 0xFF).toByte())
-                dup.put(((px ushr 24) and 0xFF).toByte())
+            for (i in 0 until count) {
+                dup.putInt(pixels[i])
             }
-            writtenBytes = pixels.size * 4
+            writtenBytes = count * 4
         }
         val reply = allocateReply(order, 32, seq, dataByte = 24)
         reply.putInt(8, WinlatorXServer.TRUE_COLOR_VISUAL_ID)
@@ -334,21 +368,28 @@ internal class XShmEngine(
 
         val bmp = runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return
         val seg = segments[segId]
-        if (seg != null && (depth == 24 || depth == 32) && offset + w * h * 4 <= seg.sizeBytes) {
-            val pixels = IntArray(w * h)
-            val dup = seg.buffer.duplicate()
+        val neededBytes = w.toLong() * h.toLong() * 4L
+        if (seg != null && (depth == 24 || depth == 32) && offset.toLong() + neededBytes <= seg.sizeBytes.toLong()) {
+            val count = w * h
+            val pixels = client.acquirePutImageBuffer(count)
+            val dup = seg.buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             var pos = offset
-            for (i in pixels.indices) {
-                val b0 = dup.get(pos).toInt() and 0xFF
-                val b1 = dup.get(pos + 1).toInt() and 0xFF
-                val b2 = dup.get(pos + 2).toInt() and 0xFF
-                val b3 = dup.get(pos + 3).toInt() and 0xFF
-                pixels[i] = if (depth == 32) {
-                    XRenderEngine.unpremultiplyBgraToStraightArgb(b0, b1, b2, b3)
-                } else {
-                    (0xFF shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+            if (depth == 24) {
+                for (i in 0 until count) {
+                    pixels[i] = dup.getInt(pos) or (0xFF shl 24)
+                    pos += 4
                 }
-                pos += 4
+            } else {
+                for (i in 0 until count) {
+                    val word = dup.getInt(pos)
+                    pixels[i] = XRenderEngine.unpremultiplyBgraToStraightArgb(
+                        word and 0xFF,
+                        (word ushr 8) and 0xFF,
+                        (word ushr 16) and 0xFF,
+                        (word ushr 24) and 0xFF
+                    )
+                    pos += 4
+                }
             }
             bmp.setPixels(pixels, 0, w, 0, 0, w, h)
         }

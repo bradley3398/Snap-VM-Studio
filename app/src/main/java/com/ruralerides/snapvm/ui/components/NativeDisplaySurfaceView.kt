@@ -108,8 +108,21 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     private val renderScheduled = AtomicBoolean(false)
     @Volatile
     private var renderReleased = false
-    private val renderExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    private val executorLock = Any()
+    @Volatile
+    private var renderExecutor: ExecutorService = createRenderExecutor()
+
+    private fun createRenderExecutor(): ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "SnapVM-SurfaceRender").apply { isDaemon = true }
+    }
+
+    private fun ensureRenderExecutor(): ExecutorService = synchronized(executorLock) {
+        val current = renderExecutor
+        if (current.isShutdown || current.isTerminated) {
+            createRenderExecutor().also { renderExecutor = it }
+        } else {
+            current
+        }
     }
 
     private val frameListener = VncClient.NativeFrameListener { bmp, _, _ ->
@@ -359,8 +372,23 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surfaceReady = false
+        // Android SurfaceHolder contract requires all drawing threads to exit lockCanvas/unlockCanvasAndPost
+        // before surfaceDestroyed() returns; acquiring drawLock prevents native libgui/hwui crashes.
+        synchronized(drawLock) {
+            surfaceReady = false
+        }
         attachedH264Bridge?.bindSurface(null)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        synchronized(executorLock) {
+            if (renderReleased) {
+                renderReleased = false
+                renderScheduled.set(false)
+                ensureRenderExecutor()
+            }
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -370,18 +398,23 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     fun releaseRenderer() {
         renderReleased = true
-        surfaceReady = false
+        synchronized(drawLock) {
+            surfaceReady = false
+        }
+        renderScheduled.set(false)
         detachH264Bridge()
         detachClient()
         detachXServer()
-        runCatching { renderExecutor.shutdownNow() }
+        synchronized(executorLock) {
+            runCatching { renderExecutor.shutdownNow() }
+        }
     }
 
     fun requestRender() {
         if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
         if (renderScheduled.compareAndSet(false, true)) {
             runCatching {
-                renderExecutor.execute {
+                ensureRenderExecutor().execute {
                     renderScheduled.set(false)
                     renderFrameInternal()
                 }
@@ -397,11 +430,11 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     private fun renderFrameInternal() {
         if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
-        val bmp = latestBitmap ?: return
-        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
 
         synchronized(drawLock) {
-            if (!surfaceReady || h264HardwareDecodeActive) return
+            if (renderReleased || !surfaceReady || h264HardwareDecodeActive) return
+            val bmp = latestBitmap ?: return
+            if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
             val surface = holder.surface
             if (surface == null || !surface.isValid) return
 

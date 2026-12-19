@@ -33,7 +33,14 @@ data class WineAppProfileOverride(
     val windowMode: String? = null,
     val customArgs: String = "",
     val safeModeSaved: Boolean = false,
-    val bypassAllShims: Boolean = false
+    val bypassAllShims: Boolean = false,
+    val translatorEngine: WineTranslatorOption? = null,
+    val syncPrimitive: WineSyncPrimitiveOption? = null,
+    val audioLatencyPresetId: String? = null,
+    val preferredInputMode: String? = null,
+    val tuDebugSysmem: Boolean? = null,
+    val autoTunedAtMs: Long? = null,
+    val autoTuneReason: String? = null
 ) {
     fun normalizedKey(): String = normalizeExecutableKey(executableKey)
 
@@ -55,6 +62,13 @@ data class WineAppProfileOverride(
         if (customArgs.isNotBlank()) put("customArgs", customArgs)
         if (safeModeSaved) put("safeModeSaved", true)
         if (bypassAllShims) put("bypassAllShims", true)
+        if (translatorEngine != null) put("translatorEngine", translatorEngine.id)
+        if (syncPrimitive != null) put("syncPrimitive", syncPrimitive.id)
+        if (!audioLatencyPresetId.isNullOrBlank()) put("audioLatencyPresetId", audioLatencyPresetId)
+        if (!preferredInputMode.isNullOrBlank()) put("preferredInputMode", preferredInputMode)
+        if (tuDebugSysmem != null) put("tuDebugSysmem", tuDebugSysmem)
+        if (autoTunedAtMs != null) put("autoTunedAtMs", autoTunedAtMs)
+        if (!autoTuneReason.isNullOrBlank()) put("autoTuneReason", autoTuneReason)
     }
 
     companion object {
@@ -65,12 +79,29 @@ data class WineAppProfileOverride(
         const val WINDOW_ROOTLESS = "ROOTLESS"
         const val WINDOW_VIRTUAL_DESKTOP = "VIRTUAL_DESKTOP"
 
+        const val INPUT_DIRECT_TOUCH = "DIRECT_TOUCH"
+        const val INPUT_TRACKPAD_RELATIVE = "TRACKPAD_RELATIVE"
+        const val INPUT_GAMEPAD_OVERLAY = "GAMEPAD_OVERLAY"
+
+        private val EXECUTABLE_EXT_REGEX = Regex(
+            """^["']?(.+?\.(?:exe|msi|bat|cmd|com))["']?(?:\s+.*)?$""",
+            RegexOption.IGNORE_CASE
+        )
+
         fun normalizeExecutableKey(raw: String): String {
-            return raw.trim()
-                .trim('"', '\'')
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            // Strip trailing CLI flags (including Windows /quiet, /S switches) BEFORE splitting on '/'
+            val extMatch = EXECUTABLE_EXT_REGEX.matchEntire(trimmed)
+            val pathOnly = if (extMatch != null) {
+                extMatch.groupValues[1].trim()
+            } else {
+                trimmed.trim('"', '\'').substringBefore(' ').trim()
+            }
+            return pathOnly
                 .substringAfterLast('\\')
                 .substringAfterLast('/')
-                .substringBefore(' ')
+                .trim('"', '\'', ' ')
                 .lowercase(Locale.ROOT)
         }
 
@@ -101,7 +132,14 @@ data class WineAppProfileOverride(
                 windowMode = obj.optString("windowMode", "").ifBlank { null },
                 customArgs = obj.optString("customArgs", ""),
                 safeModeSaved = obj.optBoolean("safeModeSaved", false),
-                bypassAllShims = obj.optBoolean("bypassAllShims", false)
+                bypassAllShims = obj.optBoolean("bypassAllShims", false),
+                translatorEngine = obj.optString("translatorEngine", "").ifBlank { null }?.let { WineTranslatorOption.fromId(it) },
+                syncPrimitive = obj.optString("syncPrimitive", "").ifBlank { null }?.let { WineSyncPrimitiveOption.fromId(it) },
+                audioLatencyPresetId = obj.optString("audioLatencyPresetId", "").ifBlank { null },
+                preferredInputMode = obj.optString("preferredInputMode", "").ifBlank { null },
+                tuDebugSysmem = if (obj.has("tuDebugSysmem")) obj.optBoolean("tuDebugSysmem") else null,
+                autoTunedAtMs = if (obj.has("autoTunedAtMs")) obj.optLong("autoTunedAtMs") else null,
+                autoTuneReason = obj.optString("autoTuneReason", "").ifBlank { null }
             )
         }
     }
@@ -168,8 +206,7 @@ object WineAppProfileStore {
             file.parentFile?.mkdirs()
             val arr = JSONArray()
             profiles.forEach { arr.put(it.toJson()) }
-            file.writeText(arr.toString(2), StandardCharsets.UTF_8)
-            true
+            ContainerLockManager.atomicWriteText(file, arr.toString(2), StandardCharsets.UTF_8)
         }.getOrDefault(false)
     }
 
@@ -224,13 +261,14 @@ object WineAppProfileStore {
         guestCommand: String
     ): WineAppProfileOverride? {
         if (profiles.isEmpty() || guestCommand.isBlank()) return null
+        val fullNorm = WineAppProfileOverride.normalizeExecutableKey(guestCommand)
         val tokens = guestCommand.split(Regex("\\s+")).filter { it.isNotBlank() }
         val candidateKeys = buildList {
+            if (fullNorm.isNotEmpty()) add(fullNorm)
             tokens.forEach { tok ->
                 val norm = WineAppProfileOverride.normalizeExecutableKey(tok)
                 if (norm.isNotEmpty()) add(norm)
             }
-            add(WineAppProfileOverride.normalizeExecutableKey(guestCommand))
         }.distinct()
         return profiles.firstOrNull { profile ->
             val key = profile.normalizedKey()
@@ -293,8 +331,45 @@ object WineAppProfileStore {
         env: MutableMap<String, String>,
         profile: WineAppProfileOverride
     ) {
+        if (profile.bypassAllShims) {
+            env["SNAPVM_BYPASS_SHIMS"] = "1"
+            // Allow only explicit user custom args/extra env when bypassing shims
+            profile.extraEnvVars.forEach { (k, v) ->
+                val cleanKey = k.trim()
+                if (cleanKey.isNotEmpty()) env[cleanKey] = v.trim()
+            }
+            return
+        }
         profile.box64Preset?.let { preset ->
             env.putAll(preset.envVars)
+        }
+        profile.translatorEngine?.let { translator ->
+            env["SNAPVM_TRANSLATOR_OVERRIDE"] = translator.id
+        }
+        profile.syncPrimitive?.let { sync ->
+            when (sync) {
+                WineSyncPrimitiveOption.ESYNC -> {
+                    env["WINEESYNC"] = "1"
+                    env["WINEFSYNC"] = "0"
+                    env["WINENTSYNC"] = "0"
+                }
+                WineSyncPrimitiveOption.FSYNC -> {
+                    env["WINEESYNC"] = "1"
+                    env["WINEFSYNC"] = "1"
+                    env["WINENTSYNC"] = "0"
+                }
+                WineSyncPrimitiveOption.NTSYNC -> {
+                    env["WINENTSYNC"] = "1"
+                    env["WINEFSYNC"] = "0"
+                    env["WINEESYNC"] = "0"
+                }
+                WineSyncPrimitiveOption.SERVER -> {
+                    env["WINEESYNC"] = "0"
+                    env["WINEFSYNC"] = "0"
+                    env["WINENTSYNC"] = "0"
+                }
+                WineSyncPrimitiveOption.AUTO -> Unit
+            }
         }
         profile.dxWrapper?.let { dx ->
             val currentOverrides = env["WINEDLLOVERRIDES"].orEmpty()
@@ -326,6 +401,30 @@ object WineAppProfileStore {
                 env["QT_QUICK_BACKEND"] = "software"
             }
         }
+        profile.tuDebugSysmem?.let { enableSysmem ->
+            val existing = env["TU_DEBUG"].orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals("sysmem", ignoreCase = true) }
+                .toMutableList()
+            if (enableSysmem) {
+                existing.add(0, "sysmem")
+            }
+            if (existing.isEmpty()) {
+                env.remove("TU_DEBUG")
+            } else {
+                env["TU_DEBUG"] = existing.distinct().joinToString(",")
+            }
+        }
+        profile.audioLatencyPresetId?.takeIf { it.isNotBlank() }?.let { presetId ->
+            val preset = WineAudioBridgeServer.AudioLatencyPreset.fromId(presetId)
+            env["PULSE_LATENCY_MSEC"] = preset.latencyMs.toString()
+            env["PULSE_FRAGSIZE"] = if (preset.latencyMs <= 45) "480" else if (preset.latencyMs >= 130) "1920" else "960"
+            env["SNAPVM_APP_AUDIO_LATENCY"] = preset.id
+        }
+        profile.preferredInputMode?.takeIf { it.isNotBlank() }?.let { mode ->
+            env["SNAPVM_APP_INPUT_MODE"] = mode
+        }
         profile.windowMode?.let { mode ->
             env["SNAPVM_WINE_WINDOW_MODE"] = when (mode) {
                 WINDOW_ROOTLESS -> WineWindowManagerMode.SEAMLESS_WINDOWS.id
@@ -334,7 +433,13 @@ object WineAppProfileStore {
             }
         }
         profile.fpsLimit?.let { cap ->
-            if (cap > 0) env["DXVK_FRAME_RATE"] = cap.toString() else env.remove("DXVK_FRAME_RATE")
+            if (cap > 0) {
+                env["DXVK_FRAME_RATE"] = cap.toString()
+                env["SNAPVM_APP_FPS_CAP"] = cap.toString()
+            } else {
+                env.remove("DXVK_FRAME_RATE")
+                env.remove("SNAPVM_APP_FPS_CAP")
+            }
         }
         profile.dpiScale?.let { dpi ->
             env["SNAPVM_APP_DPI"] = dpi.toString()
@@ -357,42 +462,48 @@ object WineAppProfileStore {
             return false
         }
         val userReg = File(prefixDir, "user.reg")
-        return runCatching {
-            val existing = if (userReg.isFile && userReg.length() > 0L) {
-                userReg.readText(StandardCharsets.UTF_8)
-            } else {
-                "WINE REGISTRY Version 2\n#arch=win64\n"
-            }
-            val cleaned = stripPreviousAppDefaultsBlock(existing)
-            val block = buildString {
-                appendLine()
-                appendLine("; --- SNAPVM_APP_PROFILES_BEGIN ---")
-                profiles.forEach { profile ->
-                    val exe = profile.normalizedKey()
-                    if (exe.isBlank()) return@forEach
-                    profile.resolution?.takeIf { it.contains("x", ignoreCase = true) }?.let { res ->
-                        appendLine("[Software\\\\Wine\\\\AppDefaults\\\\$exe\\\\X11 Driver]")
-                        appendLine("\"Desktop\"=\"$res\"")
-                        appendLine()
-                    }
-                    profile.dpiScale?.takeIf { it in 72..240 }?.let { dpi ->
-                        val hex = String.format(Locale.US, "%08x", dpi)
-                        appendLine("[Software\\\\Wine\\\\AppDefaults\\\\$exe\\\\Fonts]")
-                        appendLine("\"LogPixels\"=dword:$hex")
-                        appendLine()
-                    }
-                    if (profile.graphicsOverride == WineAppProfileOverride.GRAPHICS_SOFTWARE_GDI) {
-                        appendLine("[Software\\\\Wine\\\\AppDefaults\\\\$exe\\\\Direct3D]")
-                        appendLine("\"renderer\"=\"gdi\"")
-                        appendLine()
-                    }
+        return ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            runCatching {
+                val existing = if (userReg.isFile && userReg.length() > 0L) {
+                    userReg.readText(StandardCharsets.UTF_8)
+                } else {
+                    "WINE REGISTRY Version 2\n#arch=win64\n"
                 }
-                appendLine("; --- SNAPVM_APP_PROFILES_END ---")
-            }
-            userReg.parentFile?.mkdirs()
-            userReg.writeText(cleaned.trimEnd() + "\n" + block, StandardCharsets.UTF_8)
-            true
-        }.getOrDefault(false)
+                val cleaned = stripPreviousAppDefaultsBlock(existing)
+                val block = buildString {
+                    appendLine()
+                    appendLine("; --- SNAPVM_APP_PROFILES_BEGIN ---")
+                    profiles.forEach { profile ->
+                        val exe = profile.normalizedKey()
+                        if (exe.isBlank()) return@forEach
+                        profile.resolution?.takeIf { it.contains("x", ignoreCase = true) }?.let { res ->
+                            appendLine("[Software\\\\Wine\\\\AppDefaults\\\\$exe\\\\X11 Driver]")
+                            appendLine("\"Desktop\"=\"$res\"")
+                            appendLine()
+                        }
+                        profile.dpiScale?.takeIf { it in 72..240 }?.let { dpi ->
+                            val hex = String.format(Locale.US, "%08x", dpi)
+                            appendLine("[Software\\\\Wine\\\\AppDefaults\\\\$exe\\\\Fonts]")
+                            appendLine("\"LogPixels\"=dword:$hex")
+                            appendLine()
+                        }
+                        if (profile.graphicsOverride == WineAppProfileOverride.GRAPHICS_SOFTWARE_GDI) {
+                            appendLine("[Software\\\\Wine\\\\AppDefaults\\\\$exe\\\\Direct3D]")
+                            appendLine("\"renderer\"=\"gdi\"")
+                            appendLine()
+                        }
+                    }
+                    appendLine("; --- SNAPVM_APP_PROFILES_END ---")
+                }
+                userReg.parentFile?.mkdirs()
+                ContainerLockManager.unlinkBeforeWrite(userReg)
+                ContainerLockManager.atomicWriteText(
+                    userReg,
+                    cleaned.trimEnd() + "\n" + block,
+                    StandardCharsets.UTF_8
+                )
+            }.getOrDefault(false)
+        }
     }
 
     private fun stripPreviousAppDefaultsBlock(text: String): String {

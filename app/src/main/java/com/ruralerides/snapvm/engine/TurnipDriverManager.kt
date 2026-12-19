@@ -362,16 +362,14 @@ object TurnipDriverManager {
                                     fos.write(buffer, 0, read)
                                 }
                             }
-                            if (isArm64ElfBinary(targetFile)) {
-                                val alignment = QemuElf16KbInspector.inspectElfLoadAlignment(targetFile)
-                                if (alignment.segmentCount > 0 && !alignment.is16KbAligned) {
-                                    throw IllegalArgumentException(
-                                        "Rejected ${targetFile.name}: 4 KB-aligned ELF (p_align=0x${alignment.minLoadAlignment.toString(16)}) will SIGBUS on 16 KB Android devices"
-                                    )
-                                }
+                            val soAudit = QemuElf16KbInspector.validateAndroidVulkanDriverSo(targetFile)
+                            if (soAudit.isValid) {
                                 extractedSoFiles.add(targetFile)
                             } else {
                                 runCatching { targetFile.delete() }
+                                if (soAudit.hasForbiddenDesktopLibc || (soAudit.isElf64 && soAudit.isArm64 && !soAudit.is16KbAligned)) {
+                                    throw IllegalArgumentException(soAudit.reason)
+                                }
                             }
                         }
                     }
@@ -821,7 +819,7 @@ object TurnipDriverManager {
         val detectedDevice = when {
             spec.isSoftwareFallback -> "llvmpipe (CPU Software Renderer)"
             hwProfile != null -> "${hwProfile.glRenderer.ifBlank { hwProfile.gpuFamily.displayName }} (${spec.driverDisplayName})"
-            icdElfValid -> "ARM64 Vulkan ICD (${icdLibFile!!.name})"
+            icdElfValid -> "ARM64 Vulkan ICD (${icdLibFile?.name ?: "icd.so"})"
             loaderPresent -> "Android System Vulkan Device"
             else -> "No Vulkan GPU Detected"
         }

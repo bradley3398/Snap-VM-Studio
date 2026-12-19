@@ -4357,7 +4357,7 @@ class SnapVmProductionAuditTest {
             val launchCmd = apps[0].buildLaunchCommand(noSandbox = true, displayEnv = "127.0.0.1:11")
             assertTrue(launchCmd.contains("--no-sandbox"))
             assertFalse(launchCmd.contains("%F"))
-            assertTrue(launchCmd.contains("DISPLAY=\"127.0.0.1:11\""))
+            assertTrue(launchCmd.contains("DISPLAY='127.0.0.1:11'"))
 
             // 2. Jailed files + LF normalization
             SnapLinuxWorkstationToolsEngine.writeTextFileUnixLfSafe(rootfs, "root/hello.sh", "#!/bin/sh\r\necho hi\r\n", executable = true)
@@ -6310,7 +6310,120 @@ class SnapVmProductionAuditTest {
             tempContainer.deleteRecursively()
         }
     }
+
+    @Test
+    fun `Alpine APK install scripts batch apk search -x and match versioned package outputs cleanly`() {
+        val apkScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "alpine_3_21",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.APK,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            includeTier2 = true
+        )
+        assertTrue(apkScript.contains("apk search -x"))
+        assertTrue(apkScript.contains("apk_has_pkg()"))
+        assertFalse(
+            "Alpine apk search -x outputs pkgname-version and must NEVER pipe into grep -qx \$pkg",
+            apkScript.contains("grep -qx \"\$pkg\"") || apkScript.contains("grep -qx \"\$br\"")
+        )
+        assertTrue(apkScript.contains("/etc/apk/repositories"))
+
+        val tempRoot = Files.createTempDirectory("snapvm_apk_pack_test").toFile()
+        try {
+            val pack = SnapLinuxHardeningAndProvisionEngine.FEATURE_PACKS.first()
+            val guestPath = SnapLinuxHardeningAndProvisionEngine.writeFeaturePackInstallScript(
+                distroRoot = tempRoot,
+                pm = SnapLinuxContainerEngine.PackageManagerKind.APK,
+                pack = pack
+            )
+            val packScript = File(tempRoot, guestPath.trimStart('/')).readText()
+            assertTrue(packScript.contains("apk_has_pkg()"))
+            assertFalse(packScript.contains("grep -qx \"\$pkg\""))
+
+            // Verify POSIX /bin/sh executes apk_has_pkg accurately against real Alpine pkgname-ver-rN output
+            val shBin = File("/bin/sh")
+            if (shBin.canExecute()) {
+                val probe = """
+                    apk_has_pkg() {
+                        case "${'$'}1" in
+                            *"
+                    ${'$'}{2}-"[0-9]*|*"
+                    ${'$'}{2}
+                    "*) return 0 ;;
+                            *) return 1 ;;
+                        esac
+                    }
+                    SAMPLE="
+                    xrdb-1.2.2-r0
+                    git-2.47.2-r0
+                    gtk+3.0-3.24.43-r0
+                    qt6-qtbase-x11-6.8.1-r0
+                    git-doc-2.47.2-r0
+                    "
+                    apk_has_pkg "${'$'}SAMPLE" "xrdb" || exit 11
+                    apk_has_pkg "${'$'}SAMPLE" "git" || exit 12
+                    apk_has_pkg "${'$'}SAMPLE" "gtk+3.0" || exit 13
+                    apk_has_pkg "${'$'}SAMPLE" "qt6-qtbase-x11" || exit 14
+                    ! apk_has_pkg "${'$'}SAMPLE" "qt6-qtbase" || exit 15
+                    ! apk_has_pkg "${'$'}SAMPLE" "nonexistent-pkg" || exit 16
+                    exit 0
+                """.trimIndent()
+                val proc = ProcessBuilder("/bin/sh", "-c", probe).start()
+                assertEquals("apk_has_pkg shell check failed", 0, proc.waitFor())
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `All distro provisioning scripts (APT, Pacman, DNF) use fast batched filtering and installs`() {
+        val aptScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "ubuntu_24_04",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.APT,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            includeTier2 = true
+        )
+        assertTrue(aptScript.contains("apt_filter_avail()"))
+        assertTrue(aptScript.contains("apt-cache policy"))
+        assertFalse("APT Tier 2 must not run per-package apt-cache show loop", aptScript.contains("apt-cache show \"\$pkg\""))
+
+        val pacScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "arch_arm64",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.PACMAN,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            includeTier2 = true
+        )
+        assertTrue(pacScript.contains("pacman -Ssq"))
+        assertTrue(pacScript.contains("pac_has_pkg()"))
+        assertTrue(pacScript.contains("pacman -S --noconfirm --needed \$TIER2_AVAIL"))
+
+        val dnfScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "fedora_41",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.DNF,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            includeTier2 = true
+        )
+        assertTrue(dnfScript.contains("--setopt=strict=0"))
+        assertTrue(dnfScript.contains("--setopt=install_weak_deps=False"))
+        assertFalse("DNF Tier 2 must not loop per-package dnf install", dnfScript.contains("dnf install -y --skip-broken \"\$pkg\""))
+
+        val shBin = File("/bin/sh")
+        if (shBin.canExecute()) {
+            val aptAwkProbe = """
+                OUT=$(printf 'git:\n  Installed: (none)\n  Candidate: 1:2.43.0-1\nbogus-virt:\n  Installed: (none)\n  Candidate: (none)\ncurl:\n  Installed: 8.5.0\n  Candidate: 8.5.0-2\n' | awk '
+                    /^[^[:space:]].*:$/ { p = $1; sub(/:$/, "", p) }
+                    /Candidate:/ && $2 != "(none)" && $2 != "" && p != "" { print p; p = "" }
+                ' | tr '\n' ' ')
+                [ "${'$'}OUT" = "git curl " ] || exit 21
+                exit 0
+            """.trimIndent()
+            val proc = ProcessBuilder("/bin/sh", "-c", aptAwkProbe).start()
+            assertEquals("APT batched awk filter check failed", 0, proc.waitFor())
+        }
+    }
 }
+
+
 
 
 

@@ -138,6 +138,8 @@ object SnapSyncAndSnapboxEngine {
         )
     }
 
+    private val activeDropClients = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+
     @Synchronized
     fun startSnapDropServer(filesDir: File, preferredPort: Int = 8787): SnapDropServerInfo {
         if (dropSocket?.let { !it.isClosed } == true) {
@@ -145,16 +147,24 @@ object SnapSyncAndSnapboxEngine {
         }
         val sharedDir = SnapShellEngine.sharedDir(filesDir)
         val sessionPin = (100000 + SecureRandom().nextInt(900000)).toString()
+        val sock = runCatching { ServerSocket(preferredPort) }
+            .getOrElse { runCatching { ServerSocket(0) }.getOrNull() }
+            ?: return currentSnapDropInfo(filesDir)
         activePin = sessionPin
+        dropSocket = sock
+        activePort = sock.localPort
         dropJob = scope.launch {
-            val sock = runCatching { ServerSocket(preferredPort) }
-                .getOrElse { runCatching { ServerSocket(0) }.getOrNull() }
-                ?: return@launch
-            dropSocket = sock
-            activePort = sock.localPort
             while (isActive && !sock.isClosed) {
                 val client = runCatching { sock.accept() }.getOrNull() ?: break
-                launch { serveSnapDropClient(client, sharedDir, sessionPin) }
+                activeDropClients.add(client)
+                launch {
+                    try {
+                        serveSnapDropClient(client, sharedDir, sessionPin)
+                    } finally {
+                        activeDropClients.remove(client)
+                        runCatching { client.close() }
+                    }
+                }
             }
         }
         return currentSnapDropInfo(filesDir)
@@ -164,6 +174,8 @@ object SnapSyncAndSnapboxEngine {
     fun stopSnapDropServer() {
         runCatching { dropSocket?.close() }
         dropSocket = null
+        activeDropClients.forEach { s -> runCatching { s.close() } }
+        activeDropClients.clear()
         dropJob?.cancel()
         dropJob = null
         activePin = ""
@@ -317,77 +329,99 @@ object SnapSyncAndSnapboxEngine {
         targetDeviceProfile: UniversalDeviceProfiler.UniversalDeviceProfile
     ): Result<SnapboxImportReport> = withContext(Dispatchers.IO) {
         runCatching {
-            targetDir.mkdirs()
-            val canonicalTarget = targetDir.canonicalFile
-            var manifest: SnapboxManifestV2? = null
-            var extracted = 0
-            var entryCount = 0
-            var totalBytes = 0L
+            if (!snapboxFile.isFile || snapboxFile.length() == 0L) {
+                throw IllegalStateException("Invalid .snapbox archive: file missing or empty")
+            }
+            val stageParent = targetDir.parentFile ?: targetDir
+            stageParent.mkdirs()
+            val stagingDir = File(stageParent, ".snapbox_stage_${System.nanoTime()}").apply { mkdirs() }
+            try {
+                val canonicalStage = stagingDir.canonicalFile
+                var manifest: SnapboxManifestV2? = null
+                var extracted = 0
+                var entryCount = 0
+                var totalBytes = 0L
 
-            ZipInputStream(FileInputStream(snapboxFile)).use { zis ->
-                val buf = ByteArray(16384)
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    entryCount++
-                    if (entryCount > MAX_SNAPBOX_ENTRIES) {
-                        throw SecurityException("Archive exceeds maximum entry limit ($MAX_SNAPBOX_ENTRIES)")
-                    }
-                    if (!RootfsSafeIo.isArchiveEntryPathSafe(entry.name)) {
-                        throw SecurityException("Unsafe archive entry path: ${entry.name}")
-                    }
-                    if (entry.name == "manifest.json") {
-                        val manifestBuf = java.io.ByteArrayOutputStream()
-                        while (true) {
-                            val read = zis.read(buf)
-                            if (read <= 0) break
-                            if (manifestBuf.size() + read > MAX_SNAPBOX_MANIFEST_BYTES) {
-                                throw SecurityException("manifest.json exceeds size limit")
-                            }
-                            manifestBuf.write(buf, 0, read)
+                ZipInputStream(FileInputStream(snapboxFile)).use { zis ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        entryCount++
+                        if (entryCount > MAX_SNAPBOX_ENTRIES) {
+                            throw SecurityException("Archive exceeds maximum entry limit ($MAX_SNAPBOX_ENTRIES)")
                         }
-                        val txt = manifestBuf.toString(Charsets.UTF_8.name())
-                        manifest = SnapboxManifestV2.fromJson(JSONObject(txt))
-                    } else if (!entry.isDirectory && entry.name.startsWith("payload/")) {
-                        val safeRel = entry.name.removePrefix("payload/")
-                        if (!RootfsSafeIo.isArchiveEntryPathSafe(safeRel)) {
-                            throw SecurityException("Unsafe payload path: ${entry.name}")
+                        if (!RootfsSafeIo.isArchiveEntryPathSafe(entry.name)) {
+                            throw SecurityException("Unsafe archive entry path: ${entry.name}")
                         }
-                        val out = File(canonicalTarget, safeRel).canonicalFile
-                        if (!RootfsSafeIo.isPathWithinRoot(canonicalTarget, out)) {
-                            throw SecurityException("Archive entry escapes target root: ${entry.name}")
-                        }
-                        out.parentFile?.mkdirs()
-                        FileOutputStream(out).use { fos ->
+                        if (entry.name == "manifest.json") {
+                            val manifestBuf = java.io.ByteArrayOutputStream()
                             while (true) {
                                 val read = zis.read(buf)
                                 if (read <= 0) break
-                                totalBytes += read
-                                if (totalBytes > MAX_SNAPBOX_TOTAL_BYTES) {
-                                    throw SecurityException("Archive exceeds decompressed size limit")
+                                if (manifestBuf.size() + read > MAX_SNAPBOX_MANIFEST_BYTES) {
+                                    throw SecurityException("manifest.json exceeds size limit")
                                 }
-                                fos.write(buf, 0, read)
+                                manifestBuf.write(buf, 0, read)
                             }
+                            val txt = manifestBuf.toString(Charsets.UTF_8.name())
+                            manifest = SnapboxManifestV2.fromJson(JSONObject(txt))
+                        } else if (!entry.isDirectory && entry.name.startsWith("payload/")) {
+                            val safeRel = entry.name.removePrefix("payload/")
+                            if (!RootfsSafeIo.isArchiveEntryPathSafe(safeRel)) {
+                                throw SecurityException("Unsafe payload path: ${entry.name}")
+                            }
+                            val out = File(canonicalStage, safeRel).canonicalFile
+                            if (!RootfsSafeIo.isPathWithinRoot(canonicalStage, out)) {
+                                throw SecurityException("Archive entry escapes target root: ${entry.name}")
+                            }
+                            out.parentFile?.mkdirs()
+                            FileOutputStream(out).use { fos ->
+                                while (true) {
+                                    val read = zis.read(buf)
+                                    if (read <= 0) break
+                                    totalBytes += read
+                                    if (totalBytes > MAX_SNAPBOX_TOTAL_BYTES) {
+                                        throw SecurityException("Archive exceeds decompressed size limit")
+                                    }
+                                    fos.write(buf, 0, read)
+                                }
+                            }
+                            extracted++
                         }
-                        extracted++
+                        zis.closeEntry()
                     }
-                    zis.closeEntry()
                 }
-            }
 
-            val resolvedManifest = manifest ?: throw IllegalStateException("Invalid .snapbox archive: missing manifest.json")
-            val remappedGpu = targetDeviceProfile.recommendedGpuPath
-            val remappedRam = if (resolvedManifest.engineDomain.equals("QEMU", ignoreCase = true)) {
-                targetDeviceProfile.ramTier.defaultQemuRamMb
-            } else {
-                targetDeviceProfile.ramTier.defaultWineRamMb
+                val resolvedManifest = manifest ?: throw IllegalStateException("Invalid .snapbox archive: missing manifest.json")
+                // Commit staged payload into targetDir only after full archive + manifest validation succeeds
+                targetDir.mkdirs()
+                val canonicalTarget = targetDir.canonicalFile
+                canonicalStage.walkTopDown().forEach { src ->
+                    if (src.isFile) {
+                        val rel = src.relativeTo(canonicalStage).path
+                        val dst = File(canonicalTarget, rel).canonicalFile
+                        if (RootfsSafeIo.isPathWithinRoot(canonicalTarget, dst)) {
+                            dst.parentFile?.mkdirs()
+                            src.copyTo(dst, overwrite = true)
+                        }
+                    }
+                }
+                val remappedGpu = targetDeviceProfile.recommendedGpuPath
+                val remappedRam = if (resolvedManifest.engineDomain.equals("QEMU", ignoreCase = true)) {
+                    targetDeviceProfile.ramTier.defaultQemuRamMb
+                } else {
+                    targetDeviceProfile.ramTier.defaultWineRamMb
+                }
+                SnapboxImportReport(
+                    manifest = resolvedManifest,
+                    remappedGpuPath = remappedGpu,
+                    remappedRamMb = remappedRam,
+                    extractedFileCount = extracted,
+                    summary = "Imported '${resolvedManifest.containerName}' (schema v${resolvedManifest.schemaVersion}) -> remapped GPU=${remappedGpu.label}, RAM=${remappedRam}MB"
+                )
+            } finally {
+                runCatching { RootfsSafeIo.deleteDirectoryNoFollow(stagingDir) }
             }
-            SnapboxImportReport(
-                manifest = resolvedManifest,
-                remappedGpuPath = remappedGpu,
-                remappedRamMb = remappedRam,
-                extractedFileCount = extracted,
-                summary = "Imported '${resolvedManifest.containerName}' (schema v${resolvedManifest.schemaVersion}) -> remapped GPU=${remappedGpu.label}, RAM=${remappedRam}MB"
-            )
         }
     }
 

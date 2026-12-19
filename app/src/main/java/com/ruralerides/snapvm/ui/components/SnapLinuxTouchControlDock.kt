@@ -77,11 +77,16 @@ fun SnapLinuxTouchControlDock(
     onToggleAutoFit: () -> Unit,
     onTogglePerfHud: () -> Unit,
     onFocusWindow: (Int) -> Unit,
+    isPortrait: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    androidx.compose.runtime.LaunchedEffect(isPortrait) {
+        dragOffsetX = 0f
+        dragOffsetY = 0f
+    }
 
     Box(
         modifier = modifier

@@ -514,7 +514,9 @@ private fun NativeWebsiteShowcaseTab(
                                     putExtra(Intent.EXTRA_SUBJECT, "SnapVM Studio — Public GitHub & Official Website")
                                     putExtra(Intent.EXTRA_TEXT, shareText)
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share SnapVM Studio Website & GitHub"))
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(intent, "Share SnapVM Studio Website & GitHub"))
+                                }
                             },
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -583,14 +585,14 @@ private fun BundledWebsiteWebViewTab(
                 }
                 OutlinedButton(
                     onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         val htmlFile = if (showMobileEdition) "website/mobile.html" else "website/index.html"
                         val htmlText = try {
                             context.assets.open(htmlFile).bufferedReader().use { it.readText() }
                         } catch (_: Exception) {
                             publicWebsiteUrl
                         }
-                        cm.setPrimaryClip(ClipData.newPlainText("SnapVM Website HTML", htmlText))
+                        cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Website HTML", htmlText))
                     },
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -737,13 +739,13 @@ gh repo edit bradley3398/Snap-VM-Studio --visibility public \
 
                         OutlinedButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 val readmeText = try {
                                     context.assets.open("website/README.md").bufferedReader().use { it.readText() }
                                 } catch (_: Exception) {
                                     publicGitHubRepoUrl
                                 }
-                                cm.setPrimaryClip(ClipData.newPlainText("SnapVM README.md", readmeText))
+                                cm?.setPrimaryClip(ClipData.newPlainText("SnapVM README.md", readmeText))
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -821,9 +823,12 @@ gh repo edit bradley3398/Snap-VM-Studio --visibility public \
                         FilledTonalButton(
                             onClick = {
                                 val scriptFile = File(context.filesDir, "build_kits/build_86box_arm64.sh")
-                                val text = if (scriptFile.exists()) scriptFile.readText() else "cmake -B build-android -DNEW_DYNAREC=ON -DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-z,max-page-size=16384\""
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("86Box Build Script", text))
+                                val text = runCatching {
+                                    if (scriptFile.exists()) scriptFile.readText()
+                                    else "cmake -B build-android -DNEW_DYNAREC=ON -DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-z,max-page-size=16384\""
+                                }.getOrDefault("cmake -B build-android -DNEW_DYNAREC=ON -DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-z,max-page-size=16384\"")
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("86Box Build Script", text))
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -836,9 +841,12 @@ gh repo edit bradley3398/Snap-VM-Studio --visibility public \
                         OutlinedButton(
                             onClick = {
                                 val scriptFile = File(context.filesDir, "build_kits/build_dosbox_x_arm64.sh")
-                                val text = if (scriptFile.exists()) scriptFile.readText() else "pkg install -y x11-repo && pkg install -y dosbox-x"
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("DOSBox-X Termux Script", text))
+                                val text = runCatching {
+                                    if (scriptFile.exists()) scriptFile.readText()
+                                    else "pkg install -y x11-repo && pkg install -y dosbox-x"
+                                }.getOrDefault("pkg install -y x11-repo && pkg install -y dosbox-x")
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("DOSBox-X Termux Script", text))
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -861,7 +869,9 @@ gh repo edit bradley3398/Snap-VM-Studio --visibility public \
                                     putExtra(Intent.EXTRA_SUBJECT, "SnapVM Studio Engine Build Kits")
                                     putExtra(Intent.EXTRA_TEXT, shareText)
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share Engine Build Kits"))
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(intent, "Share Engine Build Kits"))
+                                }
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)

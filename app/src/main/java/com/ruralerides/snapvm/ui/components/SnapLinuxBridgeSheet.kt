@@ -117,14 +117,19 @@ fun SnapLinuxBridgeSheet(
     var checkpoints by remember { mutableStateOf<List<SnapLinuxFastSnapshotEngine.FastCheckpoint>>(emptyList()) }
     var isWorking by remember { mutableStateOf(false) }
 
-    fun refreshAll() {
+    suspend fun refreshAll() {
         androidClip = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
         linuxClip = xServer?.getLatestClipboardText().orEmpty()
-        sharedFiles = sharedDir.listFiles()
-            ?.filter { it.isFile }
-            ?.sortedByDescending { it.lastModified() }
-            ?: emptyList()
-        checkpoints = containerDir?.let { SnapLinuxFastSnapshotEngine.listFastCheckpoints(it) }.orEmpty()
+        val (files, loadedCheckpoints) = withContext(Dispatchers.IO) {
+            val fList = sharedDir.listFiles()
+                ?.filter { it.isFile }
+                ?.sortedByDescending { it.lastModified() }
+                ?: emptyList()
+            val cList = containerDir?.let { SnapLinuxFastSnapshotEngine.listFastCheckpoints(it) }.orEmpty()
+            fList to cList
+        }
+        sharedFiles = files
+        checkpoints = loadedCheckpoints
     }
 
     LaunchedEffect(activeTab, containerDir) {
@@ -283,7 +288,7 @@ fun SnapLinuxBridgeSheet(
                             linuxClip = linuxClip,
                             autoSync = autoSyncClipboard,
                             onToggleAutoSync = onToggleAutoSyncClipboard,
-                            onRefresh = { refreshAll() },
+                            onRefresh = { scope.launch { refreshAll() } },
                             onPushAndPaste = {
                                 val text = runCatching { SnapApiBridgeServer.readClipboardText(context) }.getOrDefault("")
                                 androidClip = text
@@ -354,9 +359,12 @@ fun SnapLinuxBridgeSheet(
                                 statusBanner = "Copied path: $guestPath"
                             },
                             onDelete = { file ->
-                                if (file.delete()) {
-                                    statusBanner = "Deleted '${file.name}' from SnapShared."
-                                    refreshAll()
+                                scope.launch {
+                                    val deleted = withContext(Dispatchers.IO) { runCatching { file.delete() }.getOrDefault(false) }
+                                    if (deleted) {
+                                        statusBanner = "Deleted '${file.name}' from SnapShared."
+                                        refreshAll()
+                                    }
                                 }
                             }
                         )
@@ -400,9 +408,15 @@ fun SnapLinuxBridgeSheet(
                             },
                             onDeleteCheckpoint = { chk ->
                                 containerDir?.let { dir ->
-                                    SnapLinuxFastSnapshotEngine.deleteFastCheckpoint(dir, chk.id)
-                                    statusBanner = "Deleted checkpoint '${chk.label}'."
-                                    refreshAll()
+                                    scope.launch {
+                                        isWorking = true
+                                        withContext(Dispatchers.IO) {
+                                            SnapLinuxFastSnapshotEngine.deleteFastCheckpoint(dir, chk.id)
+                                        }
+                                        statusBanner = "Deleted checkpoint '${chk.label}'."
+                                        refreshAll()
+                                        isWorking = false
+                                    }
                                 }
                             }
                         )

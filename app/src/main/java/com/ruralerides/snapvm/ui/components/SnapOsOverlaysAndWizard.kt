@@ -70,8 +70,13 @@ fun SnapSpotlightOverlay(
     var sharedFiles by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(Unit) {
-        apps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
-        sharedFiles = SnapShellEngine.sharedDir(context.filesDir).listFiles()?.map { it.name }.orEmpty()
+        val (loadedApps, loadedFiles) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val scannedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+            val scannedFiles = SnapShellEngine.sharedDir(context.filesDir).listFiles()?.map { it.name }.orEmpty()
+            scannedApps to scannedFiles
+        }
+        apps = loadedApps
+        sharedFiles = loadedFiles
     }
 
     val allItems = remember(apps, sharedFiles) {
