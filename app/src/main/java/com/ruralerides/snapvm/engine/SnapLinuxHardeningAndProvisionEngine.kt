@@ -487,6 +487,73 @@ object SnapLinuxHardeningAndProvisionEngine {
                 if (lockFile.exists()) runCatching { lockFile.delete() }
             }
         }
+
+        // 5. Mask FUSE/systemd-dependent xdg-desktop-portal / xdg-document-portal services & autostart
+        applyProotPortalSuppression(distroRoot)
+    }
+
+    /**
+     * Suppresses `xdg-document-portal` (FUSE mount `/tmp/runtime-root/doc`), `xdg-desktop-portal`,
+     * and `xdg-desktop-portal-gtk` autostart + D-Bus activation inside PRoot where FUSE and
+     * `systemd-logind` are unavailable.
+     *
+     * Safe for warm boot and `Repair Container`. Returns `true` if any file was updated/masked.
+     */
+    fun applyProotPortalSuppression(distroRoot: File): Boolean {
+        var changed = false
+        val hiddenAutostart = """
+            [Desktop Entry]
+            Type=Application
+            Name=Portal Suppressed in SnapLinux PRoot
+            Hidden=true
+            NoDisplay=true
+            X-GNOME-Autostart-enabled=false
+        """.trimIndent() + "\n"
+
+        val portalAutostartNames = listOf(
+            "xdg-desktop-portal.desktop",
+            "xdg-desktop-portal-gtk.desktop",
+            "xdg-document-portal.desktop"
+        )
+        portalAutostartNames.forEach { name ->
+            val rel = "root/.config/autostart/$name"
+            val f = RootfsSafeIo.resolveInsideRootfs(distroRoot, rel)
+            val cur = runCatching { if (f.isFile) f.readText(Charsets.UTF_8) else "" }.getOrDefault("")
+            if (cur != hiddenAutostart) {
+                RootfsSafeIo.safeWriteRootfsText(distroRoot, rel, hiddenAutostart)
+                changed = true
+            }
+            val etcAutostart = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/xdg/autostart/$name")
+            if (etcAutostart.isFile && !Files.isSymbolicLink(etcAutostart.toPath())) {
+                val etcDisabled = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/xdg/autostart/$name.snapvm-disabled")
+                if (!etcDisabled.exists() && runCatching { etcAutostart.renameTo(etcDisabled) }.getOrDefault(false)) {
+                    changed = true
+                }
+            }
+        }
+
+        val portalServices = listOf(
+            "org.freedesktop.portal.Documents.service",
+            "org.freedesktop.portal.Desktop.service",
+            "org.freedesktop.impl.portal.desktop.gtk.service"
+        )
+        portalServices.forEach { svc ->
+            val svcFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/share/dbus-1/services/$svc")
+            if (svcFile.isFile && !Files.isSymbolicLink(svcFile.toPath())) {
+                val disabled = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/share/dbus-1/services/$svc.snapvm-disabled")
+                runCatching {
+                    if (disabled.exists()) disabled.delete()
+                    if (svcFile.renameTo(disabled)) changed = true
+                }
+            }
+        }
+
+        val staleDocMount = RootfsSafeIo.resolveInsideRootfs(distroRoot, "tmp/runtime-root/doc")
+        if (staleDocMount.exists() || Files.isSymbolicLink(staleDocMount.toPath())) {
+            RootfsSafeIo.deleteDirectoryNoFollow(staleDocMount)
+            changed = true
+        }
+        return changed
     }
 
     /**
@@ -594,7 +661,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
             "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0",
             "tumbler", "ffmpegthumbnailer", "poppler-utils", "webp-pixbuf-loader",
-            "xdg-desktop-portal-gtk", "gnome-keyring", "libsecret-1-0",
+            "gnome-keyring", "libsecret-1-0",
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
             "rofi", "conky-std", "flameshot", "mousepad", "galculator", "geany",
             "mesa-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
@@ -605,7 +672,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "xrdb", "xrandr", "adwaita-icon-theme", "gvfs", "tumbler", "ffmpegthumbnailer",
             "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
             "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
-            "poppler-utils", "xdg-desktop-portal-gtk", "xfce4-notifyd", "libnotify",
+            "poppler-utils", "xfce4-notifyd", "libnotify",
             "xfce4-clipman-plugin", "rofi", "conky", "mousepad", "galculator", "geany",
             "mesa-demos", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
             "ffmpeg", "htop", "btop", "fastfetch", "git", "curl", "wget",
@@ -614,7 +681,7 @@ object SnapLinuxHardeningAndProvisionEngine {
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> listOf(
             "xorg-xrdb", "xorg-xrandr", "adwaita-icon-theme", "gvfs", "tumbler",
             "xcb-util-cursor", "libxkbcommon-x11",
-            "ffmpegthumbnailer", "poppler", "xdg-desktop-portal-gtk", "gnome-keyring",
+            "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
             "flameshot", "mousepad", "galculator", "geany", "mesa-utils", "vulkan-tools",
             "libpulse", "pavucontrol", "ffmpeg", "htop", "btop", "fastfetch",
@@ -623,7 +690,7 @@ object SnapLinuxHardeningAndProvisionEngine {
         SnapLinuxContainerEngine.PackageManagerKind.DNF -> listOf(
             "xrandr", "xrdb", "adwaita-icon-theme", "gvfs", "tumbler",
             "xcb-util-cursor", "libxkbcommon-x11",
-            "poppler-utils", "xdg-desktop-portal-gtk", "gnome-keyring", "xfce4-notifyd",
+            "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
             "glx-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
             "ffmpeg", "htop", "btop", "fastfetch", "git", "curl", "wget",
@@ -1101,6 +1168,20 @@ object SnapLinuxHardeningAndProvisionEngine {
             }
             if (runCatching { SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(File(root, "root")) }.getOrDefault(false)) {
                 onLogLine("[SnapRepair] Rewrote malformed or missing /root/.config/Thunar/uca.xml.")
+            }
+            if (runCatching { applyProotPortalSuppression(root) }.getOrDefault(false)) {
+                onLogLine("[SnapRepair] Suppressed xdg-desktop-portal / xdg-document-portal FUSE & D-Bus activation.")
+            }
+            if (runCatching {
+                    SnapLinuxPowerOsSuiteEngine.sanitizeXfcePanelXmlIfNeeded(
+                        distroRoot = root,
+                        layout = cfg.desktopLayout,
+                        screenWidth = cfg.screenWidth,
+                        screenHeight = cfg.screenHeight
+                    )
+                }.getOrDefault(false)
+            ) {
+                onLogLine("[SnapRepair] Stripped PRoot-incompatible XFCE actions plugin from xfce4-panel.xml.")
             }
             SnapLinuxDesktopSessionManager.writeDesktopSessionScript(
                 distroRoot = root,

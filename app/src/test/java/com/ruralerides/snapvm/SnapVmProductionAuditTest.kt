@@ -6044,7 +6044,110 @@ class SnapVmProductionAuditTest {
         assertFalse(SnapApiBridgeServer.isSafeExternalUrl("https:///missing-host"))
         assertFalse(SnapApiBridgeServer.isSafeExternalUrl("https://example.com/\nX-Header: bad"))
     }
+
+    @Test
+    fun `SnapLinux panel configs and session script suppress XFCE actions plugin and portal FUSE noise`() {
+        SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.entries.forEach { layout ->
+            val xml = SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(layout)
+            assertFalse("Generated panel XML (${layout.id}) must omit value=\"actions\"", xml.contains("value=\"actions\""))
+            assertFalse("Generated panel XML (${layout.id}) must omit plugin-17", xml.contains("plugin-17"))
+            assertFalse("Generated panel XML (${layout.id}) must omit logout-dialog", xml.contains("logout-dialog"))
+        }
+
+        val sessionScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        listOf(
+            "export GTK_USE_PORTAL=\"0\"",
+            "export GIO_USE_PORTAL=\"0\"",
+            "export GVFS_DISABLE_FUSE=\"1\"",
+            "export XDG_DESKTOP_PORTAL_DIR=\"/dev/null\"",
+            "export PORTAL_FUSE_DISABLED=\"1\"",
+            "/tmp/runtime-root/doc",
+            "org.freedesktop.portal.Documents",
+            "org.freedesktop.portal.Desktop",
+            "org.freedesktop.impl.portal.desktop.gtk",
+            ".snapvm-disabled"
+        ).forEach { expected ->
+            assertTrue("Session script must contain `$expected`", sessionScript.contains(expected))
+        }
+
+        val legacyPanelXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <channel name="xfce4-panel" version="1.0">
+              <property name="panels" type="array">
+                <value type="int" value="1"/>
+                <property name="panel-1" type="empty">
+                  <property name="plugin-ids" type="array">
+                    <value type="int" value="1"/>
+                    <value type="int" value="17"/>
+                    <value type="int" value="99"/>
+                  </property>
+                </property>
+              </property>
+              <property name="plugins" type="empty">
+                <property name="plugin-1" type="string" value="whiskermenu"/>
+                <property name="plugin-17" type="string" value="actions"/>
+                <property name="plugin-99" type="string" value="power-manager"/>
+              </property>
+            </channel>
+        """.trimIndent()
+
+        val strippedXml = SnapLinuxPowerOsSuiteEngine.stripActionsPluginFromPanelXml(legacyPanelXml)
+        assertFalse("stripActionsPluginFromPanelXml must remove actions", strippedXml.contains("value=\"actions\""))
+        assertFalse("stripActionsPluginFromPanelXml must remove power-manager", strippedXml.contains("value=\"power-manager\""))
+        assertFalse("stripActionsPluginFromPanelXml must remove plugin-17", strippedXml.contains("plugin-17"))
+        assertTrue("stripActionsPluginFromPanelXml must preserve valid plugins", strippedXml.contains("whiskermenu"))
+
+        val tempRoot = Files.createTempDirectory("snapvm_portal_actions_audit").toFile()
+        try {
+            val userPanel = File(tempRoot, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml").apply {
+                parentFile?.mkdirs()
+                writeText(legacyPanelXml)
+            }
+            val sysPanel = File(tempRoot, "etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml").apply {
+                parentFile?.mkdirs()
+                writeText(legacyPanelXml)
+            }
+            val dbusDir = File(tempRoot, "usr/share/dbus-1/services").apply { mkdirs() }
+            val portalSvcFiles = listOf(
+                "org.freedesktop.portal.Documents.service",
+                "org.freedesktop.portal.Desktop.service",
+                "org.freedesktop.impl.portal.desktop.gtk.service"
+            ).map { name -> File(dbusDir, name).apply { writeText("[D-BUS Service]\nName=$name\n") } }
+            val staleDocDir = File(tempRoot, "tmp/runtime-root/doc").apply { mkdirs() }
+            File(staleDocDir, "stale").writeText("x")
+
+            val repairedPanel = SnapLinuxPowerOsSuiteEngine.sanitizeXfcePanelXmlIfNeeded(tempRoot)
+            assertTrue("sanitizeXfcePanelXmlIfNeeded must report modifications", repairedPanel)
+            val updatedUser = userPanel.readText()
+            val updatedSys = sysPanel.readText()
+            assertFalse(updatedUser.contains("value=\"actions\""))
+            assertFalse(updatedUser.contains("plugin-17"))
+            assertFalse(updatedSys.contains("value=\"actions\""))
+            assertFalse(updatedSys.contains("value=\"power-manager\""))
+
+            val suppressedPortal = SnapLinuxHardeningAndProvisionEngine.applyProotPortalSuppression(tempRoot)
+            assertTrue("applyProotPortalSuppression must report changes", suppressedPortal)
+            assertFalse("Stale /tmp/runtime-root/doc must be removed", staleDocDir.exists())
+            listOf(
+                "xdg-desktop-portal.desktop",
+                "xdg-desktop-portal-gtk.desktop",
+                "xdg-document-portal.desktop"
+            ).forEach { desktopName ->
+                val maskFile = File(tempRoot, "root/.config/autostart/$desktopName")
+                assertTrue("Autostart mask $desktopName must exist", maskFile.isFile)
+                assertTrue("Autostart mask $desktopName must set Hidden=true", maskFile.readText().contains("Hidden=true"))
+            }
+            portalSvcFiles.forEach { svc ->
+                assertFalse("Original D-Bus service ${svc.name} must be masked", svc.exists())
+                assertTrue(
+                    "Disabled D-Bus service ${svc.name}.snapvm-disabled must exist",
+                    File(dbusDir, "${svc.name}.snapvm-disabled").isFile
+                )
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }
-
-
-

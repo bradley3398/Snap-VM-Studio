@@ -542,10 +542,15 @@ object SnapLinuxDesktopSessionManager {
             append("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\"\n")
             append("export DBUS_FATAL_WARNINGS=\"0\"\n")
             append("export GTK_USE_PORTAL=\"0\"\n")
+            append("export GIO_USE_PORTAL=\"0\"\n")
             append("export GVFS_DISABLE_FUSE=\"1\"\n")
             append("export GIO_USE_VOLUME_MONITOR=\"unix\"\n")
             append("export GIO_USE_VFS=\"local\"\n")
             append("export GVFS_REMOTE_VOLUME_MONITOR_IGNORE=\"1\"\n")
+            append("export XDG_DESKTOP_PORTAL_DIR=\"/dev/null\"\n")
+            append("export XDG_DATA_HOME=\"/root/.local/share\"\n")
+            append("export XDG_CONFIG_HOME=\"/root/.config\"\n")
+            append("export PORTAL_FUSE_DISABLED=\"1\"\n")
             append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
             append("export GTK_THEME=\"${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}\"\n")
             append("export GDK_BACKEND=\"x11\"\n")
@@ -566,10 +571,13 @@ object SnapLinuxDesktopSessionManager {
             append("unset XAUTHORITY\n")
             append(gpuExports)
             append("\n")
-            append("rm -rf /tmp/.ICE-unix /tmp/dbus-* /root/.Xauthority 2>/dev/null || true\n")
-            append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/.config 2>/dev/null || true\n")
+            append("rm -rf /tmp/.ICE-unix /tmp/dbus-* /root/.Xauthority /tmp/runtime-root/doc 2>/dev/null || true\n")
+            append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/.config /root/.config/autostart 2>/dev/null || true\n")
             append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
-            append("chmod 0700 /tmp/runtime-root 2>/dev/null || true\n\n")
+            append("chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
+            append("for _p in org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gtk; do\n")
+            append("    [ -f \"/usr/share/dbus-1/services/\${_p}.service\" ] && mv -f \"/usr/share/dbus-1/services/\${_p}.service\" \"/usr/share/dbus-1/services/\${_p}.service.snapvm-disabled\" 2>/dev/null || true\n")
+            append("done\n\n")
             append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
             append("    unset DBUS_SESSION_BUS_ADDRESS\n")
             append("    rm -rf /tmp/runtime-root/* 2>/dev/null || true\n")
@@ -1059,6 +1067,18 @@ object SnapLinuxDesktopSessionManager {
                     if (healed) {
                         appendLog("[SnapLinux] Self-healed missing/malformed /root/.config/Thunar/uca.xml.")
                     }
+                    if (SnapLinuxHardeningAndProvisionEngine.applyProotPortalSuppression(effectiveInstance.rootDir)) {
+                        appendLog("[SnapLinux] Suppressed xdg-desktop-portal / xdg-document-portal FUSE activation.")
+                    }
+                    if (SnapLinuxPowerOsSuiteEngine.sanitizeXfcePanelXmlIfNeeded(
+                            distroRoot = effectiveInstance.rootDir,
+                            layout = effectiveConfig.desktopLayout,
+                            screenWidth = effectiveConfig.screenWidth,
+                            screenHeight = effectiveConfig.screenHeight
+                        )
+                    ) {
+                        appendLog("[SnapLinux] Sanitized xfce4-panel.xml (removed PRoot-incompatible actions plugin).")
+                    }
                 }
                 _state.value = _state.value.copy(
                     bootStageIndex = 4,
@@ -1112,10 +1132,15 @@ object SnapLinuxDesktopSessionManager {
                 "ELECTRON_DISABLE_SANDBOX" to "1",
                 "DBUS_FATAL_WARNINGS" to "0",
                 "GTK_USE_PORTAL" to "0",
+                "GIO_USE_PORTAL" to "0",
                 "GVFS_DISABLE_FUSE" to "1",
                 "GIO_USE_VOLUME_MONITOR" to "unix",
                 "GIO_USE_VFS" to "local",
                 "GVFS_REMOTE_VOLUME_MONITOR_IGNORE" to "1",
+                "XDG_DESKTOP_PORTAL_DIR" to "/dev/null",
+                "XDG_DATA_HOME" to "/root/.local/share",
+                "XDG_CONFIG_HOME" to "/root/.config",
+                "PORTAL_FUSE_DISABLED" to "1",
                 "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
                 "XCURSOR_THEME" to "SnapOS-Cursor",
                 "GDK_GL" to "gles",

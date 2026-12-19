@@ -105,7 +105,7 @@ object SnapLinuxContainerEngine {
             aptPackages = listOf(
                 "xfce4", "xfce4-goodies", "xfce4-terminal", "thunar", "dbus-x11",
                 "x11-xserver-utils", "fonts-dejavu", "adwaita-icon-theme", "curl", "ca-certificates",
-                "gvfs", "tumbler", "librsvg2-common", "xdg-desktop-portal-gtk",
+                "gvfs", "tumbler", "librsvg2-common",
                 "xfce4-notifyd", "xfce4-clipman", "xclip", "zenity",
                 "firefox-esr", "mousepad", "galculator", "ristretto", "rofi", "conky-std",
                 "pulseaudio-utils", "mesa-utils", "vulkan-tools"
@@ -120,14 +120,14 @@ object SnapLinuxContainerEngine {
             pacmanPackages = listOf(
                 "xfce4", "xfce4-terminal", "thunar", "dbus", "ttf-dejavu",
                 "adwaita-icon-theme", "xorg-xrdb", "xorg-xrandr", "curl",
-                "gvfs", "tumbler", "librsvg", "xdg-desktop-portal-gtk",
+                "gvfs", "tumbler", "librsvg",
                 "xfce4-notifyd", "xfce4-clipman-plugin", "xclip", "zenity",
                 "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
                 "libpulse", "mesa-utils", "vulkan-tools"
             ),
             dnfPackages = listOf(
                 "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "dejavu-sans-fonts",
-                "gvfs", "tumbler", "librsvg2", "xdg-desktop-portal-gtk", "xfce4-notifyd",
+                "gvfs", "tumbler", "librsvg2", "xfce4-notifyd",
                 "xclip", "zenity", "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
                 "pulseaudio-utils", "glx-utils", "vulkan-tools"
             )

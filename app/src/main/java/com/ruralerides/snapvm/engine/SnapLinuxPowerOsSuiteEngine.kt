@@ -164,7 +164,6 @@ object SnapLinuxPowerOsSuiteEngine {
                     <value type="int" value="12"/>
                     <value type="int" value="13"/>
                     <value type="int" value="16"/>
-                    <value type="int" value="17"/>
                   </property>
                 </property>
               </property>
@@ -202,7 +201,6 @@ object SnapLinuxPowerOsSuiteEngine {
                     <value type="int" value="12"/>
                     <value type="int" value="13"/>
                     <value type="int" value="16"/>
-                    <value type="int" value="17"/>
                   </property>
                 </property>
               </property>
@@ -232,7 +230,6 @@ object SnapLinuxPowerOsSuiteEngine {
                     <value type="int" value="11"/>
                     <value type="int" value="13"/>
                     <value type="int" value="16"/>
-                    <value type="int" value="17"/>
                   </property>
                 </property>
                 <property name="panel-2" type="empty">
@@ -286,7 +283,6 @@ object SnapLinuxPowerOsSuiteEngine {
                     <value type="int" value="11"/>
                     <value type="int" value="13"/>
                     <value type="int" value="16"/>
-                    <value type="int" value="17"/>
                   </property>
                 </property>
                 <property name="panel-2" type="empty">
@@ -393,15 +389,105 @@ object SnapLinuxPowerOsSuiteEngine {
                 <property name="plugin-16" type="string" value="clock">
                   <property name="digital-format" type="string" value="%I:%M %p"/>
                 </property>
-                <property name="plugin-17" type="string" value="actions">
-                  <property name="appearance" type="uint" value="0"/>
-                  <property name="items" type="array">
-                    <value type="string" value="+logout-dialog"/>
-                  </property>
-                </property>
               </property>
             </channel>
         """.trimIndent() + "\n"
+    }
+
+    /**
+     * Removes any `actions` or `power-manager` plugin nodes (and their IDs in `plugin-ids`)
+     * from an existing `xfce4-panel.xml` string so `wrapper-2.0` stops querying unavailable
+     * `org.xfce.SessionManager` / `org.freedesktop.login1` D-Bus methods in PRoot.
+     */
+    fun stripActionsPluginFromPanelXml(rawXml: String): String {
+        return runCatching {
+            val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                setFeature("http://xml.org/sax/features/external-general-entities", false)
+                setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+            }
+            val builder = factory.newDocumentBuilder()
+            val doc = rawXml.byteInputStream(Charsets.UTF_8).use { builder.parse(it) }
+            val props = doc.getElementsByTagName("property")
+            val blockedIds = mutableSetOf<String>()
+            val toRemove = mutableListOf<org.w3c.dom.Node>()
+            for (i in 0 until props.length) {
+                val el = props.item(i) as? org.w3c.dom.Element ?: continue
+                val name = el.getAttribute("name")
+                val value = el.getAttribute("value")
+                if (name.startsWith("plugin-") && value in setOf("actions", "power-manager", "xfce4-power-manager")) {
+                    val idStr = name.removePrefix("plugin-").trim()
+                    if (idStr.isNotEmpty()) blockedIds += idStr
+                    toRemove += el
+                }
+            }
+            toRemove.forEach { node -> node.parentNode?.removeChild(node) }
+            if (blockedIds.isNotEmpty()) {
+                val values = doc.getElementsByTagName("value")
+                val valToRemove = mutableListOf<org.w3c.dom.Node>()
+                for (i in 0 until values.length) {
+                    val el = values.item(i) as? org.w3c.dom.Element ?: continue
+                    val parentEl = el.parentNode as? org.w3c.dom.Element ?: continue
+                    if (parentEl.getAttribute("name") == "plugin-ids" && el.getAttribute("value") in blockedIds) {
+                        valToRemove += el
+                    }
+                }
+                valToRemove.forEach { node -> node.parentNode?.removeChild(node) }
+            }
+            val tf = javax.xml.transform.TransformerFactory.newInstance()
+            val transformer = tf.newTransformer().apply {
+                setOutputProperty(javax.xml.transform.OutputKeys.ENCODING, "UTF-8")
+                setOutputProperty(javax.xml.transform.OutputKeys.INDENT, "yes")
+            }
+            val sw = java.io.StringWriter()
+            transformer.transform(javax.xml.transform.dom.DOMSource(doc), javax.xml.transform.stream.StreamResult(sw))
+            sw.toString()
+        }.getOrElse {
+            generateXfce4PanelXml(SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11)
+        }
+    }
+
+    /**
+     * Ensures both user and system `xfce4-panel.xml` inside [distroRoot] omit the `actions`
+     * plugin (`CanShutdown` / `CanRestart` / `CanSuspend` / `CanHibernate` / `CanHybridSleep`).
+     */
+    fun sanitizeXfcePanelXmlIfNeeded(
+        distroRoot: File,
+        layout: SnapOsDesktopLayout = SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
+        screenWidth: Int = 1280,
+        screenHeight: Int = 720
+    ): Boolean {
+        var modified = false
+        val userRel = "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+        val userPanelFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, userRel)
+        val userContent = runCatching {
+            if (userPanelFile.isFile) userPanelFile.readText(Charsets.UTF_8) else ""
+        }.getOrDefault("")
+        val hasBadPlugin = userContent.contains("value=\"actions\"") ||
+            userContent.contains("power-manager") ||
+            userContent.contains("plugin-17") ||
+            userContent.isBlank() ||
+            !validateXmlWellFormed(userContent)
+        if (hasBadPlugin) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                userRel,
+                generateXfce4PanelXml(layout = layout, screenWidth = screenWidth, screenHeight = screenHeight)
+            )
+            modified = true
+        }
+
+        val sysRel = "etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+        val sysPanelFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, sysRel)
+        if (sysPanelFile.isFile && !java.nio.file.Files.isSymbolicLink(sysPanelFile.toPath())) {
+            val sysContent = runCatching { sysPanelFile.readText(Charsets.UTF_8) }.getOrDefault("")
+            if (sysContent.contains("value=\"actions\"") || sysContent.contains("power-manager")) {
+                RootfsSafeIo.safeWriteRootfsText(distroRoot, sysRel, stripActionsPluginFromPanelXml(sysContent))
+                modified = true
+            }
+        }
+        return modified
     }
 
     /**
