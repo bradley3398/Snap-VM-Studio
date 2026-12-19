@@ -106,6 +106,33 @@ object SnapLinuxPowerOsSuiteEngine {
               </property>
               <property name="monitorVNC-0" type="empty">
                 <property name="workspace0" type="empty">
+                  <property name="color-style" type="int" value="0"/>
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+              </property>
+              <property name="monitorSnapVM-0" type="empty">
+                <property name="workspace0" type="empty">
+                  <property name="color-style" type="int" value="0"/>
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+                <property name="workspace1" type="empty">
+                  <property name="color-style" type="int" value="0"/>
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+              </property>
+              <property name="monitordefault" type="empty">
+                <property name="workspace0" type="empty">
+                  <property name="color-style" type="int" value="0"/>
+                  <property name="image-style" type="int" value="5"/>
+                  <property name="last-image" type="string" value="$wallpaperPath"/>
+                </property>
+              </property>
+              <property name="monitorVirtual-0" type="empty">
+                <property name="workspace0" type="empty">
+                  <property name="color-style" type="int" value="0"/>
                   <property name="image-style" type="int" value="5"/>
                   <property name="last-image" type="string" value="$wallpaperPath"/>
                 </property>
@@ -488,6 +515,32 @@ object SnapLinuxPowerOsSuiteEngine {
             }
         }
         return modified
+    }
+
+    /**
+     * Ensures `root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml` is well-formed XML
+     * and includes `monitorSnapVM-0` (matching the live RandR output name of SNAPVM-X11) so `xfdesktop`
+     * renders the SnapOS wallpaper and desktop icons instead of falling back to the default grey screen.
+     */
+    fun ensureSnapMonitorXfdesktopXmlIfNeeded(
+        distroRoot: File,
+        wallpaperPath: String = SnapOsThemeAndBrandingEngine.LINUX_WALLPAPER_GUEST_PATH
+    ): Boolean {
+        val desktopRel = "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+        val desktopFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, desktopRel)
+        val existing = if (desktopFile.isFile && !java.nio.file.Files.isSymbolicLink(desktopFile.toPath())) {
+            runCatching { desktopFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        } else ""
+        val needsWrite = existing.isBlank() ||
+            !existing.contains("monitorSnapVM-0") ||
+            !validateXmlWellFormed(existing)
+        if (!needsWrite) return false
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            desktopRel,
+            generateBorderlessXfdesktopXml(wallpaperPath)
+        )
+        return true
     }
 
     /**

@@ -63,7 +63,7 @@ object AppUpdateManager {
     const val UPDATE_NOTIFICATION_ID = 9401
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)

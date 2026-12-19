@@ -6,6 +6,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.json.JSONObject
@@ -14,12 +16,11 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Section 3: Rootless Docker Hub / OCI Registry v2 Image Puller + Visual Package & Mirror Manager.
@@ -32,6 +33,15 @@ import java.util.Locale
  *   parallel HTTP mirror speed tester writing fastest mirror safely via [RootfsSafeIo].
  */
 object SnapOciAndPackageEngine {
+
+    private val httpClient: OkHttpClient by lazy {
+        SnapNetworkDnsResolver.newClientBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     data class CuratedOciImage(
         val id: String,
@@ -99,10 +109,10 @@ object SnapOciAndPackageEngine {
 
     val OFFICIAL_MIRRORS: List<MirrorCandidate> = listOf(
         MirrorCandidate("deb_official", "Debian Global CDN", "https://deb.debian.org/debian", "debian"),
-        MirrorCandidate("deb_us", "Debian US Mirror", "https://ftp.us.debian.org/debian", "debian"),
+        MirrorCandidate("deb_us", "Debian US Mirror", "http://ftp.us.debian.org/debian", "debian"),
         MirrorCandidate("deb_kernel", "Kernel.org Debian", "https://mirrors.edge.kernel.org/debian", "debian"),
         MirrorCandidate("ubu_ports", "Ubuntu Ports Official", "https://ports.ubuntu.com/ubuntu-ports", "ubuntu"),
-        MirrorCandidate("ubu_kernel", "Kernel.org Ubuntu Ports", "https://mirrors.edge.kernel.org/ubuntu-ports", "ubuntu"),
+        MirrorCandidate("ubu_leaseweb", "Leaseweb Ubuntu Ports", "https://mirror.leaseweb.com/ubuntu-ports/", "ubuntu"),
         MirrorCandidate("alp_official", "Alpine Global CDN", "https://dl-cdn.alpinelinux.org/alpine", "alpine"),
         MirrorCandidate("alp_leaseweb", "Alpine Leaseweb", "https://mirror.leaseweb.com/alpine", "alpine")
     )
@@ -432,21 +442,17 @@ object SnapOciAndPackageEngine {
     suspend fun benchmarkMirrors(distroFamily: String): List<MirrorPingResult> = coroutineScope {
         val filtered = OFFICIAL_MIRRORS.filter { it.distroFamily.equals(distroFamily, ignoreCase = true) }
             .ifEmpty { OFFICIAL_MIRRORS }
+        val pingClient = httpClient.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .build()
         filtered.map { mirror ->
             async(Dispatchers.IO) {
                 val start = System.currentTimeMillis()
                 val ok = runCatching {
-                    val conn = (URL(mirror.url).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "HEAD"
-                        connectTimeout = 3500
-                        readTimeout = 3500
-                        instanceFollowRedirects = true
-                    }
-                    try {
-                        val code = conn.responseCode
-                        code in 200..404
-                    } finally {
-                        conn.disconnect()
+                    val req = Request.Builder().url(mirror.url).head().build()
+                    pingClient.newCall(req).execute().use { resp ->
+                        resp.code in 200..404
                     }
                 }.getOrDefault(false)
                 val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
@@ -482,15 +488,13 @@ object SnapOciAndPackageEngine {
     }
 
     private fun fetchAnonymousBearerToken(urlStr: String, accept: String): String? = runCatching {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            setRequestProperty("Accept", accept)
-            connectTimeout = 8000
-            readTimeout = 8000
-        }
-        try {
-            if (conn.responseCode != HttpURLConnection.HTTP_UNAUTHORIZED) return@runCatching null
-            val challenge = conn.getHeaderField("WWW-Authenticate") ?: return@runCatching null
+        val req = Request.Builder()
+            .url(urlStr)
+            .header("Accept", accept)
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (resp.code != 401) return@runCatching null
+            val challenge = resp.header("WWW-Authenticate") ?: return@runCatching null
             val params = parseBearerChallenge(challenge)
             val realm = params["realm"] ?: return@runCatching null
             val q = buildList {
@@ -498,38 +502,27 @@ object SnapOciAndPackageEngine {
                 params["scope"]?.let { add("scope=${java.net.URLEncoder.encode(it, "UTF-8")}") }
             }.joinToString("&")
             val tokenUrl = if (q.isNotEmpty()) "$realm?$q" else realm
-            val tConn = (URL(tokenUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-            }
-            try {
-                val json = JSONObject(tConn.inputStream.bufferedReader().readText())
+            val tReq = Request.Builder().url(tokenUrl).build()
+            httpClient.newCall(tReq).execute().use { tResp ->
+                if (!tResp.isSuccessful) return@runCatching null
+                val json = JSONObject(tResp.body?.string().orEmpty())
                 json.optString("token").ifBlank { json.optString("access_token").ifBlank { null } }
-            } finally {
-                tConn.disconnect()
             }
-        } finally {
-            conn.disconnect()
         }
     }.getOrNull()
 
     private fun httpGetTextWithToken(urlStr: String, accept: String, token: String?): String {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            setRequestProperty("Accept", accept)
-            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
-            connectTimeout = 15000
-            readTimeout = 30000
-            instanceFollowRedirects = true
+        val builder = Request.Builder()
+            .url(urlStr)
+            .header("Accept", accept)
+        if (!token.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $token")
         }
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("OCI HTTP $code from $urlStr")
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("OCI HTTP ${resp.code} from $urlStr")
             }
-            return conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        } finally {
-            conn.disconnect()
+            return resp.body?.string().orEmpty()
         }
     }
 
@@ -541,46 +534,43 @@ object SnapOciAndPackageEngine {
     ) {
         dest.parentFile?.mkdirs()
         val tmp = File(dest.parentFile, ".${dest.name}.part")
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            if (!token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
-            connectTimeout = 15000
-            readTimeout = 60000
-            instanceFollowRedirects = true
+        val builder = Request.Builder().url(urlStr)
+        if (!token.isNullOrBlank()) {
+            builder.header("Authorization", "Bearer $token")
         }
         try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("OCI blob HTTP $code from $urlStr")
-            }
-            var total = 0L
-            conn.inputStream.use { inp ->
-                FileOutputStream(tmp).use { out ->
-                    val buf = ByteArray(32768)
-                    var lastEmit = 0L
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        total += n
-                        if (total - lastEmit >= 128L * 1024L) {
-                            lastEmit = total
-                            onBytes(total)
-                        }
-                    }
-                    out.flush()
+            httpClient.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("OCI blob HTTP ${resp.code} from $urlStr")
                 }
-            }
-            onBytes(total)
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
+                val body = resp.body ?: throw IllegalStateException("Empty OCI blob response from $urlStr")
+                var total = 0L
+                body.byteStream().use { inp ->
+                    FileOutputStream(tmp).use { out ->
+                        val buf = ByteArray(32768)
+                        var lastEmit = 0L
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                            if (total - lastEmit >= 128L * 1024L) {
+                                lastEmit = total
+                                onBytes(total)
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                onBytes(total)
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
             }
         } catch (t: Throwable) {
             tmp.delete()
             throw t
-        } finally {
-            conn.disconnect()
         }
     }
 

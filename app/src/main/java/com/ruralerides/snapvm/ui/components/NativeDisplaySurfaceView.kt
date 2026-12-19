@@ -449,8 +449,13 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                     vp.bottom.roundToInt().coerceAtLeast(vp.top.roundToInt() + 1)
                 )
                 canvas.drawRect(0f, 0f, cw, ch, bgPaint)
+                if (bmp.isRecycled) return
                 srcRect.set(0, 0, fw, fh)
-                canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                try {
+                    canvas.drawBitmap(bmp, srcRect, dstRect, bitmapPaint)
+                } catch (_: RuntimeException) {
+                    return
+                }
 
                 if (showPrecisionCrosshair || cursorMode == CursorInputMode.TRACKPAD_RELATIVE || activeButtonMask != 0) {
                     val density = resources.displayMetrics.density

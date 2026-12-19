@@ -189,7 +189,7 @@ object SnappyCloudClient {
     val apiOnlineStatus: StateFlow<ApiOnlineStatus> = _apiOnlineStatus.asStateFlow()
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(28, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

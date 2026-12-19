@@ -63,8 +63,8 @@ enum class VmAssetId(
         fileName = "ReactOS-0.4.14-Live.iso",
         title = "ReactOS 0.4.14 Live GUI (Windows-Compatible)",
         subtitle = "Open-source Windows NT binary-compatible live desktop ISO",
-        defaultUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.14/ReactOS-0.4.14-release-106-ge62b0b8-live.zip/download",
-        fallbackUrl = "https://iso.reactos.org/livecd/reactos-livecd-0.4.15-dev-x86-gcc-lin-dbg.7z",
+        defaultUrl = "https://github.com/reactos/reactos/releases/download/0.4.15-release/ReactOS-0.4.15-release-1-gdbb43bbaeb2-x86-live.zip",
+        fallbackUrl = "https://iso.reactos.org/livecd/reactos-livecd-0.4.10-dev-124-g2dfe5e3-x86-gcc-lin-dbg.7z",
         category = VmAssetCategory.WINDOWS_PREMADE,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -75,7 +75,8 @@ enum class VmAssetId(
         fileName = "Win11_Enterprise_Eval_x64.iso",
         title = "Windows 11 Enterprise Evaluation (x64)",
         subtitle = "Official Microsoft 90-day evaluation ISO (install with VirtIO-Win drivers)",
-        defaultUrl = "https://software-static.download.prss.microsoft.com/dbazure/988969d5-f34g-4e03-ac9d-1f9786c66749/22621.2428.231001-0608.22H2_NI_RELEASE_SVC_REFRESH_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso",
+        defaultUrl = "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us",
+        fallbackUrl = "https://go.microsoft.com/fwlink/?linkid=2289029&clcid=0x409&culture=en-us&country=us",
         category = VmAssetCategory.WINDOWS_PREMADE,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -119,7 +120,7 @@ enum class VmAssetId(
         fileName = "ReactOS-0.4.14-BootCD.iso",
         title = "ReactOS 0.4.14 BootCD Installer",
         subtitle = "Installable open-source Windows NT environment to virtual disk",
-        defaultUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.14/ReactOS-0.4.14-release-106-ge62b0b8-iso.zip/download",
+        defaultUrl = "https://github.com/reactos/reactos/releases/download/0.4.15-release/ReactOS-0.4.15-release-1-gdbb43bbaeb2-x86-iso.zip",
         category = VmAssetCategory.WINDOWS_PREMADE,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -143,7 +144,8 @@ enum class VmAssetId(
         fileName = "TinyCorePure64-current.iso",
         title = "TinyCore Pure64 GUI",
         subtitle = "Ultra-lightweight 64-bit Linux desktop (~35 MB) that boots in seconds",
-        defaultUrl = "https://tinycorelinux.net/15.x/x86_64/release/TinyCorePure64-current.iso",
+        defaultUrl = "https://distro.ibiblio.org/tinycorelinux/15.x/x86_64/release/TinyCorePure64-current.iso",
+        fallbackUrl = "https://distro.ibiblio.org/tinycorelinux/16.x/x86_64/release/TinyCorePure64-current.iso",
         category = VmAssetCategory.GUI_FAST,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -154,8 +156,8 @@ enum class VmAssetId(
         fileName = "kolibri.iso",
         title = "KolibriOS Instant GUI",
         subtitle = "Assembly-written graphical OS (~15 MB) with instant boot",
-        defaultUrl = "https://builds.kolibrios.org/eng/latest-iso.7z",
-        fallbackUrl = "https://builds.kolibrios.org/eng/latest-img.7z",
+        defaultUrl = "https://builds.kolibrios.org/ci/0.7.7.0-9280-g11b7b6f6/en_US/kolibrios-0.7.7.0-9280-g11b7b6f6-en_US.iso",
+        fallbackUrl = "https://builds.kolibrios.org/ci/0.7.7.0-9280-g11b7b6f6/en_US/kolibrios-0.7.7.0-9280-g11b7b6f6-en_US.img",
         category = VmAssetCategory.GUI_FAST,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -188,7 +190,7 @@ enum class VmAssetId(
         fileName = "haiku-r1beta5-x86_64-anyboot.iso",
         title = "Haiku R1/beta5 (x86_64)",
         subtitle = "BeOS-inspired responsive desktop operating system",
-        defaultUrl = "https://cdn.haiku-os.org/haiku-release/r1beta5/haiku-r1beta5-x86_64-anyboot.iso",
+        defaultUrl = "https://s3.wasabisys.com/haiku-release/r1beta5/haiku-r1beta5-x86_64-anyboot.iso",
         category = VmAssetCategory.GUI_FAST,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -249,8 +251,8 @@ enum class VmAssetId(
         fileName = "ubuntu-24.04-desktop-arm64.iso",
         title = "Ubuntu 24.04 LTS Desktop (ARM64)",
         subtitle = "Official Ubuntu ARM64 graphical desktop installer ISO (auto-resolves latest point release)",
-        defaultUrl = "https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.5-desktop-arm64.iso",
-        fallbackUrl = "https://old-releases.ubuntu.com/releases/24.04.4/ubuntu-24.04.4-desktop-arm64.iso",
+        defaultUrl = "https://cdimage.ubuntu.com/releases/noble/release/ubuntu-24.04.5-desktop-arm64.iso",
+        fallbackUrl = "https://cdimage.ubuntu.com/releases/noble/release/ubuntu-24.04.3-desktop-arm64.iso",
         category = VmAssetCategory.ARM64_FULL_GUI,
         targetArch = "aarch64",
         hasGuiDesktop = true,
@@ -260,10 +262,11 @@ enum class VmAssetId(
 
     // ── x86_64 PC Desktops ───────────────────────────────────────────────────────────────────────
     LINUX_MINT_CINNAMON_X64_ISO(
-        fileName = "linuxmint-22-cinnamon-64bit.iso",
-        title = "Linux Mint 22 Cinnamon (x64)",
+        fileName = "linuxmint-22.3-cinnamon-64bit.iso",
+        title = "Linux Mint 22.3 Cinnamon (x64)",
         subtitle = "Windows-familiar desktop environment for x86_64 VMs",
-        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22/linuxmint-22-cinnamon-64bit.iso",
+        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso",
+        fallbackUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22.2/linuxmint-22.2-cinnamon-64bit.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -271,10 +274,11 @@ enum class VmAssetId(
         desktopEnvironment = "Cinnamon"
     ),
     ZORIN_OS_CORE_X64_ISO(
-        fileName = "Zorin-OS-17.2-Core-64-bit.iso",
+        fileName = "Zorin-OS-17.3-Core-64-bit.iso",
         title = "Zorin OS 17 Core (x64)",
         subtitle = "Polished Windows-style Linux desktop distribution",
-        defaultUrl = "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17.2-Core-64-bit-r1.iso",
+        defaultUrl = "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17.3-Core-64-bit.iso",
+        fallbackUrl = "https://mirrors.edge.kernel.org/zorinos-isos/17/Zorin-OS-17.2-Core-64-bit.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -307,8 +311,8 @@ enum class VmAssetId(
         fileName = "ubuntu-24.04-desktop-amd64.iso",
         title = "Ubuntu 24.04 LTS Desktop (x64)",
         subtitle = "Official 64-bit PC Ubuntu GNOME desktop ISO (auto-resolves latest point release)",
-        defaultUrl = "https://releases.ubuntu.com/24.04/ubuntu-24.04.5-desktop-amd64.iso",
-        fallbackUrl = "https://old-releases.ubuntu.com/releases/24.04.4/ubuntu-24.04.4-desktop-amd64.iso",
+        defaultUrl = "https://releases.ubuntu.com/24.04/ubuntu-24.04.5.1-desktop-amd64.iso",
+        fallbackUrl = "https://releases.ubuntu.com/24.04/ubuntu-24.04.4-desktop-amd64.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -316,10 +320,11 @@ enum class VmAssetId(
         desktopEnvironment = "GNOME"
     ),
     LINUX_MINT_XFCE_X64_ISO(
-        fileName = "linuxmint-22-xfce-64bit.iso",
-        title = "Linux Mint 22 XFCE (x64)",
+        fileName = "linuxmint-22.3-xfce-64bit.iso",
+        title = "Linux Mint 22.3 XFCE (x64)",
         subtitle = "Lightweight Linux Mint desktop for snappy TCG emulation",
-        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22/linuxmint-22-xfce-64bit.iso",
+        defaultUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-xfce-64bit.iso",
+        fallbackUrl = "https://mirrors.edge.kernel.org/linuxmint/stable/22.2/linuxmint-22.2-xfce-64bit.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = true,
@@ -354,8 +359,8 @@ enum class VmAssetId(
         fileName = "FreeBSD-RELEASE-amd64-disc1.iso",
         title = "FreeBSD RELEASE (x64)",
         subtitle = "Unix workstation & server OS for x86_64 VMs (auto-resolves latest RELEASE ISO)",
-        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.1/FreeBSD-15.1-RELEASE-amd64-disc1.iso",
-        fallbackUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.3/FreeBSD-14.3-RELEASE-amd64-disc1.iso",
+        defaultUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/15.0/FreeBSD-15.0-RELEASE-amd64-disc1.iso",
+        fallbackUrl = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/14.5/FreeBSD-14.5-RELEASE-amd64-disc1.iso",
         category = VmAssetCategory.X86_FULL_GUI,
         targetArch = "x86_64",
         hasGuiDesktop = false,
@@ -424,8 +429,8 @@ enum class VmAssetId(
         fileName = "nocloud_alpine-aarch64-uefi-tiny.qcow2",
         title = "Alpine Linux UEFI (ARM64 QCOW2)",
         subtitle = "Ultra-compact instant-boot ARM64 UEFI QCOW2 image (~65 MB, auto-resolves latest)",
-        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud/nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
-        fallbackUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/cloud/nocloud_alpine-3.21.3-aarch64-uefi-tiny-r0.qcow2",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/cloud/alpine-3.25.0-aarch64-cloudinit-r0.qcow2",
+        fallbackUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/cloud/alpine-3.21.10-aarch64-uefi-cloudinit-r0.qcow2",
         category = VmAssetCategory.READY_TO_BOOT_QCOW2,
         targetArch = "aarch64",
         hasGuiDesktop = false,
@@ -458,8 +463,8 @@ enum class VmAssetId(
         fileName = "FreeBSD-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
         title = "FreeBSD CloudInit (ARM64 QCOW2)",
         subtitle = "Pre-installed ARM64 FreeBSD disk image (auto-resolves latest RELEASE)",
-        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/15.1-RELEASE/aarch64/Latest/FreeBSD-15.1-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
-        fallbackUrl = "https://download.freebsd.org/releases/VM-IMAGES/14.3-RELEASE/aarch64/Latest/FreeBSD-14.3-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        defaultUrl = "https://download.freebsd.org/releases/VM-IMAGES/15.0-RELEASE/aarch64/Latest/FreeBSD-15.0-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+        fallbackUrl = "https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/aarch64/Latest/FreeBSD-14.5-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
         category = VmAssetCategory.READY_TO_BOOT_QCOW2,
         targetArch = "aarch64",
         hasGuiDesktop = false,
@@ -555,8 +560,8 @@ enum class VmAssetId(
         fileName = "alpine-virt-aarch64.iso",
         title = "Alpine Linux Virt (ARM64)",
         subtitle = "Lightweight virtualization-optimized ARM64 live ISO (~60 MB, auto-resolves latest)",
-        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-virt-3.21.3-aarch64.iso",
-        fallbackUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-virt-3.21.3-aarch64.iso",
+        defaultUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-virt-3.25.0-aarch64.iso",
+        fallbackUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-virt-3.21.0-aarch64.iso",
         category = VmAssetCategory.SERVER_SECURITY_CLI,
         targetArch = "aarch64",
         hasGuiDesktop = false,
@@ -726,18 +731,18 @@ enum class VmAssetId(
         fileName = "Wine-Bionic-x86_64.wcp",
         title = "Android Bionic Vanilla Wine 11 / 10 (x86_64 .wcp)",
         subtitle = "Latest live Android Bionic x86_64 Vanilla Wine 11 / 10 (.wcp) without Steam/Gamescope winex11 patches",
-        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Wine-9.2-x86_64.wcp",
-        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/wine-10.0-x86_64.wcp.xz",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/wine-9.20.wcp",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~65 MB"
     ),
     WINE_BOX64_MINIMAL_ROOTFS(
-        fileName = "Proton.9.0-x86_64.wcp",
-        title = "Android Bionic Proton 10 / 9.0 (x86_64)",
-        subtitle = "Live-resolved Android Bionic Proton 10 / 9.0 x86_64 (.wcp) compatible with native Bionic Box64",
+        fileName = "Proton-9.0-Bionic-x86_64.wcp",
+        title = "Android Bionic Proton 9.0 / 11 (x86_64)",
+        subtitle = "Verified Android Bionic Proton x86_64 (.wcp) compatible with native Bionic Box64",
         defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp",
-        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-10-x86_64.wcp.xz",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~85 MB"
@@ -746,8 +751,8 @@ enum class VmAssetId(
         fileName = "Proton-11-Bionic-x86_64.wcp.xz",
         title = "Android Bionic Proton 11 (x86_64 Latest)",
         subtitle = "Dedicated side-by-side Proton 11 x86_64 .wcp auto-resolved live from GameNative/proton-wine",
-        defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-x86_64.wcp.xz",
-        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp",
+        defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-x86_64.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "x86_64",
         approximateSizeLabel = "~95 MB"
@@ -756,8 +761,8 @@ enum class VmAssetId(
         fileName = "Proton-11-Bionic-arm64ec.wcp.xz",
         title = "Android Bionic Proton 11 ARM64EC (Native FEXCore)",
         subtitle = "Native ARM64EC Proton 11 .wcp running native ARM64 Wine + FEXCore for top speed & battery efficiency",
-        defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-arm64ec.wcp.xz",
-        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/download/proton-10.0-4-arm64ec/proton-10.0-4-arm64ec.wcp.xz",
+        defaultUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-arm64ec.wcp.xz",
+        fallbackUrl = "https://github.com/GameNative/proton-wine/releases/latest/download/proton-11.0-3-arm64ec.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~98 MB"
@@ -776,8 +781,8 @@ enum class VmAssetId(
         fileName = "box64-android-arm64.wcp",
         title = "Box64 ARM64 Dynarec Binary (Android Bionic)",
         subtitle = "Native Android Bionic ARM64 x86_64-to-ARM64 Dynarec translator (libbox64.so)",
-        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/Box64/0.3.4.wcp",
-        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Box64-0.3.4.wcp",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/main/Box64/box64-0.4.4.wcp",
+        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/main/Box64/box64-0.3.5.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~3 MB"
@@ -786,8 +791,8 @@ enum class VmAssetId(
         fileName = "fex-emu-arm64.wcp",
         title = "FEX-Emu ARM64 Interpreter Binary",
         subtitle = "Optional ARM64 FEX x86_64 user-mode translator (libFEXInterpreter.so)",
-        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2612.wcp",
-        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2508.wcp",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/main/FEXCore/2609.wcp",
+        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/main/FEXCore/2508.1.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~6 MB"
@@ -836,8 +841,8 @@ enum class VmAssetId(
         fileName = "fexcore-arm64ec-dlls.wcp",
         title = "FEXCore ARM64EC / WoW64 DLL Pack (.wcp)",
         subtitle = "Live-resolved libarm64ecfex.dll, libwow64fex.dll & companion .so for native ARM64EC Proton 11",
-        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2612.wcp",
-        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/refs/heads/main/FEXCore/2508.wcp",
+        defaultUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/main/FEXCore/2609.wcp",
+        fallbackUrl = "https://github.com/StevenMXZ/Winlator-Contents/raw/main/FEXCore/2508.1.wcp",
         category = VmAssetCategory.FIRMWARE_DRIVERS,
         targetArch = "aarch64",
         approximateSizeLabel = "~8 MB"
@@ -1107,7 +1112,7 @@ class VmAssetDownloadManager(
     var runtimeLogCallback: ((stream: String, line: String) -> Unit)? = null
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -2976,8 +2981,7 @@ class VmAssetDownloadManager(
         val catalogUrls = listOf(
             "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
             "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json"
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
         )
         for (catalogUrl in catalogUrls) {
             runCatching {
@@ -3407,17 +3411,24 @@ class VmAssetDownloadManager(
             }
             found.distinct().take(3)
         } else {
-            val root = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/"
+            val root = "https://download.freebsd.org/releases/ISO-IMAGES/"
+            val legacyRoot = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/"
             val rels = mutableListOf<String>()
-            runCatching {
-                val req = Request.Builder().url(root).header("User-Agent", "SnapVM-Studio/1.0").build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val html = resp.body?.string().orEmpty()
-                    Regex("""href=["']([0-9]+\.[0-9]+)/["']""").findAll(html).forEach { m ->
-                        rels.add(m.groupValues[1])
+            var activeRoot = root
+            for (candidateRoot in listOf(root, legacyRoot)) {
+                runCatching {
+                    val req = Request.Builder().url(candidateRoot).header("User-Agent", "SnapVM-Studio/1.0").build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val html = resp.body?.string().orEmpty()
+                        val matches = Regex("""href=["']([0-9]+\.[0-9]+)/["']""").findAll(html).map { it.groupValues[1] }.toList()
+                        if (matches.isNotEmpty()) {
+                            activeRoot = candidateRoot
+                            rels.addAll(matches)
+                        }
                     }
                 }
+                if (rels.isNotEmpty()) break
             }
             val ordered = rels.distinct().sortedByDescending { rel ->
                 val nums = rel.split('.').map { it.toIntOrNull() ?: 0 }
@@ -3427,7 +3438,7 @@ class VmAssetDownloadManager(
             for (rel in ordered) {
                 found.addAll(
                     resolveLiveDirectoryAssetUrls(
-                        "${root}${rel}/",
+                        "${activeRoot}${rel}/",
                         Regex("""FreeBSD-[0-9.]+-RELEASE-amd64-disc1\.iso""", RegexOption.IGNORE_CASE)
                     )
                 )
@@ -3500,8 +3511,7 @@ class VmAssetDownloadManager(
         val catalogUrls = listOf(
             "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
             "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json"
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
         )
         for (catalogUrl in catalogUrls) {
             runCatching {
@@ -3622,8 +3632,7 @@ class VmAssetDownloadManager(
         val catalogUrls = listOf(
             "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json",
             "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
-            "https://raw.githubusercontent.com/The412Banner/Nightlies/main/contents.json"
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json"
         )
         for (catalogUrl in catalogUrls) {
             runCatching {

@@ -1,14 +1,15 @@
 package com.ruralerides.snapvm.engine
 
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /**
@@ -19,6 +20,15 @@ import java.util.zip.ZipInputStream
  * - Per-App / Per-Game `.snaprecipe.json` Hub with full round-trip serialization
  */
 object SnapGpuDriverManager {
+
+    private val httpClient by lazy {
+        SnapNetworkDnsResolver.newClientBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     enum class OpenSourceDriverFamily(val label: String, val targetVendor: String) {
         MESA_TURNIP("Mesa Turnip", "Qualcomm Adreno 6xx/7xx/8xx"),
@@ -482,25 +492,21 @@ object SnapGpuDriverManager {
         val failed = mutableListOf<String>()
         for (repo in orderedRepos) {
             val res = runCatching {
-                val conn = (URI(repo.releasesApiUrl(perRepoLimit)).toURL().openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 8_000
-                    readTimeout = 12_000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "SnapVM-Studio/78.0")
-                }
-                try {
-                    val code = conn.responseCode
-                    require(code in 200..299) { "HTTP $code" }
-                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val req = Request.Builder()
+                    .url(repo.releasesApiUrl(perRepoLimit))
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "SnapVM-Studio/78.0")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    require(resp.isSuccessful) { "HTTP ${resp.code}" }
+                    val body = resp.body?.string().orEmpty()
                     parseGitHubReleasesJson(
                         jsonText = body,
                         source = repo,
                         recommendedFamily = compat.recommendedDriver,
                         maxAssets = perRepoLimit
                     ).getOrThrow()
-                } finally {
-                    conn.disconnect()
                 }
             }
             res.onSuccess { list ->
@@ -732,20 +738,16 @@ object SnapGpuDriverManager {
      */
     fun fetchDriverFeed(feedUrl: String): Result<List<DriverFeedEntry>> = runCatching {
         require(isValidHttpsUrl(feedUrl)) { "Enter a valid https:// JSON driver feed URL." }
-        val conn = (URI(feedUrl.trim()).toURL().openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "SnapVM-Studio/78.0")
-        }
-        try {
-            val code = conn.responseCode
-            require(code in 200..299) { "Driver feed HTTP $code" }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val req = Request.Builder()
+            .url(feedUrl.trim())
+            .header("Accept", "application/json")
+            .header("User-Agent", "SnapVM-Studio/78.0")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            require(resp.isSuccessful) { "Driver feed HTTP ${resp.code}" }
+            val body = resp.body?.string().orEmpty()
             parseDriverFeedJson(body).getOrThrow()
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -764,20 +766,17 @@ object SnapGpuDriverManager {
         }
         val tmpZip = File(customDriversRoot(filesDir), ".dl_${entry.id}_${System.currentTimeMillis()}.zip")
         try {
-            val conn = (URI(entry.downloadUrl).toURL().openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 12_000
-                readTimeout = 60_000
-                setRequestProperty("User-Agent", "SnapVM-Studio/78.0")
-            }
-            try {
-                val code = conn.responseCode
-                require(code in 200..299) { "Download HTTP $code" }
-                conn.inputStream.use { inp ->
+            val req = Request.Builder()
+                .url(entry.downloadUrl)
+                .header("User-Agent", "SnapVM-Studio/78.0")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                require(resp.isSuccessful) { "Download HTTP ${resp.code}" }
+                val body = resp.body ?: error("Empty response body")
+                body.byteStream().use { inp ->
                     FileOutputStream(tmpZip).use { out -> inp.copyTo(out) }
                 }
-            } finally {
-                conn.disconnect()
             }
             if (entry.sha256.length == 64 && !verifyFileSha256(tmpZip, entry.sha256)) {
                 throw SecurityException("SHA-256 mismatch for '${entry.name}'. Aborting install.")

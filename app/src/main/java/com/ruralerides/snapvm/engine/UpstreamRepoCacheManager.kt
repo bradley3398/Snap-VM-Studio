@@ -53,7 +53,7 @@ object UpstreamRepoCacheManager {
     private fun metaFile(cacheDir: File, key: String): File = File(cacheRootDir(cacheDir), "$key.meta")
 
     val defaultClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)

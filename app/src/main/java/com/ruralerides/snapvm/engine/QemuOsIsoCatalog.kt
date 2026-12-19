@@ -3,13 +3,14 @@ package com.ruralerides.snapvm.engine
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Section 3: QEMU Full-System Overhaul, Verified Open-Source OS ISO Catalog,
@@ -18,6 +19,15 @@ import java.util.Locale
  * Monitor Bridge, and LAN VNC/SPICE One-Time PIN Sharing.
  */
 object QemuOsIsoCatalog {
+
+    private val httpClient: OkHttpClient by lazy {
+        SnapNetworkDnsResolver.newClientBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     enum class GuestArch(val qemuArch: String, val label: String) {
         AARCH64("aarch64", "ARM64 (aarch64)"),
@@ -147,7 +157,7 @@ object QemuOsIsoCatalog {
             version = "0.4.15",
             arch = GuestArch.I386,
             category = "Windows-Compatible OS",
-            downloadUrl = "https://sourceforge.net/projects/reactos/files/ReactOS/0.4.15/ReactOS-0.4.15-release-1-x86-iso.zip/download",
+            downloadUrl = "https://github.com/reactos/reactos/releases/download/0.4.15-release/ReactOS-0.4.15-release-1-gdbb43bbaeb2-x86-iso.zip",
             fileName = "ReactOS-0.4.15-x86-iso.zip",
             approxSizeMb = 145,
             recommendedRamMb = 1024,
@@ -161,7 +171,7 @@ object QemuOsIsoCatalog {
             version = "R1/beta5",
             arch = GuestArch.X86_64,
             category = "Alternative Desktop OS",
-            downloadUrl = "https://cdn.haiku-os.org/haiku-release/r1beta5/haiku-r1beta5-x86_64-anyboot.iso",
+            downloadUrl = "https://s3.wasabisys.com/haiku-release/r1beta5/haiku-r1beta5-x86_64-anyboot.iso",
             fileName = "haiku-r1beta5-x86_64-anyboot.iso",
             approxSizeMb = 1480,
             recommendedRamMb = 2048,
@@ -175,7 +185,7 @@ object QemuOsIsoCatalog {
             version = "15.0",
             arch = GuestArch.I386,
             category = "Micro Linux",
-            downloadUrl = "http://tinycorelinux.net/15.x/x86/release/TinyCore-current.iso",
+            downloadUrl = "https://distro.ibiblio.org/tinycorelinux/15.x/x86/release/TinyCore-current.iso",
             fileName = "TinyCore-15.0.iso",
             approxSizeMb = 23,
             recommendedRamMb = 256,
@@ -316,21 +326,19 @@ object QemuOsIsoCatalog {
                 slotKey = "iso_${entry.id}",
                 partialArchiveFile = partFile
             ) {
-                val conn = (URL(entry.downloadUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 30_000
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "${AppBrandConfig.APP_NAME}/${AppBrandConfig.VERSION_TAG}")
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        throw IllegalStateException("HTTP $code downloading ${entry.name}")
+                val req = Request.Builder()
+                    .url(entry.downloadUrl)
+                    .header("User-Agent", "${AppBrandConfig.APP_NAME}/${AppBrandConfig.VERSION_TAG}")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("HTTP ${resp.code} downloading ${entry.name}")
                     }
-                    val total = conn.contentLengthLong.takeIf { it > 0L } ?: estBytes
+                    val body = resp.body ?: throw IllegalStateException("Empty HTTP response downloading ${entry.name}")
+                    val total = body.contentLength().takeIf { it > 0L } ?: estBytes
                     val digest = MessageDigest.getInstance("SHA-256")
                     var copied = 0L
-                    conn.inputStream.use { input ->
+                    body.byteStream().use { input ->
                         FileOutputStream(partFile).use { output ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
@@ -356,8 +364,6 @@ object QemuOsIsoCatalog {
                     val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
                     File(dir, "${entry.fileName}.sha256").writeText("$shaHex  ${entry.fileName}\n")
                     outFile
-                } finally {
-                    conn.disconnect()
                 }
             }
         }

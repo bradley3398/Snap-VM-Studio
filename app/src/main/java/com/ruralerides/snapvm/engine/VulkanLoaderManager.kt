@@ -48,7 +48,7 @@ object VulkanLoaderManager {
         "https://packages-cf.termux.dev/apt/termux-main/pool/main/v/vulkan-loader-generic/vulkan-loader-generic_1.4.371_aarch64.deb"
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)

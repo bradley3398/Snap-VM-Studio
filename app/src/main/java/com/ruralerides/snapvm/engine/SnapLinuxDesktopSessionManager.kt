@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -169,11 +170,13 @@ object SnapLinuxDesktopSessionManager {
     }
 
     private fun appendLog(line: String) {
-        val current = _state.value.logs
-        val next = (current + line).takeLast(300)
-        _state.value = _state.value.copy(logs = next)
+        var resolvedCid: String? = null
+        _state.update { cur ->
+            resolvedCid = cur.activeContainerId ?: activeInstance?.containerId
+            cur.copy(logs = (cur.logs + line).takeLast(300))
+        }
         val fDir = activeFilesDir
-        val cid = _state.value.activeContainerId ?: activeInstance?.containerId
+        val cid = resolvedCid
         if (fDir != null && !cid.isNullOrBlank()) {
             runCatching { SnapLinuxContainerLogStore.appendLinuxAuto(fDir, cid, line) }
         }
@@ -295,14 +298,21 @@ object SnapLinuxDesktopSessionManager {
         }
 
     fun markFirstMappedFrameReceived() {
-        val cur = _state.value
-        if (!cur.hasFirstMappedFrame && cur.phase != DesktopPhase.ERROR && cur.phase != DesktopPhase.IDLE) {
-            _state.value = cur.copy(
-                hasFirstMappedFrame = true,
-                bootStageIndex = 5,
-                bootStageLabel = "Desktop Frame Live",
-                phase = DesktopPhase.RUNNING
-            )
+        var transitioned = false
+        _state.update { cur ->
+            if (!cur.hasFirstMappedFrame && cur.phase != DesktopPhase.ERROR && cur.phase != DesktopPhase.IDLE) {
+                transitioned = true
+                cur.copy(
+                    hasFirstMappedFrame = true,
+                    bootStageIndex = 5,
+                    bootStageLabel = "Desktop Frame Live",
+                    phase = DesktopPhase.RUNNING
+                )
+            } else {
+                cur
+            }
+        }
+        if (transitioned) {
             appendLog("[SNAPVM-X11] First mapped X11 desktop frame received — cross-fading splash to Pure Fullscreen.")
         }
     }
@@ -446,14 +456,31 @@ object SnapLinuxDesktopSessionManager {
 
         val deLaunchBlock = when (desktopProfile) {
             SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> buildString {
-                append("if command -v xfconfd >/dev/null 2>&1; then\n")
-                append("    xfconfd &\n")
+                append("XFCONFD_BIN=\"\$(command -v xfconfd 2>/dev/null || true)\"\n")
+                append("if [ -z \"\$XFCONFD_BIN\" ]; then\n")
+                append("    for _xf in /usr/lib/aarch64-linux-gnu/xfce4/xfconf/xfconfd /usr/lib/xfce4/xfconf/xfconfd /usr/libexec/xfce4/xfconf/xfconfd /usr/lib/x86_64-linux-gnu/xfce4/xfconf/xfconfd; do\n")
+                append("        if [ -x \"\$_xf\" ]; then XFCONFD_BIN=\"\$_xf\"; break; fi\n")
+                append("    done\n")
+                append("fi\n")
+                append("if [ -n \"\$XFCONFD_BIN\" ] && [ -x \"\$XFCONFD_BIN\" ]; then\n")
+                append("    \"\$XFCONFD_BIN\" &\n")
+                append("    sleep 0.25\n")
                 append("fi\n\n")
                 append("if command -v xfwm4 >/dev/null 2>&1; then\n")
                 append("    echo \"[SnapLinux] Starting XFCE4 components foreground-attached on DISPLAY=\$DISPLAY\"\n")
                 append("    xfwm4 --compositor=off &\n")
                 append("    WM_PID=\$!\n")
-                append("    sleep 0.4\n")
+                append("    _wm_wait=0\n")
+                append("    while [ \"\$_wm_wait\" -lt 20 ]; do\n")
+                append("        if ! kill -0 \"\$WM_PID\" 2>/dev/null; then break; fi\n")
+                append("        if command -v xprop >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then\n")
+                append("            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then break; fi\n")
+                append("        elif [ \"\$_wm_wait\" -ge 5 ]; then\n")
+                append("            break\n")
+                append("        fi\n")
+                append("        sleep 0.1\n")
+                append("        _wm_wait=\$((_wm_wait + 1))\n")
+                append("    done\n")
                 append("    PANEL_PID=\"\"\n")
                 append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
                 append("        xfce4-panel --disable-wm-check &\n")
@@ -851,14 +878,17 @@ object SnapLinuxDesktopSessionManager {
                         }
                     },
                     onClientConnected = { clientId ->
-                        val nextCount = _state.value.clientCount + 1
-                        _state.value = _state.value.copy(
-                            clientCount = nextCount,
-                            phase = DesktopPhase.RUNNING,
-                            bootStageIndex = 5,
-                            bootStageLabel = "Connecting Desktop Frame",
-                            statusMessage = "${effectiveInstance.displayTitle} Live ($nextCount X11 clients • ${candidateLease.badgeLabel} • ${effectiveConfig.resolutionLabel})"
-                        )
+                        var nextCount = 0
+                        _state.update { cur ->
+                            nextCount = cur.clientCount + 1
+                            cur.copy(
+                                clientCount = nextCount,
+                                phase = DesktopPhase.RUNNING,
+                                bootStageIndex = 5,
+                                bootStageLabel = "Connecting Desktop Frame",
+                                statusMessage = "${effectiveInstance.displayTitle} Live ($nextCount X11 clients • ${candidateLease.badgeLabel} • ${effectiveConfig.resolutionLabel})"
+                            )
+                        }
                         appendLog("[SNAPVM-X11] X11 client #$clientId connected to DISPLAY=${candidateLease.displayEnvTcp}")
                     },
                     clipboardTextProvider = { SnapApiBridgeServer.readClipboardText(context) },
@@ -1078,6 +1108,9 @@ object SnapLinuxDesktopSessionManager {
                         )
                     ) {
                         appendLog("[SnapLinux] Sanitized xfce4-panel.xml (removed PRoot-incompatible actions plugin).")
+                    }
+                    if (SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(effectiveInstance.rootDir)) {
+                        appendLog("[SnapLinux] Repaired xfce4-desktop.xml with monitorSnapVM-0 wallpaper & icon binding.")
                     }
                 }
                 _state.value = _state.value.copy(

@@ -45,7 +45,7 @@ object ResumableHttpDownloader {
     val DEFAULT_BACKOFF_DELAYS_MS: List<Long> = listOf(2_000L, 4_000L, 8_000L, 15_000L, 25_000L)
 
     val defaultClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

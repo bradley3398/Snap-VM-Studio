@@ -75,10 +75,10 @@ enum class VmDriverPackageId(
     ),
     QXL_WDDM_DOD_STANDALONE(
         title = "QXL-WDDM-DOD 0.21 Standalone Display Driver (Win8/10/11)",
-        subtitle = "Direct standalone QXL WDDM Display-Only Driver (for qxl-vga 128MB) — requires Windows 8 / 8.1 / 10 / 11 (Windows 7 uses QXL_WIN7_SIGNED_INF_X64 & SPICE Guest Tools).",
-        fileName = "qxl-wddm-dod-0.21.exe",
+        subtitle = "Direct standalone QXL WDDM Display-Only Driver MSI (for qxl-vga 128MB) — requires Windows 8 / 8.1 / 10 / 11 (Windows 7 uses QXL_WIN7_SIGNED_INF_X64 & SPICE Guest Tools).",
+        fileName = "QxlWddmDod_0.21.0.0_x64.msi",
         category = VmDriverCategory.GRAPHICS_AERO,
-        primaryUrl = "https://www.spice-space.org/download/windows/qxl-wddm-dod/qxl-wddm-dod-0.21/qxl-wddm-dod-0.21.exe",
+        primaryUrl = "https://www.spice-space.org/download/windows/qxl-wddm-dod/qxl-wddm-dod-0.21/QxlWddmDod_0.21.0.0_x64.msi",
         fallbackUrl = "https://www.spice-space.org/download/windows/spice-guest-tools/spice-guest-tools-latest.exe",
         approxSizeLabel = "~2 MB",
         targetOsHint = "QXL WDDM-DOD • Windows 8 / 10 / 11 (x64 & x86)",
@@ -374,7 +374,7 @@ class VmDriverManager(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = SnapNetworkDnsResolver.newClientBuilder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -450,7 +450,7 @@ class VmDriverManager(
      * Picks the best instant QXL display driver package for 1-tap hot-mounting onto a Windows VM:
      * - 32-bit Windows (`i386`): `QXL_WIN7_SIGNED_INF_X86` (`qxl_w7_x86.zip`, ~140 KB)
      * - Windows 7 / Vista / Aero 3D x64: `QXL_WIN7_SIGNED_INF_X64` (`qxl_w7_x64.zip`, ~150 KB)
-     * - Windows 8 / 10 / 11 x64: `QXL_WDDM_DOD_STANDALONE` (`qxl-wddm-dod-0.21.exe`, ~2 MB)
+     * - Windows 8 / 10 / 11 x64: `QXL_WDDM_DOD_STANDALONE` (`QxlWddmDod_0.21.0.0_x64.msi`, ~2 MB)
      */
     fun quickQxlDriverPackageForVm(vm: VirtualMachineEntity): VmDriverPackageId {
         if (vm.architecture == QemuCommandBuilder.ARCH_I386) {
@@ -936,7 +936,7 @@ class VmDriverManager(
             VmDriverPackageId.VIRTIO_GPU_3D_VIRGL_WDDM ->
                 files.firstOrNull { it.name.contains("virtio-gpu", ignoreCase = true) || it.name.contains("viogpu", ignoreCase = true) }
             VmDriverPackageId.QXL_WDDM_DOD_STANDALONE ->
-                files.firstOrNull { it.name.contains("qxl-wddm-dod", ignoreCase = true) }
+                files.firstOrNull { it.name.contains("qxlwddmdod", ignoreCase = true) || it.name.contains("qxl-wddm-dod", ignoreCase = true) }
             VmDriverPackageId.MESA3D_AERO_DIRECTX_OPENGL ->
                 files.firstOrNull { it.name.contains("mesa", ignoreCase = true) }
             VmDriverPackageId.SOFTGPU_DIRECTX_AERO ->

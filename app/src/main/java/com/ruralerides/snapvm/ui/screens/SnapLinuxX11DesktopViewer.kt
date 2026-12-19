@@ -270,8 +270,13 @@ fun SnapLinuxX11DesktopViewer(
     var lastSingleTapMs by remember { mutableLongStateOf(0L) }
     var isDoubleTapDragging by remember { mutableStateOf(false) }
     var showGamepadOverlay by remember { mutableStateOf(false) }
-    var selectedGamepadProfile by remember(activeContainerDir) {
-        mutableStateOf(PureFullscreenGestureEngine.loadSelectedGamepadProfile(activeContainerDir))
+    var selectedGamepadProfile by remember {
+        mutableStateOf(PureFullscreenGestureEngine.loadSelectedGamepadProfile(null))
+    }
+    LaunchedEffect(activeContainerDir) {
+        selectedGamepadProfile = withContext(Dispatchers.IO) {
+            PureFullscreenGestureEngine.loadSelectedGamepadProfile(activeContainerDir)
+        }
     }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var showRadialWheel by remember { mutableStateOf(false) }

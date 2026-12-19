@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm.engine
 
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
@@ -457,7 +458,7 @@ object WineSoftwareHubCatalog {
             name = "PuTTY SSH & Serial Client (x64 MSI)",
             category = "Development & Admin",
             description = "Classic lightweight SSH, Telnet, and SCP terminal client.",
-            downloadUrl = "https://the.earth.li/~sgtatham/putty/latest/w64/putty-64bit-0.83-installer.msi",
+            downloadUrl = "https://the.earth.li/~sgtatham/putty/latest/w64/putty-64bit-installer.msi",
             fileName = "putty-64bit-installer.msi",
             isMsi = true,
             compatibilityBadge = "Blazing Fast on Box64"
@@ -582,12 +583,14 @@ object WineSoftwareHubCatalog {
         ),
         CuratedSoftwareItem(
             id = "inkscape_win64",
-            name = "Inkscape Vector Graphics Editor (x64 MSI)",
+            name = "Inkscape Vector Graphics Editor (x64 Portable)",
             category = "Media & Graphics",
             description = "Full SVG vector illustration, UI mockup & print layout suite.",
-            downloadUrl = "https://media.inkscape.org/dl/resources/file/inkscape-1.4-x64.msi",
-            fileName = "inkscape-1.4-x64.msi",
-            isMsi = true,
+            downloadUrl = "https://media.inkscape.org/dl/resources/file/inkscape-1.4.4_2026-05-05_dcaf3e7-x64_mHK170m.7z",
+            fileName = "inkscape-1.4.4_2026-05-05_dcaf3e7-x64_mHK170m.7z",
+            isMsi = false,
+            isPortableZip = true,
+            installFolderName = "Inkscape",
             compatibilityBadge = "Box64 Verified"
         ),
         CuratedSoftwareItem(
@@ -1039,6 +1042,42 @@ object WineSoftwareHubCatalog {
             .ifBlank { zipFile.nameWithoutExtension.ifBlank { "PortableApp" } }
         val targetDir = File(prefixDir, "drive_c/Program Files/$safeFolder").apply { mkdirs() }
         val canonicalRoot = targetDir.canonicalPath + File.separator
+
+        if (zipFile.name.endsWith(".7z", ignoreCase = true)) {
+            SevenZFile.builder().setFile(zipFile).get().use { sevenZ ->
+                var extractedCount = 0
+                val buf = ByteArray(64 * 1024)
+                var entry = sevenZ.nextEntry
+                while (entry != null) {
+                    val normalizedName = entry.name.replace('\\', '/').trimStart('/')
+                    if (normalizedName.isBlank() || normalizedName.split('/').any { it == ".." } || normalizedName.contains(':')) {
+                        throw SecurityException("Blocked 7z-Slip entry: ${entry.name}")
+                    }
+                    val outFile = File(targetDir, normalizedName)
+                    val canonicalOut = outFile.canonicalPath
+                    if (!canonicalOut.startsWith(canonicalRoot) && canonicalOut != targetDir.canonicalPath) {
+                        throw SecurityException("Blocked 7z-Slip entry: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        ContainerLockManager.unlinkBeforeWrite(outFile)
+                        FileOutputStream(outFile).use { output ->
+                            var read = sevenZ.read(buf)
+                            while (read > 0) {
+                                output.write(buf, 0, read)
+                                read = sevenZ.read(buf)
+                            }
+                        }
+                        extractedCount++
+                    }
+                    entry = sevenZ.nextEntry
+                }
+                require(extractedCount > 0) { "7z archive contained no files: ${zipFile.name}" }
+            }
+            return@runCatching targetDir
+        }
 
         ZipFile(zipFile).use { zf ->
             val entries = zf.entries()

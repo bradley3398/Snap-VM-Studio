@@ -1183,6 +1183,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             ) {
                 onLogLine("[SnapRepair] Stripped PRoot-incompatible XFCE actions plugin from xfce4-panel.xml.")
             }
+            if (runCatching { SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(root) }.getOrDefault(false)) {
+                onLogLine("[SnapRepair] Repaired xfce4-desktop.xml with monitorSnapVM-0 wallpaper & icon binding.")
+            }
             SnapLinuxDesktopSessionManager.writeDesktopSessionScript(
                 distroRoot = root,
                 desktopProfile = cfg.desktopProfile,

@@ -6150,4 +6150,64 @@ class SnapVmProductionAuditTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `SnapNetworkDnsResolver parses Google and Cloudflare DoH A records and rejects errors`() {
+        val resolver = com.ruralerides.snapvm.engine.SnapNetworkDnsResolver
+        val googleJson = """
+            {"Status":0,"TC":false,"RD":true,"RA":true,"Question":[{"name":"raw.githubusercontent.com.","type":1}],"Answer":[{"name":"raw.githubusercontent.com.","type":5,"TTL":60,"data":"example.edge."},{"name":"example.edge.","type":1,"TTL":60,"data":"185.199.108.133"},{"name":"example.edge.","type":1,"TTL":60,"data":"185.199.109.133"},{"name":"example.edge.","type":28,"TTL":60,"data":"2606:50c0:8000::154"}]}
+        """.trimIndent()
+        assertEquals(listOf("185.199.108.133", "185.199.109.133"), resolver.parseDohJsonAAddresses(googleJson))
+        assertEquals(emptyList<String>(), resolver.parseDohJsonAAddresses("""{"Status":3,"Answer":[{"type":1,"data":"1.2.3.4"}]}"""))
+        assertEquals(emptyList<String>(), resolver.parseDohJsonAAddresses("not-json"))
+        assertEquals(emptyList<String>(), resolver.parseDohJsonAAddresses(""))
+    }
+
+    @Test
+    fun `All distro, VM, driver, and OCI catalogs exclude stale NXDOMAIN or deprecated endpoints`() {
+        val distros = SnapLinuxContainerEngine.DISTRO_CATALOG
+        assertTrue(distros.none { it.rootfsUrlArm64.contains("kalifs-arm64-minimal") })
+        assertTrue(distros.none { it.rootfsUrlArm64.contains("rootfs.tar.xz") && it.rootfsUrlArm64.contains("debuerreotype") })
+
+        val assets = com.ruralerides.snapvm.engine.VmAssetId.entries
+        assertTrue(assets.none { it.defaultUrl.contains("cdn.haiku-os.org") || it.fallbackUrl.orEmpty().contains("cdn.haiku-os.org") })
+        assertTrue(assets.none { it.defaultUrl.contains("The412Banner/Nightlies") || it.fallbackUrl.orEmpty().contains("The412Banner/Nightlies") })
+
+        val qxl = com.ruralerides.snapvm.engine.VmDriverPackageId.QXL_WDDM_DOD_STANDALONE
+        assertEquals("QxlWddmDod_0.21.0.0_x64.msi", qxl.fileName)
+        assertTrue(qxl.primaryUrl.endsWith("QxlWddmDod_0.21.0.0_x64.msi"))
+
+        val mirrors = SnapOciAndPackageEngine.OFFICIAL_MIRRORS
+        assertTrue(mirrors.none { it.url.contains("ftp.us.debian.org") && it.url.startsWith("https://") })
+    }
+
+    @Test
+    fun `SnapLinux xfdesktop config binds monitorSnapVM-0 and session script probes multiarch xfconfd and xfwm4`() {
+        val generated = SnapLinuxPowerOsSuiteEngine.generateBorderlessXfdesktopXml("/usr/share/backgrounds/snapos.png")
+        assertTrue(generated.contains("monitorSnapVM-0"))
+        assertTrue(generated.contains("monitordefault"))
+        assertTrue(generated.contains("monitorVirtual-0"))
+        assertTrue(SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed(generated))
+
+        val tempRoot = Files.createTempDirectory("snapvm_xfdesktop_heal").toFile()
+        try {
+            val staleXml = File(tempRoot, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml").apply {
+                parentFile?.mkdirs()
+                writeText("<channel name=\"xfce4-desktop\" version=\"1.0\"><property name=\"monitor0\" type=\"empty\"/></channel>")
+            }
+            assertTrue(SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(tempRoot))
+            assertTrue(staleXml.readText().contains("monitorSnapVM-0"))
+            assertFalse("Second run must be a no-op once monitorSnapVM-0 is present", SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(tempRoot))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+
+        val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            displayNumber = 10
+        )
+        assertTrue(script.contains("/usr/lib/aarch64-linux-gnu/xfce4/xfconf/xfconfd"))
+        assertTrue(script.contains("_NET_SUPPORTING_WM_CHECK"))
+    }
 }
+

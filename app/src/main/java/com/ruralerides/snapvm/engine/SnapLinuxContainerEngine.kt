@@ -7,6 +7,8 @@ import android.system.Os
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
@@ -15,11 +17,10 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipInputStream
@@ -52,6 +53,16 @@ object SnapLinuxContainerEngine {
     const val PRIMARY_PROOT_RELEASE_API = "https://api.github.com/repos/ahmed-alnassif/proot/releases/latest"
     const val FALLBACK_PROOT_RELEASE_API = "https://api.github.com/repos/proot-me/proot/releases/latest"
     const val ELF_MACHINE_AARCH64 = 183 // 0x00B7 (EM_AARCH64)
+
+    private val httpClient: OkHttpClient by lazy {
+        SnapNetworkDnsResolver.newClientBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     enum class PackageManagerKind(
         val binary: String,
@@ -330,6 +341,61 @@ object SnapLinuxContainerEngine {
         return "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/$match"
     }
 
+    fun resolveRootfsCandidateUrl(rawUrl: String, distroId: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return trimmed
+        if (trimmed.startsWith("lxc://", ignoreCase = true) ||
+            trimmed.contains("images.linuxcontainers.org/meta/1.0/index-system", ignoreCase = true)
+        ) {
+            val lxcSpec = if (trimmed.startsWith("lxc://", ignoreCase = true)) {
+                val parts = trimmed.removePrefix("lxc://").split('/').filter { it.isNotBlank() }
+                (parts.getOrNull(0) to parts.getOrNull(1))
+            } else {
+                when (distroId) {
+                    "fedora_41" -> "fedora" to "44"
+                    "kali_rolling" -> "kali" to "current"
+                    "debian_13" -> "debian" to "trixie"
+                    "debian_12" -> "debian" to "bookworm"
+                    "ubuntu_26_04" -> "ubuntu" to "resolute"
+                    "ubuntu_24_04" -> "ubuntu" to "noble"
+                    "alpine_3_21" -> "alpine" to "3.21"
+                    else -> null to null
+                }
+            }
+            val lxcDistro = lxcSpec.first
+            val lxcRelease = lxcSpec.second
+            if (!lxcDistro.isNullOrBlank() && !lxcRelease.isNullOrBlank()) {
+                val indexText = fetchSmallTextUrl("https://images.linuxcontainers.org/meta/1.0/index-system")
+                val resolved = parseLxcIndexUrl(indexText, lxcDistro, lxcRelease)
+                    ?: if (lxcDistro.equals("fedora", ignoreCase = true)) {
+                        parseLxcIndexUrl(indexText, "fedora", "43")
+                            ?: parseLxcIndexUrl(indexText, "fedora", "42")
+                    } else null
+                if (!resolved.isNullOrBlank()) return resolved
+            }
+            throw IllegalStateException("LXC index did not contain arm64/default rootfs for $distroId ($trimmed)")
+        }
+        if (trimmed.endsWith("latest-releases.yaml", ignoreCase = true)) {
+            val yamlText = fetchSmallTextUrl(trimmed)
+            return parseAlpineLatestReleaseUrl(yamlText)
+                ?: throw IllegalStateException("Unable to parse latest Alpine release from $trimmed")
+        }
+        return trimmed
+    }
+
+    private fun fetchSmallTextUrl(url: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "SnapVM-Studio/2.0 (Android; aarch64)")
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code} from $url")
+            }
+            return resp.body?.string() ?: throw IllegalStateException("Empty response from $url")
+        }
+    }
+
     val DISTRO_CATALOG: List<LinuxDistroSpec> = listOf(
         LinuxDistroSpec(
             id = "alpine_3_21",
@@ -338,8 +404,10 @@ object SnapLinuxContainerEngine {
             pkgManager = PackageManagerKind.APK,
             rootfsUrlArm64 = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/alpine-minirootfs-3.25.0-aarch64.tar.gz",
             fallbackUrlsArm64 = listOf(
+                "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/latest-releases.yaml",
                 "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/alpine-minirootfs-3.21.3-aarch64.tar.gz",
-                "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.6-aarch64.tar.gz"
+                "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/aarch64/alpine-minirootfs-3.20.6-aarch64.tar.gz",
+                "lxc://alpine/3.21"
             ),
             approxSizeMb = 4,
             description = "Ultra-fast ~4 MB aarch64 minirootfs with batched apk installs, XFCE4/LXQt desktops, and dynamic latest-stable resolution.",
@@ -352,7 +420,9 @@ object SnapLinuxContainerEngine {
             pkgManager = PackageManagerKind.APT,
             rootfsUrlArm64 = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/oci/blobs/rootfs.tar.gz",
             fallbackUrlsArm64 = listOf(
-                "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/bookworm/oci/blobs/rootfs.tar.gz"
+                "lxc://debian/trixie",
+                "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/bookworm/oci/blobs/rootfs.tar.gz",
+                "lxc://debian/bookworm"
             ),
             approxSizeMb = 48,
             description = "Full ARM64 Debian Trixie rootfs ideal for XFCE4 desktop, Firefox, LibreOffice, and compilers."
@@ -364,7 +434,9 @@ object SnapLinuxContainerEngine {
             pkgManager = PackageManagerKind.APT,
             rootfsUrlArm64 = "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/bookworm/oci/blobs/rootfs.tar.gz",
             fallbackUrlsArm64 = listOf(
-                "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/oci/blobs/rootfs.tar.gz"
+                "lxc://debian/bookworm",
+                "https://raw.githubusercontent.com/debuerreotype/docker-debian-artifacts/dist-arm64v8/trixie/oci/blobs/rootfs.tar.gz",
+                "lxc://debian/trixie"
             ),
             approxSizeMb = 46,
             description = "Rock-solid Debian 12 Bookworm ARM64 LTS rootfs with broad package compatibility."
@@ -372,12 +444,14 @@ object SnapLinuxContainerEngine {
         LinuxDistroSpec(
             id = "ubuntu_26_04",
             displayName = "Ubuntu 26.04 LTS (Resolute)",
-            version = "26.04.1 LTS",
+            version = "26.04 LTS",
             pkgManager = PackageManagerKind.APT,
-            rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/resolute/release/ubuntu-base-26.04.1-base-arm64.tar.gz",
+            rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/resolute/release/ubuntu-base-26.04-base-arm64.tar.gz",
             fallbackUrlsArm64 = listOf(
-                "https://cloud-images.ubuntu.com/resolute/current/resolute-server-cloudimg-arm64-root.tar.xz",
-                "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz"
+                "lxc://ubuntu/resolute",
+                "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.3-base-arm64.tar.gz",
+                "lxc://ubuntu/noble",
+                "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64-root.tar.xz"
             ),
             approxSizeMb = 36,
             description = "Latest Ubuntu 26.04 LTS arm64 base rootfs with APT, Python, Node.js, and XFCE4/LXQt."
@@ -385,10 +459,11 @@ object SnapLinuxContainerEngine {
         LinuxDistroSpec(
             id = "ubuntu_24_04",
             displayName = "Ubuntu 24.04 LTS (Noble)",
-            version = "24.04.5 LTS",
+            version = "24.04.3 LTS",
             pkgManager = PackageManagerKind.APT,
-            rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+            rootfsUrlArm64 = "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/ubuntu-base-24.04.3-base-arm64.tar.gz",
             fallbackUrlsArm64 = listOf(
+                "lxc://ubuntu/noble",
                 "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-arm64-root.tar.xz",
                 "https://cdimage.ubuntu.com/ubuntu-base/releases/22.04/release/ubuntu-base-22.04.5-base-arm64.tar.gz"
             ),
@@ -410,11 +485,13 @@ object SnapLinuxContainerEngine {
         LinuxDistroSpec(
             id = "fedora_41",
             displayName = "Fedora Workstation ARM64",
-            version = "44 / 45 (ARM64)",
+            version = "44 / 43 (ARM64)",
             pkgManager = PackageManagerKind.DNF,
-            rootfsUrlArm64 = "https://images.linuxcontainers.org/meta/1.0/index-system",
+            rootfsUrlArm64 = "lxc://fedora/44",
             fallbackUrlsArm64 = listOf(
-                "https://download.fedoraproject.org/pub/fedora/linux/releases/41/Container/aarch64/images/Fedora-Container-Base-Generic-41-1.4.aarch64.oci.tar.xz"
+                "https://download.fedoraproject.org/pub/fedora/linux/releases/44/Container/aarch64/images/Fedora-Container-Base-Generic-44-1.7.aarch64.oci.tar.xz",
+                "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Container/aarch64/images/Fedora-Container-Base-Generic-43-1.6.aarch64.oci.tar.xz",
+                "lxc://fedora/43"
             ),
             approxSizeMb = 62,
             description = "Modern Fedora ARM64 rootfs resolved via dynamic LXC index / OCI fallback with DNF and dev toolchains."
@@ -424,9 +501,9 @@ object SnapLinuxContainerEngine {
             displayName = "Kali Linux ARM64",
             version = "Rolling",
             pkgManager = PackageManagerKind.APT,
-            rootfsUrlArm64 = "https://kali.download/nethunter-images/current/rootfs/kalifs-arm64-minimal.tar.xz",
+            rootfsUrlArm64 = "https://kali.download/nethunter-images/current/rootfs/kali-nethunter-rootfs-minimal-arm64.tar.xz",
             fallbackUrlsArm64 = listOf(
-                "https://images.linuxcontainers.org/meta/1.0/index-system"
+                "lxc://kali/current"
             ),
             approxSizeMb = 135,
             description = "Security & NetOps ARM64 rootfs with APT metapackages and XFCE desktop support."
@@ -1040,41 +1117,24 @@ object SnapLinuxContainerEngine {
     }
 
     private fun fetchGitHubReleaseJson(apiUrl: String): String {
-        var currentUrl = apiUrl
-        var redirects = 0
-        var conn: HttpURLConnection? = null
-        try {
-            while (redirects < 5) {
-                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 15_000
-                    readTimeout = 20_000
-                    setRequestProperty("Accept", "application/vnd.github+json")
-                    setRequestProperty("User-Agent", "SnapVM-Studio/2.0 (Android; aarch64)")
+        val req = Request.Builder()
+            .url(apiUrl)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "SnapVM-Studio/2.0 (Android; aarch64)")
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val code = resp.code
+            return when {
+                code in 200..299 -> {
+                    resp.body?.string() ?: throw IllegalStateException("Empty GitHub release response from $apiUrl")
                 }
-                val code = conn.responseCode
-                when {
-                    code in 300..399 -> {
-                        val loc = conn.getHeaderField("Location")
-                            ?: throw IllegalStateException("HTTP $code redirect without Location from $currentUrl")
-                        currentUrl = URL(URL(currentUrl), loc).toString()
-                        conn.disconnect()
-                        redirects++
-                    }
-                    code == HttpURLConnection.HTTP_OK -> {
-                        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    }
-                    code == 403 || code == 429 -> {
-                        throw IllegalStateException("HTTP $code (GitHub API rate limit or forbidden) from $currentUrl")
-                    }
-                    else -> {
-                        throw IllegalStateException("HTTP $code from $currentUrl")
-                    }
+                code == 403 || code == 429 -> {
+                    throw IllegalStateException("HTTP $code (GitHub API rate limit or forbidden) from $apiUrl")
+                }
+                else -> {
+                    throw IllegalStateException("HTTP $code from $apiUrl")
                 }
             }
-            throw IllegalStateException("Too many redirects querying $apiUrl")
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -1925,40 +1985,21 @@ object SnapLinuxContainerEngine {
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ) {
         destFile.parentFile?.mkdirs()
-        var currentUrl = urlStr
-        var redirects = 0
-        var conn: HttpURLConnection? = null
-        try {
-            while (redirects < 6) {
-                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    setRequestProperty("User-Agent", "SnapVM-Studio/2.0 (Android; aarch64)")
-                }
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location")
-                        ?: throw IllegalStateException("HTTP $code redirect without Location")
-                    currentUrl = URL(URL(currentUrl), loc).toString()
-                    conn.disconnect()
-                    redirects++
-                } else if (code == HttpURLConnection.HTTP_OK) {
-                    break
-                } else {
-                    throw IllegalStateException("HTTP $code from $currentUrl")
-                }
+        val req = Request.Builder()
+            .url(urlStr)
+            .header("User-Agent", "SnapVM-Studio/2.0 (Android; aarch64)")
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code} from $urlStr")
             }
-            val activeConn = conn ?: throw IllegalStateException("Failed to open HTTP connection")
-            if (activeConn.responseCode != HttpURLConnection.HTTP_OK) {
-                throw IllegalStateException("HTTP ${activeConn.responseCode} from $currentUrl")
-            }
-            val total = activeConn.contentLengthLong
+            val body = resp.body ?: throw IllegalStateException("Empty HTTP response from $urlStr")
+            val total = body.contentLength()
             var downloaded = 0L
             var lastEmit = 0L
             val buf = ByteArray(64 * 1024)
             try {
-                BufferedInputStream(activeConn.inputStream, 64 * 1024).use { input ->
+                BufferedInputStream(body.byteStream(), 64 * 1024).use { input ->
                     FileOutputStream(destFile).use { fos ->
                         var n = input.read(buf)
                         while (n > 0) {
@@ -1979,11 +2020,9 @@ object SnapLinuxContainerEngine {
             }
             if (downloaded == 0L) {
                 runCatching { destFile.delete() }
-                throw IllegalStateException("HTTP 200 returned empty 0-byte body from $currentUrl")
+                throw IllegalStateException("HTTP 200 returned empty 0-byte body from $urlStr")
             }
             onProgress(downloaded, total.takeIf { it > 0L } ?: downloaded)
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -2173,22 +2212,24 @@ object SnapLinuxContainerEngine {
                 val urls = listOf(distro.rootfsUrlArm64) + distro.fallbackUrlsArm64
                 var downloadedUrl = ""
                 var lastErr: Throwable? = null
-                for (url in urls) {
+                for (rawUrl in urls) {
                     val attempt = runCatching {
-                        downloadUrlToFile(url, archiveFile) { done, total ->
+                        val resolvedUrl = resolveRootfsCandidateUrl(rawUrl, distro.id)
+                        downloadUrlToFile(resolvedUrl, archiveFile) { done, total ->
                             val mbDone = String.format(Locale.US, "%.2f", done / (1024.0 * 1024.0))
                             val mbTotal = if (total > 0L) String.format(Locale.US, "%.2f", total / (1024.0 * 1024.0)) else "?"
                             val frac = if (total > 0L) 0.28f + 0.34f * (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.45f
                             onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Downloaded $mbDone MB / $mbTotal MB", frac))
                         }
+                        resolvedUrl
                     }
                     if (attempt.isSuccess && archiveFile.length() > 64 * 1024L) {
-                        downloadedUrl = url
+                        downloadedUrl = attempt.getOrThrow()
                         break
                     } else {
                         lastErr = attempt.exceptionOrNull()
                         runCatching { archiveFile.delete() }
-                        onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Mirror failed ($url): ${lastErr?.message}", 0.30f))
+                        onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Mirror failed ($rawUrl): ${lastErr?.message}", 0.30f))
                     }
                 }
                 if (downloadedUrl.isEmpty()) {
@@ -2506,28 +2547,31 @@ object SnapLinuxContainerEngine {
                     var downloadedUrl = ""
                     var lastErr: Throwable? = null
                     onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Fetching ${distro.displayName} into local cache...", 0.28f))
-                    for (url in urls) {
+                    for (rawUrl in urls) {
                         val attempt = runCatching {
-                            downloadUrlToFile(url, partFile) { done, total ->
+                            val resolvedUrl = resolveRootfsCandidateUrl(rawUrl, distro.id)
+                            downloadUrlToFile(resolvedUrl, partFile) { done, total ->
                                 val mbDone = String.format(Locale.US, "%.2f", done / (1024.0 * 1024.0))
                                 val mbTotal = if (total > 0L) String.format(Locale.US, "%.2f", total / (1024.0 * 1024.0)) else "?"
                                 val frac = if (total > 0L) 0.28f + 0.34f * (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.45f
                                 onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Downloaded $mbDone MB / $mbTotal MB", frac))
                             }
+                            resolvedUrl
                         }
                         if (attempt.isSuccess && partFile.length() > 64 * 1024L) {
-                            downloadedUrl = url
+                            downloadedUrl = attempt.getOrThrow()
                             break
                         } else {
                             lastErr = attempt.exceptionOrNull()
                             runCatching { partFile.delete() }
-                            onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Mirror failed ($url): ${lastErr?.message}", 0.30f))
+                            onStep(ProvisionStepUpdate(3, totalSteps, "Downloading Rootfs", "Mirror failed ($rawUrl): ${lastErr?.message}", 0.30f))
                         }
                     }
                     if (downloadedUrl.isEmpty()) {
                         throw IllegalStateException("Rootfs download failed: ${lastErr?.message ?: "no reachable mirrors"}")
                     }
-                    archiveToExtract = cacheRootfsTarball(filesDir, distro.id, partFile, ext)
+                    val actualExt = if (downloadedUrl.endsWith(".xz", ignoreCase = true) || downloadedUrl.endsWith(".txz", ignoreCase = true)) "tar.xz" else ext
+                    archiveToExtract = cacheRootfsTarball(filesDir, distro.id, partFile, actualExt)
                     sourceHint = downloadedUrl
                     runCatching { partFile.delete() }
                 }

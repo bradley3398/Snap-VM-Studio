@@ -95,7 +95,7 @@ object VulkanDriverManager {
         "K11MCH1/AdrenoToolsDrivers"
     )
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = SnapNetworkDnsResolver.newClientBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)

@@ -786,7 +786,6 @@ class WinlatorXServer(
                 latestPresentBitmapRef.set(null)
                 synchronized(fbLock) {
                     for (i in presentRing.indices) {
-                        presentRing[i]?.let { bmp -> if (!bmp.isRecycled) bmp.recycle() }
                         presentRing[i] = null
                         presentRingCanvases[i] = null
                     }
@@ -1598,18 +1597,24 @@ class WinlatorXServer(
     internal fun hasShellChildOfType(
         win: XWindow,
         desktopOnly: Boolean = false,
-        dockOnly: Boolean = false
+        dockOnly: Boolean = false,
+        depth: Int = 0,
+        visited: MutableSet<Int> = HashSet()
     ): Boolean {
+        if (depth > 4 || !visited.add(win.id)) return false
         for (cid in win.children) {
             val child = windows[cid] ?: continue
-            if (desktopOnly) {
-                if (child.isDesktopWindow || isDesktopShellWindowTitle(child.title)) return true
-            } else if (dockOnly) {
-                if (child.isDockWindow) return true
-            } else {
-                if (child.isDesktopWindow || child.isDockWindow || child.isSplashWindow ||
+            val directMatch = when {
+                desktopOnly -> child.isDesktopWindow || isDesktopShellWindowTitle(child.title)
+                dockOnly -> child.isDockWindow
+                else -> child.isDesktopWindow || child.isDockWindow || child.isSplashWindow ||
                     isDesktopShellWindowTitle(child.title)
-                ) return true
+            }
+            if (directMatch) return true
+            if (child.children.isNotEmpty() &&
+                hasShellChildOfType(child, desktopOnly = desktopOnly, dockOnly = dockOnly, depth = depth + 1, visited = visited)
+            ) {
+                return true
             }
         }
         return false
@@ -1620,6 +1625,18 @@ class WinlatorXServer(
         win.alwaysOnTop -> 3
         win.isDockWindow || hasShellChildOfType(win, dockOnly = true) -> 2
         else -> 1
+    }
+
+    internal fun reorderParentChildrenByLayer(parent: XWindow) {
+        val snapshot = parent.children.toList()
+        if (snapshot.size <= 1) return
+        val ordered = snapshot.sortedBy { cid ->
+            windows[cid]?.let { resolveTreeWindowLayer(it) } ?: 1
+        }
+        if (ordered != snapshot) {
+            parent.children.clear()
+            parent.children.addAll(ordered)
+        }
     }
 
     internal fun registerWindowForTest(win: XWindow) {
@@ -2033,7 +2050,6 @@ class WinlatorXServer(
                 val slot = presentIdx
                 var dst = presentRing[slot]
                 if (dst == null || dst.isRecycled || dst.width != fbW || dst.height != fbH) {
-                    if (dst != null && !dst.isRecycled) dst.recycle()
                     dst = safeCreateBitmap(fbW, fbH)
                     presentRing[slot] = dst
                     presentRingCanvases[slot] = dst?.let { Canvas(it) }
@@ -3004,7 +3020,13 @@ class WinlatorXServer(
                 val wid = bb.int
                 if (wid != ROOT_WINDOW_ID) {
                     val removed = windows.remove(wid)
-                    removed?.backingBitmap?.recycle()
+                    synchronized(fbLock) {
+                        removed?.cachedCanvas = null
+                        removed?.backingBitmap?.let { bmp ->
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                        removed?.backingBitmap = null
+                    }
                     windows[removed?.parentId ?: ROOT_WINDOW_ID]?.children?.remove(wid)
                     if (removed != null && (removed.isDockWindow || removed.strutLeft > 0 || removed.strutRight > 0 || removed.strutTop > 0 || removed.strutBottom > 0)) {
                         recomputeRootWorkArea()
@@ -3028,13 +3050,8 @@ class WinlatorXServer(
                 windows[newParentId]?.children?.addIfAbsent(wid)
                 // If an external WM reparented a desktop/dock client into a wrapper frame, keep frame layer aligned
                 windows[newParentId]?.let { wrapper ->
-                    if (win.isDesktopWindow && wrapper.id != ROOT_WINDOW_ID) {
-                        windows[ROOT_WINDOW_ID]?.children?.let { ch ->
-                            if (ch.contains(wrapper.id)) {
-                                ch.remove(wrapper.id)
-                                ch.add(0, wrapper.id)
-                            }
-                        }
+                    windows[wrapper.parentId]?.let { grandParent ->
+                        reorderParentChildrenByLayer(grandParent)
                     }
                 }
                 if (win.mapped) {
@@ -3155,6 +3172,7 @@ class WinlatorXServer(
                         } else { // Above / TopIf / Opposite
                             parent.children.add(wid)
                         }
+                        reorderParentChildrenByLayer(parent)
                     }
                 }
                 if (win.width != oldW || win.height != oldH) {
@@ -3502,7 +3520,7 @@ class WinlatorXServer(
                         1 -> windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID]
                         else -> windows[destWinId]
                     }
-                    if (target != null && target.id != ROOT_WINDOW_ID) {
+                    if (target != null) {
                         sendEventToWindow(target, eventPayload)
                     }
                 }
@@ -3646,7 +3664,14 @@ class WinlatorXServer(
 
             54 -> { // FreePixmap
                 if (body.size < 4) return
-                pixmaps.remove(bb.int)?.bitmap?.recycle()
+                val pid = bb.int
+                synchronized(fbLock) {
+                    val removed = pixmaps.remove(pid)
+                    removed?.cachedCanvas = null
+                    removed?.bitmap?.let { bmp ->
+                        if (!bmp.isRecycled) bmp.recycle()
+                    }
+                }
             }
 
             55 -> { // CreateGC
@@ -5152,11 +5177,8 @@ class WinlatorXServer(
             win.width = fbW
             win.height = fbH
             win.isMaximized = false
-            windows[ROOT_WINDOW_ID]?.children?.let { ch ->
-                if (ch.contains(win.id)) {
-                    ch.remove(win.id)
-                    ch.add(0, win.id)
-                }
+            windows[ROOT_WINDOW_ID]?.let { rootWin ->
+                reorderParentChildrenByLayer(rootWin)
             }
         } else if (win.isDockWindow) {
             when {
@@ -5176,6 +5198,9 @@ class WinlatorXServer(
                     win.x = (fbW - win.width).coerceAtLeast(0)
                     if (win.height >= fbH - 4) win.y = 0
                 }
+            }
+            windows[ROOT_WINDOW_ID]?.let { rootWin ->
+                reorderParentChildrenByLayer(rootWin)
             }
         }
     }
@@ -5249,6 +5274,7 @@ class WinlatorXServer(
                 win.isFullscreen = fs
                 win.isBelowLayer = below
                 if (above && !win.isDesktopWindow) win.alwaysOnTop = true
+                windows[win.parentId]?.let { reorderParentChildrenByLayer(it) }
                 needsRecomposite = true
             }
             netWmTypeAtom > 0 && propertyAtom == netWmTypeAtom -> {

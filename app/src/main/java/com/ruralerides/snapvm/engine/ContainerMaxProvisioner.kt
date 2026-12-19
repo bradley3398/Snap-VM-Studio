@@ -58,7 +58,7 @@ object ContainerMaxProvisioner {
     val progress: StateFlow<ProvisionStepStatus?> = _progress.asStateFlow()
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)

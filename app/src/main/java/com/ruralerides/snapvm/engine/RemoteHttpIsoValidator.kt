@@ -23,7 +23,7 @@ data class RemoteHttpIsoProbeResult(
  */
 object RemoteHttpIsoValidator {
 
-    private val client = OkHttpClient.Builder()
+    private val client = SnapNetworkDnsResolver.newClientBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)

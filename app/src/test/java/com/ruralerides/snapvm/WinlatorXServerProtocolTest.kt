@@ -351,4 +351,107 @@ class WinlatorXServerProtocolTest {
             WineContainerConfigStore.deleteDirectorySymlinkSafe(filesDir)
         }
     }
+
+    @Test
+    fun `Nested WM wrappers keep desktop below normal windows below dock and SendEvent reaches root clients`() {
+        val displayOffset = findFreeDisplayOffset()
+        val xServer = WinlatorXServer(
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayNumber = displayOffset,
+            enableHostWindowDecorations = false
+        )
+        try {
+            assertTrue(xServer.start())
+            val root = xServer.rootWindowForTest()!!
+            val outerDesktopFrame = WinlatorXServer.XWindow(
+                id = 0x50010, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 0, width = 1280, height = 720, mapped = true
+            )
+            val innerDesktopFrame = WinlatorXServer.XWindow(
+                id = 0x50011, parentId = outerDesktopFrame.id, x = 0, y = 0, width = 1280, height = 720, mapped = true
+            )
+            val xfdesktopWin = WinlatorXServer.XWindow(
+                id = 0x50012, parentId = innerDesktopFrame.id, x = 0, y = 0, width = 1280, height = 720, mapped = true, isDesktopWindow = true
+            )
+            val normalWin = WinlatorXServer.XWindow(
+                id = 0x50020, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 100, y = 100, width = 400, height = 300, mapped = true, title = "Terminal"
+            )
+            val dockWrapper = WinlatorXServer.XWindow(
+                id = 0x50030, parentId = WinlatorXServer.ROOT_WINDOW_ID, x = 0, y = 678, width = 1280, height = 42, mapped = true
+            )
+            val dockWin = WinlatorXServer.XWindow(
+                id = 0x50031, parentId = dockWrapper.id, x = 0, y = 0, width = 1280, height = 42, mapped = true, isDockWindow = true
+            )
+
+            // Register normal window first, then desktop wrapper above it, then dock wrapper, and ensure layer reorder fixes stacking
+            xServer.registerWindowForTest(normalWin)
+            xServer.registerWindowForTest(outerDesktopFrame)
+            xServer.registerWindowForTest(innerDesktopFrame)
+            xServer.registerWindowForTest(xfdesktopWin)
+            xServer.registerWindowForTest(dockWrapper)
+            xServer.registerWindowForTest(dockWin)
+            xServer.reorderParentChildrenByLayer(root)
+
+            assertTrue(xServer.hasShellChildOfType(outerDesktopFrame, desktopOnly = true))
+            assertEquals(0, xServer.resolveTreeWindowLayer(outerDesktopFrame))
+            assertEquals(1, xServer.resolveTreeWindowLayer(normalWin))
+            assertEquals(2, xServer.resolveTreeWindowLayer(dockWrapper))
+            assertEquals(
+                listOf(outerDesktopFrame.id, normalWin.id, dockWrapper.id),
+                root.children.filter { it == outerDesktopFrame.id || it == normalWin.id || it == dockWrapper.id }
+            )
+
+            // Connect a real X11 client selecting PropertyChangeMask (bit 22) on ROOT_WINDOW_ID and SendEvent to root
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val setupReq = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put('l'.code.toByte())
+                    put(0)
+                    putShort(11)
+                    putShort(0)
+                    putShort(0)
+                    putShort(0)
+                    putShort(0)
+                }
+                out.write(setupReq.array())
+                out.flush()
+                val head = ByteArray(8)
+                dis.readFully(head)
+                assertEquals(1, head[0].toInt())
+                val extraWords = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getShort(6).toInt() and 0xFFFF
+                val setupPayload = ByteArray(extraWords * 4)
+                dis.readFully(setupPayload)
+
+                // seq=1: op2 ChangeWindowAttributes on ROOT_WINDOW_ID setting EventMask = PropertyChangeMask (1 shl 22)
+                val cwa = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putInt(1 shl 11) // EventMask bit
+                    putInt(1 shl 22) // PropertyChangeMask
+                }
+                writeRequest(out, opcode = 2, dataByte = 0, body = cwa.array())
+
+                // seq=2: op25 SendEvent targeting ROOT_WINDOW_ID with ClientMessage (code=33)
+                val evBytes = ByteArray(32)
+                evBytes[0] = 33.toByte()
+                evBytes[1] = 32.toByte()
+                ByteBuffer.wrap(evBytes).order(ByteOrder.LITTLE_ENDIAN).putInt(4, WinlatorXServer.ROOT_WINDOW_ID)
+                val sendEv = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putInt(0)
+                    put(evBytes)
+                }
+                writeRequest(out, opcode = 25, dataByte = 0, body = sendEv.array())
+
+                // Read next packet (forwarded SendEvent with bit 7 set: 33 or 0x80 = 161)
+                val evt = ByteArray(32)
+                dis.readFully(evt)
+                assertEquals(161, evt[0].toInt() and 0xFF)
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
 }
+

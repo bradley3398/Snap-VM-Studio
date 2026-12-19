@@ -124,7 +124,7 @@ object SnappyAutoDownloader {
     )
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -192,7 +192,7 @@ object SnappyAutoDownloader {
         "dotnet_desktop_6_x64" to VerifiedPackageSpec("dotnet_desktop_6_x64", ".NET 6.0 Desktop Runtime (x64)", "Official Microsoft .NET 6 Windows Desktop Runtime", "https://aka.ms/dotnet/6.0/windowsdesktop-runtime-win-x64.exe", "windowsdesktop-runtime-6-x64.exe", approxSizeMb = 54, category = ExtensionCategory.DOTNET_FRAMEWORK),
         "dotnet_fx48_offline" to VerifiedPackageSpec("dotnet_fx48_offline", ".NET Framework 4.8 Offline", "Microsoft .NET Framework 4.8 full offline installer", "https://go.microsoft.com/fwlink/?linkid=2088631", "ndp48-x86-x64-allos-enu.exe", approxSizeMb = 112, category = ExtensionCategory.DOTNET_FRAMEWORK),
         "webview2_evergreen" to VerifiedPackageSpec("webview2_evergreen", "Edge WebView2 Runtime", "Microsoft WebView2 runtime for modern WinUI/.NET apps", "https://go.microsoft.com/fwlink/p/?LinkId=2124703", "MicrosoftEdgeWebview2Setup.exe", approxSizeMb = 2, category = ExtensionCategory.DOTNET_FRAMEWORK),
-        "vb6_runtime" to VerifiedPackageSpec("vb6_runtime", "Visual Basic 6.0 Runtime (msvbvm60)", "Official Microsoft VB6 runtime for retro Windows 95/XP tools", "https://download.microsoft.com/download/5/a/d/5ad868a0-8ecd-4bb0-a882-fe53eb7ef348/VB6.0-KB290887-X86.exe", "VB6_Runtime.exe", approxSizeMb = 1, registerNativeBuiltinDlls = listOf("msvbvm60"), category = ExtensionCategory.DOTNET_FRAMEWORK),
+        "vb6_runtime" to VerifiedPackageSpec("vb6_runtime", "Visual Basic 6.0 Runtime (msvbvm60)", "Official Microsoft VB6 runtime for retro Windows 95/XP tools", "https://download.microsoft.com/download/vc60pro/Update/2/W9XNT4/EN-US/VC6RedistSetup_deu.exe", "VB6_Runtime.exe", approxSizeMb = 2, registerNativeBuiltinDlls = listOf("msvbvm60"), category = ExtensionCategory.DOTNET_FRAMEWORK),
         "msxml6_parser" to VerifiedPackageSpec("msxml6_parser", "MSXML 6.0 XML Parser Support", "XML DOM/SAX compatibility overrides via Wine Mono", "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.msi", "msxml6_support.msi", approxSizeMb = 55, registerNativeBuiltinDlls = listOf("msxml6"), category = ExtensionCategory.DOTNET_FRAMEWORK),
         "sqlite3_win64" to VerifiedPackageSpec("sqlite3_win64", "SQLite 3 Win64 DLL (sqlite3.dll)", "Official sqlite.org 64-bit sqlite3.dll embedded SQL database library", "https://www.sqlite.org/2026/sqlite-dll-win-x64-3510200.zip", "sqlite-dll-win-x64-3510200.zip", approxSizeMb = 2, registerNativeBuiltinDlls = listOf("sqlite3"), category = ExtensionCategory.DOTNET_FRAMEWORK, mirrorUrls = listOf("https://www.sqlite.org/2025/sqlite-dll-win-x64-3490100.zip")),
         "sqlite3_tools_win64" to VerifiedPackageSpec("sqlite3_tools_win64", "SQLite 3 CLI Tools Win64 (sqlite3.exe)", "Official sqlite.org sqlite3.exe command-line SQL shell & sqldiff", "https://www.sqlite.org/2026/sqlite-tools-win-x64-3510200.zip", "sqlite-tools-win-x64-3510200.zip", approxSizeMb = 6, category = ExtensionCategory.DOTNET_FRAMEWORK, mirrorUrls = listOf("https://www.sqlite.org/2025/sqlite-tools-win-x64-3490100.zip")),

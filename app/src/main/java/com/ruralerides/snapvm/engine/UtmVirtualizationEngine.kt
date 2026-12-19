@@ -1335,7 +1335,7 @@ object UtmUpstreamReleaseFetcher {
     const val API_VIRTIO_WDDM_LATEST = "https://api.github.com/repos/utmapp/virtio-gpu-wddm-dod/releases/latest"
 
     private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SnapNetworkDnsResolver.newClientBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)

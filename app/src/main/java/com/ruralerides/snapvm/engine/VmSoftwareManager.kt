@@ -263,8 +263,8 @@ enum class VmSoftwarePackageId(
         subtitle = "Official native ARM64 7-Zip installer for Windows 11 ARM64.",
         fileName = "7z2606-arm64.exe",
         category = VmSoftwareCategory.UTILITIES,
-        primaryUrl = "https://www.7-zip.org/a/7z2606-arm64.exe",
-        fallbackUrl = "https://www.7-zip.org/a/7z2409-arm64.exe",
+        primaryUrl = "https://github.com/ip7z/7zip/releases/download/26.06/7z2606-arm64.exe",
+        fallbackUrl = "https://www.7-zip.org/a/7z2301-arm64.exe",
         githubLatestApiRepo = "ip7z/7zip",
         githubAssetPattern = "-arm64.exe",
         approxSizeLabel = "~1.6 MB",
@@ -499,10 +499,9 @@ enum class VmSoftwarePackageId(
     INKSCAPE_WIN_X64(
         title = "Inkscape Vector Graphics Studio (x64)",
         subtitle = "Official Inkscape SVG vector illustration, logo design, and desktop publishing suite.",
-        fileName = "inkscape-1.4-x64.msi",
+        fileName = "inkscape-1.4.4_2026-05-05_dcaf3e7-x64_mHK170m.7z",
         category = VmSoftwareCategory.OFFICE_GRAPHICS,
-        primaryUrl = "https://media.inkscape.org/dl/resources/file/inkscape-1.4-x64.msi",
-        fallbackUrl = "https://inkscape.org/gallery/item/53469/inkscape-1.4-x64.msi",
+        primaryUrl = "https://media.inkscape.org/dl/resources/file/inkscape-1.4.4_2026-05-05_dcaf3e7-x64_mHK170m.7z",
         approxSizeLabel = "~130 MB",
         targetOsHint = "Windows 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -635,8 +634,8 @@ enum class VmSoftwarePackageId(
         subtitle = "Official Henrik Rydgård PPSSPP portable Windows 64-bit ZIP with Vulkan & controller support.",
         fileName = "ppsspp_win.zip",
         category = VmSoftwareCategory.GAMING_RUNTIMES,
-        primaryUrl = "https://www.ppsspp.org/files/1_18_1/ppsspp_win.zip",
-        fallbackUrl = "https://www.ppsspp.org/files/1_17_1/PPSSPPWindows64.zip",
+        primaryUrl = "https://www.ppsspp.org/files/2_0_1/ppsspp_win.zip",
+        fallbackUrl = "https://www.ppsspp.org/files/1_18_1/ppsspp_win.zip",
         approxSizeLabel = "~28 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine Gaming x64",
         supportedOsFamilies = setOf("Windows"),
@@ -722,7 +721,6 @@ enum class VmSoftwarePackageId(
         fileName = "foobar2000-x64.exe",
         category = VmSoftwareCategory.MEDIA,
         primaryUrl = "https://www.foobar2000.org/files/foobar2000-x64_v2.24.1.exe",
-        fallbackUrl = "https://www.foobar2000.org/files/foobar2000_v2.1.6_x64.exe",
         approxSizeLabel = "~6.5 MB",
         targetOsHint = "Windows 7 / 10 / 11 & Wine x64",
         supportedOsFamilies = setOf("Windows"),
@@ -1015,7 +1013,7 @@ enum class VmSoftwarePackageId(
         fileName = "hwinfo_portable.zip",
         category = VmSoftwareCategory.UTILITIES,
         primaryUrl = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases",
-        fallbackUrl = "https://www.hwinfo.com/files/hwi_846.zip",
+        fallbackUrl = "https://www.sac.sk/download/utildiag/hwi_860.zip",
         githubLatestApiRepo = "LibreHardwareMonitor/LibreHardwareMonitor",
         githubAssetPattern = ".zip",
         approxSizeLabel = "~10 MB",
@@ -1628,7 +1626,7 @@ class VmSoftwareManager(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = SnapNetworkDnsResolver.newClientBuilder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .followRedirects(true)

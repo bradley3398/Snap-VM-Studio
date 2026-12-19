@@ -185,28 +185,28 @@ fun SnapOsUnifiedWorkspaceScreen(
     var selectedSection by remember { mutableStateOf(SnapOsHubSection.OVERVIEW) }
     var deviceProfile by remember { mutableStateOf<UniversalDeviceProfiler.UniversalDeviceProfile?>(null) }
     var telemetry by remember { mutableStateOf(SnapApiBridgeServer.readDeviceTelemetry(context)) }
-    var safeModeState by remember { mutableStateOf(BootLoopSafeModeGuard.readState(context.filesDir, "app")) }
+    var safeModeState by remember {
+        mutableStateOf(BootLoopSafeModeGuard.SafeModeState("app", 0, 0L, "", false))
+    }
     var storageSummary by remember { mutableStateOf<SnapStorageManager.StorageAuditSummary?>(null) }
-    var installedLinux by remember { mutableStateOf(SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)) }
+    var installedLinux by remember { mutableStateOf<List<SnapLinuxContainerEngine.InstalledSnapLinuxInstance>>(emptyList()) }
     var unifiedApps by remember { mutableStateOf<List<SnapStoreAndAppHubEngine.UnifiedAppEntry>>(emptyList()) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
-    var isSimpleMode by remember { mutableStateOf(com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine.loadSimpleMode(context.filesDir)) }
+    var isSimpleMode by remember { mutableStateOf(false) }
 
     // SnapLinux live desktop session & background Feature Pack queue state
     val desktopSession by SnapLinuxDesktopSessionManager.state.collectAsState()
     val packQueue by SnapLinuxHardeningAndProvisionEngine.packQueueState.collectAsState()
-    var masterTemplates by remember { mutableStateOf(SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)) }
-    var winePrefixDirs by remember {
-        mutableStateOf(
-            File(context.filesDir, "wine_prefixes").listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }.orEmpty()
-        )
+    var masterTemplates by remember { mutableStateOf<List<SnapPrefixStudioEngine.ReusableMasterTemplate>>(emptyList()) }
+    var winePrefixDirs by remember { mutableStateOf<List<File>>(emptyList()) }
+    var selectedWinePrefix by remember { mutableStateOf<File?>(null) }
+    var installedRuntimePacks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var containerHealthMap by remember {
+        mutableStateOf<Map<String, SnapLinuxHardeningAndProvisionEngine.ContainerHealthSummary>>(emptyMap())
     }
-    var selectedWinePrefix by remember { mutableStateOf(winePrefixDirs.firstOrNull()) }
-    var installedRuntimePacks by remember(selectedWinePrefix) {
-        mutableStateOf(
-            selectedWinePrefix?.let { SnapPrefixStudioEngine.inspectInstalledRuntimePacks(it) }.orEmpty()
-        )
-    }
+    var cleanSnapshotIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var cachedRootfsIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var installedIsoSizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var snapshotRefreshTick by remember { mutableStateOf(0) }
 
     // SnapLinux Multi-Container Creation & Configure Sheet state
@@ -356,7 +356,7 @@ fun SnapOsUnifiedWorkspaceScreen(
     var provisionProgress by remember { mutableFloatStateOf(0f) }
     val provisionLogs = remember { mutableStateListOf<String>() }
     var localRootfsArchives by remember {
-        mutableStateOf(SnapLinuxContainerEngine.scanLocalRootfsDropFolders(context.filesDir))
+        mutableStateOf<List<SnapLinuxContainerEngine.LocalRootfsArchiveCandidate>>(emptyList())
     }
 
     // Store & Apps live package install state
@@ -383,7 +383,9 @@ fun SnapOsUnifiedWorkspaceScreen(
     var mcpOutput by remember { mutableStateOf("") }
 
     // SnapDrop & DLL Editor state
-    var snapDropInfo by remember { mutableStateOf(SnapSyncAndSnapboxEngine.currentSnapDropInfo(context.filesDir)) }
+    var snapDropInfo by remember {
+        mutableStateOf(SnapSyncAndSnapboxEngine.SnapDropServerInfo(false, "", "", 0, ""))
+    }
     var dllEntries by remember {
         mutableStateOf(
             listOf(
@@ -394,7 +396,7 @@ fun SnapOsUnifiedWorkspaceScreen(
         )
     }
     var newDllName by remember { mutableStateOf("") }
-    var macros by remember { mutableStateOf(SnapCaptureAndMacrosEngine.loadMacros(context.filesDir)) }
+    var macros by remember { mutableStateOf<List<SnapCaptureAndMacrosEngine.ContainerMacro>>(emptyList()) }
     var newMacroCmd by remember { mutableStateOf("") }
 
     // Zero-permission Android SAF picker for XoDos-style local .tar.xz / .tar.gz rootfs import
@@ -445,9 +447,17 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
                 }
                 isProvisioning = false
-                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-                storageSummary = SnapStorageManager.auditAppStorage(context)
-                unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                val (refreshedLinux, refreshedStorage, refreshedApps) = withContext(Dispatchers.IO) {
+                    Triple(
+                        SnapLinuxContainerEngine.listInstalledDistros(context.filesDir),
+                        SnapStorageManager.auditAppStorage(context),
+                        SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                    )
+                }
+                installedLinux = refreshedLinux
+                storageSummary = refreshedStorage
+                unifiedApps = refreshedApps
+                snapshotRefreshTick++
                 statusNotice = res.fold(
                     onSuccess = { "Imported container '${it.displayTitle}' (${it.fileCount} files, ${formatStorageSize(it.diskBytes)})" },
                     onFailure = { "Local rootfs import failed: ${it.message}" }
@@ -523,22 +533,84 @@ fun SnapOsUnifiedWorkspaceScreen(
 
     LaunchedEffect(Unit) {
         deviceProfile = UniversalDeviceProfiler.probeDevice(context)
-        storageSummary = SnapStorageManager.auditAppStorage(context)
-        SnapShellEngine.ensureProvisioned(
-            filesDir = context.filesDir,
-            apiPort = SnapApiBridgeServer.activePort,
-            apiToken = SnapApiBridgeServer.sessionToken
-        )
-        installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-        masterTemplates = SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
-        winePrefixDirs = File(context.filesDir, "wine_prefixes").listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }.orEmpty()
-        if (selectedWinePrefix == null) selectedWinePrefix = winePrefixDirs.firstOrNull()
-        localRootfsArchives = SnapLinuxContainerEngine.scanLocalRootfsDropFolders(context.filesDir)
-        if (storeTargetDistroId == null) {
-            storeTargetDistroId = installedLinux.firstOrNull()?.containerId
+        val snapshot = withContext(Dispatchers.IO) {
+            val safe = BootLoopSafeModeGuard.readState(context.filesDir, "app")
+            val simple = com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine.loadSimpleMode(context.filesDir)
+            val storage = SnapStorageManager.auditAppStorage(context)
+            SnapShellEngine.ensureProvisioned(
+                filesDir = context.filesDir,
+                apiPort = SnapApiBridgeServer.activePort,
+                apiToken = SnapApiBridgeServer.sessionToken
+            )
+            val linux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+            val templates = SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
+            val prefixes = File(context.filesDir, "wine_prefixes").listFiles()
+                ?.filter { it.isDirectory }
+                ?.sortedBy { it.name }
+                .orEmpty()
+            val archives = SnapLinuxContainerEngine.scanLocalRootfsDropFolders(context.filesDir)
+            val apps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+            val drop = SnapSyncAndSnapboxEngine.currentSnapDropInfo(context.filesDir)
+            val loadedMacros = SnapCaptureAndMacrosEngine.loadMacros(context.filesDir)
+            arrayOf(safe, simple, storage, linux, templates, prefixes, archives, apps, drop, loadedMacros)
         }
-        unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+        @Suppress("UNCHECKED_CAST")
+        run {
+            safeModeState = snapshot[0] as BootLoopSafeModeGuard.SafeModeState
+            isSimpleMode = snapshot[1] as Boolean
+            storageSummary = snapshot[2] as SnapStorageManager.StorageAuditSummary
+            installedLinux = snapshot[3] as List<SnapLinuxContainerEngine.InstalledSnapLinuxInstance>
+            masterTemplates = snapshot[4] as List<SnapPrefixStudioEngine.ReusableMasterTemplate>
+            winePrefixDirs = snapshot[5] as List<File>
+            if (selectedWinePrefix == null) selectedWinePrefix = winePrefixDirs.firstOrNull()
+            localRootfsArchives = snapshot[6] as List<SnapLinuxContainerEngine.LocalRootfsArchiveCandidate>
+            if (storeTargetDistroId == null) {
+                storeTargetDistroId = installedLinux.firstOrNull()?.containerId
+            }
+            unifiedApps = snapshot[7] as List<SnapStoreAndAppHubEngine.UnifiedAppEntry>
+            snapDropInfo = snapshot[8] as SnapSyncAndSnapboxEngine.SnapDropServerInfo
+            macros = snapshot[9] as List<SnapCaptureAndMacrosEngine.ContainerMacro>
+        }
         aiStatus = SnapAiLocalEngine.probeServerStatus(aiEndpoint)
+    }
+
+    LaunchedEffect(selectedWinePrefix) {
+        val prefix = selectedWinePrefix
+        installedRuntimePacks = if (prefix == null) {
+            emptySet()
+        } else {
+            withContext(Dispatchers.IO) {
+                SnapPrefixStudioEngine.inspectInstalledRuntimePacks(prefix)
+            }
+        }
+    }
+
+    LaunchedEffect(installedLinux, snapshotRefreshTick, deviceProfile, isProvisioning) {
+        val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+        val (healthMap, cleanIds, cachedIds) = withContext(Dispatchers.IO) {
+            val hMap = installedLinux.associate { inst ->
+                inst.containerId to SnapLinuxHardeningAndProvisionEngine.computeContainerHealth(inst, isAdreno)
+            }
+            val cIds = installedLinux.filter { SnapPrefixStudioEngine.hasCleanSnapshot(it) }
+                .map { it.containerId }
+                .toSet()
+            val tarIds = SnapLinuxContainerEngine.DISTRO_CATALOG
+                .filter { it.rootfsUrlArm64.isNotBlank() && SnapLinuxContainerEngine.findCachedRootfsTarball(context.filesDir, it.id) != null }
+                .map { it.id }
+                .toSet()
+            Triple(hMap, cIds, tarIds)
+        }
+        containerHealthMap = healthMap
+        cleanSnapshotIds = cleanIds
+        cachedRootfsIds = cachedIds
+    }
+
+    LaunchedEffect(downloadingIsoId) {
+        installedIsoSizes = withContext(Dispatchers.IO) {
+            QemuOsIsoCatalog.VERIFIED_OPEN_SOURCE_ISOS.mapNotNull { iso ->
+                QemuOsIsoCatalog.installedIsoFile(context, iso)?.let { iso.id to it.length() }
+            }.toMap()
+        }
     }
 
     // Modal: + New Linux Container Full Configuration Wizard
@@ -557,9 +629,16 @@ fun SnapOsUnifiedWorkspaceScreen(
             onOciContainerCreated = { msg ->
                 statusNotice = msg
                 scope.launch {
-                    installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-                    storageSummary = SnapStorageManager.auditAppStorage(context)
-                    unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                    val (refreshedLinux, refreshedStorage, refreshedApps) = withContext(Dispatchers.IO) {
+                        Triple(
+                            SnapLinuxContainerEngine.listInstalledDistros(context.filesDir),
+                            SnapStorageManager.auditAppStorage(context),
+                            SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                        )
+                    }
+                    installedLinux = refreshedLinux
+                    storageSummary = refreshedStorage
+                    unifiedApps = refreshedApps
                 }
             },
             onSave = { cfg, _ ->
@@ -581,12 +660,19 @@ fun SnapOsUnifiedWorkspaceScreen(
                         provisionLogs.add("[${step.stepIndex}/${step.totalSteps}] ${step.stepTitle}: ${step.logLine}")
                     }
                     isProvisioning = false
-                    installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
-                    storageSummary = SnapStorageManager.auditAppStorage(context)
-                    if (storeTargetDistroId == null) {
-                        storeTargetDistroId = installedLinux.firstOrNull()?.containerId
+                    val (refreshedLinux, refreshedStorage, refreshedApps) = withContext(Dispatchers.IO) {
+                        Triple(
+                            SnapLinuxContainerEngine.listInstalledDistros(context.filesDir),
+                            SnapStorageManager.auditAppStorage(context),
+                            SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                        )
                     }
-                    unifiedApps = SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir)
+                    installedLinux = refreshedLinux
+                    storageSummary = refreshedStorage
+                    if (storeTargetDistroId == null) {
+                        storeTargetDistroId = refreshedLinux.firstOrNull()?.containerId
+                    }
+                    unifiedApps = refreshedApps
                     statusNotice = res.fold(
                         onSuccess = { "Created Linux container '${it.displayTitle}' (${it.config.resolutionLabel}, ${formatStorageSize(it.diskBytes)})" },
                         onFailure = { "Container creation failed: ${it.message}" }
@@ -616,7 +702,9 @@ fun SnapOsUnifiedWorkspaceScreen(
                         updatedConfig = updatedCfg,
                         isAdrenoGpu = isAdreno
                     )
-                    installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                    installedLinux = withContext(Dispatchers.IO) {
+                        SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                    }
                     saved.onSuccess { updatedInst ->
                         statusNotice = "Saved config.json for '${updatedInst.displayTitle}' (${updatedInst.config.resolutionLabel}, ${updatedInst.config.dpi} DPI)"
                         if (restartNow && isRunningThis) {
@@ -656,7 +744,9 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 onSuccess = { "Repaired '${targetInst.displayTitle}' (exit=${it.exitCode})." },
                                 onFailure = { "Repair failed: ${it.message}" }
                             )
-                            installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                            installedLinux = withContext(Dispatchers.IO) {
+                                SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
+                            }
                         }
                     }
                     SnapLinuxContainerLogStore.AutoFixActionId.BOOT_SAFE_MODE -> {
@@ -723,9 +813,13 @@ fun SnapOsUnifiedWorkspaceScreen(
             onDismiss = { toolsTargetInstance = null },
             onContainersChanged = {
                 snapshotRefreshTick++
-                installedLinux = SnapLinuxContainerEngine.listInstalledDistros(context.filesDir)
                 scope.launch {
-                    storageSummary = SnapStorageManager.auditAppStorage(context)
+                    val (refreshedLinux, refreshedStorage) = withContext(Dispatchers.IO) {
+                        SnapLinuxContainerEngine.listInstalledDistros(context.filesDir) to
+                            SnapStorageManager.auditAppStorage(context)
+                    }
+                    installedLinux = refreshedLinux
+                    storageSummary = refreshedStorage
                 }
             },
             onStatusMessage = { msg -> statusNotice = msg }
@@ -1088,8 +1182,12 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
                     Button(
                         onClick = {
-                            safeModeState = BootLoopSafeModeGuard.clearSafeMode(context.filesDir, "app")
-                            statusNotice = "Safe Mode cleared. Normal GPU driver path restored."
+                            scope.launch {
+                                safeModeState = withContext(Dispatchers.IO) {
+                                    BootLoopSafeModeGuard.clearSafeMode(context.filesDir, "app")
+                                }
+                                statusNotice = "Safe Mode cleared. Normal GPU driver path restored."
+                            }
                         },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -1397,12 +1495,8 @@ fun SnapOsUnifiedWorkspaceScreen(
                         items(installedLinux, key = { "saved_${it.containerId}_${it.rootDir.absolutePath}" }) { inst ->
                             val cfg = inst.config
                             val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
-                            val health = remember(inst.containerId, inst.diskBytes, snapshotRefreshTick, isAdreno) {
-                                SnapLinuxHardeningAndProvisionEngine.computeContainerHealth(inst, isAdreno)
-                            }
-                            val hasCleanSnap = remember(inst.containerId, snapshotRefreshTick) {
-                                SnapPrefixStudioEngine.hasCleanSnapshot(inst)
-                            }
+                            val health = containerHealthMap[inst.containerId]
+                            val hasCleanSnap = inst.containerId in cleanSnapshotIds
                             SharpSectionCard(
                                 title = "${inst.displayTitle} (${inst.distro.pkgManager.binary}) • ${formatStorageSize(inst.diskBytes)}",
                                 icon = Icons.Default.Dns,
@@ -1415,7 +1509,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    health.badges.forEach { badge ->
+                                    health?.badges.orEmpty().forEach { badge ->
                                         val badgeColor = when {
                                             badge.contains("Ready", true) || badge.contains("Warm", true) -> Color(0xFF22C55E)
                                             badge.contains("Repair", true) || badge.contains("Safe", true) -> Color(0xFFF59E0B)
@@ -1446,7 +1540,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "GPU: ${health.activeGpuLabel} • Scale: ${cfg.scalingMode.label} • ${inst.fileCount} files" +
+                                    text = "GPU: ${health?.activeGpuLabel ?: cfg.gpuBackend.label} • Scale: ${cfg.scalingMode.label} • ${inst.fileCount} files" +
                                         if (cfg.autoFullscreenLandscape) " • Pure Fullscreen" else "",
                                     color = Color(0xFF94A3B8),
                                     fontSize = 11.sp
@@ -1567,19 +1661,24 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     OutlinedButton(
                                         enabled = !isProvisioning,
                                         onClick = {
-                                            val compat = SnapLinuxSteamAndGamingEngine.checkDistroSteamCompatibility(inst.rootDir, inst.distro.pkgManager)
-                                            if (!compat.supportedNatively) {
-                                                statusNotice = "Steam 64-bit (${compat.libcKind}): ${compat.reason}"
-                                                val nextId = SnapLinuxContainerEngine.generateUniqueContainerId(context.filesDir, "debian_steam", "debian_13")
-                                                newContainerDraftConfig = SnapLinuxContainerConfigStore.createSmartDefaults(
-                                                    containerId = nextId,
-                                                    name = "Debian 13 Gaming (Steam)",
-                                                    distroId = "debian_13",
-                                                    deviceProfile = deviceProfile
-                                                ).copy(prewireSteamBox64 = true, enableMangoHud = true, themeId = activeThemeId)
-                                                showNewContainerSheet = true
-                                            } else {
-                                                scope.launch {
+                                            val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
+                                            scope.launch {
+                                                val compat = withContext(Dispatchers.IO) {
+                                                    SnapLinuxSteamAndGamingEngine.checkDistroSteamCompatibility(inst.rootDir, inst.distro.pkgManager)
+                                                }
+                                                if (!compat.supportedNatively) {
+                                                    statusNotice = "Steam 64-bit (${compat.libcKind}): ${compat.reason}"
+                                                    val nextId = withContext(Dispatchers.IO) {
+                                                        SnapLinuxContainerEngine.generateUniqueContainerId(context.filesDir, "debian_steam", "debian_13")
+                                                    }
+                                                    newContainerDraftConfig = SnapLinuxContainerConfigStore.createSmartDefaults(
+                                                        containerId = nextId,
+                                                        name = "Debian 13 Gaming (Steam)",
+                                                        distroId = "debian_13",
+                                                        deviceProfile = deviceProfile
+                                                    ).copy(prewireSteamBox64 = true, enableMangoHud = true, themeId = activeThemeId)
+                                                    showNewContainerSheet = true
+                                                } else {
                                                     isProvisioning = true
                                                     provisionLogs.clear()
                                                     provisionProgress = 0.2f
@@ -1773,9 +1872,13 @@ fun SnapOsUnifiedWorkspaceScreen(
                                             }
                                             OutlinedButton(
                                                 onClick = {
-                                                    SnapPrefixStudioEngine.deleteMasterTemplate(tpl)
-                                                    masterTemplates = SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
-                                                    statusNotice = "Deleted template '${tpl.name}'"
+                                                    scope.launch {
+                                                        masterTemplates = withContext(Dispatchers.IO) {
+                                                            SnapPrefixStudioEngine.deleteMasterTemplate(tpl)
+                                                            SnapPrefixStudioEngine.listMasterTemplates(context.filesDir)
+                                                        }
+                                                        statusNotice = "Deleted template '${tpl.name}'"
+                                                    }
                                                 },
                                                 modifier = Modifier.heightIn(min = 48.dp),
                                                 contentPadding = PaddingValues(horizontal = 8.dp)
@@ -1792,8 +1895,8 @@ fun SnapOsUnifiedWorkspaceScreen(
 
                     // Distro Catalog (Create Configured Container or Instant Quick-Provision using Rootfs Cache)
                     items(SnapLinuxContainerEngine.DISTRO_CATALOG.filter { it.rootfsUrlArm64.isNotBlank() }, key = { "catalog_${it.id}" }) { distro ->
-                        val cachedTar = SnapLinuxContainerEngine.findCachedRootfsTarball(context.filesDir, distro.id)
-                        val cacheBadge = if (cachedTar != null) " • Cached Locally (Instant)" else " • ~${distro.approxSizeMb} MB"
+                        val isCachedTar = distro.id in cachedRootfsIds
+                        val cacheBadge = if (isCachedTar) " • Cached Locally (Instant)" else " • ~${distro.approxSizeMb} MB"
                         SharpSectionCard(
                             title = "${distro.displayName} (${distro.pkgManager.binary})$cacheBadge",
                             icon = Icons.Default.CloudDownload,
@@ -1861,7 +1964,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("provision_distro_${distro.id}")
                                 ) {
-                                    Text(if (cachedTar != null) "Quick Create (Cached)" else "Quick Download (${distro.approxSizeMb} MB)")
+                                    Text(if (isCachedTar) "Quick Create (Cached)" else "Quick Download (${distro.approxSizeMb} MB)")
                                 }
                             }
                         }
@@ -2256,8 +2359,10 @@ fun SnapOsUnifiedWorkspaceScreen(
                             Spacer(Modifier.height(6.dp))
                             Button(
                                 onClick = {
-                                    val ip = SnapSyncAndSnapboxEngine.resolveDeviceLanIpv4()
-                                    lanVncSession = QemuOsIsoCatalog.createLanVncShareSession(ip, 5900, useSpice = false)
+                                    scope.launch {
+                                        val ip = withContext(Dispatchers.IO) { SnapSyncAndSnapboxEngine.resolveDeviceLanIpv4() }
+                                        lanVncSession = QemuOsIsoCatalog.createLanVncShareSession(ip, 5900, useSpice = false)
+                                    }
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("qemu_lan_vnc_pin_btn"),
                                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
@@ -2272,8 +2377,8 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
 
                     items(QemuOsIsoCatalog.VERIFIED_OPEN_SOURCE_ISOS, key = { it.id }) { iso ->
-                        val localFile = QemuOsIsoCatalog.installedIsoFile(context, iso)
-                        SharpSectionCard(title = "${iso.name} ${iso.version} (${iso.arch.label})", icon = Icons.Default.CloudDownload, cardBg = cardBg, border = border, accent = if (localFile != null) secondary else accent) {
+                        val localSizeBytes = installedIsoSizes[iso.id]
+                        SharpSectionCard(title = "${iso.name} ${iso.version} (${iso.arch.label})", icon = Icons.Default.CloudDownload, cardBg = cardBg, border = border, accent = if (localSizeBytes != null) secondary else accent) {
                             Text("${iso.description} • ~${iso.approxSizeMb} MB • ${iso.license}", color = Color(0xFFCBD5E1), fontSize = 12.sp)
                             if (downloadingIsoId == iso.id) {
                                 Spacer(Modifier.height(6.dp))
@@ -2297,9 +2402,9 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     }
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("download_iso_${iso.id}"),
-                                colors = ButtonDefaults.buttonColors(containerColor = if (localFile != null) secondary else accent, contentColor = Color(0xFF0B0F14))
+                                colors = ButtonDefaults.buttonColors(containerColor = if (localSizeBytes != null) secondary else accent, contentColor = Color(0xFF0B0F14))
                             ) {
-                                Text(if (localFile != null) "Verified (${localFile.length() / (1024 * 1024)} MB) — Re-Download" else "Download ISO (${iso.approxSizeMb} MB)")
+                                Text(if (localSizeBytes != null) "Verified (${localSizeBytes / (1024 * 1024)} MB) — Re-Download" else "Download ISO (${iso.approxSizeMb} MB)")
                             }
                         }
                     }
@@ -2482,13 +2587,15 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            val firstPrefix = context.filesDir.listFiles()?.firstOrNull { it.isDirectory && it.name.startsWith("wine_prefix") }
-                                            if (firstPrefix != null) {
-                                                val res = WineV2SharpnessAndStorageEngine.backupContainerSavesToSnapShared(context.filesDir, firstPrefix, firstPrefix.name)
-                                                statusNotice = res.summary
-                                            } else {
-                                                statusNotice = "No Wine prefix created yet to back up saves."
+                                            val res = withContext(Dispatchers.IO) {
+                                                val firstPrefix = context.filesDir.listFiles()?.firstOrNull { it.isDirectory && it.name.startsWith("wine_prefix") }
+                                                if (firstPrefix != null) {
+                                                    WineV2SharpnessAndStorageEngine.backupContainerSavesToSnapShared(context.filesDir, firstPrefix, firstPrefix.name).summary
+                                                } else {
+                                                    "No Wine prefix created yet to back up saves."
+                                                }
                                             }
+                                            statusNotice = res
                                         }
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("backup_wine_saves_btn")
@@ -2509,11 +2616,15 @@ fun SnapOsUnifiedWorkspaceScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        snapDropInfo = if (snapDropInfo.isRunning) {
-                                            SnapSyncAndSnapboxEngine.stopSnapDropServer()
-                                            SnapSyncAndSnapboxEngine.currentSnapDropInfo(context.filesDir)
-                                        } else {
-                                            SnapSyncAndSnapboxEngine.startSnapDropServer(context.filesDir)
+                                        scope.launch {
+                                            snapDropInfo = withContext(Dispatchers.IO) {
+                                                if (snapDropInfo.isRunning) {
+                                                    SnapSyncAndSnapboxEngine.stopSnapDropServer()
+                                                    SnapSyncAndSnapboxEngine.currentSnapDropInfo(context.filesDir)
+                                                } else {
+                                                    SnapSyncAndSnapboxEngine.startSnapDropServer(context.filesDir)
+                                                }
+                                            }
                                         }
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("snapdrop_toggle_btn"),
@@ -2745,9 +2856,13 @@ fun SnapOsUnifiedWorkspaceScreen(
                                                 command = cmd
                                             )
                                             macros = updated
-                                            SnapCaptureAndMacrosEngine.saveMacros(context.filesDir, updated)
                                             newMacroCmd = ""
-                                            statusNotice = "Saved onBoot macro."
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    SnapCaptureAndMacrosEngine.saveMacros(context.filesDir, updated)
+                                                }
+                                                statusNotice = "Saved onBoot macro."
+                                            }
                                         }
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("macro_add_btn")
