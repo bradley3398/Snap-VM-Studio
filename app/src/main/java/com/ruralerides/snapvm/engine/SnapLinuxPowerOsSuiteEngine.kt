@@ -68,11 +68,14 @@ object SnapLinuxPowerOsSuiteEngine {
         wallpaperPath: String = SnapOsThemeAndBrandingEngine.LINUX_WALLPAPER_GUEST_PATH
     ): String = """
         <?xml version="1.0" encoding="UTF-8"?>
+        <!-- SnapOS-Desktop-v2 -->
         <channel name="xfce4-desktop" version="1.0">
           <property name="desktop-icons" type="empty">
             <property name="style" type="int" value="2"/>
-            <property name="icon-size" type="uint" value="44"/>
-            <property name="single-click" type="bool" value="false"/>
+            <property name="icon-size" type="uint" value="40"/>
+            <property name="single-click" type="bool" value="true"/>
+            <property name="use-custom-font-size" type="bool" value="true"/>
+            <property name="font-size" type="double" value="9.5"/>
             <property name="show-tooltips" type="bool" value="true"/>
             <property name="file-icons" type="empty">
               <property name="show-home" type="bool" value="true"/>
@@ -165,7 +168,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 <value type="int" value="1"/>
                 <property name="dark-mode" type="bool" value="true"/>
                 <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=11;x=$midX;y=$bottomY"/>
+                  <property name="position" type="string" value="p=10;x=$midX;y=$bottomY"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="$panelHeight"/>
@@ -241,7 +244,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 <value type="int" value="2"/>
                 <property name="dark-mode" type="bool" value="true"/>
                 <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=2;x=$midX;y=0"/>
+                  <property name="position" type="string" value="p=6;x=0;y=0"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="28"/>
@@ -262,7 +265,7 @@ object SnapLinuxPowerOsSuiteEngine {
                   </property>
                 </property>
                 <property name="panel-2" type="empty">
-                  <property name="position" type="string" value="p=11;x=$midX;y=$bottomY"/>
+                  <property name="position" type="string" value="p=10;x=$midX;y=$bottomY"/>
                   <property name="length" type="uint" value="1"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="48"/>
@@ -294,7 +297,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 <value type="int" value="2"/>
                 <property name="dark-mode" type="bool" value="true"/>
                 <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=2;x=$midX;y=0"/>
+                  <property name="position" type="string" value="p=6;x=0;y=0"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="28"/>
@@ -316,7 +319,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 </property>
                 <property name="panel-2" type="empty">
                   <property name="mode" type="uint" value="1"/>
-                  <property name="position" type="string" value="p=5;x=0;y=$midY"/>
+                  <property name="position" type="string" value="p=8;x=0;y=$midY"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="44"/>
@@ -346,7 +349,7 @@ object SnapLinuxPowerOsSuiteEngine {
         return """
             <?xml version="1.0" encoding="UTF-8"?>
             <!-- SnapOS Desktop Layout: ${layout.id} -->
-            <!-- SnapOS-Panel-v2 -->
+            <!-- SnapOS-Panel-v3 -->
             <channel name="xfce4-panel" version="1.0">
               <property name="configver" type="int" value="2"/>
             $panelsSection
@@ -497,10 +500,9 @@ object SnapLinuxPowerOsSuiteEngine {
         val userContent = runCatching {
             if (userPanelFile.isFile) userPanelFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
-        val hasLegacyAnchor = userContent.contains("p=8;x=") ||
-            userContent.contains("p=6;x=") ||
+        val hasLegacyAnchor = userContent.contains("p=5;x=") ||
             userContent.contains("p=1;x=24") ||
-            !userContent.contains("SnapOS-Panel-v2")
+            !userContent.contains("SnapOS-Panel-v3")
         val hasBadPlugin = userContent.contains("value=\"actions\"") ||
             userContent.contains("power-manager") ||
             userContent.contains("plugin-17") ||
@@ -549,6 +551,7 @@ object SnapLinuxPowerOsSuiteEngine {
         } else ""
         val needsWrite = existing.isBlank() ||
             !existing.contains("monitorSnapVM-0") ||
+            !existing.contains("SnapOS-Desktop-v2") ||
             !validateXmlWellFormed(existing)
         if (!needsWrite) return false
         RootfsSafeIo.safeWriteRootfsText(
@@ -1062,13 +1065,13 @@ object SnapLinuxPowerOsSuiteEngine {
                 esac
             """.trimIndent(),
 
-            // PRoot-safe Firefox / Chromium wrapper (never fails with 'No such file or directory')
+            // PRoot-safe Firefox / Chromium wrapper (never silently exits when browser is not installed yet)
             "firefox" to """
                 #!/bin/sh
                 export MOZ_DISABLE_CONTENT_SANDBOX=1
                 export MOZ_FAKE_NO_SANDBOX=1
                 export MOZ_ENABLE_WAYLAND=0
-                for BIN in /usr/bin/firefox-esr /usr/bin/firefox /usr/lib/firefox/firefox /usr/bin/chromium /usr/bin/chromium-browser; do
+                for BIN in /usr/bin/firefox-esr /usr/bin/firefox /usr/lib/firefox/firefox /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/falkon /usr/bin/midori /usr/bin/epiphany-browser /usr/bin/netsurf-gtk3; do
                   if [ -x "${'$'}BIN" ]; then
                     case "${'$'}BIN" in
                       *chromium*) exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage "${'$'}@" ;;
@@ -1076,52 +1079,66 @@ object SnapLinuxPowerOsSuiteEngine {
                     esac
                   fi
                 done
-                if command -v zenity >/dev/null 2>&1; then
-                  zenity --info --title="Web Browser Not Installed" --text="Install Firefox or Chromium from SnapStore to browse inside SnapLinux."
+                if [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
+                  if zenity --question --title="Web Browser Not Installed" --ok-label="Install Firefox Now" --cancel-label="Close" --text="No Linux web browser is installed in this container yet.\nInstall Firefox ESR right now or pick a browser from SnapLinux Store?"; then
+                    if command -v xfce4-terminal >/dev/null 2>&1; then
+                      exec xfce4-terminal --title="Installing Firefox Browser" --hold -e /bin/sh -c 'if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y firefox-esr || apt-get install -y firefox || apt-get install -y chromium; elif command -v apk >/dev/null 2>&1; then apk add firefox || apk add chromium; elif command -v pacman >/dev/null 2>&1; then pacman -Sy --noconfirm firefox; elif command -v dnf >/dev/null 2>&1; then dnf install -y firefox; fi; echo "Done! You can now launch Web Browser."'
+                    fi
+                  fi
+                elif [ -n "${'$'}DISPLAY" ] && command -v xfce4-terminal >/dev/null 2>&1; then
+                  exec xfce4-terminal --title="Web Browser Not Installed" --hold -e /bin/sh -c 'echo "No Linux web browser is installed yet."; echo "Install one now with:"; echo "  apt-get update && apt-get install -y firefox-esr"; echo "or open SnapLinux Store inside SnapVM Studio."'
                 else
                   echo "[SnapLinux] Web browser not installed yet. Install Firefox or Chromium from SnapStore."
                 fi
                 exit 0
             """.trimIndent(),
 
-            // Unified SnapOS Settings Control Center (safe non-Zenity CLI fallback when XI2 unavailable)
+            // Unified SnapOS Settings Control Center (always opens a visible GUI or terminal window when DISPLAY is active)
             "snapos-settings" to """
                 #!/bin/sh
-                HAS_XI2=0
-                if [ -n "${'$'}DISPLAY" ] && command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo 2>/dev/null | grep -qi "XInputExtension"; then
-                  HAS_XI2=1
+                if [ "${'$'}1" != "--cli" ] && [ -n "${'$'}DISPLAY" ]; then
+                  if command -v zenity >/dev/null 2>&1; then
+                    CHOICE=${'$'}(zenity --list --title="SnapOS Settings Control Center" --width=480 --height=400 \
+                      --column="Action" --column="Description" \
+                      "xfce" "XFCE4 Full Desktop & Display Settings" \
+                      "resolution" "Change Display Resolution (xrandr)" \
+                      "nightlight" "Eye-Care Night Light (sct 4500K / 3500K / Off)" \
+                      "audio" "Audio & Microphone Mixer (pavucontrol)" \
+                      "services" "PRoot Background Services (snap-svc status)" \
+                      "clean" "One-Click System Cache Cleaner" \
+                      "gpu" "GPU & Vulkan Diagnostics (snap-gpu)" \
+                      "about" "About SnapVM Studio v2.0" 2>/dev/null) || CHOICE=""
+                    case "${'$'}CHOICE" in
+                      xfce)
+                        if command -v xfce4-settings-manager >/dev/null 2>&1; then
+                          exec xfce4-settings-manager
+                        fi
+                        ;;
+                      resolution)
+                        RES=${'$'}(zenity --list --title="Select Resolution" --column="Mode" 1280x720 1600x900 1920x1080 2560x1080 2560x1440 3440x1440 3840x2160 2>/dev/null)
+                        [ -n "${'$'}RES" ] && command -v xrandr >/dev/null 2>&1 && xrandr -s "${'$'}RES" 2>/dev/null || true
+                        ;;
+                      nightlight)
+                        TEMP=${'$'}(zenity --list --title="Eye-Care Night Light" --column="Kelvin" 6500 4500 3500 2>/dev/null)
+                        [ -n "${'$'}TEMP" ] && command -v sct >/dev/null 2>&1 && sct "${'$'}TEMP" 2>/dev/null || true
+                        ;;
+                      audio) pavucontrol >/dev/null 2>&1 & ;;
+                      services) zenity --info --title="snap-svc Status" --text="${'$'}(snap-svc status)" 2>/dev/null || snap-svc status ;;
+                      clean) snap-clean-cache ;;
+                      gpu) zenity --info --title="SnapOS GPU Diagnostics" --text="${'$'}(snap-gpu)" 2>/dev/null || snap-gpu ;;
+                      about) zenity --info --title="About SnapOS" --text="${'$'}(snapvm-about)" 2>/dev/null || snapvm-about ;;
+                    esac
+                    exit 0
+                  elif command -v xfce4-settings-manager >/dev/null 2>&1; then
+                    exec xfce4-settings-manager
+                  elif command -v xfce4-terminal >/dev/null 2>&1; then
+                    exec xfce4-terminal --title="SnapOS Settings" --hold -e /bin/sh -c 'echo "=== SnapOS Control Center ==="; snap-svc status 2>/dev/null || true; echo ""; snap-gpu 2>/dev/null || true; echo ""; snapvm-about 2>/dev/null || true'
+                  fi
                 fi
-                if [ "${'$'}HAS_XI2" -eq 1 ] && command -v zenity >/dev/null 2>&1; then
-                  CHOICE=${'$'}(zenity --list --title="SnapOS Settings Control Center" --width=460 --height=380 \
-                    --column="Action" --column="Description" \
-                    "resolution" "Change Display Resolution (xrandr)" \
-                    "nightlight" "Eye-Care Night Light (sct 4500K / 3500K / Off)" \
-                    "audio" "Audio & Microphone Mixer (pavucontrol)" \
-                    "services" "PRoot Background Services (snap-svc status)" \
-                    "clean" "One-Click System Cache Cleaner" \
-                    "gpu" "GPU & Vulkan Diagnostics (snap-gpu)" \
-                    "about" "About SnapVM Studio v2.0" 2>/dev/null) || CHOICE=""
-                  case "${'$'}CHOICE" in
-                    resolution)
-                      RES=${'$'}(zenity --list --title="Select Resolution" --column="Mode" 1280x720 1600x900 1920x1080 2560x1080 2560x1440 3440x1440 3840x2160 2>/dev/null)
-                      [ -n "${'$'}RES" ] && command -v xrandr >/dev/null 2>&1 && xrandr -s "${'$'}RES" 2>/dev/null || true
-                      ;;
-                    nightlight)
-                      TEMP=${'$'}(zenity --list --title="Eye-Care Night Light" --column="Kelvin" 6500 4500 3500 2>/dev/null)
-                      [ -n "${'$'}TEMP" ] && command -v sct >/dev/null 2>&1 && sct "${'$'}TEMP" 2>/dev/null || true
-                      ;;
-                    audio) pavucontrol >/dev/null 2>&1 & ;;
-                    services) zenity --info --title="snap-svc Status" --text="${'$'}(snap-svc status)" 2>/dev/null || snap-svc status ;;
-                    clean) snap-clean-cache ;;
-                    gpu) zenity --info --title="SnapOS GPU Diagnostics" --text="${'$'}(snap-gpu)" 2>/dev/null || snap-gpu ;;
-                    about) zenity --info --title="About SnapOS" --text="${'$'}(snapvm-about)" 2>/dev/null || snapvm-about ;;
-                  esac
-                else
-                  echo "=== SnapOS Control Center (CLI Fallback — XI2/Zenity unavailable) ==="
-                  snap-svc status 2>/dev/null || true
-                  snap-gpu 2>/dev/null || true
-                  snapvm-about 2>/dev/null || true
-                fi
+                echo "=== SnapOS Control Center ==="
+                snap-svc status 2>/dev/null || true
+                snap-gpu 2>/dev/null || true
+                snapvm-about 2>/dev/null || true
             """.trimIndent(),
 
             // PWA Desktop Web-App Builder

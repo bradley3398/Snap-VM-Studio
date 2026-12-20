@@ -342,6 +342,19 @@ class WinlatorXServer(
     @Volatile
     private var activePointerGrabClient: X11ClientSession? = null
 
+    private val lastX11EventTimestampMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun nextX11Timestamp(): Int {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val prev = lastX11EventTimestampMs.get()
+            val next = if (now > prev) now else prev + 1L
+            if (lastX11EventTimestampMs.compareAndSet(prev, next)) {
+                return (next and 0xFFFFFFFFL).toInt()
+            }
+        }
+    }
+
     @Volatile
     private var dragWindowId: Int = 0
 
@@ -1010,14 +1023,55 @@ class WinlatorXServer(
      */
     fun injectPointerEvent(x: Int, y: Int, buttonMask: Int) {
         SnapVmAdaptiveGovernor.notifyUserInput()
-        val clampedX = x.coerceIn(0, framebuffer.width - 1)
-        val clampedY = y.coerceIn(0, framebuffer.height - 1)
-        val prevMask = pointerButtonMask
+        val clampedX = x.coerceIn(0, (framebuffer.width - 1).coerceAtLeast(0))
+        val clampedY = y.coerceIn(0, (framebuffer.height - 1).coerceAtLeast(0))
         pointerX = clampedX
         pointerY = clampedY
-        pointerButtonMask = buttonMask
 
         enqueueInputEvent {
+            dispatchPointerEventOnInputThread(clampedX, clampedY, buttonMask)
+        }
+    }
+
+    /**
+     * Performs a complete X11 pointer click (`Motion/Enter -> settle -> ButtonPress -> hold -> ButtonRelease`)
+     * sequentially on the background input executor with strictly monotonic timestamps so GTK3/XFCE menus,
+     * submenus, and buttons never drop 0 ms clicks or miss hover-before-click transitions.
+     */
+    fun injectPointerClick(
+        x: Int,
+        y: Int,
+        buttonMask: Int,
+        settleMs: Long = 16L,
+        holdMs: Long = 24L
+    ) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
+        val clampedX = x.coerceIn(0, (framebuffer.width - 1).coerceAtLeast(0))
+        val clampedY = y.coerceIn(0, (framebuffer.height - 1).coerceAtLeast(0))
+        pointerX = clampedX
+        pointerY = clampedY
+
+        val safeSettle = settleMs.coerceIn(0L, 60L)
+        val safeHold = holdMs.coerceIn(0L, 80L)
+
+        enqueueInputEvent {
+            dispatchPointerEventOnInputThread(clampedX, clampedY, 0)
+            if (safeSettle > 0L) {
+                runCatching { Thread.sleep(safeSettle) }
+            }
+            dispatchPointerEventOnInputThread(clampedX, clampedY, buttonMask)
+            if (safeHold > 0L) {
+                runCatching { Thread.sleep(safeHold) }
+            }
+            dispatchPointerEventOnInputThread(clampedX, clampedY, 0)
+        }
+    }
+
+    private fun dispatchPointerEventOnInputThread(clampedX: Int, clampedY: Int, buttonMask: Int) {
+            val prevMask = pointerButtonMask
+            pointerX = clampedX
+            pointerY = clampedY
+            pointerButtonMask = buttonMask
             val leftWasDown = (prevMask and 1) != 0
             val leftIsDown = (buttonMask and 1) != 0
 
@@ -1047,10 +1101,10 @@ class WinlatorXServer(
                     } else {
                         resizeWindowId = 0
                     }
-                    return@enqueueInputEvent
+                    return
                 } else {
                     resizeWindowId = 0
-                    return@enqueueInputEvent
+                    return
                 }
             }
 
@@ -1094,7 +1148,7 @@ class WinlatorXServer(
                         dragWindowId = 0
                         activeSnapPreviewZone = SnapZone.NONE
                     }
-                    return@enqueueInputEvent
+                    return
                 } else {
                     val pendingSnap = activeSnapPreviewZone
                     dragWindowId = 0
@@ -1109,7 +1163,7 @@ class WinlatorXServer(
                     } else {
                         recompositeVisibleWindows()
                     }
-                    return@enqueueInputEvent
+                    return
                 }
             }
 
@@ -1154,7 +1208,7 @@ class WinlatorXServer(
                             }
                         }
                     }
-                    return@enqueueInputEvent
+                    return
                 }
                 val resizeHit = findTopLevelResizeGripAt(clampedX, clampedY)
                 if (resizeHit != null) {
@@ -1164,14 +1218,14 @@ class WinlatorXServer(
                     resizeStartY = clampedY
                     resizeOrigW = resizeHit.width
                     resizeOrigH = resizeHit.height
-                    return@enqueueInputEvent
+                    return
                 }
             }
 
             val (target, absX, absY) = resolvePointerTargetAt(clampedX, clampedY)
-                ?: (windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) } ?: return@enqueueInputEvent)
+                ?: (windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) } ?: return)
             val xState = vncMaskToX11State(buttonMask)
-            val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+            val ts = nextX11Timestamp()
 
             // Emit LeaveNotify (8) / EnterNotify (7) when crossing between windows (required by GTK3 menus & hover)
             val prevPtrId = lastPointerWindowId
@@ -1265,7 +1319,7 @@ class WinlatorXServer(
                     sendEventToWindow(target, buildPointerEvent(
                         code = if (isDown) 4 else 5, // ButtonPress = 4, ButtonRelease = 5
                         detail = xButton,
-                        timestamp = ts,
+                        timestamp = nextX11Timestamp(),
                         root = ROOT_WINDOW_ID,
                         eventWin = target.id,
                         child = 0,
@@ -1278,7 +1332,6 @@ class WinlatorXServer(
                     runningMask = if (isDown) (runningMask or bitFlag) else (runningMask and bitFlag.inv())
                 }
             }
-        }
     }
 
     data class TouchPointerSample(
@@ -3085,11 +3138,49 @@ class WinlatorXServer(
         return walk(root, 0, 0, 0)
     }
 
-    private fun resolvePointerTargetAt(x: Int, y: Int): Triple<XWindow, Int, Int>? {
+    private fun isWindowViewable(win: XWindow): Boolean {
+        var cur: XWindow? = win
+        var depth = 0
+        while (cur != null && depth < 16) {
+            if (!cur.mapped || cur.minimized) return false
+            if (cur.id == ROOT_WINDOW_ID) return true
+            cur = windows[cur.parentId]
+            depth++
+        }
+        return false
+    }
+
+    private fun isSameOrDescendantWindow(candidateWid: Int, ancestorWid: Int): Boolean {
+        if (candidateWid == 0 || ancestorWid == 0) return false
+        var curId = candidateWid
+        var depth = 0
+        while (curId != 0 && depth < 16) {
+            if (curId == ancestorWid) return true
+            if (curId == ROOT_WINDOW_ID) return false
+            curId = windows[curId]?.parentId ?: 0
+            depth++
+        }
+        return false
+    }
+
+    private fun clearPointerGrabIfAffected(affectedWid: Int) {
+        val grabId = activePointerGrabWindowId
+        if (grabId != 0 && (grabId == affectedWid || isSameOrDescendantWindow(grabId, affectedWid))) {
+            activePointerGrabWindowId = 0
+            activePointerGrabOwnerEvents = false
+            activePointerGrabClient = null
+        }
+        val lastPtr = lastPointerWindowId
+        if (lastPtr != ROOT_WINDOW_ID && (lastPtr == affectedWid || isSameOrDescendantWindow(lastPtr, affectedWid))) {
+            lastPointerWindowId = ROOT_WINDOW_ID
+        }
+    }
+
+    internal fun resolvePointerTargetAt(x: Int, y: Int): Triple<XWindow, Int, Int>? {
         val hit = findDeepestWindowAt(x, y)
         val grabId = activePointerGrabWindowId
         if (grabId == 0) return hit
-        val grabWin = windows[grabId]?.takeIf { it.mapped && !it.minimized && !it.inputOnly }
+        val grabWin = windows[grabId]?.takeIf { isWindowViewable(it) }
         if (grabWin == null) {
             activePointerGrabWindowId = 0
             activePointerGrabOwnerEvents = false
@@ -3102,6 +3193,24 @@ class WinlatorXServer(
         }
         val (gAbsX, gAbsY) = computeWindowAbsoluteOrigin(grabWin.id)
         return Triple(grabWin, gAbsX, gAbsY)
+    }
+
+    internal fun computeQueryPointerReplyCoords(wid: Int): Triple<Int, Int, Int>? {
+        val win = windows[wid] ?: windows[ROOT_WINDOW_ID] ?: return null
+        val (winAbsX, winAbsY) = computeWindowAbsoluteOrigin(win.id)
+        val winX = pointerX - winAbsX
+        val winY = pointerY - winAbsY
+        var directChildId = 0
+        val childrenSnapshot = win.children.toList()
+        for (i in childrenSnapshot.size - 1 downTo 0) {
+            val child = windows[childrenSnapshot[i]] ?: continue
+            if (!child.mapped || child.minimized || child.inputOnly) continue
+            if (winX >= child.x && winX < child.x + child.width && winY >= child.y && winY < child.y + child.height) {
+                directChildId = child.id
+                break
+            }
+        }
+        return Triple(winX, winY, directChildId)
     }
 
     private fun handleClient(client: X11ClientSession) {
@@ -3235,14 +3344,7 @@ class WinlatorXServer(
                             }
                             removed.backingBitmap = null
                             windows[removed.parentId]?.children?.remove(wid)
-                            if (activePointerGrabWindowId == wid) {
-                                activePointerGrabWindowId = 0
-                                activePointerGrabOwnerEvents = false
-                                activePointerGrabClient = null
-                            }
-                            if (lastPointerWindowId == wid) {
-                                lastPointerWindowId = ROOT_WINDOW_ID
-                            }
+                            clearPointerGrabIfAffected(wid)
                         }
                     }
                     if (removedMapped) {
@@ -3366,14 +3468,7 @@ class WinlatorXServer(
                             sendEventToSubscribers(parentWin, SUBSTRUCTURE_NOTIFY_MASK, buildDestroyNotifyEvent(parentWin.id, wid))
                         }
                     }
-                    if (activePointerGrabWindowId == wid) {
-                        activePointerGrabWindowId = 0
-                        activePointerGrabOwnerEvents = false
-                        activePointerGrabClient = null
-                    }
-                    if (lastPointerWindowId == wid) {
-                        lastPointerWindowId = ROOT_WINDOW_ID
-                    }
+                    clearPointerGrabIfAffected(wid)
                     if (removed != null && (removed.isDockWindow || removed.strutLeft > 0 || removed.strutRight > 0 || removed.strutTop > 0 || removed.strutBottom > 0)) {
                         recomputeRootWorkArea()
                     }
@@ -3501,14 +3596,7 @@ class WinlatorXServer(
                 windows[wid]?.let { win ->
                     win.mapped = false
                     win.minimized = false
-                    if (activePointerGrabWindowId == wid) {
-                        activePointerGrabWindowId = 0
-                        activePointerGrabOwnerEvents = false
-                        activePointerGrabClient = null
-                    }
-                    if (lastPointerWindowId == wid) {
-                        lastPointerWindowId = ROOT_WINDOW_ID
-                    }
+                    clearPointerGrabIfAffected(wid)
                     if (win.isDockWindow || win.strutLeft > 0 || win.strutRight > 0 || win.strutTop > 0 || win.strutBottom > 0) {
                         recomputeRootWorkArea()
                     }
@@ -3958,22 +4046,123 @@ class WinlatorXServer(
             }
 
             26 -> { // GrabPointer
+                var grabStatus = 0 // GrabSuccess
                 if (body.size >= 4) {
                     val grabWinId = bb.int
-                    if (windows.containsKey(grabWinId)) {
+                    val grabWin = windows[grabWinId]
+                    if (grabWin != null && isWindowViewable(grabWin)) {
+                        val prevPtrId = lastPointerWindowId
+                        val ts = nextX11Timestamp()
+                        val xState = vncMaskToX11State(pointerButtonMask)
+                        if (prevPtrId != ROOT_WINDOW_ID && prevPtrId != grabWinId) {
+                            windows[prevPtrId]?.let { prevWin ->
+                                if (prevWin.mapped) {
+                                    val (pAbsX, pAbsY) = computeWindowAbsoluteOrigin(prevWin.id)
+                                    sendEventToWindow(
+                                        prevWin,
+                                        buildCrossingEvent(
+                                            code = 8, // LeaveNotify
+                                            detail = 3, // NotifyNonlinear
+                                            timestamp = ts,
+                                            root = ROOT_WINDOW_ID,
+                                            eventWin = prevWin.id,
+                                            child = 0,
+                                            rootX = pointerX,
+                                            rootY = pointerY,
+                                            eventX = pointerX - pAbsX,
+                                            eventY = pointerY - pAbsY,
+                                            state = xState,
+                                            mode = 1 // NotifyGrab
+                                        )
+                                    )
+                                }
+                            }
+                        }
                         activePointerGrabWindowId = grabWinId
                         activePointerGrabOwnerEvents = (dataByte != 0)
                         activePointerGrabClient = client
+                        lastPointerWindowId = grabWinId
+                        val (gAbsX, gAbsY) = computeWindowAbsoluteOrigin(grabWinId)
+                        sendEventToWindow(
+                            grabWin,
+                            buildCrossingEvent(
+                                code = 7, // EnterNotify
+                                detail = 3, // NotifyNonlinear
+                                timestamp = nextX11Timestamp(),
+                                root = ROOT_WINDOW_ID,
+                                eventWin = grabWin.id,
+                                child = 0,
+                                rootX = pointerX,
+                                rootY = pointerY,
+                                eventX = pointerX - gAbsX,
+                                eventY = pointerY - gAbsY,
+                                state = xState,
+                                mode = 1 // NotifyGrab
+                            )
+                        )
+                    } else {
+                        grabStatus = 3 // GrabNotViewable
                     }
                 }
-                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0) // GrabSuccess = 0
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = grabStatus)
                 sendReply(client, opcode, seq, reply.array())
             }
 
             27 -> { // UngrabPointer
+                val prevGrabId = activePointerGrabWindowId
                 activePointerGrabWindowId = 0
                 activePointerGrabOwnerEvents = false
                 activePointerGrabClient = null
+                val xState = vncMaskToX11State(pointerButtonMask)
+                if (prevGrabId != 0 && prevGrabId != ROOT_WINDOW_ID) {
+                    windows[prevGrabId]?.let { prevWin ->
+                        if (prevWin.mapped) {
+                            val (pAbsX, pAbsY) = computeWindowAbsoluteOrigin(prevWin.id)
+                            sendEventToWindow(
+                                prevWin,
+                                buildCrossingEvent(
+                                    code = 8, // LeaveNotify
+                                    detail = 3,
+                                    timestamp = nextX11Timestamp(),
+                                    root = ROOT_WINDOW_ID,
+                                    eventWin = prevWin.id,
+                                    child = 0,
+                                    rootX = pointerX,
+                                    rootY = pointerY,
+                                    eventX = pointerX - pAbsX,
+                                    eventY = pointerY - pAbsY,
+                                    state = xState,
+                                    mode = 2 // NotifyUngrab
+                                )
+                            )
+                        }
+                    }
+                }
+                val under = findDeepestWindowAt(pointerX, pointerY)
+                if (under != null) {
+                    lastPointerWindowId = under.first.id
+                    if (under.first.id != ROOT_WINDOW_ID) {
+                        sendEventToWindow(
+                            under.first,
+                            buildCrossingEvent(
+                                code = 7, // EnterNotify
+                                detail = 3,
+                                timestamp = nextX11Timestamp(),
+                                root = ROOT_WINDOW_ID,
+                                eventWin = under.first.id,
+                                child = 0,
+                                rootX = pointerX,
+                                rootY = pointerY,
+                                eventX = pointerX - under.second,
+                                eventY = pointerY - under.third,
+                                state = xState,
+                                mode = 2 // NotifyUngrab
+                            )
+                        )
+                    }
+                } else {
+                    lastPointerWindowId = ROOT_WINDOW_ID
+                }
             }
 
             31 -> { // GrabKeyboard
@@ -3984,14 +4173,14 @@ class WinlatorXServer(
             38 -> { // QueryPointer
                 if (body.size < 4) return
                 val wid = bb.int
-                val win = windows[wid] ?: windows[ROOT_WINDOW_ID] ?: return
+                val (winX, winY, directChildId) = computeQueryPointerReplyCoords(wid) ?: return
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1)
                 reply.putInt(8, ROOT_WINDOW_ID)
-                reply.putInt(12, 0)
+                reply.putInt(12, directChildId)
                 reply.putShort(16, pointerX.toShort())
                 reply.putShort(18, pointerY.toShort())
-                reply.putShort(20, (pointerX - win.x).toShort())
-                reply.putShort(22, (pointerY - win.y).toShort())
+                reply.putShort(20, winX.toShort())
+                reply.putShort(22, winY.toShort())
                 reply.putShort(24, vncMaskToX11State(pointerButtonMask).toShort())
                 sendReply(client, opcode, seq, reply.array())
             }

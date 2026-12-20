@@ -426,7 +426,11 @@ class SnapOsV2ApexTest {
             // Icon theme + SVGs
             val iconIndex = File(root, "usr/share/icons/SnapOS-Icons/index.theme")
             assertTrue(iconIndex.isFile)
-            assertTrue(iconIndex.readText().contains("Inherits=Papirus-Dark,Adwaita,hicolor"))
+            val indexText = iconIndex.readText()
+            assertTrue(indexText.contains("Inherits=Papirus-Dark,"))
+            assertTrue(indexText.contains("Adwaita"))
+            assertTrue(indexText.contains("elementary-xfce"))
+            assertTrue(indexText.contains("hicolor"))
             listOf(
                 "usr/share/icons/SnapOS-Icons/scalable/places/folder.svg",
                 "usr/share/icons/SnapOS-Icons/scalable/apps/utilities-terminal.svg",

@@ -298,16 +298,19 @@ object SnapOsThemeAndBrandingEngine {
             background-color: ${theme.primaryAccentHex};
         }
         /* Keep desktop icon labels readable without 2-character truncation */
+        XfdesktopIconView,
         XfdesktopIconView.view {
-            -XfdesktopIconView-cell-spacing: 4;
+            -XfdesktopIconView-cell-spacing: 6;
             -XfdesktopIconView-cell-padding: 6;
-            -XfdesktopIconView-cell-text-width-proportion: 2.8;
-            -XfdesktopIconView-ellipsize-icon-labels: false;
+            -XfdesktopIconView-cell-text-width-proportion: 3.6;
+            -XfdesktopIconView-ellipsize-icon-labels: 0;
+            -XfdesktopIconView-label-alpha: 65;
             color: #F1F5F9;
             background-color: transparent;
         }
-        XfdesktopIconView.view .label {
-            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+        XfdesktopIconView.view .label,
+        XfdesktopIconView.view label {
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
             font-size: 9pt;
         }
     """.trimIndent() + "\n"
@@ -441,10 +444,44 @@ object SnapOsThemeAndBrandingEngine {
         appendLine("};")
     }
 
+    /**
+     * Self-heals existing Warm-Boot containers that predate the SnapOS-Icons stock action SVGs
+     * (`document-new`, `document-open`, `document-save`, `go-previous`, `system-run`, etc.)
+     * or the widened desktop icon label CSS.
+     */
+    fun ensureSnapOsIconActionsAndCssUpToDate(
+        distroRoot: File,
+        theme: SnapOsThemeId = SnapOsThemeId.CYBER_OBSIDIAN
+    ): Boolean {
+        val sentinel = RootfsSafeIo.resolveInsideRootfs(
+            distroRoot,
+            "usr/share/icons/$LINUX_ICON_THEME_NAME/scalable/actions/document-new.svg"
+        )
+        val cssFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/gtk-3.0/gtk.css")
+        val existingCss = runCatching {
+            if (cssFile.isFile) cssFile.readText(Charsets.UTF_8) else ""
+        }.getOrDefault("")
+        val needsIcons = !sentinel.isFile
+        val needsCss = !existingCss.contains("-XfdesktopIconView-cell-text-width-proportion: 3.6")
+        if (!needsIcons && !needsCss) return false
+        if (needsIcons) {
+            writeSnapOsIconPack(distroRoot, theme)
+        }
+        if (needsCss) {
+            val css = buildObsidianGtkCss(theme)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/gtk-3.0/gtk.css", css)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/gtk-4.0/gtk.css", css)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/themes/$LINUX_THEME_NAME/gtk-3.0/gtk.css", css)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/themes/$LINUX_THEME_NAME/gtk-4.0/gtk.css", css)
+        }
+        return true
+    }
+
     private fun writeSnapOsIconPack(distroRoot: File, theme: SnapOsThemeId) {
         val iconBase = "usr/share/icons/$LINUX_ICON_THEME_NAME"
         val appsRel = "$iconBase/scalable/apps"
         val placesRel = "$iconBase/scalable/places"
+        val actionsRel = "$iconBase/scalable/actions"
 
         RootfsSafeIo.safeWriteRootfsText(
             distroRoot,
@@ -453,8 +490,8 @@ object SnapOsThemeAndBrandingEngine {
             [Icon Theme]
             Name=$LINUX_ICON_THEME_NAME
             Comment=SnapVM Studio Custom Obsidian & Rural Blue/Green SVG Icon Theme
-            Inherits=Papirus-Dark,Adwaita,hicolor
-            Directories=scalable/apps,scalable/places
+            Inherits=Papirus-Dark,elementary-xfce-dark,elementary-xfce,Tango,gnome,Adwaita,AdwaitaLegacy,hicolor
+            Directories=scalable/apps,scalable/places,scalable/actions
 
             [scalable/apps]
             Size=64
@@ -469,8 +506,56 @@ object SnapOsThemeAndBrandingEngine {
             MaxSize=256
             Context=Places
             Type=Scalable
+
+            [scalable/actions]
+            Size=24
+            MinSize=16
+            MaxSize=256
+            Context=Actions
+            Type=Scalable
             """.trimIndent() + "\n"
         )
+
+        // Standard GTK/Freedesktop stock action SVGs (eliminates Geany, Thunar, Mousepad & XFCE missing-icon warnings)
+        fun actionSvg(inner: String): String =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#E2E8F0\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">$inner</svg>\n"
+
+        val stockActions = mapOf(
+            "document-new" to actionSvg("<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\" stroke=\"#0EA5E9\"/><polyline points=\"14 2 14 8 20 8\" stroke=\"#0EA5E9\"/><line x1=\"12\" y1=\"11\" x2=\"12\" y2=\"17\" stroke=\"#10B981\"/><line x1=\"9\" y1=\"14\" x2=\"15\" y2=\"14\" stroke=\"#10B981\"/>"),
+            "document-open" to actionSvg("<path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\" stroke=\"#0EA5E9\"/>"),
+            "document-save" to actionSvg("<path d=\"M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z\" stroke=\"#10B981\"/><polyline points=\"17 21 17 13 7 13 7 21\"/><polyline points=\"7 3 7 8 15 8\"/>"),
+            "document-save-as" to actionSvg("<path d=\"M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z\" stroke=\"#0EA5E9\"/><polyline points=\"17 21 17 13 7 13 7 21\"/><polyline points=\"7 3 7 8 15 8\"/>"),
+            "document-revert" to actionSvg("<polyline points=\"1 4 1 10 7 10\" stroke=\"#0EA5E9\"/><path d=\"M3.51 15a9 9 0 1 0 2.13-9.36L1 10\"/>"),
+            "document-print" to actionSvg("<polyline points=\"6 9 6 2 18 2 18 9\"/><path d=\"M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2\"/><rect x=\"6\" y=\"14\" width=\"12\" height=\"8\" stroke=\"#0EA5E9\"/>"),
+            "go-previous" to actionSvg("<line x1=\"19\" y1=\"12\" x2=\"5\" y2=\"12\" stroke=\"#0EA5E9\"/><polyline points=\"12 19 5 12 12 5\" stroke=\"#0EA5E9\"/>"),
+            "go-next" to actionSvg("<line x1=\"5\" y1=\"12\" x2=\"19\" y2=\"12\" stroke=\"#0EA5E9\"/><polyline points=\"12 5 19 12 12 19\" stroke=\"#0EA5E9\"/>"),
+            "go-up" to actionSvg("<line x1=\"12\" y1=\"19\" x2=\"12\" y2=\"5\" stroke=\"#0EA5E9\"/><polyline points=\"5 12 12 5 19 12\" stroke=\"#0EA5E9\"/>"),
+            "go-home" to actionSvg("<path d=\"M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\" stroke=\"#0EA5E9\"/><polyline points=\"9 22 9 12 15 12 15 22\"/>"),
+            "system-run" to actionSvg("<polygon points=\"5 3 19 12 5 21 5 3\" fill=\"#10B981\" stroke=\"#10B981\"/>"),
+            "edit-clear" to actionSvg("<path d=\"M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z\" stroke=\"#0EA5E9\"/><line x1=\"18\" y1=\"9\" x2=\"12\" y2=\"15\"/><line x1=\"12\" y1=\"9\" x2=\"18\" y2=\"15\"/>"),
+            "edit-copy" to actionSvg("<rect x=\"9\" y=\"9\" width=\"13\" height=\"13\" rx=\"2\" stroke=\"#0EA5E9\"/><path d=\"M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1\"/>"),
+            "edit-cut" to actionSvg("<circle cx=\"6\" cy=\"6\" r=\"3\" stroke=\"#0EA5E9\"/><circle cx=\"6\" cy=\"18\" r=\"3\" stroke=\"#0EA5E9\"/><line x1=\"20\" y1=\"4\" x2=\"8.12\" y2=\"15.88\"/><line x1=\"14.47\" y1=\"14.48\" x2=\"20\" y2=\"20\"/>"),
+            "edit-paste" to actionSvg("<path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\" stroke=\"#0EA5E9\"/><rect x=\"8\" y=\"2\" width=\"8\" height=\"4\" rx=\"1\" stroke=\"#10B981\"/>"),
+            "edit-undo" to actionSvg("<polyline points=\"9 14 4 9 9 4\" stroke=\"#0EA5E9\"/><path d=\"M20 20v-7a4 4 0 0 0-4-4H4\"/>"),
+            "edit-redo" to actionSvg("<polyline points=\"15 14 20 9 15 4\" stroke=\"#0EA5E9\"/><path d=\"M4 20v-7a4 4 0 0 1 4-4h12\"/>"),
+            "edit-find" to actionSvg("<circle cx=\"11\" cy=\"11\" r=\"7\" stroke=\"#0EA5E9\"/><line x1=\"21\" y1=\"21\" x2=\"16.65\" y2=\"16.65\" stroke=\"#10B981\"/>"),
+            "edit-delete" to actionSvg("<polyline points=\"3 6 5 6 21 6\" stroke=\"#F87171\"/><path d=\"M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6\" stroke=\"#F87171\"/>"),
+            "edit-select-all" to actionSvg("<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"2\" stroke=\"#0EA5E9\" stroke-dasharray=\"3 2\"/>"),
+            "application-exit" to actionSvg("<path d=\"M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4\" stroke=\"#F87171\"/><polyline points=\"16 17 21 12 16 7\" stroke=\"#F87171\"/><line x1=\"21\" y1=\"12\" x2=\"9\" y2=\"12\" stroke=\"#F87171\"/>"),
+            "window-close" to actionSvg("<line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\" stroke=\"#F87171\"/><line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\" stroke=\"#F87171\"/>"),
+            "view-refresh" to actionSvg("<polyline points=\"23 4 23 10 17 10\" stroke=\"#0EA5E9\"/><path d=\"M20.49 15a9 9 0 1 1-2.12-9.36L23 10\"/>"),
+            "list-add" to actionSvg("<line x1=\"12\" y1=\"5\" x2=\"12\" y2=\"19\" stroke=\"#10B981\"/><line x1=\"5\" y1=\"12\" x2=\"19\" y2=\"12\" stroke=\"#10B981\"/>"),
+            "list-remove" to actionSvg("<line x1=\"5\" y1=\"12\" x2=\"19\" y2=\"12\" stroke=\"#F87171\"/>"),
+            "process-stop" to actionSvg("<circle cx=\"12\" cy=\"12\" r=\"9\" stroke=\"#F87171\"/><rect x=\"9\" y=\"9\" width=\"6\" height=\"6\" fill=\"#F87171\" stroke=\"#F87171\"/>"),
+            "help-about" to actionSvg("<circle cx=\"12\" cy=\"12\" r=\"9\" stroke=\"#0EA5E9\"/><line x1=\"12\" y1=\"16\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"8\" x2=\"12.01\" y2=\"8\"/>"),
+            "dialog-information" to actionSvg("<circle cx=\"12\" cy=\"12\" r=\"9\" stroke=\"#0EA5E9\"/><line x1=\"12\" y1=\"16\" x2=\"12\" y2=\"12\"/><line x1=\"12\" y1=\"8\" x2=\"12.01\" y2=\"8\"/>"),
+            "dialog-warning" to actionSvg("<path d=\"M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z\" stroke=\"#FBBF24\"/><line x1=\"12\" y1=\"9\" x2=\"12\" y2=\"13\" stroke=\"#FBBF24\"/><line x1=\"12\" y1=\"17\" x2=\"12.01\" y2=\"17\" stroke=\"#FBBF24\"/>"),
+            "dialog-error" to actionSvg("<circle cx=\"12\" cy=\"12\" r=\"9\" stroke=\"#F87171\"/><line x1=\"15\" y1=\"9\" x2=\"9\" y2=\"15\" stroke=\"#F87171\"/><line x1=\"9\" y1=\"9\" x2=\"15\" y2=\"15\" stroke=\"#F87171\"/>"),
+            "folder-new" to actionSvg("<path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\" stroke=\"#0EA5E9\"/><line x1=\"12\" y1=\"11\" x2=\"12\" y2=\"17\" stroke=\"#10B981\"/><line x1=\"9\" y1=\"14\" x2=\"15\" y2=\"14\" stroke=\"#10B981\"/>")
+        )
+        stockActions.forEach { (name, svg) ->
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "$actionsRel/$name.svg", svg)
+        }
 
         // Folders
         val folderSvg = """

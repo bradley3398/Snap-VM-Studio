@@ -392,7 +392,7 @@ object SnapLinuxDesktopSessionManager {
         val qtScale = String.format(java.util.Locale.US, "%.2f", scaleFactor.coerceIn(1.0f, 2.0f))
         val cursorSize = (24 * scaleFactor).toInt().coerceIn(24, 64)
         val safeTz = timezoneId.trim().takeIf {
-            it.isNotEmpty() && !it.contains("..") && it.matches(Regex("[A-Za-z0-9_+\\-/]+"))
+            it.isNotEmpty() && !it.contains("..") && it.matches(Regex("[A-Za-z0-9_+\\-/:,]+"))
         } ?: "UTC"
         val pulseEnabled = config?.pulseAudioEnabled ?: true
         val xdgDesktop = when (desktopProfile) {
@@ -704,7 +704,8 @@ object SnapLinuxDesktopSessionManager {
         pulseServerEndpoint: String = "127.0.0.1:4713",
         dpi: Int = config?.dpi ?: 120,
         scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f),
-        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN
+        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN,
+        timezoneId: String = SnapLinuxContainerEngine.resolveGuestTzExport(distroRoot)
     ): File {
         val content = generateDesktopSessionScript(
             desktopProfile = desktopProfile,
@@ -714,7 +715,8 @@ object SnapLinuxDesktopSessionManager {
             pulseServerEndpoint = pulseServerEndpoint,
             dpi = dpi,
             scaleFactor = scaleFactor,
-            displayNumber = displayNumber
+            displayNumber = displayNumber,
+            timezoneId = timezoneId
         )
         return RootfsSafeIo.safeWriteRootfsText(
             rootfsDir = distroRoot,
@@ -1137,8 +1139,20 @@ object SnapLinuxDesktopSessionManager {
                         appendLog("[SnapLinux] Sanitized xfce4-panel.xml (upgraded anchor layout & removed PRoot-incompatible actions plugin).")
                     }
                     if (SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(effectiveInstance.rootDir)) {
-                        appendLog("[SnapLinux] Repaired xfce4-desktop.xml with monitorSnapVM-0 wallpaper & icon binding.")
+                        appendLog("[SnapLinux] Upgraded xfce4-desktop.xml with single-click icons & readable labels.")
                     }
+                    if (SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(
+                            distroRoot = effectiveInstance.rootDir,
+                            theme = effectiveConfig.themeId
+                        )
+                    ) {
+                        appendLog("[SnapLinux] Refreshed SnapOS-Icons stock action SVGs & desktop icon CSS.")
+                    }
+                    SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(
+                        distroRoot = effectiveInstance.rootDir,
+                        apiPort = SnapApiBridgeServer.activePort,
+                        apiToken = SnapApiBridgeServer.sessionToken
+                    )
                 }
                 _state.value = _state.value.copy(
                     bootStageIndex = 4,
@@ -1149,7 +1163,7 @@ object SnapLinuxDesktopSessionManager {
             // 6. Write standalone snap-desktop-session.sh & launch inside PRoot targeting dynamic leased DISPLAY
             val boundDisplay = linuxLease.displayNumber
             val boundDisplayEnv = linuxLease.displayEnvTcp
-            val deviceTimezone = SnapLinuxContainerEngine.syncGuestTimezoneToDevice(effectiveInstance.rootDir)
+            val deviceTimezone = SnapLinuxContainerEngine.resolveGuestTzExport(effectiveInstance.rootDir)
             _state.value = _state.value.copy(
                 phase = DesktopPhase.LAUNCHING_SESSION,
                 bootStageIndex = 5,
@@ -1177,7 +1191,8 @@ object SnapLinuxDesktopSessionManager {
                 pulseServerEndpoint = pulseEndpoint,
                 dpi = effectiveConfig.dpi,
                 scaleFactor = effectiveConfig.hidpiScale,
-                displayNumber = boundDisplay
+                displayNumber = boundDisplay,
+                timezoneId = deviceTimezone
             )
             val extraEnv = linkedMapOf(
                 "DISPLAY" to boundDisplayEnv,
@@ -1254,14 +1269,14 @@ object SnapLinuxDesktopSessionManager {
                 try {
                     proc.inputStream.bufferedReader().useLines { lines ->
                         lines.forEach { line ->
-                            if (tailOut.length < 16_000 && !isBenignDbusRlimitWarning(line)) {
+                            if (isBenignDbusRlimitWarning(line)) {
+                                // Benign Android PRoot kernel restriction on /proc/self/oom_score_adj — do not pollute desktop logs
+                                return@forEach
+                            }
+                            if (tailOut.length < 16_000) {
                                 tailOut.appendLine(line)
                             }
-                            if (isBenignDbusRlimitWarning(line)) {
-                                appendLog("[SnapLinux INFO] (non-fatal) $line")
-                            } else {
-                                appendLog(line)
-                            }
+                            appendLog(line)
                         }
                     }
                 } catch (streamErr: Throwable) {

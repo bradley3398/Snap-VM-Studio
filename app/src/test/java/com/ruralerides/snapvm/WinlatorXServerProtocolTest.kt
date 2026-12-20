@@ -926,6 +926,107 @@ class WinlatorXServerProtocolTest {
             xServer.stop()
         }
     }
+
+    @Test
+    fun gtk3MenuInputOnlyGrabOutsideClickAndNestedQueryPointerReturnExactCoords() {
+        val display = findFreeDisplayOffset()
+        val xServer = WinlatorXServer(
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayNumber = display,
+            enableHostWindowDecorations = false
+        )
+        assertTrue(xServer.start())
+        try {
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val xidBase = performX11Handshake(out, dis)
+
+                val menuWin = xidBase or 1
+                val binChildWin = xidBase or 2
+                val inputOnlyGrabWin = xidBase or 3
+
+                // seq=1: CreateWindow(menuWin at 200,100 size 220x180, InputOutput)
+                val menuBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(menuWin); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(200); putShort(100); putShort(220); putShort(180)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 24, body = menuBody.array())
+
+                // seq=2: CreateWindow(binChildWin at 0,0 inside menuWin, InputOutput)
+                val binBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(binChildWin); putInt(menuWin)
+                    putShort(0); putShort(0); putShort(220); putShort(180)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 24, body = binBody.array())
+
+                // seq=3: CreateWindow(inputOnlyGrabWin at 0,0 inside menuWin, InputOnly = class 2)
+                val ioBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(inputOnlyGrabWin); putInt(menuWin)
+                    putShort(0); putShort(0); putShort(1); putShort(1)
+                    putShort(0); putShort(2); putInt(0); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 0, body = ioBody.array())
+
+                // seq=4..6: MapWindow(menuWin, binChildWin, inputOnlyGrabWin)
+                listOf(menuWin, binChildWin, inputOnlyGrabWin).forEach { w ->
+                    val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(w).array()
+                    writeRequest(out, opcode = 8, dataByte = 0, body = b)
+                }
+
+                // seq=7: GrabPointer(inputOnlyGrabWin, owner_events = 1)
+                val grabBody = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(inputOnlyGrabWin)
+                    putShort(0x000F) // eventMask
+                    put(1); put(1) // async pointer/keyboard
+                    putInt(0); putInt(0); putInt(0)
+                }
+                writeRequest(out, opcode = 26, dataByte = 1, body = grabBody.array())
+                val grabReply = readNextReply(dis, expectedSeq = 7)
+                assertEquals("GrabPointer on viewable InputOnly window must succeed (status=0)", 0, grabReply.header32[1].toInt() and 0xFF)
+
+                // Clicking OUTSIDE the menu on empty desktop (900, 500) must still route to inputOnlyGrabWin so GTK3 dismisses the menu
+                val outsideTarget = xServer.resolvePointerTargetAt(900, 500)
+                org.junit.Assert.assertNotNull(outsideTarget)
+                assertEquals(inputOnlyGrabWin, outsideTarget!!.first.id)
+
+                // Move pointer inside menu at (260, 145) -> QueryPointer on binChildWin (0,0 relative to menuWin at 200,100) must report winX=60, winY=45!
+                xServer.injectPointerEvent(260, 145, 0)
+                Thread.sleep(30)
+
+                // seq=8: QueryPointer(binChildWin)
+                val qpBody = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(binChildWin).array()
+                writeRequest(out, opcode = 38, dataByte = 0, body = qpBody)
+                val qpReply = readNextReply(dis, expectedSeq = 8)
+                val qpBuf = ByteBuffer.wrap(qpReply.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(260, qpBuf.getShort(16).toInt())
+                assertEquals(145, qpBuf.getShort(18).toInt())
+                assertEquals("Child window QueryPointer winX must subtract ancestor origin (260-200=60)", 60, qpBuf.getShort(20).toInt())
+                assertEquals("Child window QueryPointer winY must subtract ancestor origin (145-100=45)", 45, qpBuf.getShort(22).toInt())
+
+                // seq=9: UnmapWindow(menuWin) -> must automatically release descendant inputOnlyGrabWin pointer grab!
+                val unmapBody = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(menuWin).array()
+                writeRequest(out, opcode = 10, dataByte = 0, body = unmapBody)
+                // seq=10: GetInputFocus sync barrier so server processes UnmapWindow
+                writeRequest(out, opcode = 43, dataByte = 0)
+                readNextReply(dis, expectedSeq = 10)
+
+                val postUnmapTarget = xServer.resolvePointerTargetAt(900, 500)
+                org.junit.Assert.assertNotNull(postUnmapTarget)
+                assertEquals(
+                    "Unmapping parent menu must release descendant InputOnly grab so root receives clicks",
+                    WinlatorXServer.ROOT_WINDOW_ID,
+                    postUnmapTarget!!.first.id
+                )
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
 }
 
 

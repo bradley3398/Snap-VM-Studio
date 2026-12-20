@@ -202,6 +202,14 @@ object SnapLinuxContainerLogStore {
         ) {
             return LogSeverity.INFO
         }
+        if (low.contains("gtk-warning") ||
+            low.contains("gdk-warning") ||
+            low.contains("glib-warning") ||
+            low.contains("glib-gio-warning") ||
+            low.contains("gdkpixbuf-warning")
+        ) {
+            return LogSeverity.WARN
+        }
         val exitMatch = exitCodeRegex.find(trimmed)
         if (exitMatch != null) {
             val code = exitMatch.groupValues[1].toIntOrNull()

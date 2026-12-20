@@ -1665,8 +1665,44 @@ object SnapLinuxContainerEngine {
     }
 
     /**
-     * Synchronizes guest `/etc/timezone` and `/etc/localtime` to the Android host's active
-     * IANA timezone so desktop clocks, logs, browsers, and terminals match the device.
+     * Builds a standards-compliant POSIX `TZ` string (with POSIX sign inversion: UTC-6 -> `CST6`,
+     * UTC+5:30 -> `IST-5:30`, UTC -> `UTC0`) from the host Android [timeZone] at [nowMs].
+     * Guarantees accurate local device time inside glibc/musl containers even when `tzdata`
+     * (`/usr/share/zoneinfo/...`) is not installed in the minimal rootfs.
+     */
+    fun buildPosixTzString(
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val offsetMs = timeZone.getOffset(nowMs)
+        val inDst = timeZone.inDaylightTime(java.util.Date(nowMs))
+        val rawAbbr = runCatching {
+            timeZone.getDisplayName(inDst, java.util.TimeZone.SHORT, java.util.Locale.US)
+        }.getOrDefault("").filter { it in 'A'..'Z' }
+        val abbr = when {
+            offsetMs == 0 -> "UTC"
+            rawAbbr.length >= 3 && rawAbbr != "GMT" && rawAbbr != "UTC" -> rawAbbr.take(5)
+            else -> "LOC"
+        }
+        val posixSec = -(offsetMs / 1000L)
+        if (posixSec == 0L) return "${abbr}0"
+        val sign = if (posixSec < 0L) "-" else ""
+        val absSec = kotlin.math.abs(posixSec)
+        val hours = absSec / 3600L
+        val mins = (absSec % 3600L) / 60L
+        return if (mins == 0L) {
+            "$abbr$sign$hours"
+        } else {
+            String.format(java.util.Locale.US, "%s%s%d:%02d", abbr, sign, hours, mins)
+        }
+    }
+
+    /**
+     * Synchronizes guest `/etc/timezone`, `/etc/localtime` (when zoneinfo exists), and
+     * `/etc/profile.d/snapvm_tz.sh` to the Android host's active timezone so desktop clocks,
+     * logs, browsers, and terminals always match the device.
+     *
+     * Returns the sanitized IANA timezone ID written to `/etc/timezone`.
      */
     fun syncGuestTimezoneToDevice(
         distroRoot: File,
@@ -1675,9 +1711,24 @@ object SnapLinuxContainerEngine {
         val safeTz = timezoneId.trim().takeIf {
             it.isNotEmpty() && !it.contains("..") && it.matches(Regex("[A-Za-z0-9_+\\-/]+"))
         } ?: "UTC"
+        val zoneInfoFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/share/zoneinfo/$safeTz")
+        val exportTz = if (zoneInfoFile.isFile) {
+            safeTz
+        } else {
+            val tzObj = if (safeTz == "UTC") {
+                java.util.TimeZone.getTimeZone("UTC")
+            } else {
+                java.util.TimeZone.getTimeZone(safeTz)
+            }
+            buildPosixTzString(tzObj)
+        }
         runCatching {
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/timezone", "$safeTz\n")
-            val zoneInfoFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/share/zoneinfo/$safeTz")
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/profile.d/snapvm_tz.sh",
+                "export TZ=\"$exportTz\"\n"
+            )
             if (zoneInfoFile.isFile) {
                 val localtimeFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/localtime")
                 localtimeFile.parentFile?.mkdirs()
@@ -1689,6 +1740,35 @@ object SnapLinuxContainerEngine {
             }
         }
         return safeTz
+    }
+
+    /**
+     * Syncs guest timezone files and returns the exact `TZ` environment value to export:
+     * the IANA zone name when `/usr/share/zoneinfo/<zone>` is installed in [distroRoot], or
+     * a glibc/musl-universal POSIX TZ string (e.g. `CST6`, `IST-5:30`) when `tzdata` is absent.
+     */
+    fun resolveGuestTzExport(
+        distroRoot: File,
+        timezoneId: String = java.util.TimeZone.getDefault().id,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val safeTz = syncGuestTimezoneToDevice(distroRoot, timezoneId)
+        val zoneInfoFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/share/zoneinfo/$safeTz")
+        if (zoneInfoFile.isFile) return safeTz
+        val tzObj = if (safeTz == "UTC") {
+            java.util.TimeZone.getTimeZone("UTC")
+        } else {
+            java.util.TimeZone.getTimeZone(safeTz)
+        }
+        val posix = buildPosixTzString(tzObj, nowMs)
+        runCatching {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/profile.d/snapvm_tz.sh",
+                "export TZ=\"$posix\"\n"
+            )
+        }
+        return posix
     }
 
     /**

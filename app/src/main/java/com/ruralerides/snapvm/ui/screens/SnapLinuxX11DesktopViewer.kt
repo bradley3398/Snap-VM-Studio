@@ -854,11 +854,7 @@ fun SnapLinuxX11DesktopViewer(
                                                 // 2-finger tap = Right Click at cursor
                                                 val cx = trackpadCursorX.roundToInt().coerceIn(0, session.screenWidth - 1)
                                                 val cy = trackpadCursorY.roundToInt().coerceIn(0, session.screenHeight - 1)
-                                                SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
-                                                    srv.injectPointerEvent(cx, cy, 0)
-                                                    srv.injectPointerEvent(cx, cy, 4)
-                                                    srv.injectPointerEvent(cx, cy, 0)
-                                                }
+                                                SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(cx, cy, 4)
                                             }
                                             twoFingerActive = false
                                             edgeSwipeStartY = -1f
@@ -891,11 +887,7 @@ fun SnapLinuxX11DesktopViewer(
                                     } else {
                                         mapOffsetToX11(offset.x, offset.y)
                                     }
-                                    SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
-                                        srv.injectPointerEvent(x, y, 0)
-                                        srv.injectPointerEvent(x, y, 4)
-                                        srv.injectPointerEvent(x, y, 0)
-                                    }
+                                    SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(x, y, 4)
                                     activeClickFlashMask = 4
                                 },
                                 onTap = { offset ->
@@ -910,11 +902,7 @@ fun SnapLinuxX11DesktopViewer(
                                         }
                                     }
                                     val mask = if (pointerMode == ViewerPointerMode.RIGHT_CLICK) 4 else 1
-                                    SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
-                                        srv.injectPointerEvent(x, y, 0)
-                                        srv.injectPointerEvent(x, y, mask)
-                                        srv.injectPointerEvent(x, y, 0)
-                                    }
+                                    SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(x, y, mask)
                                     activeClickFlashMask = mask
                                     lastSingleTapMs = now
                                     if (pointerMode == ViewerPointerMode.RIGHT_CLICK) {
@@ -1165,8 +1153,8 @@ fun SnapLinuxX11DesktopViewer(
                         screenHeight = session.screenHeight,
                         onDismiss = { SnapLinuxDesktopSessionManager.setShowLivePerfHud(false) },
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp)
+                            .align(Alignment.TopCenter)
+                            .padding(top = 36.dp)
                     )
                 }
 
@@ -1192,11 +1180,7 @@ fun SnapLinuxX11DesktopViewer(
                         onInstantRightClick = {
                             val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
                             val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
-                            SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
-                                srv.injectPointerEvent(cx, cy, 0)
-                                srv.injectPointerEvent(cx, cy, 4)
-                                srv.injectPointerEvent(cx, cy, 0)
-                            }
+                            SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(cx, cy, 4)
                             haptics.performKeyClick()
                         },
                         onToggleKeyboard = { showKeyboardBar = !showKeyboardBar },
@@ -1248,22 +1232,14 @@ fun SnapLinuxX11DesktopViewer(
                         onLeftClick = {
                             val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
                             val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
-                            SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
-                                srv.injectPointerEvent(cx, cy, 0)
-                                srv.injectPointerEvent(cx, cy, 1)
-                                srv.injectPointerEvent(cx, cy, 0)
-                            }
+                            SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(cx, cy, 1)
                             activeClickFlashMask = 1
                             haptics.performKeyClick()
                         },
                         onRightClick = {
                             val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
                             val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
-                            SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
-                                srv.injectPointerEvent(cx, cy, 0)
-                                srv.injectPointerEvent(cx, cy, 4)
-                                srv.injectPointerEvent(cx, cy, 0)
-                            }
+                            SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(cx, cy, 4)
                             activeClickFlashMask = 4
                             haptics.performKeyClick()
                         },

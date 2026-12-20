@@ -82,10 +82,10 @@ class SnapOsFixesAndStoreTest {
             screenHeight = 720,
             use24HourClock = false
         )
-        assertTrue(win11.contains("SnapOS-Panel-v2"))
-        assertTrue("Win11 bottom bar must use S (p=11)", win11.contains("p=11;x=640;y=700"))
+        assertTrue(win11.contains("SnapOS-Panel-v3"))
+        assertTrue("Win11 bottom bar must use S (p=10)", win11.contains("p=10;x=640;y=700"))
         assertTrue("12h clock format expected", win11.contains("%I:%M %p"))
-        assertFalse("Legacy East anchor p=8 must never appear", win11.contains("p=8;x="))
+        assertFalse("Right-edge anchor p=5 must never appear", win11.contains("p=5;x="))
 
         val classic24 = SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(
             layout = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.CLASSIC_DESKTOP,
@@ -93,7 +93,7 @@ class SnapOsFixesAndStoreTest {
             screenHeight = 1080,
             use24HourClock = true
         )
-        assertTrue("Classic bottom-left bar must use SW_H (p=10)", classic24.contains("p=10;x=0;y=1060"))
+        assertTrue("Classic bottom bar must use S (p=10)", classic24.contains("p=10;x=0;y=1060"))
         assertTrue("24h clock format expected", classic24.contains("%H:%M"))
 
         val macos = SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(
@@ -102,8 +102,8 @@ class SnapOsFixesAndStoreTest {
             screenHeight = 720,
             use24HourClock = true
         )
-        assertTrue("Top bar must use N (p=2)", macos.contains("p=2;x=640;y=0"))
-        assertTrue("Bottom dock must use S (p=11)", macos.contains("p=11;x=640;y=700"))
+        assertTrue("Top bar must use NW (p=6)", macos.contains("p=6;x=0;y=0"))
+        assertTrue("Bottom dock must use S (p=10)", macos.contains("p=10;x=640;y=700"))
 
         val ubuntu = SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(
             layout = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.UBUNTU_LEFT_DOCK,
@@ -111,8 +111,9 @@ class SnapOsFixesAndStoreTest {
             screenHeight = 720,
             use24HourClock = false
         )
-        assertTrue("Ubuntu top bar must use N (p=2)", ubuntu.contains("p=2;x=640;y=0"))
-        assertTrue("Ubuntu left dock must use W (p=5)", ubuntu.contains("p=5;x=0;y=360"))
+        assertTrue("Ubuntu top bar must use NW (p=6)", ubuntu.contains("p=6;x=0;y=0"))
+        assertTrue("Ubuntu left dock must use W (p=8)", ubuntu.contains("p=8;x=0;y=360"))
+        assertFalse("Ubuntu dock must never use SE right-edge anchor p=5", ubuntu.contains("p=5;x="))
     }
 
     @Test
@@ -120,7 +121,7 @@ class SnapOsFixesAndStoreTest {
         val root = tempFolder.newFolder("legacy_rootfs")
         val xmlRel = "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
         val xmlFile = File(root, xmlRel).apply { parentFile?.mkdirs() }
-        xmlFile.writeText("<channel name=\"xfce4-panel\" version=\"1.0\"><property name=\"position\" type=\"string\" value=\"p=8;x=640;y=700\"/></channel>")
+        xmlFile.writeText("<channel name=\"xfce4-panel\" version=\"1.0\"><property name=\"position\" type=\"string\" value=\"p=5;x=0;y=360\"/></channel>")
 
         val upgraded = SnapLinuxPowerOsSuiteEngine.sanitizeXfcePanelXmlIfNeeded(
             distroRoot = root,
@@ -129,10 +130,10 @@ class SnapOsFixesAndStoreTest {
             screenHeight = 720,
             use24HourClock = true
         )
-        assertTrue("Legacy p=8 XML should be upgraded", upgraded)
+        assertTrue("Legacy p=5 XML should be upgraded", upgraded)
         val after = xmlFile.readText()
-        assertTrue(after.contains("SnapOS-Panel-v2"))
-        assertTrue(after.contains("p=11;x=640;y=700"))
+        assertTrue(after.contains("SnapOS-Panel-v3"))
+        assertTrue(after.contains("p=10;x=640;y=700"))
         assertTrue(after.contains("%H:%M"))
     }
 
@@ -219,5 +220,119 @@ class SnapOsFixesAndStoreTest {
         )
         assertEquals(1279, botRightX)
         assertEquals(719, botRightY)
+    }
+
+    @Test
+    fun posixTzFallbackMatchesDeviceOffsetWhenZoneinfoMissingAndAllowsColonsInSessionScript() {
+        val dec20UtcMs = 1797724800000L // 2026-12-20T00:00:00Z (winter standard time)
+        val chicago = java.util.TimeZone.getTimeZone("America/Chicago")
+        assertEquals("CST6", SnapLinuxContainerEngine.buildPosixTzString(chicago, dec20UtcMs))
+
+        val kolkata = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        assertEquals("IST-5:30", SnapLinuxContainerEngine.buildPosixTzString(kolkata, dec20UtcMs))
+
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        assertEquals("UTC0", SnapLinuxContainerEngine.buildPosixTzString(utc, dec20UtcMs))
+
+        // Without /usr/share/zoneinfo/America/Chicago, resolveGuestTzExport falls back to POSIX CST6
+        val minimalRoot = tempFolder.newFolder("minimal_tz_rootfs")
+        val resolvedMinimal = SnapLinuxContainerEngine.resolveGuestTzExport(minimalRoot, "America/Chicago", dec20UtcMs)
+        assertEquals("CST6", resolvedMinimal)
+        assertTrue(File(minimalRoot, "etc/profile.d/snapvm_tz.sh").readText().contains("export TZ=\"CST6\""))
+
+        // With /usr/share/zoneinfo/America/Chicago present, IANA name is exported directly
+        val fullRoot = tempFolder.newFolder("full_tz_rootfs")
+        File(fullRoot, "usr/share/zoneinfo/America/Chicago").apply {
+            parentFile?.mkdirs()
+            writeText("TZif2")
+        }
+        val resolvedFull = SnapLinuxContainerEngine.resolveGuestTzExport(fullRoot, "America/Chicago", dec20UtcMs)
+        assertEquals("America/Chicago", resolvedFull)
+
+        // Session script must accept colon POSIX TZ strings like IST-5:30 without reverting to UTC
+        val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            timezoneId = "IST-5:30"
+        )
+        assertTrue("Session script must export IST-5:30", script.contains("export TZ=\"IST-5:30\""))
+        assertTrue("Session script must launch dbus-run-session", script.contains("dbus-run-session"))
+    }
+
+    @Test
+    fun snapOsIconThemeIncludesGeanyStockActionsAndSelfHealsWarmBootContainers() {
+        val root = tempFolder.newFolder("icons_rootfs")
+        assertTrue(
+            "Warm-boot self-heal must install missing stock actions and widened CSS",
+            SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(root)
+        )
+        assertFalse(
+            "Second call should be a fast no-op",
+            SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(root)
+        )
+
+        val indexTheme = File(root, "usr/share/icons/SnapOS-Icons/index.theme").readText()
+        assertTrue(indexTheme.contains("scalable/actions"))
+        assertTrue(indexTheme.contains("elementary-xfce"))
+        assertTrue(indexTheme.contains("Tango"))
+
+        val requiredGeanyIcons = listOf(
+            "document-new", "document-open", "document-save", "document-revert",
+            "go-previous", "go-next", "system-run", "edit-clear", "application-exit"
+        )
+        requiredGeanyIcons.forEach { iconName ->
+            val svg = File(root, "usr/share/icons/SnapOS-Icons/scalable/actions/$iconName.svg")
+            assertTrue("Missing SnapOS-Icons action SVG: $iconName", svg.isFile)
+            assertTrue(svg.readText().contains("<svg"))
+        }
+    }
+
+    @Test
+    fun desktopConfigEnablesSingleClickAndLaunchersHaveNoSilentXi2Gate() {
+        val root = tempFolder.newFolder("launchers_rootfs")
+        val legacyDesktop = File(root, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml").apply {
+            parentFile?.mkdirs()
+            writeText("<channel name=\"xfce4-desktop\" version=\"1.0\"><property name=\"monitorSnapVM-0\" type=\"empty\"/></channel>")
+        }
+        assertTrue(
+            "Legacy xfce4-desktop.xml must upgrade to SnapOS-Desktop-v2",
+            SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(root)
+        )
+        val desktopXml = legacyDesktop.readText()
+        assertTrue("Desktop icons must open on single tap", desktopXml.contains("<property name=\"single-click\" type=\"bool\" value=\"true\"/>"))
+        assertTrue(desktopXml.contains("SnapOS-Desktop-v2"))
+
+        SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root)
+        val settingsScript = File(root, "usr/local/bin/snapos-settings")
+        val firefoxScript = File(root, "usr/local/bin/firefox")
+        assertTrue(settingsScript.isFile)
+        assertTrue(firefoxScript.isFile)
+        val settingsBody = settingsScript.readText()
+        assertFalse("snapos-settings must not gate GUI on broken HAS_XI2 check", settingsBody.contains("HAS_XI2"))
+        assertTrue("snapos-settings must offer xfce4-settings-manager fallback", settingsBody.contains("xfce4-settings-manager"))
+        assertTrue("snapos-settings must offer xfce4-terminal visible fallback", settingsBody.contains("xfce4-terminal"))
+        assertTrue("firefox wrapper must offer visible xfce4-terminal install prompt", firefoxScript.readText().contains("xfce4-terminal"))
+
+        // Verify valid POSIX /bin/sh syntax for both scripts
+        listOf(settingsScript, firefoxScript).forEach { scriptFile ->
+            val proc = ProcessBuilder("/bin/sh", "-n", scriptFile.absolutePath).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("POSIX /bin/sh -n failed for ${scriptFile.name}: $out", 0, proc.waitFor())
+        }
+    }
+
+    @Test
+    fun logStoreClassifiesGtkWarningsAsWarnAndDbusOomAsInfo() {
+        val dbusLine = "dbus-daemon[21655]: writing oom_score_adj error: Permission denied"
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.INFO,
+            SnapLinuxContainerLogStore.detectSeverity(dbusLine)
+        )
+        assertTrue(SnapLinuxDesktopSessionManager.isBenignDbusRlimitWarning(dbusLine))
+
+        val geanyGtkWarn = "(geany:32200): Gtk-WARNING **: 00:08:30.607: Error loading theme icon 'document-new' for stock: Icon 'document-new' not present in theme SnapOS-Icons"
+        assertEquals(
+            SnapLinuxContainerLogStore.LogSeverity.WARN,
+            SnapLinuxContainerLogStore.detectSeverity(geanyGtkWarn)
+        )
     }
 }
