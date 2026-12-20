@@ -383,13 +383,17 @@ object SnapLinuxDesktopSessionManager {
         pulseServerEndpoint: String = "127.0.0.1:4713",
         dpi: Int = config?.dpi ?: 120,
         scaleFactor: Float = config?.hidpiScale ?: (dpi / 96f).coerceIn(1.0f, 2.5f),
-        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN
+        displayNumber: Int = SnapDisplayPortPool.LINUX_DISPLAY_MIN,
+        timezoneId: String = java.util.TimeZone.getDefault().id
     ): String {
         val safeDpi = dpi.coerceIn(96, 240)
         val intScale = if (scaleFactor >= 1.75f) 2 else 1
-        val invDpiScale = String.format(java.util.Locale.US, "%.3f", scaleFactor / intScale.toFloat())
-        val qtScale = String.format(java.util.Locale.US, "%.2f", scaleFactor)
+        val invDpiScale = String.format(java.util.Locale.US, "%.3f", 1.0f / intScale.toFloat())
+        val qtScale = String.format(java.util.Locale.US, "%.2f", scaleFactor.coerceIn(1.0f, 2.0f))
         val cursorSize = (24 * scaleFactor).toInt().coerceIn(24, 64)
+        val safeTz = timezoneId.trim().takeIf {
+            it.isNotEmpty() && !it.contains("..") && it.matches(Regex("[A-Za-z0-9_+\\-/]+"))
+        } ?: "UTC"
         val pulseEnabled = config?.pulseAudioEnabled ?: true
         val xdgDesktop = when (desktopProfile) {
             SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> "XFCE"
@@ -574,8 +578,10 @@ object SnapLinuxDesktopSessionManager {
             append("export USER=\"root\"\n")
             append("export LANG=\"C.UTF-8\"\n")
             append("export LC_ALL=\"C.UTF-8\"\n")
+            append("export TZ=\"$safeTz\"\n")
             append("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\"\n")
             append("export DBUS_FATAL_WARNINGS=\"0\"\n")
+            append("export DBUS_VERBOSE=\"0\"\n")
             append("export GTK_USE_PORTAL=\"0\"\n")
             append("export GIO_USE_PORTAL=\"0\"\n")
             append("export GVFS_DISABLE_FUSE=\"1\"\n")
@@ -594,7 +600,7 @@ object SnapLinuxDesktopSessionManager {
             append("export NO_AT_BRIDGE=\"1\"\n")
             append("export QT_QPA_PLATFORM=\"xcb\"\n")
             append("export QT_SCALE_FACTOR=\"$qtScale\"\n")
-            append("export QT_AUTO_SCREEN_SCALE_FACTOR=\"1\"\n")
+            append("export QT_AUTO_SCREEN_SCALE_FACTOR=\"0\"\n")
             append("export QT_X11_NO_MITSHM=\"1\"\n")
             append("export MOZ_DISABLE_CONTENT_SANDBOX=\"1\"\n")
             append("export MOZ_FAKE_NO_SANDBOX=\"1\"\n")
@@ -615,14 +621,20 @@ object SnapLinuxDesktopSessionManager {
             append("done\n\n")
             append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
             append("    unset DBUS_SESSION_BUS_ADDRESS\n")
-            append("    rm -rf /tmp/runtime-root/* 2>/dev/null || true\n")
+            append("    rm -rf /tmp/runtime-root/bus 2>/dev/null || true\n")
             append("    mkdir -p /tmp/runtime-root 2>/dev/null || true\n")
             append("    chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
             append("    exec env DISPLAY=\"127.0.0.1:$displayNumber\" dbus-run-session -- /bin/sh $DESKTOP_SESSION_SCRIPT_GUEST_PATH --in-dbus\n")
             append("fi\n\n")
             append("if [ -f /etc/profile.d/snapvm_hidpi.sh ]; then\n")
+            append("    _SAVED_DBUS_ADDR=\"\${DBUS_SESSION_BUS_ADDRESS:-}\"\n")
             append("    . /etc/profile.d/snapvm_hidpi.sh\n")
             append("    export DISPLAY=\"127.0.0.1:$displayNumber\"\n")
+            append("    export TZ=\"$safeTz\"\n")
+            append("    export GDK_SCALE=\"$intScale\"\n")
+            append("    export GDK_DPI_SCALE=\"$invDpiScale\"\n")
+            append("    export XFT_DPI=\"$safeDpi\"\n")
+            append("    [ -n \"\$_SAVED_DBUS_ADDR\" ] && export DBUS_SESSION_BUS_ADDRESS=\"\$_SAVED_DBUS_ADDR\"\n")
             append("fi\n")
             append("if [ -f /root/.Xresources ] && command -v xrdb >/dev/null 2>&1; then\n")
             append("    xrdb -merge /root/.Xresources 2>/dev/null || true\n")
@@ -1083,6 +1095,7 @@ object SnapLinuxDesktopSessionManager {
                         bootStageIndex = 4,
                         bootStageLabel = "Applying SnapOS Theme & Layout"
                     )
+                    val use24h = runCatching { android.text.format.DateFormat.is24HourFormat(context) }.getOrDefault(false)
                     SnapOsThemeAndBrandingEngine.injectSnapLinuxDesktopThemeSuite(
                         distroRoot = effectiveInstance.rootDir,
                         theme = effectiveConfig.themeId,
@@ -1094,6 +1107,7 @@ object SnapLinuxDesktopSessionManager {
                         screenHeight = effectiveConfig.screenHeight,
                         isAdrenoGpu = isAdreno,
                         enableMangoHud = effectiveConfig.enableMangoHud,
+                        use24HourClock = use24h,
                         onWarn = { appendLog(it) }
                     )
                 } finally {
@@ -1102,6 +1116,7 @@ object SnapLinuxDesktopSessionManager {
             } else {
                 appendLog("[SnapLinux] Instant Warm Boot active (/etc/snapos-desktop-ready verified) — skipping APT!")
                 runCatching {
+                    val use24h = runCatching { android.text.format.DateFormat.is24HourFormat(context) }.getOrDefault(false)
                     val healed = SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(
                         File(effectiveInstance.rootDir, "root")
                     )
@@ -1115,10 +1130,11 @@ object SnapLinuxDesktopSessionManager {
                             distroRoot = effectiveInstance.rootDir,
                             layout = effectiveConfig.desktopLayout,
                             screenWidth = effectiveConfig.screenWidth,
-                            screenHeight = effectiveConfig.screenHeight
+                            screenHeight = effectiveConfig.screenHeight,
+                            use24HourClock = use24h
                         )
                     ) {
-                        appendLog("[SnapLinux] Sanitized xfce4-panel.xml (removed PRoot-incompatible actions plugin).")
+                        appendLog("[SnapLinux] Sanitized xfce4-panel.xml (upgraded anchor layout & removed PRoot-incompatible actions plugin).")
                     }
                     if (SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(effectiveInstance.rootDir)) {
                         appendLog("[SnapLinux] Repaired xfce4-desktop.xml with monitorSnapVM-0 wallpaper & icon binding.")
@@ -1133,6 +1149,7 @@ object SnapLinuxDesktopSessionManager {
             // 6. Write standalone snap-desktop-session.sh & launch inside PRoot targeting dynamic leased DISPLAY
             val boundDisplay = linuxLease.displayNumber
             val boundDisplayEnv = linuxLease.displayEnvTcp
+            val deviceTimezone = SnapLinuxContainerEngine.syncGuestTimezoneToDevice(effectiveInstance.rootDir)
             _state.value = _state.value.copy(
                 phase = DesktopPhase.LAUNCHING_SESSION,
                 bootStageIndex = 5,
@@ -1164,6 +1181,7 @@ object SnapLinuxDesktopSessionManager {
             )
             val extraEnv = linkedMapOf(
                 "DISPLAY" to boundDisplayEnv,
+                "TZ" to deviceTimezone,
                 "GTK_THEME" to SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME,
                 "GDK_BACKEND" to "x11",
                 "NO_AT_BRIDGE" to "1",
@@ -1175,6 +1193,7 @@ object SnapLinuxDesktopSessionManager {
                 "MOZ_FAKE_NO_SANDBOX" to "1",
                 "ELECTRON_DISABLE_SANDBOX" to "1",
                 "DBUS_FATAL_WARNINGS" to "0",
+                "DBUS_VERBOSE" to "0",
                 "GTK_USE_PORTAL" to "0",
                 "GIO_USE_PORTAL" to "0",
                 "GVFS_DISABLE_FUSE" to "1",

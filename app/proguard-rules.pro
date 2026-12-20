@@ -46,3 +46,28 @@
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
+
+# Preserve Parcelable CREATORs and JNI native method signatures
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final ** CREATOR;
+}
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+
+# Preserve zstd-jni, commons-compress, and tukaani xz native/codec classes
+-keep class com.github.luben.zstd.** { *; }
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.apache.commons.compress.**
+
+# Preserve WorkManager ListenableWorker subclasses and Glance AppWidgets
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.glance.appwidget.GlanceAppWidget { *; }
+
+# Suppress optional ML Kit / ZXing / Compose warnings under R8
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.zxing.**
+-dontwarn androidx.biometric.**
+

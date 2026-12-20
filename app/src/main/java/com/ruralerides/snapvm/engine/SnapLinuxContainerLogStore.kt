@@ -193,6 +193,7 @@ object SnapLinuxContainerLogStore {
         if (trimmed.isEmpty()) return LogSeverity.INFO
         val low = trimmed.lowercase(Locale.ROOT)
         if (low.startsWith("[snaplinux info] (non-fatal)") ||
+            (low.contains("oom_score_adj") && low.contains("permission denied")) ||
             (low.contains("dbus-daemon") && (
                 low.contains("oom_score_adj") ||
                     low.contains("failed to set fd limit") ||

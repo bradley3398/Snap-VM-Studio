@@ -63,6 +63,7 @@ import com.ruralerides.snapvm.engine.WineMissingDllDetector
 import com.ruralerides.snapvm.engine.WinePeArch
 import com.ruralerides.snapvm.engine.ProtonRuntimeAuditor
 import com.ruralerides.snapvm.engine.SnappyAutoDownloader
+import com.ruralerides.snapvm.engine.WineAutoDllManager
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.buttonShape
 import com.ruralerides.snapvm.ui.theme.snapVmCardChrome
@@ -127,6 +128,191 @@ internal fun WineExtensionsAndDllsTab(
     var extInstallBusy by remember { mutableStateOf(false) }
     var extInstallStatus by remember { mutableStateOf<String?>(null) }
     var showAllFilteredExtensions by remember { mutableStateOf(false) }
+
+    var readinessTick by remember { mutableIntStateOf(0) }
+    var readinessBusy by remember { mutableStateOf(false) }
+    var dllReadiness by remember(vmId, config.dxWrapper) {
+        mutableStateOf<WineAutoDllManager.LoadedDllsReadinessReport?>(null)
+    }
+    LaunchedEffect(vmId, config.dxWrapper, config.customDllOverrides.size, readinessTick) {
+        if (vmId > 0) {
+            val prefixDir = File(context.filesDir, "wine_prefix_vm_$vmId")
+            dllReadiness = withContext(Dispatchers.IO) {
+                WineAutoDllManager.inspectPrefixDllStatus(context.filesDir, prefixDir, config)
+            }
+        }
+    }
+
+    // -1. Loaded DLLs & Runtime Readiness Status Panel (PE-Verified Auto-Loader)
+    val readiness = dllReadiness
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .snapVmCardChrome(tokens = tokens)
+            .padding(14.dp)
+            .testTag("wine_loaded_dlls_panel"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Loaded DLLs & Runtime Readiness",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = readiness?.let {
+                        "${it.activeWrapperLabel} • stamp ${it.manifestStampShort} • cache ${it.shaderCacheKey}"
+                    } ?: "Inspecting prefix system32 / syswow64...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            FilledTonalButton(
+                onClick = {
+                    if (vmId > 0 && !readinessBusy) {
+                        readinessBusy = true
+                        extScope.launch {
+                            val prefixDir = File(context.filesDir, "wine_prefix_vm_$vmId")
+                            withContext(Dispatchers.IO) {
+                                WineAutoDllManager.syncPrefixDlls(
+                                    filesDir = context.filesDir,
+                                    prefixDir = prefixDir,
+                                    config = config,
+                                    forceRestage = true
+                                )
+                            }
+                            readinessTick++
+                            readinessBusy = false
+                        }
+                    }
+                },
+                enabled = vmId > 0 && !readinessBusy,
+                shape = tokens.buttonShape(),
+                colors = snapVmTonalButtonColors(tokens),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("wine_loaded_dlls_refresh_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Re-stage DLLs",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (readinessBusy) "Syncing..." else "Re-stage")
+            }
+        }
+        if (readiness != null) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = "system32: ${readiness.system32Active.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = "syswow64: ${readiness.syswow64Active.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (readiness.monoReady) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = if (readiness.monoReady) "Mono: Ready" else "Mono: Not Installed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (readiness.monoReady) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (readiness.geckoReady) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = if (readiness.geckoReady) "Gecko: Ready" else "Gecko: Not Installed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (readiness.geckoReady) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            if (readiness.system32Active.isNotEmpty()) {
+                Text(
+                    text = "system32 (64-bit): " + readiness.system32Active.joinToString(", ") { "${it.fileName} [${it.sourcePack}]" },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (readiness.syswow64Active.isNotEmpty()) {
+                Text(
+                    text = "syswow64 (32-bit): " + readiness.syswow64Active.joinToString(", ") { "${it.fileName} [${it.sourcePack}]" },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (readiness.system32Active.isEmpty() && readiness.syswow64Active.isEmpty()) {
+                Text(
+                    text = "No extra native DLL packs staged yet — using active Wine runtime builtins.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (readiness.rejectedDlls.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Blocked ${readiness.rejectedDlls.size} invalid/mismatched DLL(s): " +
+                            readiness.rejectedDlls.take(3).joinToString("; ") { "${it.fileName} (${it.reason})" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+            Text(
+                text = "WINEDLLOVERRIDES=${readiness.mergedOverrides}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 
     // 0. Runtime Extensions & Files (61 Verified Proton & Vanilla Wine Modules)
     Column(

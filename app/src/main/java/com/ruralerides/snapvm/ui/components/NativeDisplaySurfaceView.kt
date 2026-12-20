@@ -515,9 +515,25 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
                         canvas.drawLine(cx, cy - arm, cx, cy - 3f * density, ringPaint)
                         canvas.drawLine(cx, cy + 3f * density, cx, cy + arm, ringPaint)
                     }
-                    canvas.drawCircle(cx, cy, 7f * density, ringOutlinePaint)
-                    canvas.drawCircle(cx, cy, 6f * density, ringPaint)
-                    canvas.drawCircle(cx, cy, 2f * density, dotPaint)
+                    // Crisp OS-style arrow pointer anchored precisely at hotspot (cx, cy)
+                    val arrow = android.graphics.Path().apply {
+                        moveTo(cx, cy)
+                        lineTo(cx, cy + 16f * density)
+                        lineTo(cx + 4.5f * density, cy + 12f * density)
+                        lineTo(cx + 8f * density, cy + 18f * density)
+                        lineTo(cx + 10.5f * density, cy + 16.5f * density)
+                        lineTo(cx + 7f * density, cy + 10.5f * density)
+                        lineTo(cx + 12f * density, cy + 10f * density)
+                        close()
+                    }
+                    ringOutlinePaint.strokeWidth = 3f * density
+                    canvas.drawPath(arrow, ringOutlinePaint)
+                    dotPaint.color = if (isLeftDown || isRightDown) ringColor else Color.WHITE
+                    canvas.drawPath(arrow, dotPaint)
+                    ringOutlinePaint.strokeWidth = 2.2f * density
+                    ringPaint.color = ringColor
+                    canvas.drawCircle(cx, cy, 4.5f * density, ringOutlinePaint)
+                    canvas.drawCircle(cx, cy, 3.8f * density, ringPaint)
                 }
             } finally {
                 try {

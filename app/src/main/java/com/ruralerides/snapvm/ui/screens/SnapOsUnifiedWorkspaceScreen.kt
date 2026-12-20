@@ -365,6 +365,8 @@ fun SnapOsUnifiedWorkspaceScreen(
     // Store & Apps live package install state
     var storeTargetDistroId by remember { mutableStateOf<String?>(null) }
     var storeSelectedCategory by remember { mutableStateOf("All") }
+    var storeSearchQuery by remember { mutableStateOf("") }
+    var storeCustomPkgInput by remember { mutableStateOf("") }
     var isInstallingPackage by remember { mutableStateOf(false) }
     var showStoreLogDrawer by remember { mutableStateOf(false) }
     val storeInstallLogs = remember { mutableStateListOf<String>() }
@@ -2105,6 +2107,97 @@ fun SnapOsUnifiedWorkspaceScreen(
                         }
                     }
 
+                    item {
+                        val parsedCustomPkgs = remember(storeCustomPkgInput) {
+                            SnapStoreAndAppHubEngine.parseCustomPackageNames(storeCustomPkgInput)
+                        }
+                        SharpSectionCard(
+                            title = "Search Store & Install Any Package (${activePm.binary})",
+                            icon = Icons.Default.Search,
+                            cardBg = cardBg,
+                            border = border,
+                            accent = accent
+                        ) {
+                            OutlinedTextField(
+                                value = storeSearchQuery,
+                                onValueChange = { storeSearchQuery = it },
+                                label = { Text("Search ${SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.size} apps & ${SnapStoreAndAppHubEngine.SNAPDEV_STACKS.size} stacks") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = accent) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("store_search_input")
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = storeCustomPkgInput,
+                                    onValueChange = { storeCustomPkgInput = it },
+                                    label = { Text("Custom repo packages (e.g. curl git vim)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).testTag("store_custom_pkg_input")
+                                )
+                                Button(
+                                    enabled = activeStoreDistro != null && !isInstallingPackage && parsedCustomPkgs.isNotEmpty(),
+                                    onClick = {
+                                        val target = activeStoreDistro ?: return@Button
+                                        val toInstall = parsedCustomPkgs
+                                        scope.launch {
+                                            isInstallingPackage = true
+                                            showStoreLogDrawer = true
+                                            storeInstallLogs.clear()
+                                            val res = SnapStoreAndAppHubEngine.installPackagesInDistro(
+                                                context = context,
+                                                distro = target,
+                                                packages = toInstall,
+                                                itemTitle = toInstall.joinToString(" ")
+                                            ) { line -> storeInstallLogs.add(line) }
+                                            isInstallingPackage = false
+                                            val (refreshedApps, refreshedStorage) = withContext(Dispatchers.IO) {
+                                                SnapStoreAndAppHubEngine.scanUnifiedAppDrawer(context.filesDir) to
+                                                    SnapStorageManager.auditAppStorage(context)
+                                            }
+                                            unifiedApps = refreshedApps
+                                            storageSummary = refreshedStorage
+                                            if (res.exitCode == 0) {
+                                                storeCustomPkgInput = ""
+                                                statusNotice = "Installed ${toInstall.size} custom package(s) in ${target.displayTitle}"
+                                            } else {
+                                                statusNotice = "Custom install failed (code ${res.exitCode})"
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("store_custom_install_btn"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF0B0F14))
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "Install custom packages", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Install", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            if (storeCustomPkgInput.isNotBlank() && parsedCustomPkgs.isEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Enter valid package names separated by spaces (letters, digits, ., +, -, _).",
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 11.sp
+                                )
+                            } else if (parsedCustomPkgs.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Ready: ${SnapStoreAndAppHubEngine.buildInstallCommand(activePm, parsedCustomPkgs)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    color = secondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
                     // Tier 3 Post-Boot Feature Packs (Non-Blocking Background Queue with snap-notify)
                     item {
                         val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
@@ -2187,8 +2280,14 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
 
                     item {
-                        SharpSectionCard(title = "SnapStore — One-Tap SnapDev Stacks (${activePm.binary})", icon = Icons.Default.Build, cardBg = cardBg, border = border, accent = accent) {
-                            SnapStoreAndAppHubEngine.SNAPDEV_STACKS.forEach { stack ->
+                        val filteredStacks = remember(storeSearchQuery) {
+                            SnapStoreAndAppHubEngine.filterDevStacks(storeSearchQuery)
+                        }
+                        SharpSectionCard(title = "SnapStore — One-Tap SnapDev Stacks (${filteredStacks.size}/${SnapStoreAndAppHubEngine.SNAPDEV_STACKS.size} • ${activePm.binary})", icon = Icons.Default.Build, cardBg = cardBg, border = border, accent = accent) {
+                            if (filteredStacks.isEmpty()) {
+                                Text("No stacks match \"$storeSearchQuery\".", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                            }
+                            filteredStacks.forEach { stack ->
                                 val pkgs = stack.packagesFor(activePm)
                                 val cmd = SnapStoreAndAppHubEngine.buildInstallCommand(activePm, pkgs)
                                 Row(
@@ -2236,13 +2335,13 @@ fun SnapOsUnifiedWorkspaceScreen(
                     }
 
                     item {
-                        val categories = listOf("All") + SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.map { it.category }.distinct()
-                        val filteredApps = if (storeSelectedCategory == "All") {
-                            SnapStoreAndAppHubEngine.CURATED_LINUX_APPS
-                        } else {
-                            SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.filter { it.category == storeSelectedCategory }
+                        val categories = remember {
+                            listOf("All") + SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.map { it.category }.distinct()
                         }
-                        SharpSectionCard(title = "Linux Desktop, Creative & Gaming Store (${filteredApps.size} Apps)", icon = Icons.Default.Computer, cardBg = cardBg, border = border, accent = secondary) {
+                        val filteredApps = remember(storeSearchQuery, storeSelectedCategory) {
+                            SnapStoreAndAppHubEngine.filterCuratedApps(storeSearchQuery, storeSelectedCategory)
+                        }
+                        SharpSectionCard(title = "Linux Desktop, Creative & Gaming Store (${filteredApps.size}/${SnapStoreAndAppHubEngine.CURATED_LINUX_APPS.size} Apps)", icon = Icons.Default.Computer, cardBg = cardBg, border = border, accent = secondary) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 categories.forEach { cat ->
                                     FilterChip(
@@ -2254,6 +2353,9 @@ fun SnapOsUnifiedWorkspaceScreen(
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
+                            if (filteredApps.isEmpty()) {
+                                Text("No curated apps match \"$storeSearchQuery\" in $storeSelectedCategory.", color = Color(0xFF94A3B8), fontSize = 12.sp)
+                            }
                             filteredApps.forEach { app ->
                                 val pkgName = app.packageNameFor(activePm)
                                 Row(

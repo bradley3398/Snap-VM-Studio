@@ -1238,11 +1238,32 @@ class WineContainerProcessManager(
             filesDir = context.filesDir,
             userProvidedNativeMf = userProvidedNativeMf
         )
-        if (!userProvidedNativeMf && !WineEngineFutureGuard.hasNativeGstreamerLibs(context.filesDir, nativeLibDir)) {
-            env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
-                env["WINEDLLOVERRIDES"],
-                WineEngineFutureGuard.GSTREAMER_DISABLED_OVERRIDES
+        val gstreamerMissing = !userProvidedNativeMf && !WineEngineFutureGuard.hasNativeGstreamerLibs(context.filesDir, nativeLibDir)
+        runCatching {
+            val isArm64EcLaunch = WineLaunchSpecBuilder.isArm64EcRuntime(readyWineRootfs)
+            val autoDllResult = WineAutoDllManager.syncPrefixDlls(
+                filesDir = context.filesDir,
+                prefixDir = prefixDir,
+                config = wineCfg,
+                isArm64EcRuntime = isArm64EcLaunch,
+                existingEnvOverrides = env["WINEDLLOVERRIDES"],
+                gstreamerMissing = gstreamerMissing
             )
+            env["WINEDLLOVERRIDES"] = autoDllResult.mergedOverrides
+            appendLog("SYSTEM", autoDllResult.logLine)
+            val shaderIso = WineAutoDllManager.ensureShaderCacheIsolation(
+                prefixDir = prefixDir,
+                gpuDriverKey = gpuResolution.tier.name,
+                wrapperId = wineCfg.dxWrapper.id
+            )
+            WineAutoDllManager.applyShaderCacheEnvironment(env, shaderIso)
+        }.onFailure {
+            if (gstreamerMissing) {
+                env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
+                    env["WINEDLLOVERRIDES"],
+                    WineEngineFutureGuard.GSTREAMER_DISABLED_OVERRIDES
+                )
+            }
         }
 
         val geckoLaunchInPlan = plan.commandArgs.any { ExePreflightAutoDetector.isGeckoBrowserLaunch(it) }

@@ -150,12 +150,14 @@ object SnapLinuxPowerOsSuiteEngine {
     fun generateXfce4PanelXml(
         layout: SnapOsDesktopLayout,
         screenWidth: Int = 1280,
-        screenHeight: Int = 720
+        screenHeight: Int = 720,
+        use24HourClock: Boolean = false
     ): String {
         val midX = (screenWidth / 2).coerceAtLeast(320)
         val bottomY = (screenHeight - 20).coerceAtLeast(240)
         val midY = (screenHeight / 2).coerceAtLeast(240)
         val panelHeight = if (maxOf(screenWidth, screenHeight) >= 2400) 38 else 42
+        val clockFormat = if (use24HourClock) "%H:%M" else "%I:%M %p"
 
         val panelsSection = when (layout) {
             SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11 -> """
@@ -163,7 +165,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 <value type="int" value="1"/>
                 <property name="dark-mode" type="bool" value="true"/>
                 <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=8;x=$midX;y=$bottomY"/>
+                  <property name="position" type="string" value="p=11;x=$midX;y=$bottomY"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="$panelHeight"/>
@@ -201,7 +203,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 <value type="int" value="1"/>
                 <property name="dark-mode" type="bool" value="true"/>
                 <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=8;x=$midX;y=$bottomY"/>
+                  <property name="position" type="string" value="p=10;x=0;y=$bottomY"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="40"/>
@@ -239,7 +241,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 <value type="int" value="2"/>
                 <property name="dark-mode" type="bool" value="true"/>
                 <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=6;x=$midX;y=14"/>
+                  <property name="position" type="string" value="p=2;x=$midX;y=0"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="28"/>
@@ -260,7 +262,7 @@ object SnapLinuxPowerOsSuiteEngine {
                   </property>
                 </property>
                 <property name="panel-2" type="empty">
-                  <property name="position" type="string" value="p=10;x=$midX;y=$bottomY"/>
+                  <property name="position" type="string" value="p=11;x=$midX;y=$bottomY"/>
                   <property name="length" type="uint" value="1"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="48"/>
@@ -292,7 +294,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 <value type="int" value="2"/>
                 <property name="dark-mode" type="bool" value="true"/>
                 <property name="panel-1" type="empty">
-                  <property name="position" type="string" value="p=6;x=$midX;y=14"/>
+                  <property name="position" type="string" value="p=2;x=$midX;y=0"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
                   <property name="size" type="uint" value="28"/>
@@ -314,10 +316,10 @@ object SnapLinuxPowerOsSuiteEngine {
                 </property>
                 <property name="panel-2" type="empty">
                   <property name="mode" type="uint" value="1"/>
-                  <property name="position" type="string" value="p=1;x=24;y=$midY"/>
+                  <property name="position" type="string" value="p=5;x=0;y=$midY"/>
                   <property name="length" type="uint" value="100"/>
                   <property name="position-locked" type="bool" value="true"/>
-                  <property name="size" type="uint" value="46"/>
+                  <property name="size" type="uint" value="44"/>
                   <property name="background-style" type="uint" value="1"/>
                   <property name="background-rgba" type="array">
                     <value type="double" value="0.070588"/>
@@ -344,6 +346,7 @@ object SnapLinuxPowerOsSuiteEngine {
         return """
             <?xml version="1.0" encoding="UTF-8"?>
             <!-- SnapOS Desktop Layout: ${layout.id} -->
+            <!-- SnapOS-Panel-v2 -->
             <channel name="xfce4-panel" version="1.0">
               <property name="configver" type="int" value="2"/>
             $panelsSection
@@ -414,7 +417,9 @@ object SnapLinuxPowerOsSuiteEngine {
                   <property name="style" type="uint" value="0"/>
                 </property>
                 <property name="plugin-16" type="string" value="clock">
-                  <property name="digital-format" type="string" value="%I:%M %p"/>
+                  <property name="digital-format" type="string" value="$clockFormat"/>
+                  <property name="show-frame" type="bool" value="false"/>
+                  <property name="mode" type="uint" value="2"/>
                 </property>
               </property>
             </channel>
@@ -483,7 +488,8 @@ object SnapLinuxPowerOsSuiteEngine {
         distroRoot: File,
         layout: SnapOsDesktopLayout = SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
         screenWidth: Int = 1280,
-        screenHeight: Int = 720
+        screenHeight: Int = 720,
+        use24HourClock: Boolean = false
     ): Boolean {
         var modified = false
         val userRel = "root/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
@@ -491,16 +497,26 @@ object SnapLinuxPowerOsSuiteEngine {
         val userContent = runCatching {
             if (userPanelFile.isFile) userPanelFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
+        val hasLegacyAnchor = userContent.contains("p=8;x=") ||
+            userContent.contains("p=6;x=") ||
+            userContent.contains("p=1;x=24") ||
+            !userContent.contains("SnapOS-Panel-v2")
         val hasBadPlugin = userContent.contains("value=\"actions\"") ||
             userContent.contains("power-manager") ||
             userContent.contains("plugin-17") ||
             userContent.isBlank() ||
+            hasLegacyAnchor ||
             !validateXmlWellFormed(userContent)
         if (hasBadPlugin) {
             RootfsSafeIo.safeWriteRootfsText(
                 distroRoot,
                 userRel,
-                generateXfce4PanelXml(layout = layout, screenWidth = screenWidth, screenHeight = screenHeight)
+                generateXfce4PanelXml(
+                    layout = layout,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    use24HourClock = use24HourClock
+                )
             )
             modified = true
         }
@@ -925,8 +941,11 @@ object SnapLinuxPowerOsSuiteEngine {
                   case "${'$'}1" in
                     dbus)
                       mkdir -p /run/dbus
-                      dbus-daemon --system --fork 2>/dev/null || dbus-launch >/dev/null 2>&1
-                      echo "[snap-svc] dbus started"
+                      if [ -S /run/dbus/system_bus_socket ] && pgrep -f 'dbus-daemon.*--system' >/dev/null 2>&1; then
+                        echo "[snap-svc] dbus already running"
+                      else
+                        dbus-daemon --system --fork 2>/dev/null || echo "[snap-svc] dbus system bus skipped (session bus active)"
+                      fi
                       ;;
                     clipboard-sync)
                       (while true; do sleep 3; done) >/dev/null 2>&1 &

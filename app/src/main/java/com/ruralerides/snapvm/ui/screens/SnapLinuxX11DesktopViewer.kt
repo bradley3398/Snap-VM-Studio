@@ -29,7 +29,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -139,7 +142,9 @@ import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapPerfPowerEngine
 import com.ruralerides.snapvm.engine.SnapShellEngine
 import com.ruralerides.snapvm.engine.TactileHapticsEngine
+import com.ruralerides.snapvm.engine.TouchInputCalibration
 import com.ruralerides.snapvm.engine.WinlatorXServer
+import com.ruralerides.snapvm.ui.components.FullscreenDraggableMousePuck
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsBadgeButton
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsSheet
 import androidx.compose.ui.viewinterop.AndroidView
@@ -273,6 +278,20 @@ fun SnapLinuxX11DesktopViewer(
     var trackpadCursorY by remember { mutableFloatStateOf(session.screenHeight / 2f) }
     var lastSingleTapMs by remember { mutableLongStateOf(0L) }
     var isDoubleTapDragging by remember { mutableStateOf(false) }
+    var isDragLocked by remember { mutableStateOf(false) }
+    var activeClickFlashMask by remember { mutableIntStateOf(0) }
+    LaunchedEffect(session.screenWidth, session.screenHeight) {
+        val maxX = (session.screenWidth - 1).coerceAtLeast(0).toFloat()
+        val maxY = (session.screenHeight - 1).coerceAtLeast(0).toFloat()
+        trackpadCursorX = trackpadCursorX.coerceIn(0f, maxX)
+        trackpadCursorY = trackpadCursorY.coerceIn(0f, maxY)
+    }
+    LaunchedEffect(activeClickFlashMask) {
+        if (activeClickFlashMask != 0) {
+            delay(140L)
+            activeClickFlashMask = 0
+        }
+    }
     var showGamepadOverlay by remember { mutableStateOf(false) }
     var selectedGamepadProfile by remember {
         mutableStateOf(PureFullscreenGestureEngine.loadSelectedGamepadProfile(null))
@@ -541,12 +560,32 @@ fun SnapLinuxX11DesktopViewer(
     val surfaceBg = activeThemeId.surfaceColor()
     val border = activeThemeId.borderColor()
 
+    fun resolveNativeScaling(mode: SnapLinuxContainerConfigStore.DisplayScalingMode): ResolutionScalingMode =
+        when (mode) {
+            SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN -> ResolutionScalingMode.STRETCH_FILL
+            SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT -> ResolutionScalingMode.INTEGER_1X
+            SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ResolutionScalingMode.FIT_ASPECT
+        }
+
     fun mapOffsetToX11(px: Float, py: Float): Pair<Int, Int> {
         val w = canvasSize.width.coerceAtLeast(1).toFloat()
         val h = canvasSize.height.coerceAtLeast(1).toFloat()
-        val x = ((px / w) * session.screenWidth).toInt().coerceIn(0, session.screenWidth - 1)
-        val y = ((py / h) * session.screenHeight).toInt().coerceIn(0, session.screenHeight - 1)
-        return x to y
+        val activeScaling = if (session.autoFitOrientation ||
+            session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
+        ) {
+            ResolutionScalingMode.STRETCH_FILL
+        } else {
+            resolveNativeScaling(session.scalingMode)
+        }
+        return TouchInputCalibration.mapCanvasPointToFramebuffer(
+            touchX = px,
+            touchY = py,
+            canvasWidth = w,
+            canvasHeight = h,
+            fbWidth = session.screenWidth,
+            fbHeight = session.screenHeight,
+            scalingMode = activeScaling
+        )
     }
 
     fun sendTypedTextToX11(text: String, sendEnter: Boolean) {
@@ -736,33 +775,23 @@ fun SnapLinuxX11DesktopViewer(
                     .weight(1f)
                     .fillMaxWidth()
                     .background(Color.Black)
+                    .then(
+                        if (isPureFs) {
+                            Modifier.windowInsetsPadding(WindowInsets.displayCutout)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .onSizeChanged { viewportHostSize = it },
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = frameBitmap
-                val useEdgeToEdgeFill = session.autoFitOrientation ||
-                    session.scalingMode == SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN ||
-                    session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
-                val viewportModifier = when {
-                    useEdgeToEdgeFill ->
-                        Modifier.fillMaxSize()
-                    session.scalingMode == SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT ->
-                        Modifier
-                            .fillMaxSize()
-                            .aspectRatio(
-                                session.screenWidth.toFloat() / session.screenHeight.coerceAtLeast(1).toFloat(),
-                                matchHeightConstraintsFirst = false
-                            )
-                    else ->
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(session.screenWidth.toFloat() / session.screenHeight.coerceAtLeast(1).toFloat())
-                }
+                val viewportModifier = Modifier.fillMaxSize()
 
                 Box(
                     modifier = viewportModifier
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(isPureFs, pointerMode, session.screenWidth, session.screenHeight) {
+                        .pointerInput(isPureFs, pointerMode, session.screenWidth, session.screenHeight, session.scalingMode, session.autoFitOrientation) {
                             // Unified multi-touch detector:
                             // - 3-finger tap or top-edge swipe down -> Pure Fullscreen Quick Menu
                             // - 2-finger tap -> Right Click (Button 3)
@@ -867,12 +896,13 @@ fun SnapLinuxX11DesktopViewer(
                                         srv.injectPointerEvent(x, y, 4)
                                         srv.injectPointerEvent(x, y, 0)
                                     }
+                                    activeClickFlashMask = 4
                                 },
                                 onTap = { offset ->
                                     val now = System.currentTimeMillis()
                                     val (x, y) = if (pointerMode == ViewerPointerMode.TRACKPAD) {
-                                        trackpadCursorX.roundToInt().coerceIn(0, session.screenWidth - 1) to
-                                            trackpadCursorY.roundToInt().coerceIn(0, session.screenHeight - 1)
+                                        trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0)) to
+                                            trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
                                     } else {
                                         mapOffsetToX11(offset.x, offset.y).also { (mx, my) ->
                                             trackpadCursorX = mx.toFloat()
@@ -885,6 +915,7 @@ fun SnapLinuxX11DesktopViewer(
                                         srv.injectPointerEvent(x, y, mask)
                                         srv.injectPointerEvent(x, y, 0)
                                     }
+                                    activeClickFlashMask = mask
                                     lastSingleTapMs = now
                                     if (pointerMode == ViewerPointerMode.RIGHT_CLICK) {
                                         pointerMode = resolvedDefaultMode
@@ -892,7 +923,7 @@ fun SnapLinuxX11DesktopViewer(
                                 }
                             )
                         }
-                        .pointerInput(pointerMode, trackpadSensitivity, session.screenWidth, session.screenHeight) {
+                        .pointerInput(pointerMode, trackpadSensitivity, session.screenWidth, session.screenHeight, session.scalingMode, session.autoFitOrientation, isDragLocked) {
                             detectDragGestures(
                                 onDragStart = { offset ->
                                     val now = System.currentTimeMillis()
@@ -931,7 +962,7 @@ fun SnapLinuxX11DesktopViewer(
                                         SnapLinuxDesktopSessionManager.activeXServer?.injectPointerEvent(
                                             moved.intX,
                                             moved.intY,
-                                            if (isDoubleTapDragging) 1 else 0
+                                            if (isDoubleTapDragging || isDragLocked) 1 else 0
                                         )
                                     } else {
                                         val (x, y) = mapOffsetToX11(change.position.x, change.position.y)
@@ -941,13 +972,13 @@ fun SnapLinuxX11DesktopViewer(
                                     }
                                 },
                                 onDragEnd = {
-                                    if (pointerMode != ViewerPointerMode.TRACKPAD || isDoubleTapDragging) {
+                                    if (!isDragLocked && (pointerMode != ViewerPointerMode.TRACKPAD || isDoubleTapDragging)) {
                                         isDoubleTapDragging = false
                                         SnapLinuxDesktopSessionManager.activeXServer?.injectPointerButtonState(1, false)
                                     }
                                 },
                                 onDragCancel = {
-                                    if (isDoubleTapDragging) {
+                                    if (!isDragLocked && (pointerMode != ViewerPointerMode.TRACKPAD || isDoubleTapDragging)) {
                                         isDoubleTapDragging = false
                                         SnapLinuxDesktopSessionManager.activeXServer?.injectPointerButtonState(1, false)
                                     }
@@ -957,16 +988,19 @@ fun SnapLinuxX11DesktopViewer(
                         .testTag("snaplinux_x11_framebuffer_canvas")
                 ) {
                     if (xServer != null && !usesComposeShader) {
-                        val nativeScaling = when (session.scalingMode) {
-                            SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN -> ResolutionScalingMode.STRETCH_FILL
-                            SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT -> ResolutionScalingMode.FIT_ASPECT
-                            SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ResolutionScalingMode.STRETCH_FILL
+                        val nativeScaling = if (session.autoFitOrientation ||
+                            session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
+                        ) {
+                            ResolutionScalingMode.STRETCH_FILL
+                        } else {
+                            resolveNativeScaling(session.scalingMode)
                         }
-                        val nativeCursor = if (pointerMode == ViewerPointerMode.TRACKPAD) {
+                        val nativeCursor = if (pointerMode == ViewerPointerMode.TRACKPAD || isDragLocked) {
                             CursorInputMode.TRACKPAD_RELATIVE
                         } else {
                             CursorInputMode.DIRECT_TOUCH
                         }
+                        val liveButtonMask = activeClickFlashMask or (if (isDoubleTapDragging || isDragLocked) 1 else 0)
                         val useLinearFilter = upscalerMode != SnapInputAndDisplayShaderEngine.UpscalerMode.INTEGER_PIXEL_PERFECT
                         AndroidView(
                             factory = { ctx ->
@@ -985,12 +1019,12 @@ fun SnapLinuxX11DesktopViewer(
                                     cursor = nativeCursor,
                                     cursorX = trackpadCursorX,
                                     cursorY = trackpadCursorY,
-                                    dragging = isDoubleTapDragging,
-                                    buttonMask = 0,
+                                    dragging = isDoubleTapDragging || isDragLocked,
+                                    buttonMask = liveButtonMask,
                                     zoom = 1.0f,
                                     panX = 0f,
                                     panY = 0f,
-                                    precisionCrosshair = pointerMode == ViewerPointerMode.TRACKPAD
+                                    precisionCrosshair = pointerMode == ViewerPointerMode.TRACKPAD || isDragLocked
                                 )
                             },
                             onRelease = { surfaceView ->
@@ -1048,7 +1082,7 @@ fun SnapLinuxX11DesktopViewer(
                             contentScale = when (session.scalingMode) {
                                 SnapLinuxContainerConfigStore.DisplayScalingMode.FILL_SCREEN -> ContentScale.FillBounds
                                 SnapLinuxContainerConfigStore.DisplayScalingMode.PIXEL_PERFECT -> ContentScale.Fit
-                                SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ContentScale.FillBounds
+                                SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ContentScale.Fit
                             },
                             filterQuality = liveFilterQuality,
                             colorFilter = liveColorFilter,
@@ -1184,6 +1218,81 @@ fun SnapLinuxX11DesktopViewer(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 12.dp, bottom = 14.dp)
+                    )
+                }
+
+                // Draggable Mouse Control Puck in Pure Fullscreen Mode (always accessible, movable anywhere)
+                if (isPureFs &&
+                    !session.isPureFullscreenQuickMenuOpen &&
+                    !SnapLinuxDesktopSessionManager.shouldShowBootSplash(session)
+                ) {
+                    FullscreenDraggableMousePuck(
+                        isTrackpadMode = pointerMode == ViewerPointerMode.TRACKPAD,
+                        isDragLocked = isDragLocked,
+                        maxWidthPx = viewportHostSize.width.toFloat().coerceAtLeast(320f),
+                        maxHeightPx = viewportHostSize.height.toFloat().coerceAtLeast(240f),
+                        accentColor = accent,
+                        secondaryColor = secondary,
+                        onToggleTrackpadMode = {
+                            if (isDragLocked) {
+                                isDragLocked = false
+                                SnapLinuxDesktopSessionManager.activeXServer?.injectPointerButtonState(1, false)
+                            }
+                            pointerMode = if (pointerMode == ViewerPointerMode.TRACKPAD) {
+                                ViewerPointerMode.DIRECT_TOUCH
+                            } else {
+                                ViewerPointerMode.TRACKPAD
+                            }
+                            haptics.performKeyClick()
+                        },
+                        onLeftClick = {
+                            val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
+                            val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
+                            SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
+                                srv.injectPointerEvent(cx, cy, 0)
+                                srv.injectPointerEvent(cx, cy, 1)
+                                srv.injectPointerEvent(cx, cy, 0)
+                            }
+                            activeClickFlashMask = 1
+                            haptics.performKeyClick()
+                        },
+                        onRightClick = {
+                            val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
+                            val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
+                            SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
+                                srv.injectPointerEvent(cx, cy, 0)
+                                srv.injectPointerEvent(cx, cy, 4)
+                                srv.injectPointerEvent(cx, cy, 0)
+                            }
+                            activeClickFlashMask = 4
+                            haptics.performKeyClick()
+                        },
+                        onToggleDragLock = {
+                            val next = !isDragLocked
+                            isDragLocked = next
+                            val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
+                            val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
+                            SnapLinuxDesktopSessionManager.activeXServer?.let { srv ->
+                                srv.injectPointerEvent(cx, cy, if (next) 1 else 0)
+                                srv.injectPointerButtonState(1, next)
+                            }
+                            if (next && pointerMode != ViewerPointerMode.TRACKPAD) {
+                                pointerMode = ViewerPointerMode.TRACKPAD
+                            }
+                            haptics.performKeyClick()
+                        },
+                        onScrollStep = { steps ->
+                            val cx = trackpadCursorX.roundToInt().coerceIn(0, (session.screenWidth - 1).coerceAtLeast(0))
+                            val cy = trackpadCursorY.roundToInt().coerceIn(0, (session.screenHeight - 1).coerceAtLeast(0))
+                            SnapLinuxDesktopSessionManager.activeXServer?.injectScrollWheel(cx, cy, verticalSteps = steps, horizontalSteps = 0)
+                            haptics.performKeyClick()
+                        },
+                        onOpenQuickMenu = {
+                            SnapLinuxDesktopSessionManager.setPureFullscreenQuickMenuOpen(true)
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
                     )
                 }
 

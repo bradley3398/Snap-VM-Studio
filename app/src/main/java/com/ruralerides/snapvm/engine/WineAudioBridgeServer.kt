@@ -64,6 +64,7 @@ object WineAudioBridgeServer {
         val logLine: String
     )
 
+    private val lifecycleLock = Any()
     private val running = AtomicBoolean(false)
     private val watchdogActive = AtomicBoolean(false)
     @Volatile
@@ -73,6 +74,7 @@ object WineAudioBridgeServer {
     @Volatile
     private var watchdogThread: Thread? = null
     private val activeClients = CopyOnWriteArrayList<Socket>()
+    private const val MAX_ACTIVE_CLIENTS = 32
 
     @Volatile
     private var activeEndpoint: String = "$DEFAULT_PULSE_HOST:$DEFAULT_PULSE_PORT"
@@ -148,12 +150,14 @@ object WineAudioBridgeServer {
 
     fun currentServerEndpoint(): String = activeEndpoint
 
+    fun activeClientCount(): Int = activeClients.size
+
     fun start(
         preferredPort: Int = DEFAULT_PULSE_PORT,
         onLog: ((String) -> Unit)? = null
-    ): Boolean {
+    ): Boolean = synchronized(lifecycleLock) {
         if (isRunning()) {
-            return true
+            return@synchronized true
         }
         val addr = InetAddress.getByName(DEFAULT_PULSE_HOST)
         val boundSocket = runCatching {
@@ -189,6 +193,14 @@ object WineAudioBridgeServer {
         ) {
             while (running.get() && !boundSocket.isClosed) {
                 val client = runCatching { boundSocket.accept() }.getOrNull() ?: break
+                if (!running.get()) {
+                    runCatching { client.close() }
+                    break
+                }
+                if (activeClients.size >= MAX_ACTIVE_CLIENTS) {
+                    runCatching { client.close() }
+                    continue
+                }
                 activeClients.add(client)
                 thread(start = true, isDaemon = true, name = "SnapVmAudioClient-${client.port}") {
                     handleAudioClient(client)
@@ -196,7 +208,7 @@ object WineAudioBridgeServer {
             }
         }
         ensureWatchdogRunning()
-        return true
+        return@synchronized true
     }
 
     /**
@@ -245,12 +257,12 @@ object WineAudioBridgeServer {
     /**
      * Cleanly restarts the PulseAudio bridge after an Android audio-focus loss / Bluetooth switch.
      */
-    fun restartAfterAudioFocusLoss(preferredPort: Int = desiredPort): Boolean {
+    fun restartAfterAudioFocusLoss(preferredPort: Int = desiredPort): Boolean = synchronized(lifecycleLock) {
         val keepWatchdog = watchdogActive.get()
         stop(stopWatchdog = false)
         val ok = start(preferredPort)
         if (keepWatchdog) ensureWatchdogRunning()
-        return ok
+        ok
     }
 
     fun applyLatencyPreset(preset: AudioLatencyPreset) {
@@ -258,7 +270,7 @@ object WineAudioBridgeServer {
         resetAudioUnderrunCounter()
     }
 
-    fun stop(stopWatchdog: Boolean = true) {
+    fun stop(stopWatchdog: Boolean = true) = synchronized(lifecycleLock) {
         if (stopWatchdog) {
             watchdogActive.set(false)
             watchdogThread?.interrupt()

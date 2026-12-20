@@ -2679,35 +2679,14 @@ object WineContainerConfigStore {
         }
         ContainerLockManager.atomicWriteText(File(prefixDir, "dxvk.conf"), dxvkConf, Charsets.UTF_8)
 
-        // 2b. Stage installed DirectX wrapper DLLs into prefix matching config.dxWrapper
-        if (config.dxWrapper != WineDxWrapperOption.WINED3D_OPENGL && config.dxWrapper != WineDxWrapperOption.WINED3D_VULKAN) {
-            runCatching {
-                when (config.dxWrapper) {
-                    WineDxWrapperOption.DXVK_SAREK -> {
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_sarek"), prefixDir)
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_legacy"), prefixDir)
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
-                    }
-                    WineDxWrapperOption.DXVK_GPLASYNC -> {
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_gplasync"), prefixDir)
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
-                    }
-                    WineDxWrapperOption.DXVK_STANDARD -> {
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
-                    }
-                    WineDxWrapperOption.VKD3D_PROTON -> {
-                        val c1 = WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk_gplasync"), prefixDir)
-                        if (c1 == 0) WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_dxvk"), prefixDir)
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_vkd3d"), prefixDir)
-                    }
-                    WineDxWrapperOption.CNC_DDRAW,
-                    WineDxWrapperOption.DGVOODOO2_WRAPPER -> {
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_d7vk"), prefixDir)
-                        WineFixesAndDxToolkit.deployPackDllsIntoPrefix(File(filesDir, "wine_d8vk_ddraw"), prefixDir)
-                    }
-                    else -> Unit
-                }
-            }
+        // 2b. PE-verified auto-staging of downloaded Wine packs + WineD3D builtin rollback + manifest cache
+        runCatching {
+            WineAutoDllManager.syncPrefixDlls(
+                filesDir = filesDir,
+                prefixDir = prefixDir,
+                config = config,
+                isArm64EcRuntime = false
+            )
         }
 
         // 3. Write Wine Direct3D GPU Spoof, Branded Theme, Controller, Productivity & Steam Registry Patch

@@ -1661,6 +1661,34 @@ object SnapLinuxContainerEngine {
                 }
             }
         }
+        syncGuestTimezoneToDevice(distroRoot)
+    }
+
+    /**
+     * Synchronizes guest `/etc/timezone` and `/etc/localtime` to the Android host's active
+     * IANA timezone so desktop clocks, logs, browsers, and terminals match the device.
+     */
+    fun syncGuestTimezoneToDevice(
+        distroRoot: File,
+        timezoneId: String = java.util.TimeZone.getDefault().id
+    ): String {
+        val safeTz = timezoneId.trim().takeIf {
+            it.isNotEmpty() && !it.contains("..") && it.matches(Regex("[A-Za-z0-9_+\\-/]+"))
+        } ?: "UTC"
+        runCatching {
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/timezone", "$safeTz\n")
+            val zoneInfoFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/share/zoneinfo/$safeTz")
+            if (zoneInfoFile.isFile) {
+                val localtimeFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/localtime")
+                localtimeFile.parentFile?.mkdirs()
+                RootfsSafeIo.unlinkQuietly(localtimeFile.toPath())
+                java.nio.file.Files.createSymbolicLink(
+                    localtimeFile.toPath(),
+                    java.nio.file.Paths.get("/usr/share/zoneinfo/$safeTz")
+                )
+            }
+        }
+        return safeTz
     }
 
     /**
@@ -2081,8 +2109,11 @@ object SnapLinuxContainerEngine {
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/apk/repositories", nextBody)
         }
 
-        // 2. Crisp HiDPI + FreeType LCD Subpixel + PulseAudio + SnapShared profile
+        // 2. Crisp HiDPI (NO double-scaling: Xft.dpi carries fractional scale, GDK_DPI_SCALE compensates integer GDK_SCALE only)
         val clampedDpi = dpi.coerceIn(96, 240)
+        val intGdkScale = if (scaleFactor >= 1.75f) 2 else 1
+        val compensatedGdkDpiScale = String.format(Locale.US, "%.3f", 1.0f / intGdkScale.toFloat())
+        val deviceTz = syncGuestTimezoneToDevice(distroRoot)
         RootfsSafeIo.safeWriteRootfsText(
             distroRoot,
             "etc/profile.d/snapvm_hidpi.sh",
@@ -2090,10 +2121,12 @@ object SnapLinuxContainerEngine {
                 appendLine("#!/bin/sh")
                 appendLine("export DISPLAY=\"\${DISPLAY:-127.0.0.1:${SnapDisplayPortPool.LINUX_DISPLAY_MIN}}\"")
                 appendLine("export PULSE_SERVER=\"tcp:127.0.0.1:4713\"")
-                appendLine("export GDK_SCALE=\"${scaleFactor.toInt().coerceIn(1, 2)}\"")
-                appendLine("export GDK_DPI_SCALE=\"${String.format(Locale.US, "%.2f", clampedDpi / 96f)}\"")
+                appendLine("export TZ=\"\${TZ:-$deviceTz}\"")
+                appendLine("export GDK_SCALE=\"$intGdkScale\"")
+                appendLine("export GDK_DPI_SCALE=\"$compensatedGdkDpiScale\"")
+                appendLine("export XFT_DPI=\"$clampedDpi\"")
                 appendLine("export QT_AUTO_SCREEN_SCALE_FACTOR=\"0\"")
-                appendLine("export QT_SCALE_FACTOR=\"${String.format(Locale.US, "%.2f", scaleFactor)}\"")
+                appendLine("export QT_SCALE_FACTOR=\"${String.format(Locale.US, "%.2f", scaleFactor.coerceIn(1.0f, 2.0f))}\"")
                 appendLine("export FREETYPE_PROPERTIES=\"truetype:interpreter-version=40 cff:no-stem-darkening=0\"")
                 appendLine("export SNAPSHARED=\"/root/SnapShared\"")
                 appendLine("export SNAPSHARED_HOST=\"${sharedHost.absolutePath}\"")

@@ -138,6 +138,7 @@ object SnapOsThemeAndBrandingEngine {
         screenHeight: Int = 720,
         isAdrenoGpu: Boolean = false,
         enableMangoHud: Boolean = false,
+        use24HourClock: Boolean = false,
         onWarn: (String) -> Unit = {}
     ) {
         val clampedDpi = dpi.coerceIn(96, 240)
@@ -209,7 +210,7 @@ object SnapOsThemeAndBrandingEngine {
 
         // 5. Pre-wired XFCE4 per-channel XMLs (borderless xfdesktop + 4-mode layout switcher + Aero shortcuts)
         safeStep("xfce4_xmls") {
-            writeXfce4PerChannelXmls(distroRoot, clampedDpi, desktopLayout, screenWidth, screenHeight)
+            writeXfce4PerChannelXmls(distroRoot, clampedDpi, desktopLayout, screenWidth, screenHeight, use24HourClock)
         }
         safeStep("compositor_panel_guards") {
             writeCompositorAndPanelGuards(distroRoot)
@@ -295,6 +296,19 @@ object SnapOsThemeAndBrandingEngine {
         }
         scrollbar slider:hover {
             background-color: ${theme.primaryAccentHex};
+        }
+        /* Keep desktop icon labels readable without 2-character truncation */
+        XfdesktopIconView.view {
+            -XfdesktopIconView-cell-spacing: 4;
+            -XfdesktopIconView-cell-padding: 6;
+            -XfdesktopIconView-cell-text-width-proportion: 2.8;
+            -XfdesktopIconView-ellipsize-icon-labels: false;
+            color: #F1F5F9;
+            background-color: transparent;
+        }
+        XfdesktopIconView.view .label {
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+            font-size: 9pt;
         }
     """.trimIndent() + "\n"
 
@@ -626,7 +640,8 @@ object SnapOsThemeAndBrandingEngine {
         desktopLayout: SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout =
             SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.SNAPOS_FLAGSHIP_WIN11,
         screenWidth: Int = 1280,
-        screenHeight: Int = 720
+        screenHeight: Int = 720,
+        use24HourClock: Boolean = false
     ) {
         val xfconfRel = "root/.config/xfce4/xfconf/xfce-perchannel-xml"
         val cursorPx = if (dpi >= 144) 32 else 24
@@ -692,7 +707,8 @@ object SnapOsThemeAndBrandingEngine {
             SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(
                 layout = desktopLayout,
                 screenWidth = screenWidth,
-                screenHeight = screenHeight
+                screenHeight = screenHeight,
+                use24HourClock = use24HourClock
             )
         )
     }
@@ -861,17 +877,58 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent(),
             "snap-store" to """
                 #!/bin/sh
-                echo "=== SnapStore Package Hub (Safe CLI Mode) ==="
-                if [ -n "${'$'}DISPLAY" ] && command -v xdpyinfo >/dev/null 2>&1 && xdpyinfo 2>/dev/null | grep -qi "XInputExtension"; then
-                  echo "Display XI2: ready"
+                ACTION="${'$'}{1:-status}"
+                shift 2>/dev/null || true
+                echo "=== SnapStore Package Hub (CLI) ==="
+                if command -v apk >/dev/null 2>&1; then
+                  PM="apk"
+                elif command -v apt-get >/dev/null 2>&1; then
+                  PM="apt"
+                elif command -v pacman >/dev/null 2>&1; then
+                  PM="pacman"
+                elif command -v dnf >/dev/null 2>&1; then
+                  PM="dnf"
                 else
-                  echo "Display XI2: unavailable — using non-Zenity CLI fallback"
+                  echo "No supported package manager found."; exit 1
                 fi
-                if command -v apk >/dev/null 2>&1; then echo "Package manager: apk (Alpine)"; apk info | head -n 20
-                elif command -v apt-get >/dev/null 2>&1; then echo "Package manager: apt-get (Debian/Ubuntu)"; dpkg -l | head -n 25
-                elif command -v pacman >/dev/null 2>&1; then echo "Package manager: pacman (Arch)"; pacman -Q | head -n 25
-                elif command -v dnf >/dev/null 2>&1; then echo "Package manager: dnf (Fedora)"; rpm -qa | head -n 25
-                fi
+                case "${'$'}ACTION" in
+                  search)
+                    Q="${'$'}*"
+                    [ -z "${'$'}Q" ] && { echo "Usage: snap-store search <query>"; exit 1; }
+                    case "${'$'}PM" in
+                      apk) apk search "${'$'}Q" | head -n 40 ;;
+                      apt) apt-cache search "${'$'}Q" | head -n 40 ;;
+                      pacman) pacman -Ss "${'$'}Q" | head -n 40 ;;
+                      dnf) dnf search "${'$'}Q" | head -n 40 ;;
+                    esac ;;
+                  install)
+                    [ -z "${'$'}*" ] && { echo "Usage: snap-store install <pkg...>"; exit 1; }
+                    case "${'$'}PM" in
+                      apk) apk update && apk add "${'$'}@" ;;
+                      apt) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "${'$'}@" ;;
+                      pacman) pacman -Sy --noconfirm "${'$'}@" ;;
+                      dnf) dnf install -y "${'$'}@" ;;
+                    esac ;;
+                  update)
+                    case "${'$'}PM" in
+                      apk) apk update && apk upgrade ;;
+                      apt) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y ;;
+                      pacman) pacman -Syu --noconfirm ;;
+                      dnf) dnf upgrade -y ;;
+                    esac ;;
+                  catalog)
+                    echo "Stacks: python_ai, web_node, systems_c_rust, java_kotlin, devops_cloud, data_science, sec_re, creator_media, retro_gaming"
+                    echo "Usage: snap-store search <term> | snap-store install <pkg> | snap-store update" ;;
+                  *)
+                    echo "Package manager: ${'$'}PM"
+                    echo "Commands: snap-store catalog | search <term> | install <pkg...> | update"
+                    case "${'$'}PM" in
+                      apk) apk info | head -n 20 ;;
+                      apt) dpkg -l | grep '^ii' | head -n 20 ;;
+                      pacman) pacman -Q | head -n 20 ;;
+                      dnf) rpm -qa | head -n 20 ;;
+                    esac ;;
+                esac
             """.trimIndent(),
             "snap-ai" to """
                 #!/bin/sh

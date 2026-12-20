@@ -1236,11 +1236,15 @@ class WinlatorXServer(
             ))
 
             // Button transitions: VNC bits 0=Left(1), 1=Middle(2), 2=Right(3), 3=WheelUp(4), 4=WheelDown(5)
+            // X11 protocol requires ButtonPress/ButtonRelease `state` to reflect the mask JUST PRIOR to the event.
+            var runningMask = prevMask
             for (bit in 0..4) {
-                val wasDown = (prevMask and (1 shl bit)) != 0
-                val isDown = (buttonMask and (1 shl bit)) != 0
+                val bitFlag = 1 shl bit
+                val wasDown = (prevMask and bitFlag) != 0
+                val isDown = (buttonMask and bitFlag) != 0
                 if (wasDown != isDown) {
                     val xButton = bit + 1
+                    val priorState = vncMaskToX11State(runningMask)
                     val canTakeFocus = target.id != ROOT_WINDOW_ID &&
                         !target.overrideRedirect &&
                         !target.isPopupOrMenu &&
@@ -1269,8 +1273,9 @@ class WinlatorXServer(
                         rootY = clampedY,
                         eventX = clampedX - absX,
                         eventY = clampedY - absY,
-                        state = xState
+                        state = priorState
                     ))
+                    runningMask = if (isDown) (runningMask or bitFlag) else (runningMask and bitFlag.inv())
                 }
             }
         }
@@ -6095,6 +6100,8 @@ class WinlatorXServer(
                 reorderParentChildrenByLayer(rootWin)
             }
         } else if (win.isDockWindow) {
+            if (win.width > fbW) win.width = fbW
+            if (win.height > fbH) win.height = fbH
             when {
                 win.strutTop > 0 -> {
                     win.y = 0
@@ -6113,6 +6120,8 @@ class WinlatorXServer(
                     if (win.height >= fbH - 4) win.y = 0
                 }
             }
+            win.x = win.x.coerceIn(0, (fbW - win.width).coerceAtLeast(0))
+            win.y = win.y.coerceIn(0, (fbH - win.height).coerceAtLeast(0))
             windows[ROOT_WINDOW_ID]?.let { rootWin ->
                 reorderParentChildrenByLayer(rootWin)
             }
