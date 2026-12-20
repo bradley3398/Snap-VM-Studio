@@ -1120,6 +1120,157 @@ class WinlatorXServerProtocolTest {
             xServer.stop()
         }
     }
+
+    @Test
+    fun `WinlatorXServer implements XShape 1_1 and X-Resource 1_2 wire protocol extensions for xfwm4`() {
+        val xServer = WinlatorXServer(
+            screenWidth = 1024,
+            screenHeight = 768,
+            displayNumber = findFreeDisplayOffset(),
+            containerName = "XShape and XRes Protocol Test"
+        )
+        assertTrue(xServer.start())
+        try {
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val xidBase = performX11Handshake(out, dis)
+
+                // seq=1: QueryExtension("SHAPE")
+                writeRequest(out, opcode = 98, dataByte = 0, body = queryExtensionBody("SHAPE"))
+                val shapeExt = readNextReply(dis, expectedSeq = 1)
+                assertEquals(1, shapeExt.header32[8].toInt() and 0xFF)
+                val shapeOp = shapeExt.header32[9].toInt() and 0xFF
+                val shapeEventBase = shapeExt.header32[10].toInt() and 0xFF
+                assertEquals(WinlatorXServer.SHAPE_OPCODE, shapeOp)
+                assertEquals(WinlatorXServer.SHAPE_EVENT_BASE, shapeEventBase)
+
+                // seq=2: QueryExtension("X-Resource")
+                writeRequest(out, opcode = 98, dataByte = 0, body = queryExtensionBody("X-Resource"))
+                val xresExt = readNextReply(dis, expectedSeq = 2)
+                assertEquals(1, xresExt.header32[8].toInt() and 0xFF)
+                val xresOp = xresExt.header32[9].toInt() and 0xFF
+                assertEquals(WinlatorXServer.XRES_OPCODE, xresOp)
+
+                // seq=3: ShapeQueryVersion -> 1.1
+                writeRequest(out, opcode = shapeOp, dataByte = 0)
+                val shapeVer = readNextReply(dis, expectedSeq = 3)
+                val svBuf = ByteBuffer.wrap(shapeVer.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(1, svBuf.getShort(8).toInt() and 0xFFFF)
+                assertEquals(1, svBuf.getShort(10).toInt() and 0xFFFF)
+
+                // seq=4: CreateWindow(winId = xidBase | 1, 200x120)
+                val winId = xidBase or 1
+                val createWinBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(10); putShort(20); putShort(200); putShort(120)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 24, body = createWinBody.array())
+
+                // seq=5: ShapeSelectInput(winId, enable=1)
+                val selectBody = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); put(1); put(0); putShort(0)
+                }
+                writeRequest(out, opcode = shapeOp, dataByte = 6, body = selectBody.array())
+
+                // seq=6: ShapeInputSelected(winId) -> dataByte == 1
+                writeRequest(out, opcode = shapeOp, dataByte = 7, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+                val selReply = readNextReply(dis, expectedSeq = 6)
+                assertEquals(1, selReply.dataByte)
+
+                // seq=7: ShapeRectangles(Set, Bounding, winId, xOff=4, yOff=6, rect=[0,0,100,50])
+                val rectBody = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put(0) // ShapeSet
+                    put(0) // ShapeBounding
+                    put(3) // YXBanded
+                    put(0) // pad
+                    putInt(winId)
+                    putShort(4); putShort(6)
+                    putShort(0); putShort(0); putShort(100); putShort(50)
+                }
+                writeRequest(out, opcode = shapeOp, dataByte = 1, body = rectBody.array())
+
+                // seq=8: ShapeQueryExtents(winId) -> boundingShaped=1, extents=(4,6,100,50) + ShapeNotify event delivered
+                writeRequest(out, opcode = shapeOp, dataByte = 5, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(winId).array())
+                val extReply = readNextReply(dis, expectedSeq = 8)
+                assertTrue("ShapeNotify event must be emitted to subscribed client", extReply.observedEvents.contains(shapeEventBase))
+                val exBuf = ByteBuffer.wrap(extReply.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(1, extReply.header32[8].toInt() and 0xFF) // boundingShaped
+                assertEquals(0, extReply.header32[9].toInt() and 0xFF) // clipShaped
+                assertEquals(4, exBuf.getShort(12).toInt())
+                assertEquals(6, exBuf.getShort(14).toInt())
+                assertEquals(100, exBuf.getShort(16).toInt() and 0xFFFF)
+                assertEquals(50, exBuf.getShort(18).toInt() and 0xFFFF)
+
+                // seq=9: ShapeGetRectangles(winId, Bounding)
+                val getRectsBody = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); put(0); put(0); putShort(0)
+                }
+                writeRequest(out, opcode = shapeOp, dataByte = 8, body = getRectsBody.array())
+                val rectsReply = readNextReply(dis, expectedSeq = 9)
+                assertEquals(1, ByteBuffer.wrap(rectsReply.header32).order(ByteOrder.LITTLE_ENDIAN).getInt(8))
+                assertEquals(8, rectsReply.payload.size)
+                val rp = ByteBuffer.wrap(rectsReply.payload).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(4, rp.getShort(0).toInt())
+                assertEquals(6, rp.getShort(2).toInt())
+                assertEquals(100, rp.getShort(4).toInt() and 0xFFFF)
+                assertEquals(50, rp.getShort(6).toInt() and 0xFFFF)
+
+                // seq=10: XResQueryVersion(1, 2) -> 1.2
+                writeRequest(out, opcode = xresOp, dataByte = 0, body = byteArrayOf(1, 2, 0, 0))
+                val xresVer = readNextReply(dis, expectedSeq = 10)
+                val xvBuf = ByteBuffer.wrap(xresVer.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(1, xvBuf.getShort(8).toInt() and 0xFFFF)
+                assertEquals(2, xvBuf.getShort(10).toInt() and 0xFFFF)
+
+                // seq=11: XResQueryClients -> contains active client xidBase
+                writeRequest(out, opcode = xresOp, dataByte = 1)
+                val clientsReply = readNextReply(dis, expectedSeq = 11)
+                val numClients = ByteBuffer.wrap(clientsReply.header32).order(ByteOrder.LITTLE_ENDIAN).getInt(8)
+                assertTrue("Expected at least 1 active XRes client", numClients >= 1)
+                assertEquals(numClients * 8, clientsReply.payload.size)
+                assertEquals(xidBase, ByteBuffer.wrap(clientsReply.payload).order(ByteOrder.LITTLE_ENDIAN).getInt(0))
+
+                // seq=12: InternAtom("_NET_WM_PID")
+                writeRequest(out, opcode = 16, dataByte = 0, body = internAtomBody("_NET_WM_PID"))
+                val pidAtomReply = readNextReply(dis, expectedSeq = 12)
+                val pidAtom = ByteBuffer.wrap(pidAtomReply.header32).order(ByteOrder.LITTLE_ENDIAN).getInt(8)
+                assertTrue(pidAtom > 0)
+
+                // seq=13: ChangeProperty(winId, _NET_WM_PID, CARDINAL=6, format=32, value=4242)
+                val propBody = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winId); putInt(pidAtom); putInt(6) // CARDINAL
+                    put(32); put(0); putShort(0)
+                    putInt(1) // num items
+                    putInt(4242)
+                }
+                writeRequest(out, opcode = 18, dataByte = 0, body = propBody.array())
+
+                // seq=14: XResQueryClientIds(spec=[winId, CLIENT_XID | LOCAL_CLIENT_PID])
+                val clientIdsBody = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(1) // num_specs
+                    putInt(winId)
+                    putInt(0x3) // CLIENT_XID (0x1) | LOCAL_CLIENT_PID (0x2)
+                }
+                writeRequest(out, opcode = xresOp, dataByte = 4, body = clientIdsBody.array())
+                val idsReply = readNextReply(dis, expectedSeq = 14)
+                val numIds = ByteBuffer.wrap(idsReply.header32).order(ByteOrder.LITTLE_ENDIAN).getInt(8)
+                assertEquals("Expected CLIENT_XID and LOCAL_CLIENT_PID entries", 2, numIds)
+                assertEquals(32, idsReply.payload.size)
+                val ip = ByteBuffer.wrap(idsReply.payload).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(0x1, ip.getInt(4))
+                assertEquals(4, ip.getInt(8))
+                assertEquals(xidBase, ip.getInt(12))
+                assertEquals(0x2, ip.getInt(20))
+                assertEquals(4, ip.getInt(24))
+                assertEquals(4242, ip.getInt(28))
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
 }
 
 

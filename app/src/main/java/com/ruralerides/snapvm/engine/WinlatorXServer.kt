@@ -458,7 +458,14 @@ class WinlatorXServer(
         val properties: ConcurrentHashMap<Int, XProperty> = ConcurrentHashMap(),
         val children: CopyOnWriteArrayList<Int> = CopyOnWriteArrayList(),
         var backingBitmap: Bitmap? = null,
-        var cachedCanvas: Canvas? = null
+        var cachedCanvas: Canvas? = null,
+        var boundingShaped: Boolean = false,
+        var clipShaped: Boolean = false,
+        var inputShaped: Boolean = false,
+        var boundingRects: List<Rect>? = null,
+        var clipRects: List<Rect>? = null,
+        var inputRects: List<Rect>? = null,
+        val shapeSelectClients: ConcurrentHashMap<X11ClientSession, Boolean> = ConcurrentHashMap()
     )
 
     data class XProperty(
@@ -3370,6 +3377,8 @@ class WinlatorXServer(
             // Client #0 must NEVER get resourceIdBase=0 (0 collides with None, Colormap 0x20, Visual 0x21, RootWindow 0x40!)
             val resourceIdBase = ((client.clientId + 1) and 0x1FF) shl 21
             val resourceIdMask = 0x001FFFFF
+            client.resourceIdBase = resourceIdBase
+            client.resourceIdMask = resourceIdMask
             writeSetupSuccessReply(client, resourceIdBase, resourceIdMask)
             onLog("SYSTEM", "[SNAPVM-X11] Wine X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
             onClientConnected?.invoke(client.clientId)
@@ -3450,6 +3459,7 @@ class WinlatorXServer(
                 if (w.clientEventMasks.remove(client) != null) {
                     w.eventMask = w.clientEventMasks.values.fold(0) { acc, m -> acc or m }
                 }
+                w.shapeSelectClients.remove(client)
             }
             if (running.get()) {
                 val ownedWinIds = windows.values
@@ -4945,6 +4955,18 @@ class WinlatorXServer(
                             reply.put(8, 0)
                         }
                     }
+                    "SHAPE" -> {
+                        reply.put(8, 1)
+                        reply.put(9, SHAPE_OPCODE.toByte())
+                        reply.put(10, SHAPE_EVENT_BASE.toByte())
+                        reply.put(11, SHAPE_ERROR_BASE.toByte())
+                    }
+                    "X-Resource" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XRES_OPCODE.toByte())
+                        reply.put(10, XRES_EVENT_BASE.toByte())
+                        reply.put(11, XRES_ERROR_BASE.toByte())
+                    }
                     else -> {
                         reply.put(8, 0) // present = false
                     }
@@ -5541,6 +5563,16 @@ class WinlatorXServer(
                 }
             }
 
+            SHAPE_OPCODE -> { // XShape 1.1 (nonrectangular window bounding/clip/input shapes)
+                client.annotateLastOp("SHAPE(min=$dataByte)")
+                handleShapeRequest(client, dataByte, body, seq)
+            }
+
+            XRES_OPCODE -> { // X-Resource 1.2 (client resource inspection & PID resolution)
+                client.annotateLastOp("XRES(min=$dataByte)")
+                handleXResRequest(client, dataByte, body, seq)
+            }
+
             else -> {
                 // Standard fire-and-forget core X11 opcodes need no reply; log any unexpected opcode once
                 val knownNoReply = opcode in setOf(
@@ -5554,6 +5586,447 @@ class WinlatorXServer(
                     val kind = if (opcode >= 128) "extension" else "core"
                     onLog(stream, "[SNAPVM-X11-WARN] Unhandled $kind X11 opcode $opcode (len=${body.size})")
                 }
+            }
+        }
+    }
+
+    private fun shapeBoundsOf(rects: List<Rect>?, defaultW: Int, defaultH: Int): Rect {
+        if (rects == null) return Rect(0, 0, defaultW.coerceAtLeast(0), defaultH.coerceAtLeast(0))
+        if (rects.isEmpty()) return Rect(0, 0, 0, 0)
+        var minX = Int.MAX_VALUE
+        var minY = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var maxY = Int.MIN_VALUE
+        for (r in rects) {
+            if (r.left < minX) minX = r.left
+            if (r.top < minY) minY = r.top
+            if (r.right > maxX) maxX = r.right
+            if (r.bottom > maxY) maxY = r.bottom
+        }
+        return Rect(minX, minY, maxX.coerceAtLeast(minX), maxY.coerceAtLeast(minY))
+    }
+
+    private fun applyWindowShape(
+        win: XWindow,
+        kind: Int,
+        op: Int,
+        incoming: List<Rect>?
+    ) {
+        val current = when (kind) {
+            0 -> win.boundingRects ?: listOf(Rect(0, 0, win.width, win.height))
+            1 -> win.clipRects ?: listOf(Rect(0, 0, win.width, win.height))
+            2 -> win.inputRects ?: listOf(Rect(0, 0, win.width, win.height))
+            else -> return
+        }
+        val nextRects: List<Rect>? = if (incoming == null) {
+            null
+        } else {
+            when (op) {
+                0 -> incoming // ShapeSet
+                1 -> (current + incoming).distinct() // ShapeUnion
+                2 -> { // ShapeIntersect
+                    val out = mutableListOf<Rect>()
+                    for (a in current) {
+                        for (b in incoming) {
+                            val l = maxOf(a.left, b.left)
+                            val t = maxOf(a.top, b.top)
+                            val r = minOf(a.right, b.right)
+                            val bot = minOf(a.bottom, b.bottom)
+                            if (r > l && bot > t) out += Rect(l, t, r, bot)
+                        }
+                    }
+                    out
+                }
+                3 -> { // ShapeSubtract
+                    current.filterNot { a ->
+                        incoming.any { b ->
+                            b.left <= a.left && b.top <= a.top && b.right >= a.right && b.bottom >= a.bottom
+                        }
+                    }
+                }
+                else -> incoming
+            }
+        }
+        val isShaped = nextRects != null
+        when (kind) {
+            0 -> {
+                win.boundingShaped = isShaped
+                win.boundingRects = nextRects
+            }
+            1 -> {
+                win.clipShaped = isShaped
+                win.clipRects = nextRects
+            }
+            2 -> {
+                win.inputShaped = isShaped
+                win.inputRects = nextRects
+            }
+        }
+        if (win.shapeSelectClients.isNotEmpty()) {
+            val bounds = shapeBoundsOf(nextRects, win.width, win.height)
+            val ts = nextX11Timestamp()
+            for (subscriber in win.shapeSelectClients.keys) {
+                val ev = ByteBuffer.allocate(32).order(subscriber.byteOrder)
+                ev.put(0, SHAPE_EVENT_BASE.toByte())
+                ev.put(1, kind.toByte())
+                ev.putInt(4, win.id)
+                ev.putShort(8, bounds.left.toShort())
+                ev.putShort(10, bounds.top.toShort())
+                ev.putShort(12, (bounds.right - bounds.left).coerceAtLeast(0).toShort())
+                ev.putShort(14, (bounds.bottom - bounds.top).coerceAtLeast(0).toShort())
+                ev.putInt(16, ts)
+                ev.put(20, if (isShaped) 1 else 0)
+                subscriber.sendEvent(ev.array())
+            }
+        }
+    }
+
+    private fun handleShapeRequest(client: X11ClientSession, minorOpcode: Int, body: ByteArray, seq: Int) {
+        val bb = ByteBuffer.wrap(body).order(client.byteOrder)
+        when (minorOpcode) {
+            0 -> { // ShapeQueryVersion -> 1.1
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, 1) // major_version
+                reply.putShort(10, 1) // minor_version
+                sendReply(client, SHAPE_OPCODE, seq, reply.array())
+            }
+            1 -> { // ShapeRectangles
+                if (body.size < 12) return
+                val op = bb.get(0).toInt() and 0xFF
+                val destKind = bb.get(1).toInt() and 0xFF
+                val destWinId = bb.getInt(4)
+                val xOff = bb.getShort(8).toInt()
+                val yOff = bb.getShort(10).toInt()
+                val win = windows[destWinId] ?: return
+                val rectCount = (body.size - 12) / 8
+                val rects = ArrayList<Rect>(rectCount)
+                for (i in 0 until rectCount) {
+                    val off = 12 + i * 8
+                    val rx = bb.getShort(off).toInt() + xOff
+                    val ry = bb.getShort(off + 2).toInt() + yOff
+                    val rw = bb.getShort(off + 4).toInt() and 0xFFFF
+                    val rh = bb.getShort(off + 6).toInt() and 0xFFFF
+                    rects += Rect(rx, ry, rx + rw, ry + rh)
+                }
+                applyWindowShape(win, destKind, op, rects)
+            }
+            2 -> { // ShapeMask
+                if (body.size < 16) return
+                val op = bb.get(0).toInt() and 0xFF
+                val destKind = bb.get(1).toInt() and 0xFF
+                val destWinId = bb.getInt(4)
+                val xOff = bb.getShort(8).toInt()
+                val yOff = bb.getShort(10).toInt()
+                val srcPixmapId = bb.getInt(12)
+                val win = windows[destWinId] ?: return
+                if (srcPixmapId == 0) {
+                    applyWindowShape(win, destKind, 0, null)
+                } else {
+                    val pm = pixmaps[srcPixmapId]
+                    val w = pm?.width ?: win.width
+                    val h = pm?.height ?: win.height
+                    applyWindowShape(win, destKind, op, listOf(Rect(xOff, yOff, xOff + w, yOff + h)))
+                }
+            }
+            3 -> { // ShapeCombine
+                if (body.size < 16) return
+                val op = bb.get(0).toInt() and 0xFF
+                val destKind = bb.get(1).toInt() and 0xFF
+                val srcKind = bb.get(2).toInt() and 0xFF
+                val destWinId = bb.getInt(4)
+                val xOff = bb.getShort(8).toInt()
+                val yOff = bb.getShort(10).toInt()
+                val srcWinId = bb.getInt(12)
+                val destWin = windows[destWinId] ?: return
+                val srcWin = windows[srcWinId] ?: return
+                val srcRects = when (srcKind) {
+                    0 -> srcWin.boundingRects ?: listOf(Rect(0, 0, srcWin.width, srcWin.height))
+                    1 -> srcWin.clipRects ?: listOf(Rect(0, 0, srcWin.width, srcWin.height))
+                    2 -> srcWin.inputRects ?: listOf(Rect(0, 0, srcWin.width, srcWin.height))
+                    else -> listOf(Rect(0, 0, srcWin.width, srcWin.height))
+                }.map { Rect(it.left + xOff, it.top + yOff, it.right + xOff, it.bottom + yOff) }
+                applyWindowShape(destWin, destKind, op, srcRects)
+            }
+            4 -> { // ShapeOffset
+                if (body.size < 12) return
+                val destKind = bb.get(0).toInt() and 0xFF
+                val destWinId = bb.getInt(4)
+                val xOff = bb.getShort(8).toInt()
+                val yOff = bb.getShort(10).toInt()
+                val win = windows[destWinId] ?: return
+                val existing = when (destKind) {
+                    0 -> win.boundingRects
+                    1 -> win.clipRects
+                    2 -> win.inputRects
+                    else -> null
+                } ?: return
+                val shifted = existing.map { Rect(it.left + xOff, it.top + yOff, it.right + xOff, it.bottom + yOff) }
+                applyWindowShape(win, destKind, 0, shifted)
+            }
+            5 -> { // ShapeQueryExtents
+                val wid = if (body.size >= 4) bb.getInt(0) else ROOT_WINDOW_ID
+                val win = windows[wid]
+                val bBounds = if (win != null) shapeBoundsOf(win.boundingRects, win.width, win.height) else Rect(0, 0, 0, 0)
+                val cBounds = if (win != null) shapeBoundsOf(win.clipRects, win.width, win.height) else Rect(0, 0, 0, 0)
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.put(8, if (win?.boundingShaped == true) 1 else 0)
+                reply.put(9, if (win?.clipShaped == true) 1 else 0)
+                reply.putShort(12, bBounds.left.toShort())
+                reply.putShort(14, bBounds.top.toShort())
+                reply.putShort(16, (bBounds.right - bBounds.left).coerceAtLeast(0).toShort())
+                reply.putShort(18, (bBounds.bottom - bBounds.top).coerceAtLeast(0).toShort())
+                reply.putShort(20, cBounds.left.toShort())
+                reply.putShort(22, cBounds.top.toShort())
+                reply.putShort(24, (cBounds.right - cBounds.left).coerceAtLeast(0).toShort())
+                reply.putShort(26, (cBounds.bottom - cBounds.top).coerceAtLeast(0).toShort())
+                sendReply(client, SHAPE_OPCODE, seq, reply.array())
+            }
+            6 -> { // ShapeSelectInput
+                if (body.size < 5) return
+                val wid = bb.getInt(0)
+                val enable = (bb.get(4).toInt() and 0xFF) != 0
+                val win = windows[wid] ?: return
+                if (enable) {
+                    win.shapeSelectClients[client] = true
+                } else {
+                    win.shapeSelectClients.remove(client)
+                }
+            }
+            7 -> { // ShapeInputSelected
+                val wid = if (body.size >= 4) bb.getInt(0) else ROOT_WINDOW_ID
+                val enabled = windows[wid]?.shapeSelectClients?.containsKey(client) == true
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = if (enabled) 1 else 0)
+                sendReply(client, SHAPE_OPCODE, seq, reply.array())
+            }
+            8 -> { // ShapeGetRectangles
+                val wid = if (body.size >= 4) bb.getInt(0) else ROOT_WINDOW_ID
+                val kind = if (body.size >= 5) (bb.get(4).toInt() and 0xFF) else 0
+                val win = windows[wid]
+                val rects: List<Rect> = if (win == null) {
+                    emptyList()
+                } else {
+                    when (kind) {
+                        0 -> win.boundingRects ?: listOf(Rect(0, 0, win.width, win.height))
+                        1 -> win.clipRects ?: listOf(Rect(0, 0, win.width, win.height))
+                        2 -> win.inputRects ?: listOf(Rect(0, 0, win.width, win.height))
+                        else -> listOf(Rect(0, 0, win.width, win.height))
+                    }
+                }
+                val reply = allocateReply(client.byteOrder, 32 + rects.size * 8, seq, dataByte = 3 /* YXBanded */)
+                reply.putInt(8, rects.size)
+                reply.position(32)
+                for (r in rects) {
+                    reply.putShort(r.left.toShort())
+                    reply.putShort(r.top.toShort())
+                    reply.putShort((r.right - r.left).coerceAtLeast(0).toShort())
+                    reply.putShort((r.bottom - r.top).coerceAtLeast(0).toShort())
+                }
+                sendReply(client, SHAPE_OPCODE, seq, reply.array())
+            }
+        }
+    }
+
+    private fun resolveClientPid(clientXid: Int, clientBase: Int): Int {
+        val pidAtom = atomsByName["_NET_WM_PID"]
+        if (pidAtom != null) {
+            val directProp = windows[clientXid]?.properties?.get(pidAtom)
+            if (directProp != null && directProp.data.size >= 4) {
+                val pid = ByteBuffer.wrap(directProp.data).order(ByteOrder.LITTLE_ENDIAN).int
+                if (pid > 0) return pid
+            }
+            if (clientBase != 0) {
+                for (w in windows.values) {
+                    if ((w.id and 0x001FFFFF.inv()) == clientBase) {
+                        val prop = w.properties[pidAtom]
+                        if (prop != null && prop.data.size >= 4) {
+                            val pid = ByteBuffer.wrap(prop.data).order(ByteOrder.LITTLE_ENDIAN).int
+                            if (pid > 0) return pid
+                        }
+                    }
+                }
+            }
+        }
+        val targetClient = clients.firstOrNull { !it.closed.get() && it.resourceIdBase == clientBase }
+        val peerPid = runCatching { targetClient?.localSocket?.peerCredentials?.pid ?: 0 }.getOrDefault(0)
+        return if (peerPid > 0) peerPid else 0
+    }
+
+    private fun ensureAtom(name: String): Int {
+        atomsByName[name]?.let { return it }
+        val assigned = nextAtomId.getAndIncrement()
+        val prev = atomsByName.putIfAbsent(name, assigned)
+        if (prev != null) return prev
+        atomsById[assigned] = name
+        return assigned
+    }
+
+    private fun handleXResRequest(client: X11ClientSession, minorOpcode: Int, body: ByteArray, seq: Int) {
+        val bb = ByteBuffer.wrap(body).order(client.byteOrder)
+        when (minorOpcode) {
+            0 -> { // XResQueryVersion -> 1.2
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putShort(8, 1) // server_major
+                reply.putShort(10, 2) // server_minor
+                sendReply(client, XRES_OPCODE, seq, reply.array())
+            }
+            1 -> { // XResQueryClients
+                val activeClients = clients.filter { !it.closed.get() && it.resourceIdBase != 0 }
+                val reply = allocateReply(client.byteOrder, 32 + activeClients.size * 8, seq, dataByte = 0)
+                reply.putInt(8, activeClients.size)
+                reply.position(32)
+                for (c in activeClients) {
+                    reply.putInt(c.resourceIdBase)
+                    reply.putInt(c.resourceIdMask)
+                }
+                sendReply(client, XRES_OPCODE, seq, reply.array())
+            }
+            2 -> { // XResQueryClientResources
+                val xid = if (body.size >= 4) bb.getInt(0) else 0
+                val base = xid and 0x001FFFFF.inv()
+                val winCount = windows.keys.count { it != ROOT_WINDOW_ID && (it and 0x001FFFFF.inv()) == base }
+                val pixCount = pixmaps.keys.count { (it and 0x001FFFFF.inv()) == base }
+                val gcCount = gcs.keys.count { (it and 0x001FFFFF.inv()) == base }
+                val types = mutableListOf<Pair<Int, Int>>()
+                if (winCount > 0) types += (atomsByName["WINDOW"] ?: 33) to winCount
+                if (pixCount > 0) types += (atomsByName["PIXMAP"] ?: 20) to pixCount
+                if (gcCount > 0) types += ensureAtom("GC") to gcCount
+                val reply = allocateReply(client.byteOrder, 32 + types.size * 8, seq, dataByte = 0)
+                reply.putInt(8, types.size)
+                reply.position(32)
+                for ((atomId, count) in types) {
+                    reply.putInt(atomId)
+                    reply.putInt(count)
+                }
+                sendReply(client, XRES_OPCODE, seq, reply.array())
+            }
+            3 -> { // XResQueryClientPixmapBytes
+                val xid = if (body.size >= 4) bb.getInt(0) else 0
+                val base = xid and 0x001FFFFF.inv()
+                var totalBytes = 0L
+                for ((pid, pm) in pixmaps) {
+                    if ((pid and 0x001FFFFF.inv()) == base) {
+                        totalBytes += pm.width.toLong() * pm.height.toLong() * 4L
+                    }
+                }
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
+                reply.putInt(8, (totalBytes and 0xFFFFFFFFL).toInt())
+                reply.putInt(12, ((totalBytes ushr 32) and 0xFFFFFFFFL).toInt())
+                sendReply(client, XRES_OPCODE, seq, reply.array())
+            }
+            4 -> { // XResQueryClientIds (XRes 1.2)
+                val numSpecs = if (body.size >= 4) bb.getInt(0).coerceIn(0, (body.size - 4) / 8) else 0
+                val out = ByteArrayOutputStream()
+                val tmp = ByteBuffer.allocate(16).order(client.byteOrder)
+                var numIds = 0
+                for (i in 0 until numSpecs) {
+                    val off = 4 + i * 8
+                    val specClient = bb.getInt(off)
+                    val specMask = bb.getInt(off + 4)
+                    val targetBases: List<Int> = if (specClient == 0) {
+                        clients.filter { !it.closed.get() && it.resourceIdBase != 0 }.map { it.resourceIdBase }
+                    } else {
+                        val b = specClient and 0x001FFFFF.inv()
+                        if (b != 0) listOf(b) else emptyList()
+                    }
+                    for (base in targetBases) {
+                        if ((specMask and 0x1) != 0) { // XRES_CLIENT_ID_MASK_CLIENT_XID
+                            tmp.clear()
+                            tmp.putInt(if (specClient != 0) specClient else base)
+                            tmp.putInt(0x1)
+                            tmp.putInt(4) // length in bytes
+                            tmp.putInt(base)
+                            out.write(tmp.array())
+                            numIds++
+                        }
+                        if ((specMask and 0x2) != 0) { // XRES_CLIENT_ID_MASK_LOCAL_CLIENT_PID
+                            val pid = resolveClientPid(specClient, base)
+                            if (pid > 0) {
+                                tmp.clear()
+                                tmp.putInt(if (specClient != 0) specClient else base)
+                                tmp.putInt(0x2)
+                                tmp.putInt(4) // length in bytes
+                                tmp.putInt(pid)
+                                out.write(tmp.array())
+                                numIds++
+                            }
+                        }
+                    }
+                }
+                val payload = out.toByteArray()
+                val reply = allocateReply(client.byteOrder, 32 + payload.size, seq, dataByte = 0)
+                reply.putInt(8, numIds)
+                if (payload.isNotEmpty()) {
+                    reply.position(32)
+                    reply.put(payload)
+                }
+                sendReply(client, XRES_OPCODE, seq, reply.array())
+            }
+            5 -> { // XResQueryResourceBytes (XRes 1.2)
+                val targetClient = if (body.size >= 4) bb.getInt(0) else 0
+                val numSpecs = if (body.size >= 8) bb.getInt(4).coerceIn(0, (body.size - 8) / 8) else 0
+                val targetBase = targetClient and 0x001FFFFF.inv()
+                val out = ByteArrayOutputStream()
+                val entry = ByteBuffer.allocate(24).order(client.byteOrder)
+                var numSizes = 0
+                val pixmapAtom = atomsByName["PIXMAP"] ?: 20
+                val windowAtom = atomsByName["WINDOW"] ?: 33
+                for (i in 0 until numSpecs) {
+                    val off = 8 + i * 8
+                    val resId = bb.getInt(off)
+                    val resType = bb.getInt(off + 4)
+                    if (resId != 0) {
+                        val pm = pixmaps[resId]
+                        if (pm != null && (resType == 0 || resType == pixmapAtom)) {
+                            val bytes = (pm.width.toLong() * pm.height.toLong() * 4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                            entry.clear()
+                            entry.putInt(resId)
+                            entry.putInt(pixmapAtom)
+                            entry.putInt(bytes)
+                            entry.putInt(1)
+                            entry.putInt(1)
+                            entry.putInt(0) // num_cross_references
+                            out.write(entry.array())
+                            numSizes++
+                        } else {
+                            val win = windows[resId]
+                            if (win != null && (resType == 0 || resType == windowAtom)) {
+                                val bytes = (win.width.toLong() * win.height.toLong() * 4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                                entry.clear()
+                                entry.putInt(resId)
+                                entry.putInt(windowAtom)
+                                entry.putInt(bytes)
+                                entry.putInt(1)
+                                entry.putInt(1)
+                                entry.putInt(0)
+                                out.write(entry.array())
+                                numSizes++
+                            }
+                        }
+                    } else if (targetBase != 0 && (resType == 0 || resType == pixmapAtom)) {
+                        for ((pid, pm) in pixmaps) {
+                            if ((pid and 0x001FFFFF.inv()) == targetBase) {
+                                val bytes = (pm.width.toLong() * pm.height.toLong() * 4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                                entry.clear()
+                                entry.putInt(pid)
+                                entry.putInt(pixmapAtom)
+                                entry.putInt(bytes)
+                                entry.putInt(1)
+                                entry.putInt(1)
+                                entry.putInt(0)
+                                out.write(entry.array())
+                                numSizes++
+                            }
+                        }
+                    }
+                }
+                val payload = out.toByteArray()
+                val reply = allocateReply(client.byteOrder, 32 + payload.size, seq, dataByte = 0)
+                reply.putInt(8, numSizes)
+                if (payload.isNotEmpty()) {
+                    reply.position(32)
+                    reply.put(payload)
+                }
+                sendReply(client, XRES_OPCODE, seq, reply.array())
             }
         }
     }
@@ -6832,6 +7305,8 @@ class WinlatorXServer(
         val localSocket: LocalSocket? = null
     ) {
         var byteOrder: ByteOrder = ByteOrder.LITTLE_ENDIAN
+        @Volatile var resourceIdBase: Int = 0
+        @Volatile var resourceIdMask: Int = 0x001FFFFF
         val closed = AtomicBoolean(false)
         private val seqCounter = AtomicInteger(0)
         private val writeLock = Any()
@@ -6962,6 +7437,12 @@ class WinlatorXServer(
         const val SHM_OPCODE = 141
         const val SHM_EVENT_BASE = 99
         const val SHM_ERROR_BASE = 172
+        const val SHAPE_OPCODE = 142
+        const val SHAPE_EVENT_BASE = 100
+        const val SHAPE_ERROR_BASE = 175
+        const val XRES_OPCODE = 143
+        const val XRES_EVENT_BASE = 101
+        const val XRES_ERROR_BASE = 176
         const val X11_BUTTON_PRESS_MASK = 1 shl 2
         const val X11_BUTTON_RELEASE_MASK = 1 shl 3
         const val X11_ENTER_WINDOW_MASK = 1 shl 4
@@ -6981,7 +7462,7 @@ class WinlatorXServer(
         const val XI2_ADVERTISED_MINOR = 2
 
         val SUPPORTED_EXTENSIONS: List<String> = listOf(
-            "BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC", "XInputExtension", "RENDER"
+            "BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC", "XInputExtension", "RENDER", "SHAPE", "X-Resource"
         )
 
         fun hasXInput2Support(extensions: List<String> = SUPPORTED_EXTENSIONS): Boolean =

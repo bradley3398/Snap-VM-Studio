@@ -285,6 +285,38 @@ object SnapOsThemeAndBrandingEngine {
             color: #0B0F14;
             border-color: #10B981;
         }
+        /* Compact panel buttons & XfceArrowButton so horizontal extents never exceed 20px allocation */
+        .xfce4-panel button,
+        .xfce4-panel button.flat,
+        .xfce4-panel button.toggle,
+        .xfce4-panel .toggle,
+        panel button {
+            padding: 0px 2px;
+            margin: 0px;
+            border: 0px solid transparent;
+            border-radius: 4px;
+            min-width: 0px;
+            min-height: 0px;
+            background-color: transparent;
+        }
+        .xfce4-panel button:hover,
+        panel button:hover {
+            background-color: #162231;
+            border-color: #0EA5E9;
+        }
+        .xfce4-panel button:checked,
+        .xfce4-panel button:active,
+        panel button:checked,
+        panel button:active {
+            background-color: #1E293B;
+            color: #F1F5F9;
+        }
+        .xfce4-panel arrow {
+            min-width: 0px;
+            min-height: 0px;
+            padding: 0px;
+            margin: 0px;
+        }
         entry, textview, treeview {
             background-color: #0E141C;
             color: #F1F5F9;
@@ -462,7 +494,8 @@ object SnapOsThemeAndBrandingEngine {
             if (cssFile.isFile) cssFile.readText(Charsets.UTF_8) else ""
         }.getOrDefault("")
         val needsIcons = !sentinel.isFile
-        val needsCss = !existingCss.contains("-XfdesktopIconView-cell-text-width-proportion: 3.6")
+        val needsCss = !existingCss.contains("-XfdesktopIconView-cell-text-width-proportion: 3.6") ||
+            !existingCss.contains(".xfce4-panel button")
         if (!needsIcons && !needsCss) return false
         if (needsIcons) {
             writeSnapOsIconPack(distroRoot, theme)

@@ -238,6 +238,7 @@ class LinuxContainerRuntime(
         val dbusGuestSock = "$GUEST_SNAPVM_RUN_DIR/dbus-session-${sanitizeId(containerId)}.sock"
         if (profile.enableDbusSession) {
             env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=$dbusGuestSock"
+            env["DBUS_SYSTEM_BUS_ADDRESS"] = "unix:path=$dbusGuestSock"
             env["NO_AT_BRIDGE"] = "1"
         }
         env["GTK_ICON_THEME"] = profile.gtkIconThemeFallback

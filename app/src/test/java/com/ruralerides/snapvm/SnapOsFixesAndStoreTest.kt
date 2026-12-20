@@ -397,5 +397,50 @@ class SnapOsFixesAndStoreTest {
         assertTrue("Session script must prepend /usr/local/bin to PATH", sessionScript.contains("export PATH=\"/usr/local/bin:"))
         assertTrue("Session script must chmod 0755 desktop & panel launchers", sessionScript.contains("chmod 0755 /root/Desktop/*.desktop"))
     }
+
+    @Test
+    fun desktopSessionProvidesLiveSystemDbusAndCompactXfcePanelArrowButtonCss() {
+        val sessionScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue(
+            "Desktop session script must launch a PRoot-safe system dbus-daemon on /run/dbus/system_bus_socket",
+            sessionScript.contains("/run/dbus/system_bus_socket") &&
+                sessionScript.contains("dbus-daemon --config-file=/tmp/snapvm-system-dbus.conf")
+        )
+        assertTrue(
+            "Desktop session script must export DBUS_SYSTEM_BUS_ADDRESS",
+            sessionScript.contains("export DBUS_SYSTEM_BUS_ADDRESS=")
+        )
+        val scriptFile = tempFolder.newFile("snapvm_desktop_session_check.sh")
+        scriptFile.writeText(sessionScript)
+        val proc = ProcessBuilder("/bin/sh", "-n", scriptFile.absolutePath).redirectErrorStream(true).start()
+        val out = proc.inputStream.bufferedReader().readText()
+        assertEquals("Generated desktop session script must pass POSIX /bin/sh -n: $out", 0, proc.waitFor())
+
+        // Existing warm-boot container with old GTK3 CSS (lacking .xfce4-panel button rule) must self-heal
+        val root = tempFolder.newFolder("panel_css_rootfs")
+        File(root, "usr/share/icons/SnapOS-Icons/scalable/actions/document-new.svg").apply {
+            parentFile?.mkdirs()
+            writeText("<svg/>")
+        }
+        val userGtk3 = File(root, "root/.config/gtk-3.0/gtk.css").apply {
+            parentFile?.mkdirs()
+            writeText("/* Legacy CSS */\nXfdesktopIconView { -XfdesktopIconView-cell-text-width-proportion: 3.6; }\nbutton { padding: 4px 10px; border: 1px solid #1E293B; }\n")
+        }
+        assertTrue(
+            "Warm-boot self-heal must upgrade legacy GTK CSS missing .xfce4-panel button rules",
+            SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(root)
+        )
+        val upgradedCss = userGtk3.readText()
+        assertTrue("Upgraded CSS must contain .xfce4-panel button rule", upgradedCss.contains(".xfce4-panel button"))
+        assertTrue("Upgraded CSS must keep panel button padding compact (0px 2px)", upgradedCss.contains("padding: 0px 2px;"))
+        assertTrue("Upgraded CSS must clear min-width for XfceArrowButton", upgradedCss.contains("min-width: 0px;"))
+        assertFalse(
+            "Second self-heal pass should be a fast no-op",
+            SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(root)
+        )
+    }
 }
+
 
