@@ -1315,11 +1315,15 @@ class WinlatorXServerProtocolTest {
                 assertEquals(1, ByteBuffer.wrap(useExtReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(8).toInt() and 0xFFFF)
                 assertEquals(0, ByteBuffer.wrap(useExtReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(10).toInt() and 0xFFFF)
 
-                // seq=3: XkbGetState
+                // seq=3: XkbGetState -> mods/baseMods/latchedMods/lockedMods must all be 0 (no garbage timestamp!)
                 writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 4, body = byteArrayOf(0, 1, 0, 0))
                 val stateReply = readNextReply(disA, expectedSeq = 3)
                 assertEquals(3, stateReply.dataByte) // core keyboard deviceID
                 assertEquals(0, stateReply.replyLengthWords)
+                assertEquals(0, stateReply.header32[8].toInt() and 0xFF) // mods
+                assertEquals(0, stateReply.header32[9].toInt() and 0xFF) // baseMods
+                assertEquals(0, stateReply.header32[10].toInt() and 0xFF) // latchedMods
+                assertEquals(0, stateReply.header32[11].toInt() and 0xFF) // lockedMods
 
                 // seq=4: XkbGetControls (exact 92 bytes -> lengthWords = 15)
                 writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 6, body = byteArrayOf(0, 1, 0, 0))
@@ -1331,21 +1335,56 @@ class WinlatorXServerProtocolTest {
                 assertEquals(500, ByteBuffer.wrap(ctrlReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(24).toInt() and 0xFFFF)
                 assertEquals(30, ByteBuffer.wrap(ctrlReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(26).toInt() and 0xFFFF)
 
-                // seq=5: XkbGetMap (exact 40 bytes -> lengthWords = 2)
-                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 8, body = ByteArray(24))
+                // seq=5: XkbGetMap (full = XkbAllClientInfoMask = 0x0007: KeyTypes | KeySyms | ModifierMap)
+                val getMapReq = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(0x0100) // deviceSpec = XkbUseCoreKbd
+                    putShort(0x0007) // full = KeyTypes | KeySyms | ModifierMap
+                    putShort(0x0000) // partial
+                }
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 8, body = getMapReq.array())
                 val mapReply = readNextReply(disA, expectedSeq = 5)
                 assertEquals(3, mapReply.dataByte)
-                assertEquals(2, mapReply.replyLengthWords)
-                assertEquals(8, mapReply.payload.size)
-                assertEquals(8, mapReply.header32[10].toInt() and 0xFF) // minKeyCode
-                assertEquals(255, mapReply.header32[11].toInt() and 0xFF) // maxKeyCode
+                val mapFull = ByteArray(32 + mapReply.payload.size)
+                System.arraycopy(mapReply.header32, 0, mapFull, 0, 32)
+                System.arraycopy(mapReply.payload, 0, mapFull, 32, mapReply.payload.size)
+                val mb = ByteBuffer.wrap(mapFull).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(8, mapFull[10].toInt() and 0xFF) // minKeyCode
+                assertEquals(255, mapFull[11].toInt() and 0xFF) // maxKeyCode
+                assertEquals(0x0007, mb.getShort(12).toInt() and 0xFFFF) // present
+                assertEquals(3, mapFull[15].toInt() and 0xFF) // nTypes
+                assertEquals(3, mapFull[16].toInt() and 0xFF) // totalTypes
+                assertEquals(8, mapFull[17].toInt() and 0xFF) // firstKeySym
+                val totalSyms = mb.getShort(18).toInt() and 0xFFFF
+                assertTrue("Expected real keysyms in XkbGetMap reply (got $totalSyms)", totalSyms > 100)
+                assertEquals(248, mapFull[20].toInt() and 0xFF) // nKeySyms (8..255)
+                assertEquals(8, mapFull[31].toInt() and 0xFF) // firstModMapKey
+                assertEquals(248, mapFull[32].toInt() and 0xFF) // nModMapKeys
+                assertEquals(8, mapFull[33].toInt() and 0xFF) // totalModMapKeys
+                // Verify exact wire byte accounting: 40B hdr + 48B types + (248*8 + totalSyms*4) syms + 16B modmap
+                val expectedMapBytes = 40 + (8 + 16 + 24) + (248 * 8 + totalSyms * 4) + (8 * 2)
+                assertEquals("XkbGetMap wire size mismatch", expectedMapBytes, mapFull.size)
 
-                // seq=6: XkbGetNames
-                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 17, body = ByteArray(8))
+                // seq=6: XkbGetNames (which = 0x027F: Keycodes|Geometry|Symbols|PhysSymbols|Types|Compat|KeyTypeNames|KeyNames)
+                val getNamesReq = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putShort(0x0100) // deviceSpec = XkbUseCoreKbd
+                    putShort(0) // pad
+                    putInt(0x3FFF) // XkbAllNamesMask
+                }
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 17, body = getNamesReq.array())
                 val namesReply = readNextReply(disA, expectedSeq = 6)
-                assertEquals(8, namesReply.header32[12].toInt() and 0xFF)
-                assertEquals(255, namesReply.header32[13].toInt() and 0xFF)
-                assertEquals(8, namesReply.header32[20].toInt() and 0xFF)
+                val namesHdr = ByteBuffer.wrap(namesReply.header32).order(ByteOrder.LITTLE_ENDIAN)
+                assertEquals(0x027F, namesHdr.getInt(8))
+                assertEquals(8, namesReply.header32[12].toInt() and 0xFF) // minKeyCode
+                assertEquals(255, namesReply.header32[13].toInt() and 0xFF) // maxKeyCode
+                assertEquals(3, namesReply.header32[14].toInt() and 0xFF) // nTypes
+                assertEquals(8, namesReply.header32[18].toInt() and 0xFF) // firstKey
+                assertEquals(248, namesReply.header32[19].toInt() and 0xFF) // nKeys
+                // Exact payload: 6 component atoms (24B) + 3 type name atoms (12B) + 248 * 4B key names (992B) = 1028B
+                assertEquals(1028, namesReply.payload.size)
+                val keyNamesText = String(namesReply.payload, 36, 992, Charsets.ISO_8859_1)
+                assertTrue(keyNamesText.contains("ESC"))
+                assertTrue(keyNamesText.contains("RTRN"))
+                assertTrue(keyNamesText.contains("SPCE"))
 
                 // seq=7: XkbPerClientFlags
                 writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 21, body = ByteArray(24))

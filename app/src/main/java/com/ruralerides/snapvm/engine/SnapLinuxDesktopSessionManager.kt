@@ -1682,8 +1682,8 @@ object SnapLinuxDesktopSessionManager {
         if (srv.screenWidth == targetW && srv.screenHeight == targetH) return
         autoFitResizeJob?.cancel()
         autoFitResizeJob = scope.launch {
-            // Debounce transient layout settling passes (e.g. during boot/rotation) so XFCE/GTK3 isn't hammered
-            kotlinx.coroutines.delay(250L)
+            // Debounce transient layout settling passes (e.g. splash cross-fade/rotation) so XFCE/GTK3 resizes once
+            kotlinx.coroutines.delay(450L)
             val currentSrv = activeXServer ?: return@launch
             if (!_state.value.autoFitOrientation) return@launch
             if (currentSrv.screenWidth == targetW && currentSrv.screenHeight == targetH) return@launch

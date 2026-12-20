@@ -6120,9 +6120,8 @@ class WinlatorXServer(
             1, 3, 5, 7, 9, 11, 14, 16, 18 -> {
                 // Void XKB requests (SelectEvents, Bell, LatchLockState, SetControls, SetMap, SetCompatMap, SetIndicatorMap, SetNamedIndicator, SetNames)
             }
-            4 -> { // XkbGetState
+            4 -> { // XkbGetState (bytes 8..25 are mods/groups/ptrBtnState — never write a timestamp here)
                 val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3) // deviceID = core keyboard
-                reply.putInt(8, nextX11Timestamp())
                 sendReply(client, XKB_OPCODE, seq, reply.array())
             }
             6 -> { // XkbGetControls (sz_xkbGetControlsReply == 92 bytes -> lengthWords = 15)
@@ -6135,12 +6134,138 @@ class WinlatorXServer(
                 reply.putShort(30, 300) // debounceDelay ms
                 sendReply(client, XKB_OPCODE, seq, reply.array())
             }
-            8 -> { // XkbGetMap (sz_xkbGetMapReply == 40 bytes -> lengthWords = 2)
-                val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 3)
-                reply.put(10, 8)   // minKeyCode
-                reply.put(11, 255.toByte()) // maxKeyCode
-                reply.putShort(12, 0) // present = 0
-                reply.put(17, 8)   // firstKeySym
+            8 -> { // XkbGetMap (sz_xkbGetMapReply == 40 bytes + real KeyTypes, KeySyms, ModifierMap)
+                val full = if (body.size >= 4) bb.getShort(2).toInt() and 0xFFFF else 0
+                val partial = if (body.size >= 6) bb.getShort(4).toInt() and 0xFFFF else 0
+                val reqMask = full or partial
+                val wantTypes = (reqMask and 0x0001) != 0
+                val wantSyms = (reqMask and 0x0002) != 0
+                val wantModMap = (reqMask and 0x0004) != 0
+
+                val minKc = 8
+                val maxKc = 255
+                val numKeys = maxKc - minKc + 1 // 248
+
+                var symFirst = minKc
+                var symCount = numKeys
+                if (wantSyms && (full and 0x0002) == 0 && body.size >= 10) {
+                    val rf = (body[8].toInt() and 0xFF).coerceIn(minKc, maxKc)
+                    val rn = (body[9].toInt() and 0xFF).coerceIn(0, maxKc - rf + 1)
+                    symFirst = rf
+                    symCount = rn
+                }
+
+                var modFirst = minKc
+                var modCount = numKeys
+                if (wantModMap && (full and 0x0004) == 0 && body.size >= 20) {
+                    val rf = (body[18].toInt() and 0xFF).coerceIn(minKc, maxKc)
+                    val rn = (body[19].toInt() and 0xFF).coerceIn(0, maxKc - rf + 1)
+                    modFirst = rf
+                    modCount = rn
+                }
+
+                val payload = ByteArrayOutputStream()
+                val tmp = ByteArray(16)
+                val tb = ByteBuffer.wrap(tmp).order(client.byteOrder)
+
+                var present = 0
+                var firstType = 0
+                var nTypes = 0
+                val totalTypes = 3 // 0=ONE_LEVEL, 1=TWO_LEVEL, 2=ALPHABETIC
+
+                if (wantTypes) {
+                    present = present or 0x0001
+                    firstType = 0
+                    nTypes = totalTypes
+                    // Type 0: ONE_LEVEL (8B desc, 0 entries)
+                    tb.clear()
+                    tb.put(0); tb.put(0); tb.putShort(0); tb.put(1); tb.put(0); tb.put(0); tb.put(0)
+                    payload.write(tmp, 0, 8)
+                    // Type 1: TWO_LEVEL (8B desc + 1x8B Shift entry)
+                    tb.clear()
+                    tb.put(1); tb.put(1); tb.putShort(0); tb.put(2); tb.put(1); tb.put(0); tb.put(0)
+                    tb.put(1); tb.put(1); tb.put(1); tb.put(1); tb.putShort(0); tb.putShort(0)
+                    payload.write(tmp, 0, 16)
+                    // Type 2: ALPHABETIC (8B desc + 2x8B Shift/Lock entries)
+                    tb.clear()
+                    tb.put(3); tb.put(3); tb.putShort(0); tb.put(2); tb.put(2); tb.put(0); tb.put(0)
+                    tb.put(1); tb.put(1); tb.put(1); tb.put(1); tb.putShort(0); tb.putShort(0)
+                    payload.write(tmp, 0, 16)
+                    tb.clear()
+                    tb.put(1); tb.put(2); tb.put(1); tb.put(2); tb.putShort(0); tb.putShort(0)
+                    payload.write(tmp, 0, 8)
+                }
+
+                var totalSyms = 0
+                var outFirstKeySym = 0
+                var outNKeySyms = 0
+                if (wantSyms && symCount > 0) {
+                    present = present or 0x0002
+                    outFirstKeySym = symFirst
+                    outNKeySyms = symCount
+                    for (kc in symFirst until symFirst + symCount) {
+                        val baseSym = x11KeycodeToKeySym(kc)
+                        if (baseSym == 0) {
+                            tb.clear()
+                            tb.put(0); tb.put(0); tb.put(0); tb.put(0) // ktIndex[4]
+                            tb.put(0); tb.put(0); tb.putShort(0) // groupInfo=0, width=0, nSyms=0
+                            payload.write(tmp, 0, 8)
+                        } else if (baseSym in 'a'.code..'z'.code) {
+                            tb.clear()
+                            tb.put(2); tb.put(0); tb.put(0); tb.put(0) // ALPHABETIC
+                            tb.put(1); tb.put(2); tb.putShort(2) // 1 group, width=2, nSyms=2
+                            tb.putInt(baseSym)
+                            tb.putInt(baseSym - 32)
+                            payload.write(tmp, 0, 16)
+                            totalSyms += 2
+                        } else {
+                            tb.clear()
+                            tb.put(0); tb.put(0); tb.put(0); tb.put(0) // ONE_LEVEL
+                            tb.put(1); tb.put(1); tb.putShort(1) // 1 group, width=1, nSyms=1
+                            tb.putInt(baseSym)
+                            payload.write(tmp, 0, 12)
+                            totalSyms += 1
+                        }
+                    }
+                }
+
+                var outFirstModKey = 0
+                var outNModKeys = 0
+                var totalModKeys = 0
+                if (wantModMap && modCount > 0) {
+                    val modBindings = XKB_REAL_MOD_BINDINGS.filter { (kc, _) ->
+                        kc in modFirst until (modFirst + modCount)
+                    }
+                    present = present or 0x0004
+                    outFirstModKey = modFirst
+                    outNModKeys = modCount
+                    totalModKeys = modBindings.size
+                    for ((kc, modBit) in modBindings) {
+                        payload.write(kc)
+                        payload.write(modBit)
+                    }
+                    val padBytes = pad4(modBindings.size * 2)
+                    repeat(padBytes) { payload.write(0) }
+                }
+
+                val extra = payload.toByteArray()
+                val reply = allocateReply(client.byteOrder, 40 + extra.size, seq, dataByte = 3)
+                reply.put(10, minKc.toByte())
+                reply.put(11, maxKc.toByte())
+                reply.putShort(12, present.toShort())
+                reply.put(14, firstType.toByte())
+                reply.put(15, nTypes.toByte())
+                reply.put(16, totalTypes.toByte())
+                reply.put(17, outFirstKeySym.toByte())
+                reply.putShort(18, totalSyms.toShort())
+                reply.put(20, outNKeySyms.toByte())
+                reply.put(31, outFirstModKey.toByte())
+                reply.put(32, outNModKeys.toByte())
+                reply.put(33, totalModKeys.toByte())
+                if (extra.isNotEmpty()) {
+                    reply.position(40)
+                    reply.put(extra)
+                }
                 sendReply(client, XKB_OPCODE, seq, reply.array())
             }
             10, 12, 13 -> { // XkbGetCompatMap / XkbGetIndicatorState / XkbGetIndicatorMap
@@ -6155,11 +6280,60 @@ class WinlatorXServer(
                 reply.put(13, 0) // on = false
                 sendReply(client, XKB_OPCODE, seq, reply.array())
             }
-            17 -> { // XkbGetNames
-                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3)
-                reply.put(12, 8)   // minKeyCode
-                reply.put(13, 255.toByte()) // maxKeyCode
-                reply.put(20, 8)   // firstKey
+            17 -> { // XkbGetNames (exact header offsets + ascending mask payload order)
+                val reqWhich = if (body.size >= 8) bb.getInt(4) else 0
+                val supportedMask = 0x027F // Keycodes|Geometry|Symbols|PhysSymbols|Types|Compat|KeyTypeNames|KeyNames
+                val respWhich = reqWhich and supportedMask
+                val minKc = 8
+                val maxKc = 255
+                val numKeys = maxKc - minKc + 1 // 248
+
+                val payload = ByteArrayOutputStream()
+                val atomBuf = ByteBuffer.allocate(4).order(client.byteOrder)
+                fun writeAtom(name: String) {
+                    atomBuf.clear()
+                    atomBuf.putInt(ensureAtom(name))
+                    payload.write(atomBuf.array())
+                }
+
+                if ((respWhich and 0x0001) != 0) writeAtom("evdev+aliases(qwerty)")
+                if ((respWhich and 0x0002) != 0) writeAtom("pc(pc105)")
+                if ((respWhich and 0x0004) != 0) writeAtom("pc+us+inet(evdev)")
+                if ((respWhich and 0x0008) != 0) writeAtom("pc+us+inet(evdev)")
+                if ((respWhich and 0x0010) != 0) writeAtom("complete")
+                if ((respWhich and 0x0020) != 0) writeAtom("complete")
+                val outNTypes = if ((respWhich and 0x0040) != 0) {
+                    writeAtom("ONE_LEVEL")
+                    writeAtom("TWO_LEVEL")
+                    writeAtom("ALPHABETIC")
+                    3
+                } else 0
+                var outFirstKey = 0
+                var outNKeys = 0
+                if ((respWhich and 0x0200) != 0) {
+                    outFirstKey = minKc
+                    outNKeys = numKeys
+                    for (kc in minKc..maxKc) {
+                        val name = xkbKeyNameForKeycode(kc)
+                        val bytes = name.toByteArray(Charsets.ISO_8859_1)
+                        for (i in 0 until 4) {
+                            payload.write(if (i < bytes.size) bytes[i].toInt() and 0xFF else 0)
+                        }
+                    }
+                }
+
+                val extra = payload.toByteArray()
+                val reply = allocateReply(client.byteOrder, 32 + extra.size, seq, dataByte = 3)
+                reply.putInt(8, respWhich)
+                reply.put(12, minKc.toByte())
+                reply.put(13, maxKc.toByte())
+                reply.put(14, outNTypes.toByte())
+                reply.put(18, outFirstKey.toByte())
+                reply.put(19, outNKeys.toByte())
+                if (extra.isNotEmpty()) {
+                    reply.position(32)
+                    reply.put(extra)
+                }
                 sendReply(client, XKB_OPCODE, seq, reply.array())
             }
             21 -> { // XkbPerClientFlags
@@ -6173,6 +6347,40 @@ class WinlatorXServer(
                 sendReply(client, XKB_OPCODE, seq, reply.array())
             }
         }
+    }
+
+    private fun xkbKeyNameForKeycode(keycode: Int): String = when (keycode) {
+        9 -> "ESC"
+        22 -> "BKSP"
+        23 -> "TAB"
+        36 -> "RTRN"
+        37 -> "LCTL"
+        50 -> "LFSH"
+        62 -> "RTSH"
+        64 -> "LALT"
+        65 -> "SPCE"
+        66 -> "CAPS"
+        67 -> "FK01"
+        68 -> "FK02"
+        69 -> "FK03"
+        70 -> "FK04"
+        71 -> "FK05"
+        72 -> "FK06"
+        73 -> "FK07"
+        74 -> "FK08"
+        75 -> "FK09"
+        76 -> "FK10"
+        95 -> "FK11"
+        96 -> "FK12"
+        105 -> "RCTL"
+        108 -> "RALT"
+        111 -> "UP"
+        113 -> "LEFT"
+        114 -> "RGHT"
+        116 -> "DOWN"
+        119 -> "DELE"
+        133 -> "LWIN"
+        else -> "K%03d".format(keycode)
     }
 
     private fun resolveDrawableBitmap(drawableId: Int): Bitmap? {
@@ -7591,6 +7799,16 @@ class WinlatorXServer(
         const val XKB_OPCODE = 144
         const val XKB_EVENT_BASE = 102
         const val XKB_ERROR_BASE = 177
+        val XKB_REAL_MOD_BINDINGS: List<Pair<Int, Int>> = listOf(
+            37 to 0x04,  // Control_L -> ControlMask
+            50 to 0x01,  // Shift_L -> ShiftMask
+            62 to 0x01,  // Shift_R -> ShiftMask
+            64 to 0x08,  // Alt_L -> Mod1Mask
+            66 to 0x02,  // Caps_Lock -> LockMask
+            105 to 0x04, // Control_R -> ControlMask
+            108 to 0x08, // Alt_R -> Mod1Mask
+            133 to 0x40  // Super_L -> Mod4Mask
+        )
         const val X11_BUTTON_PRESS_MASK = 1 shl 2
         const val X11_BUTTON_RELEASE_MASK = 1 shl 3
         const val X11_ENTER_WINDOW_MASK = 1 shl 4
