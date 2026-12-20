@@ -548,17 +548,45 @@ object SnapLinuxDesktopSessionManager {
             }
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> buildString {
                 append("export XDG_CONFIG_HOME=\"/root/.config\"\n")
+                append("export XDG_MENU_PREFIX=\"lxqt-\"\n")
                 append("pkill -x picom 2>/dev/null || true\n")
                 append("pkill -x compton 2>/dev/null || true\n")
-                append("exec startlxqt\n")
+                append("if command -v startlxqt >/dev/null 2>&1; then\n")
+                append("    exec startlxqt\n")
+                append("elif command -v openbox >/dev/null 2>&1; then\n")
+                append("    exec openbox\n")
+                append("else\n")
+                append("    exec xterm\n")
+                append("fi\n")
             }
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> buildString {
                 append("if command -v gsettings >/dev/null 2>&1; then\n")
                 append("    gsettings set org.mate.Marco.general compositing-manager false 2>/dev/null || true\n")
                 append("fi\n")
-                append("exec mate-session\n")
+                append("if command -v mate-session >/dev/null 2>&1; then\n")
+                append("    exec mate-session\n")
+                append("elif command -v marco >/dev/null 2>&1; then\n")
+                append("    marco --no-composite &\n")
+                append("    exec mate-panel\n")
+                append("else\n")
+                append("    exec xterm\n")
+                append("fi\n")
             }
-            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> "exec startplasma-x11\n"
+            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> buildString {
+                append("export KWIN_COMPOSE=\"N\"\n")
+                if (config?.safeModeForced == true) {
+                    append("export QMLSCENE_DEVICE=\"softwarecontext\"\n")
+                }
+                append("export KDE_FULL_SESSION=\"true\"\n")
+                append("export KDE_SESSION_VERSION=\"5\"\n")
+                append("if command -v startplasma-x11 >/dev/null 2>&1; then\n")
+                append("    exec startplasma-x11\n")
+                append("elif command -v kwin_x11 >/dev/null 2>&1; then\n")
+                append("    exec kwin_x11\n")
+                append("else\n")
+                append("    exec konsole\n")
+                append("fi\n")
+            }
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> buildString {
                 append("if command -v i3 >/dev/null 2>&1; then\n")
                 append("    exec i3\n")
@@ -566,6 +594,8 @@ object SnapLinuxDesktopSessionManager {
                 append("    exec openbox-session\n")
                 append("elif command -v openbox >/dev/null 2>&1; then\n")
                 append("    exec openbox\n")
+                append("elif command -v fluxbox >/dev/null 2>&1; then\n")
+                append("    exec fluxbox\n")
                 append("else\n")
                 append("    exec xterm\n")
                 append("fi\n")
@@ -606,6 +636,7 @@ object SnapLinuxDesktopSessionManager {
             append("export GVFS_REMOTE_VOLUME_MONITOR_IGNORE=\"1\"\n")
             append("export XDG_DESKTOP_PORTAL_DIR=\"/dev/null\"\n")
             append("export XDG_DATA_HOME=\"/root/.local/share\"\n")
+            append("export XDG_DATA_DIRS=\"/root/.local/share:/usr/local/share:/usr/share\"\n")
             append("export XDG_CONFIG_HOME=\"/root/.config\"\n")
             append("export PORTAL_FUSE_DISABLED=\"1\"\n")
             append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
@@ -616,9 +647,13 @@ object SnapLinuxDesktopSessionManager {
             append("export GDK_DPI_SCALE=\"$invDpiScale\"\n")
             append("export NO_AT_BRIDGE=\"1\"\n")
             append("export QT_QPA_PLATFORM=\"xcb\"\n")
+            append("export QT_XKB_CONFIG_ROOT=\"/usr/share/X11/xkb\"\n")
+            append("export XKB_CONFIG_ROOT=\"/usr/share/X11/xkb\"\n")
             append("export QT_SCALE_FACTOR=\"$qtScale\"\n")
             append("export QT_AUTO_SCREEN_SCALE_FACTOR=\"0\"\n")
             append("export QT_X11_NO_MITSHM=\"1\"\n")
+            append("export SDL_VIDEODRIVER=\"x11\"\n")
+            append("export MOZ_ENABLE_WAYLAND=\"0\"\n")
             append("export MOZ_DISABLE_CONTENT_SANDBOX=\"1\"\n")
             append("export MOZ_FAKE_NO_SANDBOX=\"1\"\n")
             append("export ELECTRON_DISABLE_SANDBOX=\"1\"\n")
@@ -633,7 +668,21 @@ object SnapLinuxDesktopSessionManager {
             append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/SnapShared /root/.config /root/.config/autostart 2>/dev/null || true\n")
             append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
             append("chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
-            append("chmod 0755 /root/Desktop/*.desktop /usr/share/applications/*.desktop /root/.config/xfce4/panel/launcher-*/*.desktop 2>/dev/null || true\n")
+            append("mkdir -p /root/.config/xfce4 /root/.local/share/xfce4/helpers\n")
+            append("printf '[Default]\\nWebBrowser=custom-WebBrowser\\n' > /root/.config/xfce4/helpers.rc\n")
+            append("cat > /root/.local/share/xfce4/helpers/custom-WebBrowser.desktop <<'SNAPWEB'\n")
+            append("[Desktop Entry]\n")
+            append("Version=1.0\n")
+            append("Icon=web-browser\n")
+            append("Type=X-XFCE-Helper\n")
+            append("Name=SnapOS Web Browser\n")
+            append("StartupNotify=false\n")
+            append("X-XFCE-Binaries=firefox;\n")
+            append("X-XFCE-Category=WebBrowser\n")
+            append("X-XFCE-Commands=/usr/local/bin/firefox\n")
+            append("X-XFCE-CommandsWithParameter=/usr/local/bin/firefox \"%s\"\n")
+            append("SNAPWEB\n")
+            append("chmod 0755 /root/Desktop/*.desktop /usr/share/applications/*.desktop /root/.config/xfce4/panel/launcher-*/*.desktop /root/.local/share/xfce4/helpers/*.desktop 2>/dev/null || true\n")
             append("for _p in org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gtk org.a11y.Bus; do\n")
             append("    [ -f \"/usr/share/dbus-1/services/\${_p}.service\" ] && mv -f \"/usr/share/dbus-1/services/\${_p}.service\" \"/usr/share/dbus-1/services/\${_p}.service.snapvm-disabled\" 2>/dev/null || true\n")
             append("done\n\n")
@@ -1275,7 +1324,11 @@ object SnapLinuxDesktopSessionManager {
                 "LANG" to "C.UTF-8",
                 "LC_ALL" to "C.UTF-8",
                 "QT_QPA_PLATFORM" to "xcb",
+                "QT_XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
+                "XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
                 "QT_X11_NO_MITSHM" to "1",
+                "SDL_VIDEODRIVER" to "x11",
+                "MOZ_ENABLE_WAYLAND" to "0",
                 "MOZ_DISABLE_CONTENT_SANDBOX" to "1",
                 "MOZ_FAKE_NO_SANDBOX" to "1",
                 "ELECTRON_DISABLE_SANDBOX" to "1",
@@ -1289,6 +1342,7 @@ object SnapLinuxDesktopSessionManager {
                 "GVFS_REMOTE_VOLUME_MONITOR_IGNORE" to "1",
                 "XDG_DESKTOP_PORTAL_DIR" to "/dev/null",
                 "XDG_DATA_HOME" to "/root/.local/share",
+                "XDG_DATA_DIRS" to "/root/.local/share:/usr/local/share:/usr/share",
                 "XDG_CONFIG_HOME" to "/root/.config",
                 "PORTAL_FUSE_DISABLED" to "1",
                 "XDG_RUNTIME_DIR" to "/tmp/runtime-root",

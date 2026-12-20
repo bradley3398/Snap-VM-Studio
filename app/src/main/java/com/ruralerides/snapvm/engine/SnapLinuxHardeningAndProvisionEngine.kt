@@ -377,6 +377,15 @@ object SnapLinuxHardeningAndProvisionEngine {
                     dir.setExecutable(true, false)
                 }
         }
+        val runtimeRoot = RootfsSafeIo.resolveInsideRootfs(distroRoot, "tmp/runtime-root/.keep").parentFile
+            ?: File(distroRoot, "tmp/runtime-root").apply { mkdirs() }
+        runtimeRoot.mkdirs()
+        runCatching { Os.chmod(runtimeRoot.absolutePath, 0x1C0 /* 0700 */) }
+            .onFailure {
+                runtimeRoot.setReadable(true, true)
+                runtimeRoot.setWritable(true, true)
+                runtimeRoot.setExecutable(true, true)
+            }
 
         // 1b. Guarantee valid /etc/hosts (prevents X11/D-Bus/XFCE loopback lookup stalls)
         val etcDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/.keep").parentFile
@@ -419,7 +428,28 @@ object SnapLinuxHardeningAndProvisionEngine {
         if (!mtabFile.exists()) {
             runCatching { RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/mtab", "rootfs / rootfs rw 0 0\n") }
         }
+        val tzFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/timezone")
+        if (!tzFile.isFile) {
+            runCatching { SnapLinuxContainerEngine.syncGuestTimezoneToDevice(distroRoot) }
+        }
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/ssl/certs/.keep").parentFile?.mkdirs()
+        // 1e. Guarantee baseline MIME defaults so xdg-open / gio open / exo-open never stall or misfire
+        val mimeAppsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/mimeapps.list")
+        if (!mimeAppsFile.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.config/mimeapps.list",
+                """
+                [Default Applications]
+                x-scheme-handler/http=firefox.desktop
+                x-scheme-handler/https=firefox.desktop
+                text/html=firefox.desktop
+                application/xhtml+xml=firefox.desktop
+                inode/directory=thunar.desktop
+                text/plain=mousepad.desktop
+                """.trimIndent() + "\n"
+            )
+        }
 
         // 2. Persistent /etc/machine-id & /var/lib/dbus/machine-id
         val etcMachineId = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/machine-id")
@@ -569,7 +599,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "exo-utils", "thunar", "dbus-x11", "librsvg2-common", "fonts-dejavu", "xclip", "ca-certificates"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates",
+                "lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates", "xkb-data",
                 "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
                 "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0"
             )
@@ -577,7 +607,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "mate-desktop-environment-core", "mate-terminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates",
+                "kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates", "xkb-data",
                 "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
                 "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0"
             )
@@ -594,7 +624,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "thunar", "dbus-x11", "librsvg", "font-dejavu", "xclip", "ca-certificates", "bash"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash",
+                "lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash", "xkeyboard-config",
                 "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
                 "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11"
             )
@@ -602,7 +632,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "mate-desktop-environment", "mate-terminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "plasma-desktop", "konsole", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash",
+                "plasma-desktop", "konsole", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash", "xkeyboard-config",
                 "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
                 "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11"
             )
@@ -618,13 +648,13 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "xfce4", "xfce4-terminal", "thunar", "dbus", "librsvg", "ttf-dejavu", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
+                "lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
                 "mate", "mate-terminal", "dbus", "ttf-dejavu", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "plasma-desktop", "konsole", "dbus", "ttf-dejavu", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
+                "plasma-desktop", "konsole", "dbus", "ttf-dejavu", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
                 "openbox", "i3-wm", "xfce4-terminal", "dbus", "ttf-dejavu", "xclip"
@@ -636,13 +666,13 @@ object SnapLinuxHardeningAndProvisionEngine {
                 "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "librsvg2", "dejavu-sans-fonts", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "@lxqt-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
+                "@lxqt-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
                 "@mate-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "@kde-desktop-environment", "konsole", "dbus-x11", "xclip", "xcb-util-cursor", "libxkbcommon-x11"
+                "@kde-desktop-environment", "konsole", "dbus-x11", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
                 "openbox", "i3", "xfce4-terminal", "dbus-x11", "dejavu-sans-fonts", "xclip"
@@ -657,7 +687,7 @@ object SnapLinuxHardeningAndProvisionEngine {
      */
     fun tier2OptionalPlumbingPackages(pm: SnapLinuxContainerEngine.PackageManagerKind): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> listOf(
-            "x11-xserver-utils", "adwaita-icon-theme", "gvfs", "gvfs-backends",
+            "x11-xserver-utils", "xkb-data", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "gvfs-backends",
             "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
             "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0",
             "tumbler", "ffmpegthumbnailer", "poppler-utils", "webp-pixbuf-loader",
@@ -669,7 +699,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "python3", "zenity", "wmctrl", "xdotool", "sct"
         )
         SnapLinuxContainerEngine.PackageManagerKind.APK -> listOf(
-            "xrdb", "xrandr", "adwaita-icon-theme", "gvfs", "tumbler", "ffmpegthumbnailer",
+            "xrdb", "xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "tumbler", "ffmpegthumbnailer",
             "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
             "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
             "poppler-utils", "xfce4-notifyd", "libnotify",
@@ -679,7 +709,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "python3", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> listOf(
-            "xorg-xrdb", "xorg-xrandr", "adwaita-icon-theme", "gvfs", "tumbler",
+            "xorg-xrdb", "xorg-xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "tumbler",
             "xcb-util-cursor", "libxkbcommon-x11",
             "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
@@ -688,7 +718,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.DNF -> listOf(
-            "xrandr", "xrdb", "adwaita-icon-theme", "gvfs", "tumbler",
+            "xrandr", "xrdb", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "tumbler",
             "xcb-util-cursor", "libxkbcommon-x11",
             "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
@@ -873,6 +903,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("fi\n")
                 }
 
+                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
+                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
                 append("echo \"[SnapLinux] 3-Tier provisioning completed cleanly.\"\n")
                 append("exit 0\n")
             }
@@ -938,6 +970,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("    fi\n")
                     append("fi\n")
                 }
+                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
+                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
                 append("exit 0\n")
             }
 
@@ -977,6 +1011,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("    fi\n")
                     append("fi\n")
                 }
+                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
+                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
                 append("exit 0\n")
             }
 
@@ -997,6 +1033,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("done\n")
                     append("dnf install -y --setopt=strict=0 --skip-broken --setopt=install_weak_deps=False ${tier2.joinToString(" ")} 2>&1 || true\n")
                 }
+                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
+                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
                 append("exit 0\n")
             }
         }

@@ -101,6 +101,17 @@ object SnapLinuxWorkstationToolsEngine {
                 .trim()
 
             val needsNoSandbox = noSandbox || (autoCompatFlags && isChromiumOrElectron())
+            if (autoCompatFlags) {
+                cleaned = when {
+                    cleaned == "/usr/bin/firefox" || cleaned.startsWith("/usr/bin/firefox ") ->
+                        "/usr/local/bin/firefox" + cleaned.removePrefix("/usr/bin/firefox")
+                    cleaned == "/usr/bin/chromium" || cleaned.startsWith("/usr/bin/chromium ") ->
+                        "/usr/local/bin/chromium" + cleaned.removePrefix("/usr/bin/chromium")
+                    cleaned == "/usr/bin/chromium-browser" || cleaned.startsWith("/usr/bin/chromium-browser ") ->
+                        "/usr/local/bin/chromium" + cleaned.removePrefix("/usr/bin/chromium-browser")
+                    else -> cleaned
+                }
+            }
             if (needsNoSandbox && !cleaned.contains("--no-sandbox")) {
                 cleaned = "$cleaned --no-sandbox"
             }
@@ -109,8 +120,22 @@ object SnapLinuxWorkstationToolsEngine {
             }
 
             val mergedEnv = linkedMapOf<String, String>()
-            if (autoCompatFlags && isFirefoxOrGecko()) {
-                mergedEnv["MOZ_FAKE_NO_SANDBOX"] = "1"
+            if (autoCompatFlags) {
+                mergedEnv["XDG_RUNTIME_DIR"] = "/tmp/runtime-root"
+                mergedEnv["GDK_BACKEND"] = "x11"
+                mergedEnv["GDK_CORE_DEVICE_EVENTS"] = "1"
+                mergedEnv["QT_QPA_PLATFORM"] = "xcb"
+                mergedEnv["QT_X11_NO_MITSHM"] = "1"
+                mergedEnv["QT_XKB_CONFIG_ROOT"] = "/usr/share/X11/xkb"
+                mergedEnv["XKB_CONFIG_ROOT"] = "/usr/share/X11/xkb"
+                mergedEnv["NO_AT_BRIDGE"] = "1"
+                mergedEnv["DBUS_FATAL_WARNINGS"] = "0"
+                mergedEnv["SDL_VIDEODRIVER"] = "x11"
+                if (isFirefoxOrGecko()) {
+                    mergedEnv["MOZ_FAKE_NO_SANDBOX"] = "1"
+                    mergedEnv["MOZ_DISABLE_CONTENT_SANDBOX"] = "1"
+                    mergedEnv["MOZ_ENABLE_WAYLAND"] = "0"
+                }
             }
             extraEnv.forEach { (k, v) ->
                 val trimmedKey = k.trim()
@@ -246,11 +271,16 @@ object SnapLinuxWorkstationToolsEngine {
     ): String {
         val w = width.coerceIn(640, 3840)
         val h = height.coerceIn(480, 2160)
-        val base = "export DISPLAY=$displayEnv XDG_RUNTIME_DIR=/tmp/wayland-\$USER; mkdir -p \"\$XDG_RUNTIME_DIR\"; chmod 700 \"\$XDG_RUNTIME_DIR\"; " +
-            "if ! command -v weston >/dev/null 2>&1; then echo '[SnapLinux] weston not installed. Install with: apt-get install -y weston'; exit 127; fi; " +
+        val base = "export DISPLAY=$displayEnv XDG_RUNTIME_DIR=/tmp/runtime-root XKB_CONFIG_ROOT=/usr/share/X11/xkb QT_XKB_CONFIG_ROOT=/usr/share/X11/xkb LIBGL_ALWAYS_SOFTWARE=1; " +
+            "mkdir -p \"\$XDG_RUNTIME_DIR\"; chmod 700 \"\$XDG_RUNTIME_DIR\"; " +
+            "if command -v weston >/dev/null 2>&1; then " +
             "weston --backend=x11-backend.so --width=$w --height=$h"
         val cleanApp = appCommand.trim()
-        return if (cleanApp.isBlank()) base else "$base --shell=kiosk-shell.so & sleep 2; WAYLAND_DISPLAY=wayland-1 $cleanApp"
+        return if (cleanApp.isBlank()) {
+            "$base; elif command -v wayfire >/dev/null 2>&1; then exec wayfire; else echo '[SnapLinux] weston/wayfire not installed. Install with: apt-get install -y weston'; exit 127; fi"
+        } else {
+            "$base --shell=kiosk-shell.so & sleep 2; WAYLAND_DISPLAY=wayland-1 $cleanApp; elif command -v wayfire >/dev/null 2>&1; then wayfire & sleep 2; WAYLAND_DISPLAY=wayland-1 $cleanApp; else echo '[SnapLinux] weston/wayfire not installed. Install with: apt-get install -y weston'; exit 127; fi"
+        }
     }
 
     // =========================================================================

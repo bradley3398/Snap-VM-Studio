@@ -1283,13 +1283,41 @@ class WinlatorXServerProtocolTest {
     }
 
     @Test
-    fun `XKEYBOARD 1_0, XI1 ListInputDevices, RRSelectInput gating, and SelectionClear follow X11 wire specs`() {
-        val xServer = WinlatorXServer(
+    fun `XKEYBOARD defaults off for GTK3 stability and XKB 1_0, XI1 ListInputDevices, RRSelectInput gating, SelectionClear pass wire specs`() {
+        val xServerDefault = WinlatorXServer(
             screenWidth = 800,
             screenHeight = 600,
             displayNumber = findFreeDisplayOffset(),
             enableHostWindowDecorations = false
         )
+        assertFalse("XKEYBOARD must default off to prevent Gdk-ERROR: Failed to get keymap", xServerDefault.enableXkbExtensionForTest)
+        assertFalse("SUPPORTED_EXTENSIONS must not advertise XKEYBOARD by default", WinlatorXServer.SUPPORTED_EXTENSIONS.contains("XKEYBOARD"))
+        assertTrue(xServerDefault.start())
+        try {
+            Socket("127.0.0.1", xServerDefault.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                performX11Handshake(out, dis)
+                writeRequest(out, opcode = 98, dataByte = 0, body = queryExtensionBody("XKEYBOARD"))
+                val reply = readNextReply(dis, expectedSeq = 1)
+                assertEquals("Production QueryExtension(XKEYBOARD) must report present=0", 0, reply.header32[8].toInt() and 0xFF)
+                writeRequest(out, opcode = 119, dataByte = 0)
+                val modReply = readNextReply(dis, expectedSeq = 2)
+                assertEquals("Super_L (133) must be bound on Mod4", 133, modReply.payload[12].toInt() and 0xFF)
+            }
+        } finally {
+            xServerDefault.stop()
+        }
+
+        val xServer = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = findFreeDisplayOffset(),
+            enableHostWindowDecorations = false
+        ).apply {
+            enableXkbExtensionForTest = true
+        }
         assertTrue(xServer.start())
         try {
             // Client A: unsubscribed to RandR; verifies XKB, XI1, and receives SelectionClear on WM_S0 takeover

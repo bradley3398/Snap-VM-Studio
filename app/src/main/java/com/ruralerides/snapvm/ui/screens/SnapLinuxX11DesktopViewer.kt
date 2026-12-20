@@ -179,45 +179,14 @@ private enum class ViewerPointerMode(val label: String) {
 }
 
 private fun androidKeyCodeToX11KeySym(nativeEvent: AndroidKeyEvent): Int? {
-    return when (nativeEvent.keyCode) {
-        AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> 0xFF0D
-        AndroidKeyEvent.KEYCODE_DEL -> 0xFF08
-        AndroidKeyEvent.KEYCODE_FORWARD_DEL -> 0xFFFF
-        AndroidKeyEvent.KEYCODE_TAB -> 0xFF09
-        AndroidKeyEvent.KEYCODE_ESCAPE -> 0xFF1B
-        AndroidKeyEvent.KEYCODE_DPAD_LEFT -> 0xFF51
-        AndroidKeyEvent.KEYCODE_DPAD_UP -> 0xFF52
-        AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> 0xFF53
-        AndroidKeyEvent.KEYCODE_DPAD_DOWN -> 0xFF54
-        AndroidKeyEvent.KEYCODE_MOVE_HOME -> 0xFF50
-        AndroidKeyEvent.KEYCODE_MOVE_END -> 0xFF57
-        AndroidKeyEvent.KEYCODE_PAGE_UP -> 0xFF55
-        AndroidKeyEvent.KEYCODE_PAGE_DOWN -> 0xFF56
-        AndroidKeyEvent.KEYCODE_SHIFT_LEFT -> 0xFFE1
-        AndroidKeyEvent.KEYCODE_SHIFT_RIGHT -> 0xFFE2
-        AndroidKeyEvent.KEYCODE_CTRL_LEFT -> 0xFFE3
-        AndroidKeyEvent.KEYCODE_CTRL_RIGHT -> 0xFFE4
-        AndroidKeyEvent.KEYCODE_ALT_LEFT -> 0xFFE9
-        AndroidKeyEvent.KEYCODE_ALT_RIGHT -> 0xFFEA
-        AndroidKeyEvent.KEYCODE_META_LEFT -> 0xFFEB
-        AndroidKeyEvent.KEYCODE_META_RIGHT -> 0xFFEC
-        AndroidKeyEvent.KEYCODE_F1 -> 0xFFBE
-        AndroidKeyEvent.KEYCODE_F2 -> 0xFFBF
-        AndroidKeyEvent.KEYCODE_F3 -> 0xFFC0
-        AndroidKeyEvent.KEYCODE_F4 -> 0xFFC1
-        AndroidKeyEvent.KEYCODE_F5 -> 0xFFC2
-        AndroidKeyEvent.KEYCODE_F6 -> 0xFFC3
-        AndroidKeyEvent.KEYCODE_F7 -> 0xFFC4
-        AndroidKeyEvent.KEYCODE_F8 -> 0xFFC5
-        AndroidKeyEvent.KEYCODE_F9 -> 0xFFC6
-        AndroidKeyEvent.KEYCODE_F10 -> 0xFFC7
-        AndroidKeyEvent.KEYCODE_F11 -> 0xFFC8
-        AndroidKeyEvent.KEYCODE_F12 -> 0xFFC9
-        else -> {
-            val u = nativeEvent.unicodeChar
-            if (u > 0) KeySymMap.unicodeToKeysym(u) else null
+    if (nativeEvent.isCtrlPressed || nativeEvent.isAltPressed || nativeEvent.isMetaPressed) {
+        val fixed = KeySymMap.fixedKeysym(nativeEvent.keyCode)
+        if (fixed != 0) return fixed
+        if (nativeEvent.unicodeChar < 0x20) {
+            return KeySymMap.fromAndroidKeyEvent(null, nativeEvent.keyCode)
         }
     }
+    return KeySymMap.fromAndroidKeyEvent(nativeEvent, nativeEvent.keyCode)
 }
 
 private fun Context.findActivity(): Activity? {

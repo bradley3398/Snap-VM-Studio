@@ -723,7 +723,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 id = "snapos-uca-07",
                 icon = "applications-multimedia",
                 name = "Convert Media (ffmpeg)",
-                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension); then FMT=\$(zenity --list --title=\"Convert Media\" --column=\"Format\" mp4 mp3 wav gif webp png 2>/dev/null); else printf \"Format (mp4/mp3/wav/gif/webp/png): \"; read -r FMT; fi; [ -n \"\$FMT\" ] && ffmpeg -y -i %f \"%f.\$FMT\" && snap-notify \"Media Converted\" \"%n.\$FMT\"'",
+                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && [ -n \"\$DISPLAY\" ]; then FMT=\$(zenity --list --title=\"Convert Media\" --column=\"Format\" mp4 mp3 wav gif webp png 2>/dev/null); else printf \"Format (mp4/mp3/wav/gif/webp/png): \"; read -r FMT; fi; [ -n \"\$FMT\" ] && ffmpeg -y -i %f \"%f.\$FMT\" && snap-notify \"Media Converted\" \"%n.\$FMT\"'",
                 description = "Convert video, audio, or image using ffmpeg",
                 patterns = "*",
                 flagsXml = "<audio-files/><video-files/><image-files/>"
@@ -741,7 +741,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 id = "snapos-uca-09",
                 icon = "package-x-generic",
                 name = "Compress (.tar.zst / .zip / .7z)",
-                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension); then FMT=\$(zenity --list --title=\"Compress Archive\" --column=\"Type\" tar.zst zip 7z 2>/dev/null); else FMT=zip; fi; case \"\$FMT\" in tar.zst) tar --zstd -cf \"%f.tar.zst\" -C %d %n;; zip) zip -r \"%f.zip\" %n;; 7z) 7z a \"%f.7z\" %f;; esac'",
+                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && [ -n \"\$DISPLAY\" ]; then FMT=\$(zenity --list --title=\"Compress Archive\" --column=\"Type\" tar.zst zip 7z 2>/dev/null); else FMT=zip; fi; case \"\$FMT\" in tar.zst) tar --zstd -cf \"%f.tar.zst\" -C %d %n;; zip) zip -r \"%f.zip\" %n;; 7z) 7z a \"%f.7z\" %f;; esac'",
                 description = "Compress selection into .tar.zst, .zip, or .7z archive",
                 patterns = "*",
                 flagsXml = "<directories/><other-files/><text-files/><image-files/><audio-files/><video-files/>"
@@ -750,7 +750,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 id = "snapos-uca-10",
                 icon = "document-properties",
                 name = "Compare Files & SHA256 Checksum",
-                command = "sh -c 'if [ \$# -ge 2 ]; then if command -v meld >/dev/null 2>&1; then meld \"\$1\" \"\$2\"; else diff -u \"\$1\" \"\$2\" | (command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension) && zenity --text-info --title=\"Diff Compare\" 2>/dev/null || cat); fi; else OUT=\"SHA256: \$(sha256sum \"\$1\" | cut -d\" \" -f1)\\nMD5: \$(md5sum \"\$1\" | cut -d\" \" -f1)\"; (command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension) && zenity --info --title=\"File Checksums\" --text=\"\$OUT\" 2>/dev/null) || printf \"%b\\n\" \"\$OUT\"; fi' -- %F",
+                command = "sh -c 'if [ \$# -ge 2 ]; then if command -v meld >/dev/null 2>&1; then meld \"\$1\" \"\$2\"; else diff -u \"\$1\" \"\$2\" | (command -v zenity >/dev/null 2>&1 && [ -n \"\$DISPLAY\" ] && zenity --text-info --title=\"Diff Compare\" 2>/dev/null || cat); fi; else OUT=\"SHA256: \$(sha256sum \"\$1\" | cut -d\" \" -f1)\\nMD5: \$(md5sum \"\$1\" | cut -d\" \" -f1)\"; (command -v zenity >/dev/null 2>&1 && [ -n \"\$DISPLAY\" ] && zenity --info --title=\"File Checksums\" --text=\"\$OUT\" 2>/dev/null) || printf \"%b\\n\" \"\$OUT\"; fi' -- %F",
                 description = "Compare two files (meld/diff) or compute SHA-256 and MD5 checksums",
                 patterns = "*",
                 flagsXml = "<other-files/><text-files/><image-files/><audio-files/><video-files/>"
@@ -759,7 +759,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 id = "snapos-uca-11",
                 icon = "dialog-password",
                 name = "Encrypt / Decrypt File (OpenSSL)",
-                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && (xdpyinfo 2>/dev/null | grep -qi XInputExtension); then PASS=\$(zenity --password --title=\"OpenSSL AES-256 Passphrase\" 2>/dev/null); else printf \"Passphrase: \"; stty -echo 2>/dev/null; read -r PASS; stty echo 2>/dev/null; echo; fi; [ -z \"\$PASS\" ] && exit 0; case %n in *.enc) openssl enc -d -aes-256-cbc -pbkdf2 -in %f -out \"%f.dec\" -pass \"pass:\$PASS\";; *) openssl enc -aes-256-cbc -salt -pbkdf2 -in %f -out \"%f.enc\" -pass \"pass:\$PASS\";; esac'",
+                command = "sh -c 'if command -v zenity >/dev/null 2>&1 && [ -n \"\$DISPLAY\" ]; then PASS=\$(zenity --password --title=\"OpenSSL AES-256 Passphrase\" 2>/dev/null); else printf \"Passphrase: \"; stty -echo 2>/dev/null; read -r PASS; stty echo 2>/dev/null; echo; fi; [ -z \"\$PASS\" ] && exit 0; case %n in *.enc) openssl enc -d -aes-256-cbc -pbkdf2 -in %f -out \"%f.dec\" -pass \"pass:\$PASS\";; *) openssl enc -aes-256-cbc -salt -pbkdf2 -in %f -out \"%f.enc\" -pass \"pass:\$PASS\";; esac'",
                 description = "Password-encrypt or decrypt file using OpenSSL AES-256-CBC",
                 patterns = "*",
                 flagsXml = "<other-files/><text-files/>"
@@ -977,7 +977,7 @@ object SnapLinuxPowerOsSuiteEngine {
                       ;;
                     vnc-server)
                       if command -v x11vnc >/dev/null 2>&1; then
-                        x11vnc -display "${'$'}{DISPLAY:-127.0.0.1:0}" -rfbport 5901 -forever -shared -bg >/tmp/snap-vnc.log 2>&1 &
+                        x11vnc -display "${'$'}{DISPLAY:-127.0.0.1:10}" -rfbport 5901 -forever -shared -bg >/tmp/snap-vnc.log 2>&1 &
                         echo ${'$'}! > "${'$'}PID_DIR/vnc-server.pid"
                         echo "[snap-svc] vnc-server active on port 5901"
                       else
@@ -1115,14 +1115,28 @@ object SnapLinuxPowerOsSuiteEngine {
                 }
                 if [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
                   if zenity --question --title="Native Browser Required (No Snap)" --ok-label="Install Native Firefox" --cancel-label="Close" --text="Ubuntu's /usr/bin/firefox is a Snap stub (unsupported in PRoot).\nInstall native .deb Firefox (Mozilla PPA) or ESR right now?"; then
+                    write_installer
                     if command -v xfce4-terminal >/dev/null 2>&1; then
-                      write_installer
                       exec xfce4-terminal --disable-server --title="Installing Native Firefox" --hold -e /tmp/snap-install-browser.sh
+                    elif command -v qterminal >/dev/null 2>&1; then
+                      exec qterminal -e /tmp/snap-install-browser.sh
+                    elif command -v mate-terminal >/dev/null 2>&1; then
+                      exec mate-terminal --title="Installing Native Firefox" -e /tmp/snap-install-browser.sh
+                    elif command -v konsole >/dev/null 2>&1; then
+                      exec konsole --hold -e /tmp/snap-install-browser.sh
                     fi
                   fi
-                elif [ -n "${'$'}DISPLAY" ] && command -v xfce4-terminal >/dev/null 2>&1; then
+                elif [ -n "${'$'}DISPLAY" ]; then
                   write_installer
-                  exec xfce4-terminal --disable-server --title="Install Native Firefox (No Snap)" --hold -e /tmp/snap-install-browser.sh
+                  if command -v xfce4-terminal >/dev/null 2>&1; then
+                    exec xfce4-terminal --disable-server --title="Install Native Firefox (No Snap)" --hold -e /tmp/snap-install-browser.sh
+                  elif command -v qterminal >/dev/null 2>&1; then
+                    exec qterminal -e /tmp/snap-install-browser.sh
+                  elif command -v mate-terminal >/dev/null 2>&1; then
+                    exec mate-terminal --title="Install Native Firefox (No Snap)" -e /tmp/snap-install-browser.sh
+                  elif command -v konsole >/dev/null 2>&1; then
+                    exec konsole --hold -e /tmp/snap-install-browser.sh
+                  fi
                 else
                   echo "[SnapLinux] /usr/bin/firefox is a Snap stub or missing. Install native firefox-esr / Mozilla PPA .deb / chromium."
                 fi
@@ -1132,11 +1146,24 @@ object SnapLinuxPowerOsSuiteEngine {
             // Unified SnapOS Settings Control Center (always opens a visible GUI or terminal window when DISPLAY is active)
             "snapos-settings" to """
                 #!/bin/sh
+                open_de_settings() {
+                  if command -v xfce4-settings-manager >/dev/null 2>&1; then
+                    exec xfce4-settings-manager
+                  elif command -v lxqt-config >/dev/null 2>&1; then
+                    exec lxqt-config
+                  elif command -v mate-control-center >/dev/null 2>&1; then
+                    exec mate-control-center
+                  elif command -v systemsettings >/dev/null 2>&1; then
+                    exec systemsettings
+                  elif command -v systemsettings5 >/dev/null 2>&1; then
+                    exec systemsettings5
+                  fi
+                }
                 if [ "${'$'}1" != "--cli" ] && [ -n "${'$'}DISPLAY" ]; then
                   if command -v zenity >/dev/null 2>&1; then
                     CHOICE=${'$'}(zenity --list --title="SnapOS Settings Control Center" --width=480 --height=400 \
                       --column="Action" --column="Description" \
-                      "xfce" "XFCE4 Full Desktop & Display Settings" \
+                      "desktop" "Desktop & Display Settings" \
                       "resolution" "Change Display Resolution (xrandr)" \
                       "nightlight" "Eye-Care Night Light (sct 4500K / 3500K / Off)" \
                       "audio" "Audio & Microphone Mixer (pavucontrol)" \
@@ -1145,11 +1172,7 @@ object SnapLinuxPowerOsSuiteEngine {
                       "gpu" "GPU & Vulkan Diagnostics (snap-gpu)" \
                       "about" "About SnapVM Studio v2.0" 2>/dev/null) || CHOICE=""
                     case "${'$'}CHOICE" in
-                      xfce)
-                        if command -v xfce4-settings-manager >/dev/null 2>&1; then
-                          exec xfce4-settings-manager
-                        fi
-                        ;;
+                      desktop|xfce) open_de_settings ;;
                       resolution)
                         RES=${'$'}(zenity --list --title="Select Resolution" --column="Mode" 1280x720 1600x900 1920x1080 2560x1080 2560x1440 3440x1440 3840x2160 2>/dev/null)
                         [ -n "${'$'}RES" ] && command -v xrandr >/dev/null 2>&1 && xrandr -s "${'$'}RES" 2>/dev/null || true
@@ -1165,10 +1188,17 @@ object SnapLinuxPowerOsSuiteEngine {
                       about) zenity --info --title="About SnapOS" --text="${'$'}(snapvm-about)" 2>/dev/null || snapvm-about ;;
                     esac
                     exit 0
-                  elif command -v xfce4-settings-manager >/dev/null 2>&1; then
-                    exec xfce4-settings-manager
-                  elif command -v xfce4-terminal >/dev/null 2>&1; then
-                    exec xfce4-terminal --title="SnapOS Settings" --hold -e /bin/sh -c 'echo "=== SnapOS Control Center ==="; snap-svc status 2>/dev/null || true; echo ""; snap-gpu 2>/dev/null || true; echo ""; snapvm-about 2>/dev/null || true'
+                  else
+                    open_de_settings
+                    if command -v xfce4-terminal >/dev/null 2>&1; then
+                      exec xfce4-terminal --disable-server --title="SnapOS Settings" --hold -e /bin/sh -c 'echo "=== SnapOS Control Center ==="; snap-svc status 2>/dev/null || true; echo ""; snap-gpu 2>/dev/null || true; echo ""; snapvm-about 2>/dev/null || true'
+                    elif command -v qterminal >/dev/null 2>&1; then
+                      exec qterminal -e /bin/sh -c 'echo "=== SnapOS Control Center ==="; snap-svc status 2>/dev/null || true; snap-gpu 2>/dev/null || true; exec /bin/sh'
+                    elif command -v mate-terminal >/dev/null 2>&1; then
+                      exec mate-terminal --title="SnapOS Settings" -e /bin/sh -c 'echo "=== SnapOS Control Center ==="; snap-svc status 2>/dev/null || true; snap-gpu 2>/dev/null || true; exec /bin/sh'
+                    elif command -v konsole >/dev/null 2>&1; then
+                      exec konsole --hold -e /bin/sh -c 'echo "=== SnapOS Control Center ==="; snap-svc status 2>/dev/null || true; snap-gpu 2>/dev/null || true'
+                    fi
                   fi
                 fi
                 echo "=== SnapOS Control Center ==="
@@ -1193,7 +1223,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 Version=1.0
                 Type=Application
                 Name=${'$'}NAME
-                Exec=firefox --new-window ${'$'}URL
+                Exec=/usr/local/bin/firefox --new-window "${'$'}URL"
                 Icon=web-browser
                 Terminal=false
                 Categories=Network;WebBrowser;
@@ -1242,14 +1272,21 @@ object SnapLinuxPowerOsSuiteEngine {
                 fi
             """.trimIndent(),
 
-            // SnapAPI Bridges
+            // SnapAPI Bridges (JSON-escaped so quotes/backslashes/newlines never corrupt payloads)
             "snap-notify" to """
                 #!/bin/sh
                 TITLE="${'$'}{1:-SnapOS}"
                 BODY="${'$'}{2:-Task complete}"
                 if command -v curl >/dev/null 2>&1; then
+                  if command -v python3 >/dev/null 2>&1; then
+                    PAYLOAD=${'$'}(python3 -c 'import json,sys; print(json.dumps({"title":sys.argv[1],"body":sys.argv[2]}))' "${'$'}TITLE" "${'$'}BODY" 2>/dev/null)
+                  else
+                    _T=${'$'}(printf '%s' "${'$'}TITLE" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
+                    _B=${'$'}(printf '%s' "${'$'}BODY" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
+                    PAYLOAD="{\"title\":\"${'$'}_T\",\"body\":\"${'$'}_B\"}"
+                  fi
                   curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
-                    -d "{\"title\":\"${'$'}TITLE\",\"body\":\"${'$'}BODY\"}" "http://127.0.0.1:$apiPort/v1/notify" >/dev/null 2>&1 || true
+                    -d "${'$'}PAYLOAD" "http://127.0.0.1:$apiPort/v1/notify" >/dev/null 2>&1 || true
                 fi
                 echo "[snap-notify] ${'$'}TITLE: ${'$'}BODY"
             """.trimIndent(),
@@ -1260,8 +1297,14 @@ object SnapLinuxPowerOsSuiteEngine {
                 if [ "${'$'}ACTION" = "set" ]; then
                   shift
                   TEXT="${'$'}*"
+                  if command -v python3 >/dev/null 2>&1; then
+                    PAYLOAD=${'$'}(python3 -c 'import json,sys; print(json.dumps({"text":sys.argv[1]}))' "${'$'}TEXT" 2>/dev/null)
+                  else
+                    _T=${'$'}(printf '%s' "${'$'}TEXT" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
+                    PAYLOAD="{\"text\":\"${'$'}_T\"}"
+                  fi
                   curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
-                    -d "{\"text\":\"${'$'}TEXT\"}" "http://127.0.0.1:$apiPort/v1/clipboard" >/dev/null 2>&1 || true
+                    -d "${'$'}PAYLOAD" "http://127.0.0.1:$apiPort/v1/clipboard" >/dev/null 2>&1 || true
                 else
                   curl -sS $tokenHeader "http://127.0.0.1:$apiPort/v1/clipboard" 2>/dev/null || true
                 fi
@@ -1277,23 +1320,53 @@ object SnapLinuxPowerOsSuiteEngine {
                 #!/bin/sh
                 TEXT="${'$'}*"
                 if [ -z "${'$'}TEXT" ]; then echo "Usage: snap-tts <text>"; exit 1; fi
+                if command -v python3 >/dev/null 2>&1; then
+                  PAYLOAD=${'$'}(python3 -c 'import json,sys; print(json.dumps({"text":sys.argv[1]}))' "${'$'}TEXT" 2>/dev/null)
+                else
+                  _T=${'$'}(printf '%s' "${'$'}TEXT" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
+                  PAYLOAD="{\"text\":\"${'$'}_T\"}"
+                fi
                 curl -sS -X POST $tokenHeader -H "Content-Type: application/json" \
-                  -d "{\"text\":\"${'$'}TEXT\"}" "http://127.0.0.1:$apiPort/v1/tts" >/dev/null 2>&1 || true
+                  -d "${'$'}PAYLOAD" "http://127.0.0.1:$apiPort/v1/tts" >/dev/null 2>&1 || true
                 echo "[snap-tts] Spoken: ${'$'}TEXT"
             """.trimIndent(),
 
             "snap-xdg-open" to """
                 #!/bin/sh
                 TARGET="${'$'}1"
+                if [ -z "${'$'}TARGET" ]; then
+                  echo "Usage: snap-xdg-open <url|path>"
+                  exit 1
+                fi
                 case "${'$'}TARGET" in
                   http://*|https://*)
                     if [ "${'$'}{SNAP_OPEN_URLS_IN_ANDROID:-0}" = "1" ]; then
                       exec snap-open-android "${'$'}TARGET"
                     else
-                      exec firefox "${'$'}TARGET"
+                      exec /usr/local/bin/firefox "${'$'}TARGET"
                     fi
                     ;;
-                  *) exec snap-open-android "${'$'}TARGET" ;;
+                  file://*)
+                    CLEAN="${'$'}{TARGET#file://}"
+                    if [ -d "${'$'}CLEAN" ]; then
+                      exec /usr/local/bin/snap-files "${'$'}CLEAN"
+                    elif [ -f "${'$'}CLEAN" ]; then
+                      exec /usr/local/bin/snap-editor "${'$'}CLEAN"
+                    fi
+                    exec snap-open-android "${'$'}TARGET"
+                    ;;
+                  *)
+                    if [ -d "${'$'}TARGET" ]; then
+                      exec /usr/local/bin/snap-files "${'$'}TARGET"
+                    elif [ -f "${'$'}TARGET" ]; then
+                      case "${'$'}TARGET" in
+                        *.txt|*.md|*.log|*.sh|*.py|*.js|*.json|*.xml|*.yaml|*.yml|*.ini|*.conf|*.cfg)
+                          exec /usr/local/bin/snap-editor "${'$'}TARGET"
+                          ;;
+                      esac
+                    fi
+                    exec snap-open-android "${'$'}TARGET"
+                    ;;
                 esac
             """.trimIndent(),
 
@@ -1353,7 +1426,13 @@ object SnapLinuxPowerOsSuiteEngine {
             "snap-boot-check" to """
                 #!/bin/sh
                 PULSE_OK=false
-                if (echo > /dev/tcp/127.0.0.1/4713) 2>/dev/null || command -v pactl >/dev/null 2>&1; then PULSE_OK=true; fi
+                if command -v nc >/dev/null 2>&1 && nc -z -w 1 127.0.0.1 4713 >/dev/null 2>&1; then
+                  PULSE_OK=true
+                elif command -v python3 >/dev/null 2>&1 && python3 -c 'import socket; s=socket.socket(); s.settimeout(0.5); s.connect(("127.0.0.1",4713)); s.close()' 2>/dev/null; then
+                  PULSE_OK=true
+                elif command -v pactl >/dev/null 2>&1 && pactl info >/dev/null 2>&1; then
+                  PULSE_OK=true
+                fi
                 SHARED_OK=false
                 if [ -w /root/SnapShared ]; then SHARED_OK=true; fi
                 WINE_BRIDGE_OK=false
@@ -1412,25 +1491,32 @@ object SnapLinuxPowerOsSuiteEngine {
                 fi
                 RES=${'$'}(xrandr 2>/dev/null | awk '/\*/{print ${'$'}1; exit}')
                 RES=${'$'}{RES:-1280x720}
-                ffmpeg -y -t "${'$'}SECS" -video_size "${'$'}RES" -framerate 15 -f x11grab -i "${'$'}{DISPLAY:-127.0.0.1:0}" -vf "fps=12,scale=800:-1:flags=lanczos" "${'$'}OUT" >/tmp/snap-gif.log 2>&1
+                ffmpeg -y -t "${'$'}SECS" -video_size "${'$'}RES" -framerate 15 -f x11grab -i "${'$'}{DISPLAY:-127.0.0.1:10}" -vf "fps=12,scale=800:-1:flags=lanczos" "${'$'}OUT" >/tmp/snap-gif.log 2>&1
                 snap-notify "SnapCapture GIF Ready" "Saved ${'$'}OUT"
                 echo "[snap-gif-record] Saved: ${'$'}OUT"
             """.trimIndent(),
 
-            // Crash-proof File Manager launcher (ensures /root/SnapShared exists & falls back gracefully)
+            // Crash-proof File Manager launcher (ensures /root/SnapShared exists & falls back gracefully across all DEs)
             "snap-files" to """
                 #!/bin/sh
                 mkdir -p /root/SnapShared 2>/dev/null || true
                 TARGET="${'$'}{1:-/root/SnapShared}"
                 [ ! -d "${'$'}TARGET" ] && TARGET="/root"
-                if command -v thunar >/dev/null 2>&1; then
-                  exec thunar "${'$'}TARGET"
-                elif command -v pcmanfm-qt >/dev/null 2>&1; then
-                  exec pcmanfm-qt "${'$'}TARGET"
-                elif command -v caja >/dev/null 2>&1; then
-                  exec caja "${'$'}TARGET"
-                elif command -v xfce4-terminal >/dev/null 2>&1; then
-                  exec xfce4-terminal --working-directory="${'$'}TARGET" --title="SnapFiles"
+                for FM in thunar pcmanfm-qt caja dolphin pcmanfm nautilus nemo; do
+                  if command -v "${'$'}FM" >/dev/null 2>&1; then
+                    exec "${'$'}FM" "${'$'}TARGET"
+                  fi
+                done
+                if command -v xfce4-terminal >/dev/null 2>&1; then
+                  exec xfce4-terminal --disable-server --working-directory="${'$'}TARGET" --title="SnapFiles"
+                elif command -v qterminal >/dev/null 2>&1; then
+                  exec qterminal -w "${'$'}TARGET"
+                elif command -v mate-terminal >/dev/null 2>&1; then
+                  exec mate-terminal --working-directory="${'$'}TARGET" --title="SnapFiles"
+                elif command -v lxterminal >/dev/null 2>&1; then
+                  exec lxterminal --working-directory="${'$'}TARGET" --title="SnapFiles"
+                elif command -v konsole >/dev/null 2>&1; then
+                  exec konsole --workdir "${'$'}TARGET"
                 fi
             """.trimIndent(),
 
@@ -1445,6 +1531,8 @@ object SnapLinuxPowerOsSuiteEngine {
                   exec mate-terminal "${'$'}@"
                 elif command -v lxterminal >/dev/null 2>&1; then
                   exec lxterminal "${'$'}@"
+                elif command -v konsole >/dev/null 2>&1; then
+                  exec konsole "${'$'}@"
                 elif command -v xterm >/dev/null 2>&1; then
                   exec xterm -T "SnapShell" "${'$'}@"
                 fi
@@ -1453,7 +1541,7 @@ object SnapLinuxPowerOsSuiteEngine {
             // Crash-proof Text Editor launcher (standalone flags prevent 25s GApplication D-Bus timeout in PRoot)
             "snap-editor" to """
                 #!/bin/sh
-                for ED in mousepad geany leafpad featherpad pluma gedit; do
+                for ED in mousepad geany leafpad featherpad pluma kwrite kate gedit; do
                   if command -v "${'$'}ED" >/dev/null 2>&1; then
                     if [ "${'$'}ED" = "mousepad" ] && mousepad --help 2>&1 | grep -q -- '--disable-server'; then
                       exec mousepad --disable-server "${'$'}@"
@@ -1461,12 +1549,16 @@ object SnapLinuxPowerOsSuiteEngine {
                     exec "${'$'}ED" "${'$'}@"
                   fi
                 done
+                ED_CLI="vi"
+                command -v nano >/dev/null 2>&1 && ED_CLI="nano"
                 if command -v xfce4-terminal >/dev/null 2>&1; then
-                  if command -v nano >/dev/null 2>&1; then
-                    exec xfce4-terminal --disable-server --title="SnapOS Editor" -e nano "${'$'}@"
-                  else
-                    exec xfce4-terminal --disable-server --title="SnapOS Editor" -e vi "${'$'}@"
-                  fi
+                  exec xfce4-terminal --disable-server --title="SnapOS Editor" -e "${'$'}ED_CLI" "${'$'}@"
+                elif command -v qterminal >/dev/null 2>&1; then
+                  exec qterminal -e "${'$'}ED_CLI" "${'$'}@"
+                elif command -v mate-terminal >/dev/null 2>&1; then
+                  exec mate-terminal --title="SnapOS Editor" -e "${'$'}ED_CLI" "${'$'}@"
+                elif command -v konsole >/dev/null 2>&1; then
+                  exec konsole -e "${'$'}ED_CLI" "${'$'}@"
                 fi
             """.trimIndent(),
 
@@ -1474,7 +1566,15 @@ object SnapLinuxPowerOsSuiteEngine {
             "snap-store-gui" to """
                 #!/bin/sh
                 if command -v xfce4-terminal >/dev/null 2>&1; then
-                  exec xfce4-terminal --title="SnapStore Hub" -e "/bin/sh -c 'snap-store; echo \"\"; echo \"Examples: snap-store search firefox | snap-store install htop\"; exec /bin/sh'"
+                  exec xfce4-terminal --disable-server --title="SnapStore Hub" -e "/bin/sh -c 'snap-store; echo \"\"; echo \"Examples: snap-store search firefox | snap-store install htop\"; exec /bin/sh'"
+                elif command -v qterminal >/dev/null 2>&1; then
+                  exec qterminal -e /bin/sh -c 'snap-store; echo ""; exec /bin/sh'
+                elif command -v mate-terminal >/dev/null 2>&1; then
+                  exec mate-terminal --title="SnapStore Hub" -e "/bin/sh -c 'snap-store; echo \"\"; exec /bin/sh'"
+                elif command -v lxterminal >/dev/null 2>&1; then
+                  exec lxterminal --title="SnapStore Hub" -e "/bin/sh -c 'snap-store; echo \"\"; exec /bin/sh'"
+                elif command -v konsole >/dev/null 2>&1; then
+                  exec konsole -e /bin/sh -c 'snap-store; echo ""; exec /bin/sh'
                 elif command -v xterm >/dev/null 2>&1; then
                   exec xterm -T "SnapStore Hub" -e /bin/sh -c 'snap-store; echo ""; exec /bin/sh'
                 else
@@ -1486,12 +1586,216 @@ object SnapLinuxPowerOsSuiteEngine {
             "snap-ai-gui" to """
                 #!/bin/sh
                 if command -v xfce4-terminal >/dev/null 2>&1; then
-                  exec xfce4-terminal --title="SnapAI Local" -e "/bin/sh -c 'snap-ai; echo \"\"; exec /bin/sh'"
+                  exec xfce4-terminal --disable-server --title="SnapAI Local" -e "/bin/sh -c 'snap-ai; echo \"\"; exec /bin/sh'"
+                elif command -v qterminal >/dev/null 2>&1; then
+                  exec qterminal -e /bin/sh -c 'snap-ai; echo ""; exec /bin/sh'
+                elif command -v mate-terminal >/dev/null 2>&1; then
+                  exec mate-terminal --title="SnapAI Local" -e "/bin/sh -c 'snap-ai; echo \"\"; exec /bin/sh'"
+                elif command -v lxterminal >/dev/null 2>&1; then
+                  exec lxterminal --title="SnapAI Local" -e "/bin/sh -c 'snap-ai; echo \"\"; exec /bin/sh'"
+                elif command -v konsole >/dev/null 2>&1; then
+                  exec konsole -e /bin/sh -c 'snap-ai; echo ""; exec /bin/sh'
                 elif command -v xterm >/dev/null 2>&1; then
                   exec xterm -T "SnapAI Local" -e /bin/sh -c 'snap-ai; echo ""; exec /bin/sh'
                 else
                   exec /usr/local/bin/snap-ai "${'$'}@"
                 fi
+            """.trimIndent(),
+
+            // Override Debian/Ubuntu alternatives so XFCE mime-helper never hits /usr/bin/x-www-browser snap stub
+            "x-www-browser" to """
+                #!/bin/sh
+                exec /usr/local/bin/firefox "${'$'}@"
+            """.trimIndent(),
+
+            "www-browser" to """
+                #!/bin/sh
+                exec /usr/local/bin/firefox "${'$'}@"
+            """.trimIndent(),
+
+            "sensible-browser" to """
+                #!/bin/sh
+                exec /usr/local/bin/firefox "${'$'}@"
+            """.trimIndent(),
+
+            // PRoot-safe Chromium wrapper (skips Ubuntu Snap stub and forces --no-sandbox --disable-dev-shm-usage)
+            "chromium" to """
+                #!/bin/sh
+                export ELECTRON_DISABLE_SANDBOX=1
+                for BIN in /usr/bin/chromium /usr/lib/chromium/chromium /usr/bin/chromium-browser; do
+                  if [ -x "${'$'}BIN" ]; then
+                    _sz=${'$'}(wc -c < "${'$'}BIN" 2>/dev/null || echo 999999)
+                    if [ "${'$'}_sz" -lt 16384 ] && grep -qE 'requires the chromium snap|snap (install|run) chromium' "${'$'}BIN" 2>/dev/null; then
+                      continue
+                    fi
+                    exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage "${'$'}@"
+                  fi
+                done
+                exec /usr/local/bin/firefox "${'$'}@"
+            """.trimIndent(),
+
+            "chromium-browser" to """
+                #!/bin/sh
+                exec /usr/local/bin/chromium "${'$'}@"
+            """.trimIndent(),
+
+            "xdg-open" to """
+                #!/bin/sh
+                exec /usr/local/bin/snap-xdg-open "${'$'}@"
+            """.trimIndent(),
+
+            // PRoot-safe Snap stub guard (prevents hanging on snapd.socket)
+            "snap" to """
+                #!/bin/sh
+                echo "[SnapLinux] Snap packages (snapd) are unsupported inside rootless PRoot." >&2
+                echo "Use 'snap-store' or your distro's native package manager (apt/apk/pacman/dnf) instead." >&2
+                exit 1
+            """.trimIndent(),
+
+            // PRoot-safe systemctl shim delegating supported units to snap-svc instead of failing on systemd PID 1
+            "systemctl" to """
+                #!/bin/sh
+                CMD="${'$'}{1:-status}"
+                UNIT="${'$'}{2:-}"
+                case "${'$'}CMD" in
+                  status|start|stop|restart)
+                    if [ -n "${'$'}UNIT" ]; then
+                      exec /usr/local/bin/snap-svc "${'$'}CMD" "${'$'}{UNIT%.service}"
+                    fi
+                    exec /usr/local/bin/snap-svc status
+                    ;;
+                  is-active|is-enabled)
+                    echo "inactive"
+                    exit 3
+                    ;;
+                  list-units)
+                    exec /usr/local/bin/snap-svc status
+                    ;;
+                  poweroff|reboot|halt|suspend|hibernate)
+                    exec /usr/local/bin/snap-session-logout --logout
+                    ;;
+                  daemon-reload)
+                    echo "[SnapLinux] PRoot container mode: no systemd PID 1 daemon-reload needed."
+                    exit 0
+                    ;;
+                  *)
+                    echo "[SnapLinux] systemctl '${'$'}CMD' is unavailable in PRoot container mode (no systemd PID 1)." >&2
+                    exit 0
+                    ;;
+                esac
+            """.trimIndent(),
+
+            // PRoot-safe loginctl shim (avoids org.freedesktop.login1 D-Bus hangs/errors)
+            "loginctl" to """
+                #!/bin/sh
+                case "${'$'}{1:-}" in
+                  terminate-session|terminate-user|poweroff|reboot)
+                    exec /usr/local/bin/snap-session-logout --logout
+                    ;;
+                  lock-session|lock-sessions)
+                    exec /usr/local/bin/xflock4
+                    ;;
+                  list-sessions)
+                    echo "SESSION  UID USER SEAT  TTY"
+                    echo "      1    0 root seat0 -"
+                    exit 0
+                    ;;
+                  *)
+                    exit 0
+                    ;;
+                esac
+            """.trimIndent(),
+
+            // PRoot-safe pkexec & gksudo (already fake root -0 inside PRoot; avoids polkit agent failures)
+            "pkexec" to """
+                #!/bin/sh
+                while [ "${'$'}#" -gt 0 ]; do
+                  case "${'$'}1" in
+                    --user) shift 2 2>/dev/null || shift ;;
+                    --keep-cwd|--disable-internal-agent) shift ;;
+                    --) shift; break ;;
+                    -*) shift ;;
+                    *) break ;;
+                  esac
+                done
+                if [ "${'$'}#" -eq 0 ]; then exec /bin/sh; fi
+                exec "${'$'}@"
+            """.trimIndent(),
+
+            "gksudo" to """
+                #!/bin/sh
+                while [ "${'$'}#" -gt 0 ]; do
+                  case "${'$'}1" in
+                    -u|--user|-m|--message|-D|--description) shift 2 2>/dev/null || shift ;;
+                    --) shift; break ;;
+                    -*) shift ;;
+                    *) break ;;
+                  esac
+                done
+                if [ "${'$'}#" -eq 0 ]; then exec /bin/sh; fi
+                exec "${'$'}@"
+            """.trimIndent(),
+
+            // PRoot-safe screen lock wrappers (no hung screensaver / D-Bus lock daemon)
+            "xflock4" to """
+                #!/bin/sh
+                /usr/local/bin/snap-notify "SnapOS" "Screen lock is managed by your Android device lock screen." >/dev/null 2>&1 || true
+                exit 0
+            """.trimIndent(),
+
+            "xdg-screensaver" to """
+                #!/bin/sh
+                if [ "${'$'}{1:-}" = "lock" ]; then
+                  exec /usr/local/bin/xflock4
+                fi
+                exit 0
+            """.trimIndent(),
+
+            // Universal PRoot-safe logout wrapper across XFCE, LXQt, MATE, KDE, i3, Openbox, Fluxbox, Weston
+            "snap-session-logout" to """
+                #!/bin/sh
+                FORCE=0
+                for _arg in "${'$'}@"; do
+                  case "${'$'}_arg" in
+                    --fast|--logout|--halt|--reboot|--poweroff|--force) FORCE=1 ;;
+                  esac
+                done
+                if [ "${'$'}FORCE" -eq 0 ] && [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
+                  zenity --question --title="Log Out of SnapOS" --ok-label="Log Out" --cancel-label="Cancel" --text="End the current Linux desktop session?" || exit 0
+                fi
+                if command -v i3-msg >/dev/null 2>&1; then i3-msg exit >/dev/null 2>&1 || true; fi
+                if command -v openbox >/dev/null 2>&1; then openbox --exit >/dev/null 2>&1 || true; fi
+                for _p in xfce4-panel xfdesktop xfsettingsd xfwm4 lxqt-session lxqt-panel pcmanfm-qt mate-session mate-panel caja marco plasma_session ksmserver plasmashell kwin_x11 i3 openbox fluxbox weston wayfire; do
+                  pkill -TERM -x "${'$'}_p" 2>/dev/null || true
+                done
+                exit 0
+            """.trimIndent(),
+
+            // PRoot-safe logout wrapper for foreground-attached XFCE sessions (no org.xfce.SessionManager daemon)
+            "xfce4-session-logout" to """
+                #!/bin/sh
+                if [ -x /usr/local/bin/snap-session-logout ]; then
+                  exec /usr/local/bin/snap-session-logout "${'$'}@"
+                fi
+                for _p in xfce4-panel xfdesktop xfsettingsd xfwm4 openbox; do
+                  pkill -TERM -x "${'$'}_p" 2>/dev/null || true
+                done
+                exit 0
+            """.trimIndent(),
+
+            // PRoot-safe logout wrapper for LXQt sessions
+            "lxqt-leave" to """
+                #!/bin/sh
+                case "${'$'}*" in
+                  *--lockscreen*) exec /usr/local/bin/xflock4 ;;
+                  *) exec /usr/local/bin/snap-session-logout --logout ;;
+                esac
+            """.trimIndent(),
+
+            // PRoot-safe logout wrapper for MATE sessions
+            "mate-session-save" to """
+                #!/bin/sh
+                exec /usr/local/bin/snap-session-logout "${'$'}@"
             """.trimIndent()
         )
 
@@ -1554,6 +1858,29 @@ object SnapLinuxPowerOsSuiteEngine {
             """.trimIndent() + "\n"
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/applications/$fileName", body, executable = true)
         }
+        // Ensure XFCE helper defaults point to our PRoot-safe /usr/local/bin/firefox wrapper even before first session boot
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "root/.config/xfce4/helpers.rc",
+            "[Default]\nWebBrowser=custom-WebBrowser\n"
+        )
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "root/.local/share/xfce4/helpers/custom-WebBrowser.desktop",
+            """
+            [Desktop Entry]
+            Version=1.0
+            Icon=web-browser
+            Type=X-XFCE-Helper
+            Name=SnapOS Web Browser
+            StartupNotify=false
+            X-XFCE-Binaries=firefox;
+            X-XFCE-Category=WebBrowser
+            X-XFCE-Commands=/usr/local/bin/firefox
+            X-XFCE-CommandsWithParameter=/usr/local/bin/firefox "%s"
+            """.trimIndent() + "\n",
+            executable = true
+        )
         // Pre-trusted Desktop shortcuts (pointing directly to crash-proof `/usr/local/bin/` wrappers)
         listOf(
             "WebBrowser.desktop" to ("Web Browser" to ("/usr/local/bin/firefox" to "web-browser")),

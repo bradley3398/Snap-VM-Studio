@@ -1327,8 +1327,10 @@ object SnapLinuxContainerEngine {
             low.contains("alpine") -> "alpine_3_21"
             low.contains("debian") || low.contains("trixie") || low.contains("bookworm") -> "debian_13"
             low.contains("ubuntu") || low.contains("noble") || low.contains("jammy") -> "ubuntu_24_04"
-            low.contains("arch") -> "arch_linux"
+            low.contains("fedora") -> "fedora_41"
             low.contains("kali") -> "kali_rolling"
+            low.contains("void") -> "custom_void_linux"
+            low.contains("archlinux") || low.contains("arch-linux") || Regex("""(^|[^a-z])arch([^a-z]|$)""").containsMatchIn(low) -> "arch_linux"
             else -> "custom_" + name.substringBefore('.').replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)
         }
     }
@@ -1395,9 +1397,14 @@ object SnapLinuxContainerEngine {
             "LANG" to "C.UTF-8",
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "DISPLAY" to "127.0.0.1:$displayNumber",
-            "XDG_RUNTIME_DIR" to "/tmp",
+            "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
+            "XDG_DATA_DIRS" to "/root/.local/share:/usr/local/share:/usr/share",
             "DBUS_SESSION_BUS_ADDRESS" to "",
+            "QT_XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
+            "XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
             "QT_X11_NO_MITSHM" to "1",
+            "SDL_VIDEODRIVER" to "x11",
+            "MOZ_ENABLE_WAYLAND" to "0",
             "XCURSOR_THEME" to "SnapOS-Cursor",
             "XCURSOR_SIZE" to "28",
             "FREETYPE_PROPERTIES" to "truetype:interpreter-version=40 cff:no-stem-darkening=0",
@@ -2182,7 +2189,18 @@ object SnapLinuxContainerEngine {
                 } else line
             }
             val nextBody = if (updated.none { it.contains("community") }) {
-                (updated + "https://dl-cdn.alpinelinux.org/alpine/v3.21/community").joinToString("\n") + "\n"
+                val inferredCommunity = updated.firstOrNull { it.contains("/main") }
+                    ?.trim()
+                    ?.replace("/main", "/community")
+                    ?: run {
+                        val relFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/alpine-release")
+                        val ver = runCatching {
+                            if (relFile.isFile) relFile.readText().trim().split(".").take(2).joinToString(".") else ""
+                        }.getOrDefault("")
+                        val branch = if (ver.matches(Regex("""\d+\.\d+"""))) "v$ver" else "latest-stable"
+                        "https://dl-cdn.alpinelinux.org/alpine/$branch/community"
+                    }
+                (updated + inferredCommunity).joinToString("\n") + "\n"
             } else {
                 updated.joinToString("\n") + "\n"
             }
@@ -2206,6 +2224,9 @@ object SnapLinuxContainerEngine {
                 appendLine("export GDK_DPI_SCALE=\"$compensatedGdkDpiScale\"")
                 appendLine("export XFT_DPI=\"$clampedDpi\"")
                 appendLine("export QT_AUTO_SCREEN_SCALE_FACTOR=\"0\"")
+                appendLine("export QT_XKB_CONFIG_ROOT=\"/usr/share/X11/xkb\"")
+                appendLine("export XKB_CONFIG_ROOT=\"/usr/share/X11/xkb\"")
+                appendLine("export XDG_DATA_DIRS=\"/root/.local/share:/usr/local/share:/usr/share\"")
                 appendLine("export QT_SCALE_FACTOR=\"${String.format(Locale.US, "%.2f", scaleFactor.coerceIn(1.0f, 2.0f))}\"")
                 appendLine("export FREETYPE_PROPERTIES=\"truetype:interpreter-version=40 cff:no-stem-darkening=0\"")
                 appendLine("export SNAPSHARED=\"/root/SnapShared\"")

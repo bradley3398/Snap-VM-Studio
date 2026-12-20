@@ -453,6 +453,8 @@ class SnapOsFixesAndStoreTest {
         assertTrue("org.a11y.Bus must be masked to match NO_AT_BRIDGE=1", sessionScript.contains("org.a11y.Bus"))
         assertTrue("xfwm4 stderr/stdout must be captured to /tmp/xfwm4.log", sessionScript.contains("xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &"))
         assertTrue("openbox fallback must be wired when xfwm4 exits early", sessionScript.contains("openbox --replace &"))
+        assertTrue("XFCE helpers.rc must route WebBrowser to custom-WebBrowser", sessionScript.contains("WebBrowser=custom-WebBrowser"))
+        assertTrue("custom-WebBrowser.desktop must invoke /usr/local/bin/firefox", sessionScript.contains("X-XFCE-Commands=/usr/local/bin/firefox"))
 
         val scriptFile = tempFolder.newFile("snapvm_wm_hardening_check.sh")
         scriptFile.writeText(sessionScript)
@@ -469,6 +471,15 @@ class SnapOsFixesAndStoreTest {
         val firefoxFile = File(root, "usr/local/bin/firefox")
         val shellFile = File(root, "usr/local/bin/snap-shell")
         val editorFile = File(root, "usr/local/bin/snap-editor")
+        val xwwwFile = File(root, "usr/local/bin/x-www-browser")
+        val wwwFile = File(root, "usr/local/bin/www-browser")
+        val logoutFile = File(root, "usr/local/bin/xfce4-session-logout")
+
+        assertTrue("x-www-browser wrapper must exist", xwwwFile.isFile)
+        assertTrue("x-www-browser must delegate to /usr/local/bin/firefox", xwwwFile.readText().contains("/usr/local/bin/firefox"))
+        assertTrue("www-browser wrapper must exist", wwwFile.isFile)
+        assertTrue("xfce4-session-logout wrapper must exist", logoutFile.isFile)
+        assertTrue("xfce4-session-logout must cleanly stop XFCE components", logoutFile.readText().contains("xfce4-panel") && logoutFile.readText().contains("xfwm4"))
 
         val ffText = firefoxFile.readText()
         assertTrue("firefox wrapper must detect Ubuntu snap stub", ffText.contains("is_snap_stub"))
@@ -481,7 +492,7 @@ class SnapOsFixesAndStoreTest {
         assertTrue("snap-editor must pass --disable-server to mousepad", editorFile.readText().contains("mousepad --disable-server"))
         assertTrue("snap-editor must pass --disable-server to xfce4-terminal", editorFile.readText().contains("xfce4-terminal --disable-server"))
 
-        listOf(firefoxFile, shellFile, editorFile).forEach { f ->
+        listOf(firefoxFile, shellFile, editorFile, xwwwFile, wwwFile, logoutFile).forEach { f ->
             val proc = ProcessBuilder("/bin/sh", "-n", f.absolutePath).redirectErrorStream(true).start()
             val out = proc.inputStream.bufferedReader().readText()
             assertEquals("POSIX /bin/sh -n failed for ${f.name}: $out", 0, proc.waitFor())

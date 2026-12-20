@@ -96,14 +96,19 @@ object KeySymMap {
         if (fixed != 0) return fixed
 
         var unicodeChar = event?.unicodeChar ?: 0
-        if (unicodeChar == 0) {
+        if (unicodeChar < 0x20) {
             unicodeChar = try {
                 KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).get(keyCode, 0)
             } catch (_: Exception) {
                 0
             }
         }
-        return if (unicodeChar >= 0x20) unicodeToKeysym(unicodeChar) else null
+        if (unicodeChar >= 0x20) return unicodeToKeysym(unicodeChar)
+        return when (keyCode) {
+            in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> 'a'.code + (keyCode - KeyEvent.KEYCODE_A)
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> '0'.code + (keyCode - KeyEvent.KEYCODE_0)
+            else -> null
+        }
     }
 
     /**

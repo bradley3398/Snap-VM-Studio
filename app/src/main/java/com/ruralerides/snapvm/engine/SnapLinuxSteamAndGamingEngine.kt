@@ -146,7 +146,7 @@ object SnapLinuxSteamAndGamingEngine {
             export BOX64_DYNAREC=1
             export BOX86_DYNAREC=1
             export STEAM_DISABLE_SANDBOX=1
-            export DISPLAY="${'$'}{DISPLAY:-127.0.0.1:0}"
+            export DISPLAY="${'$'}{DISPLAY:-127.0.0.1:10}"
             export PULSE_SERVER="${'$'}{PULSE_SERVER:-tcp:127.0.0.1:4713}"
             export MANGOHUD=${if (enableMangoHud) "1" else "0"}
             $gpuExports
@@ -163,7 +163,13 @@ object SnapLinuxSteamAndGamingEngine {
               if [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
                 zenity --info --title="Steam Setup (SnapOS)" --text="Steam is not installed in this Linux container yet.\n\nOpen SnapLinux -> Container Configure -> Setup Steam (Box64 + Steam) or install it from SnapLinux Store." 2>/dev/null || true
               elif [ -n "${'$'}DISPLAY" ] && command -v xfce4-terminal >/dev/null 2>&1; then
-                exec xfce4-terminal --title="Steam Setup" --hold -e /bin/sh -c 'echo "[snap-steam] Steam is not installed in this container yet."; echo "Tap Setup Steam in SnapLinux Container Configure or open SnapLinux Store."'
+                exec xfce4-terminal --disable-server --title="Steam Setup" --hold -e /bin/sh -c 'echo "[snap-steam] Steam is not installed in this container yet."; echo "Tap Setup Steam in SnapLinux Container Configure or open SnapLinux Store."'
+              elif [ -n "${'$'}DISPLAY" ] && command -v qterminal >/dev/null 2>&1; then
+                exec qterminal -e /bin/sh -c 'echo "[snap-steam] Steam is not installed in this container yet."; exec /bin/sh'
+              elif [ -n "${'$'}DISPLAY" ] && command -v mate-terminal >/dev/null 2>&1; then
+                exec mate-terminal --title="Steam Setup" -e /bin/sh -c 'echo "[snap-steam] Steam is not installed in this container yet."; exec /bin/sh'
+              elif [ -n "${'$'}DISPLAY" ] && command -v konsole >/dev/null 2>&1; then
+                exec konsole --hold -e /bin/sh -c 'echo "[snap-steam] Steam is not installed in this container yet."'
               else
                 echo "[snap-steam] Steam is not installed in this container yet. Tap 'Setup Steam' in SnapLinux or SnapStore."
               fi

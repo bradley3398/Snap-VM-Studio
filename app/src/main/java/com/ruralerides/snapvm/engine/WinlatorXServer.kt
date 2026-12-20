@@ -222,6 +222,14 @@ class WinlatorXServer(
     @Volatile
     var allowMitShmOverTcpForTest: Boolean = false
 
+    /**
+     * XKEYBOARD 1.0 opt-in flag. Defaults to `false` (matching Winlator's production Android X11 server)
+     * so GTK3/GDK3 apps (`xfsettingsd`, `xfce4-panel`, `wrapper-2.0`, `xfce4-about`) use core X11
+     * `GetKeyboardMapping`/`GetModifierMapping` cleanly instead of aborting with `Gdk-ERROR: Failed to get keymap`.
+     */
+    @Volatile
+    var enableXkbExtensionForTest: Boolean = false
+
     private val xRenderEngine = XRenderEngine(
         resolveDrawableBitmap = { drawableId -> resolveDrawableBitmap(drawableId) },
         drawToDrawable = { drawableId, block -> drawToDrawable(drawableId, block) },
@@ -330,6 +338,9 @@ class WinlatorXServer(
 
     @Volatile
     private var pointerButtonMask: Int = 0
+
+    @Volatile
+    private var keyModifierMask: Int = 0
 
     @Volatile
     private var lastPointerWindowId: Int = ROOT_WINDOW_ID
@@ -1531,8 +1542,14 @@ class WinlatorXServer(
         SnapVmAdaptiveGovernor.notifyUserInput()
         enqueueInputEvent {
             val keycode = keySymToX11Keycode(keySym)
+            if (keycode == 0) {
+                return@enqueueInputEvent
+            }
             val target = windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID] ?: return@enqueueInputEvent
             val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+            // X11 semantics: KeyPress/KeyRelease state reflects modifiers BEFORE the transition.
+            val stateBefore = vncMaskToX11State(pointerButtonMask)
+            updateKeyModifierMask(keySym, down)
             sendEventToWindow(target, buildPointerEvent(
                 code = if (down) 2 else 3,
                 detail = keycode,
@@ -1544,8 +1561,25 @@ class WinlatorXServer(
                 rootY = pointerY,
                 eventX = pointerX - target.x,
                 eventY = pointerY - target.y,
-                state = vncMaskToX11State(pointerButtonMask)
+                state = stateBefore
             ))
+        }
+    }
+
+    /**
+     * Tracks X11 modifier state bits for held modifier keys (`ShiftMask`, `LockMask`, `ControlMask`,
+     * `Mod1Mask` Alt, `Mod2Mask` NumLock, `Mod4Mask` Super, `Mod5Mask` AltGr/ISO_Level3_Shift).
+     */
+    private fun updateKeyModifierMask(keySym: Int, down: Boolean) {
+        when (keySym) {
+            0xFFE5 -> if (down) keyModifierMask = keyModifierMask xor 0x02 // Caps_Lock (LockMask)
+            0xFF7F -> if (down) keyModifierMask = keyModifierMask xor 0x10 // Num_Lock (Mod2Mask)
+            else -> {
+                val bit = keySymToModifierMaskBit(keySym)
+                if (bit != 0) {
+                    keyModifierMask = if (down) (keyModifierMask or bit) else (keyModifierMask and bit.inv())
+                }
+            }
         }
     }
 
@@ -1616,12 +1650,14 @@ class WinlatorXServer(
             0xFFE9, // Alt_L
             0xFFEA, // Alt_R
             0xFFEB, // Super_L
-            0xFFEC  // Super_R
+            0xFFEC, // Super_R
+            0xFE03  // ISO_Level3_Shift (AltGr)
         )
         enqueueInputEvent {
             if (pointerButtonMask != 0) {
                 pointerButtonMask = 0
             }
+            keyModifierMask = 0
             val target = windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID] ?: return@enqueueInputEvent
             var ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
             for (sym in modifierSyms) {
@@ -4999,10 +5035,14 @@ class WinlatorXServer(
                         reply.put(11, XRES_ERROR_BASE.toByte())
                     }
                     "XKEYBOARD" -> {
-                        reply.put(8, 1)
-                        reply.put(9, XKB_OPCODE.toByte())
-                        reply.put(10, XKB_EVENT_BASE.toByte())
-                        reply.put(11, XKB_ERROR_BASE.toByte())
+                        if (enableXkbExtensionForTest) {
+                            reply.put(8, 1)
+                            reply.put(9, XKB_OPCODE.toByte())
+                            reply.put(10, XKB_EVENT_BASE.toByte())
+                            reply.put(11, XKB_ERROR_BASE.toByte())
+                        } else {
+                            reply.put(8, 0)
+                        }
                     }
                     else -> {
                         reply.put(8, 0) // present = false
@@ -5012,10 +5052,10 @@ class WinlatorXServer(
             }
 
             99 -> { // ListExtensions
-                val extNames = if (client.supportsMitShm || allowMitShmOverTcpForTest) {
-                    SUPPORTED_EXTENSIONS + "MIT-SHM"
-                } else {
-                    SUPPORTED_EXTENSIONS
+                val extNames = buildList {
+                    addAll(SUPPORTED_EXTENSIONS)
+                    if (client.supportsMitShm || allowMitShmOverTcpForTest) add("MIT-SHM")
+                    if (enableXkbExtensionForTest) add("XKEYBOARD")
                 }
                 val payload = ByteArrayOutputStream()
                 for (name in extNames) {
@@ -5046,7 +5086,7 @@ class WinlatorXServer(
                 for (i in 0 until count) {
                     val kc = firstKeycode + i
                     val baseSym = x11KeycodeToKeySym(kc)
-                    val shiftedSym = if (baseSym in 'a'.code..'z'.code) baseSym - 32 else baseSym
+                    val shiftedSym = shiftedKeySymForUsLayout(baseSym)
                     reply.putInt(baseSym)
                     reply.putInt(shiftedSym)
                 }
@@ -5101,13 +5141,17 @@ class WinlatorXServer(
             119 -> { // GetModifierMapping
                 val keycodesPerMod = 2
                 val reply = allocateReply(client.byteOrder, 32 + 8 * keycodesPerMod, seq, dataByte = keycodesPerMod)
-                reply.put(32, 50) // Shift_L
-                reply.put(33, 62) // Shift_R
-                reply.put(34, 66) // Caps_Lock
-                reply.put(36, 37) // Control_L
-                reply.put(37, 105) // Control_R
-                reply.put(38, 64) // Alt_L
-                reply.put(39, 108) // Alt_R
+                reply.put(32, 50)            // Shift: Shift_L
+                reply.put(33, 62)            // Shift: Shift_R
+                reply.put(34, 66)            // Lock:  Caps_Lock
+                reply.put(36, 37)            // Ctrl:  Control_L
+                reply.put(37, 105)           // Ctrl:  Control_R
+                reply.put(38, 64)            // Mod1:  Alt_L
+                reply.put(39, 108)           // Mod1:  Alt_R
+                reply.put(40, 77)            // Mod2:  Num_Lock
+                reply.put(44, 133.toByte())  // Mod4:  Super_L
+                reply.put(45, 134.toByte())  // Mod4:  Super_R
+                reply.put(46, 92)            // Mod5:  ISO_Level3_Shift (AltGr)
                 sendReply(client, 119, seq, reply.array())
             }
 
@@ -7540,14 +7584,49 @@ class WinlatorXServer(
     }
 
     private fun vncMaskToX11State(vncMask: Int): Int {
-        var s = 0
+        var s = keyModifierMask
         if ((vncMask and 1) != 0) s = s or (1 shl 8) // Button1Mask
         if ((vncMask and 2) != 0) s = s or (1 shl 9) // Button2Mask
         if ((vncMask and 4) != 0) s = s or (1 shl 10) // Button3Mask
         return s
     }
 
-    private fun keySymToX11Keycode(keySym: Int): Int = when (keySym) {
+    internal fun keySymToModifierMaskBit(keySym: Int): Int = when (keySym) {
+        0xFFE1, 0xFFE2 -> 0x01 // Shift_L, Shift_R -> ShiftMask
+        0xFFE3, 0xFFE4 -> 0x04 // Control_L, Control_R -> ControlMask
+        0xFFE9, 0xFFEA -> 0x08 // Alt_L, Alt_R -> Mod1Mask
+        0xFFEB, 0xFFEC -> 0x40 // Super_L, Super_R -> Mod4Mask
+        0xFE03 -> 0x80         // ISO_Level3_Shift (AltGr) -> Mod5Mask
+        else -> 0
+    }
+
+    internal fun shiftedKeySymForUsLayout(baseSym: Int): Int = when (baseSym) {
+        in 'a'.code..'z'.code -> baseSym - 32
+        '1'.code -> '!'.code
+        '2'.code -> '@'.code
+        '3'.code -> '#'.code
+        '4'.code -> '$'.code
+        '5'.code -> '%'.code
+        '6'.code -> '^'.code
+        '7'.code -> '&'.code
+        '8'.code -> '*'.code
+        '9'.code -> '('.code
+        '0'.code -> ')'.code
+        '-'.code -> '_'.code
+        '='.code -> '+'.code
+        '['.code -> '{'.code
+        ']'.code -> '}'.code
+        '\\'.code -> '|'.code
+        ';'.code -> ':'.code
+        '\''.code -> '"'.code
+        ','.code -> '<'.code
+        '.'.code -> '>'.code
+        '/'.code -> '?'.code
+        '`'.code -> '~'.code
+        else -> baseSym
+    }
+
+    internal fun keySymToX11Keycode(keySym: Int): Int = when (keySym) {
         0xFF1B -> 9   // Escape
         0xFF08 -> 22  // BackSpace
         0xFF09 -> 23  // Tab
@@ -7568,20 +7647,32 @@ class WinlatorXServer(
         0xFFC5 -> 74  // F8
         0xFFC6 -> 75  // F9
         0xFFC7 -> 76  // F10
+        0xFF7F -> 77  // Num_Lock
+        0xFF14 -> 78  // Scroll_Lock
+        0xFE03 -> 92  // ISO_Level3_Shift (AltGr)
         0xFFC8 -> 95  // F11
         0xFFC9 -> 96  // F12
         0xFFE4 -> 105 // Control_R
+        0xFF61 -> 107 // Print / Sys_Req
         0xFFEA -> 108 // Alt_R
+        0xFF50 -> 110 // Home
         0xFF52 -> 111 // Up
+        0xFF55 -> 112 // Page_Up
         0xFF51 -> 113 // Left
         0xFF53 -> 114 // Right
+        0xFF57 -> 115 // End
         0xFF54 -> 116 // Down
+        0xFF56 -> 117 // Page_Down
+        0xFF63 -> 118 // Insert
         0xFFFF -> 119 // Delete
+        0xFF13, 0xFF6B -> 127 // Pause / Break
         0xFFEB -> 133 // Super_L
-        else -> if (keySym in 0x21..0x7E) (140 + (keySym - 0x21)).coerceIn(140, 240) else 65
+        0xFFEC -> 134 // Super_R
+        0xFF67 -> 135 // Menu
+        else -> if (keySym in 0x21..0x7E) (140 + (keySym - 0x21)).coerceIn(140, 233) else 0
     }
 
-    private fun x11KeycodeToKeySym(keycode: Int): Int = when (keycode) {
+    internal fun x11KeycodeToKeySym(keycode: Int): Int = when (keycode) {
         9 -> 0xFF1B   // Escape
         22 -> 0xFF08  // BackSpace
         23 -> 0xFF09  // Tab
@@ -7602,16 +7693,28 @@ class WinlatorXServer(
         74 -> 0xFFC5  // F8
         75 -> 0xFFC6  // F9
         76 -> 0xFFC7  // F10
+        77 -> 0xFF7F  // Num_Lock
+        78 -> 0xFF14  // Scroll_Lock
+        92 -> 0xFE03  // ISO_Level3_Shift (AltGr)
         95 -> 0xFFC8  // F11
         96 -> 0xFFC9  // F12
         105 -> 0xFFE4 // Control_R
+        107 -> 0xFF61 // Print / Sys_Req
         108 -> 0xFFEA // Alt_R
+        110 -> 0xFF50 // Home
         111 -> 0xFF52 // Up
+        112 -> 0xFF55 // Page_Up
         113 -> 0xFF51 // Left
         114 -> 0xFF53 // Right
+        115 -> 0xFF57 // End
         116 -> 0xFF54 // Down
+        117 -> 0xFF56 // Page_Down
+        118 -> 0xFF63 // Insert
         119 -> 0xFFFF // Delete
+        127 -> 0xFF13 // Pause
         133 -> 0xFFEB // Super_L
+        134 -> 0xFFEC // Super_R
+        135 -> 0xFF67 // Menu
         else -> if (keycode in 140..233) (0x21 + (keycode - 140)) else 0
     }
 
@@ -7828,7 +7931,7 @@ class WinlatorXServer(
         const val XI2_ADVERTISED_MINOR = 2
 
         val SUPPORTED_EXTENSIONS: List<String> = listOf(
-            "BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC", "XInputExtension", "RENDER", "SHAPE", "X-Resource", "XKEYBOARD"
+            "BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC", "XInputExtension", "RENDER", "SHAPE", "X-Resource"
         )
 
         fun hasXInput2Support(extensions: List<String> = SUPPORTED_EXTENSIONS): Boolean =
