@@ -14,7 +14,7 @@ import java.util.Locale
 /**
  * Zero-Config Wine Prefix Bootstrapper & Launch Composer (`WinePrefixBootstrapper`).
  *
- * Strictly obeys `ARCHITECTURE_RULES.md` (zero `winetricks`, zero pre-boot `.reg` file writes):
+ * Strictly obeys `ARCHITECTURE_RULES.md` (zero third-party shell-script helpers, zero pre-boot `.reg` file writes):
  * 1. Auto-provisions new Wine prefixes on top of [ContainerStorageManager]'s deduplicated
  *    read-only base layer + lightweight writable `upper/` overlay storage.
  * 2. Prepares Windows prefix layout (`drive_c/windows/{system32,syswow64,Fonts}`,

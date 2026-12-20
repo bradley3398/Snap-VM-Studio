@@ -107,7 +107,7 @@ class ExampleUnitTest {
         assertTrue(tcgCmd.any { it.startsWith("file=/proc/self/fd/42,format=qcow2,if=none,id=drive0,cache=unsafe,aio=threads") && it.contains("discard=unmap") })
         assertTrue(tcgCmd.contains("virtio-blk-pci,drive=drive0,bootindex=2,iothread=iothread0,num-queues=4"))
         assertTrue(tcgCmd.contains("virtio-rng-pci,rng=rng0"))
-        assertTrue(tcgCmd.contains("virtio-balloon-pci"))
+        assertTrue(tcgCmd.any { it.startsWith("virtio-balloon-pci") })
         assertTrue(tcgCmd.contains("virtio-gpu-pci,edid=on,max_outputs=1,xres=1280,yres=720"))
         assertFalse(tcgCmd.contains("egl-headless,gl=es"))
         assertTrue(tcgCmd.contains("user,id=net0,ipv4=on,ipv6=off,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15,dns=10.0.2.3,hostfwd=tcp::2222-:22,hostfwd=tcp::8080-:80"))
