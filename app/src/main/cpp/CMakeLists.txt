@@ -18,8 +18,10 @@ add_library(
 target_compile_options(
     snapvm_core
     PRIVATE
-    -O3
+    -O2
     -fvisibility=hidden
+    -ffunction-sections
+    -fdata-sections
     -Wall
     -Wextra
     -Wno-unused-parameter
@@ -27,34 +29,26 @@ target_compile_options(
 
 option(SNAPVM_ENABLE_HWASAN "Enable HWASan + UBSan instrumentation for arm64-v8a debug verification" OFF)
 
-if(ANDROID_ABI STREQUAL "arm64-v8a")
+if(ANDROID_ABI STREQUAL "arm64-v8a" AND SNAPVM_ENABLE_HWASAN)
     target_compile_options(
         snapvm_core
         PRIVATE
-        -march=armv8.2-a+lse+fp16+dotprod
-        -mtls-dialect=desc
+        -fsanitize=hwaddress,undefined
+        -fno-omit-frame-pointer
+        -g
     )
-    if(SNAPVM_ENABLE_HWASAN)
-        target_compile_options(
-            snapvm_core
-            PRIVATE
-            -fsanitize=hwaddress,undefined
-            -fno-omit-frame-pointer
-            -g
-        )
-        target_link_options(
-            snapvm_core
-            PRIVATE
-            -fsanitize=hwaddress,undefined
-        )
-    endif()
+    target_link_options(
+        snapvm_core
+        PRIVATE
+        -fsanitize=hwaddress,undefined
+    )
 endif()
 
 # Enforce 16 KB ELF LOAD segment alignment for Android 15/16 compliance
 target_link_options(
     snapvm_core
     PRIVATE
-    "-Wl,--icf=safe"
+    "-Wl,--gc-sections"
     "-Wl,-z,max-page-size=16384"
     "-Wl,-z,common-page-size=16384"
 )

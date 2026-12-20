@@ -1,10 +1,12 @@
 #include <jni.h>
 #include <android/log.h>
+#include <dlfcn.h>
 #include <malloc.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include "snap_spsc_ipc.h"
 
 #define LOG_TAG "SNAPVM-MEM-HYGIENE"
@@ -19,6 +21,17 @@
 #endif
 
 namespace {
+
+using FnMallopt = int (*)(int, int);
+
+FnMallopt resolveMallopt() {
+    static std::once_flag flag;
+    static FnMallopt fn = nullptr;
+    std::call_once(flag, []() {
+        fn = reinterpret_cast<FnMallopt>(dlsym(RTLD_DEFAULT, "mallopt"));
+    });
+    return fn;
+}
 
 struct ReusableMmapBuffer {
     void* addr = nullptr;
@@ -40,7 +53,9 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeGetRuntime
 JNIEXPORT jboolean JNICALL
 Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeHintScudoDecayNow(JNIEnv*, jclass) {
 #if defined(__BIONIC__)
-    const int rc = mallopt(M_DECAY_TIME, 0);
+    const FnMallopt malloptFn = resolveMallopt();
+    if (!malloptFn) return JNI_FALSE;
+    const int rc = malloptFn(M_DECAY_TIME, 0);
     return (rc == 1) ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;
@@ -54,7 +69,9 @@ Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativeHintScudoD
 JNIEXPORT jboolean JNICALL
 Java_com_ruralerides_snapvm_core_memory_SnapMemoryHygieneBridge_nativePurgeScudoPages(JNIEnv*, jclass) {
 #if defined(__BIONIC__)
-    const int rc = mallopt(M_PURGE, 0);
+    const FnMallopt malloptFn = resolveMallopt();
+    if (!malloptFn) return JNI_FALSE;
+    const int rc = malloptFn(M_PURGE, 0);
     LOGI("Scudo M_PURGE invoked (rc=%d, pageSize=%zu)", rc, snapvm::ipc::runtimePageSize());
     return (rc == 1) ? JNI_TRUE : JNI_FALSE;
 #else

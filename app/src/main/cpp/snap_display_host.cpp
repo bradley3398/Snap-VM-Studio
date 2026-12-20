@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <android/rect.h>
 #include <android/log.h>
 #include <dlfcn.h>
 #include <sys/mman.h>
@@ -21,8 +22,8 @@
 namespace {
 
 // Dynamic AHardwareBuffer symbols (API 26+ safe while preserving minSdk=24)
-struct AHardwareBuffer;
-struct AHardwareBuffer_Desc {
+struct SnapAHardwareBuffer;
+struct SnapAHardwareBufferDesc {
     uint32_t width;
     uint32_t height;
     uint32_t layers;
@@ -37,13 +38,13 @@ constexpr uint32_t SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM = 1;
 constexpr uint64_t SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN = (3ULL << 4);
 constexpr uint64_t SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE = (1ULL << 8);
 
-using FnAhbAllocate = int (*)(const AHardwareBuffer_Desc*, AHardwareBuffer**);
-using FnAhbRelease = void (*)(AHardwareBuffer*);
-using FnAhbLock = int (*)(AHardwareBuffer*, uint64_t, int32_t, const ARect*, void**);
-using FnAhbUnlock = int (*)(AHardwareBuffer*, int32_t*);
-using FnAhbDescribe = void (*)(const AHardwareBuffer*, AHardwareBuffer_Desc*);
-using FnAhbSendHandle = int (*)(const AHardwareBuffer*, int);
-using FnAhbRecvHandle = int (*)(int, AHardwareBuffer**);
+using FnAhbAllocate = int (*)(const SnapAHardwareBufferDesc*, SnapAHardwareBuffer**);
+using FnAhbRelease = void (*)(SnapAHardwareBuffer*);
+using FnAhbLock = int (*)(SnapAHardwareBuffer*, uint64_t, int32_t, const ARect*, void**);
+using FnAhbUnlock = int (*)(SnapAHardwareBuffer*, int32_t*);
+using FnAhbDescribe = void (*)(const SnapAHardwareBuffer*, SnapAHardwareBufferDesc*);
+using FnAhbSendHandle = int (*)(const SnapAHardwareBuffer*, int);
+using FnAhbRecvHandle = int (*)(int, SnapAHardwareBuffer**);
 
 struct AhbApi {
     FnAhbAllocate allocate = nullptr;
@@ -77,7 +78,7 @@ AhbApi gAhbApi;
 struct NativeDisplayContext {
     std::mutex lock;
     ANativeWindow* window = nullptr;
-    AHardwareBuffer* stagingAhb = nullptr;
+    SnapAHardwareBuffer* stagingAhb = nullptr;
     int width = 1280;
     int height = 720;
 
@@ -121,20 +122,20 @@ struct NativeDisplayContext {
         gAhbApi.initOnce();
         if (!gAhbApi.ready || w <= 0 || h <= 0) return;
         if (stagingAhb) {
-            AHardwareBuffer_Desc desc{};
+            SnapAHardwareBufferDesc desc{};
             gAhbApi.describe(stagingAhb, &desc);
             if (static_cast<int>(desc.width) == w && static_cast<int>(desc.height) == h) {
                 return;
             }
             releaseAhbLocked();
         }
-        AHardwareBuffer_Desc req{};
+        SnapAHardwareBufferDesc req{};
         req.width = static_cast<uint32_t>(w);
         req.height = static_cast<uint32_t>(h);
         req.layers = 1;
         req.format = SNAP_AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
         req.usage = SNAP_AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | SNAP_AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
-        AHardwareBuffer* allocated = nullptr;
+        SnapAHardwareBuffer* allocated = nullptr;
         if (gAhbApi.allocate(&req, &allocated) == 0 && allocated != nullptr) {
             stagingAhb = allocated;
         }

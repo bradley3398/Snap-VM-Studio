@@ -4,6 +4,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -14,21 +15,21 @@
 namespace {
 
 // Opaque Android NDK ADPF & Thermal handles loaded dynamically at runtime via dlopen("libandroid.so")
-struct APerformanceHintManager;
-struct APerformanceHintSession;
-struct AThermalManager;
+struct SnapPerformanceHintManager;
+struct SnapPerformanceHintSession;
+struct SnapThermalManager;
 
-using FnHintGetManager = APerformanceHintManager* (*)();
-using FnHintCreateSession = APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
-using FnHintUpdateTarget = int (*)(APerformanceHintSession*, int64_t);
-using FnHintReportActual = int (*)(APerformanceHintSession*, int64_t);
-using FnHintSetPowerEff = int (*)(APerformanceHintSession*, bool);
-using FnHintCloseSession = void (*)(APerformanceHintSession*);
+using FnHintGetManager = SnapPerformanceHintManager* (*)();
+using FnHintCreateSession = SnapPerformanceHintSession* (*)(SnapPerformanceHintManager*, const int32_t*, size_t, int64_t);
+using FnHintUpdateTarget = int (*)(SnapPerformanceHintSession*, int64_t);
+using FnHintReportActual = int (*)(SnapPerformanceHintSession*, int64_t);
+using FnHintSetPowerEff = int (*)(SnapPerformanceHintSession*, bool);
+using FnHintCloseSession = void (*)(SnapPerformanceHintSession*);
 
-using FnThermalAcquire = AThermalManager* (*)();
-using FnThermalRelease = void (*)(AThermalManager*);
-using FnThermalStatus = int (*)(AThermalManager*);
-using FnThermalHeadroom = float (*)(AThermalManager*, int);
+using FnThermalAcquire = SnapThermalManager* (*)();
+using FnThermalRelease = void (*)(SnapThermalManager*);
+using FnThermalStatus = int (*)(SnapThermalManager*);
+using FnThermalHeadroom = float (*)(SnapThermalManager*, int);
 
 struct AdpfAndThermalApi {
     FnHintGetManager getManager = nullptr;
@@ -43,7 +44,7 @@ struct AdpfAndThermalApi {
     FnThermalStatus getThermalStatus = nullptr;
     FnThermalHeadroom getThermalHeadroom = nullptr;
 
-    AThermalManager* thermalManager = nullptr;
+    SnapThermalManager* thermalManager = nullptr;
     bool adpfReady = false;
     bool thermalHeadroomReady = false;
 
@@ -103,7 +104,7 @@ Java_com_ruralerides_snapvm_core_thermal_SnapThermalJniBridge_nativeCreateHintSe
 ) {
     gAdpf.initOnce();
     if (!gAdpf.adpfReady || !tidsArray || targetDurationNanos <= 0) return 0L;
-    APerformanceHintManager* mgr = gAdpf.getManager();
+    SnapPerformanceHintManager* mgr = gAdpf.getManager();
     if (!mgr) return 0L;
 
     const jsize count = env->GetArrayLength(tidsArray);
@@ -111,7 +112,7 @@ Java_com_ruralerides_snapvm_core_thermal_SnapThermalJniBridge_nativeCreateHintSe
     std::vector<int32_t> tids(static_cast<size_t>(count));
     env->GetIntArrayRegion(tidsArray, 0, count, reinterpret_cast<jint*>(tids.data()));
 
-    APerformanceHintSession* session = gAdpf.createSession(
+    SnapPerformanceHintSession* session = gAdpf.createSession(
         mgr,
         tids.data(),
         tids.size(),
@@ -129,7 +130,7 @@ Java_com_ruralerides_snapvm_core_thermal_SnapThermalJniBridge_nativeReportActual
 ) {
     gAdpf.initOnce();
     if (!gAdpf.adpfReady || sessionHandle == 0L || actualDurationNanos <= 0) return JNI_FALSE;
-    auto* session = reinterpret_cast<APerformanceHintSession*>(sessionHandle);
+    auto* session = reinterpret_cast<SnapPerformanceHintSession*>(sessionHandle);
     return (gAdpf.reportActual(session, static_cast<int64_t>(actualDurationNanos)) == 0) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -139,7 +140,7 @@ Java_com_ruralerides_snapvm_core_thermal_SnapThermalJniBridge_nativeUpdateTarget
 ) {
     gAdpf.initOnce();
     if (!gAdpf.adpfReady || sessionHandle == 0L || targetDurationNanos <= 0) return JNI_FALSE;
-    auto* session = reinterpret_cast<APerformanceHintSession*>(sessionHandle);
+    auto* session = reinterpret_cast<SnapPerformanceHintSession*>(sessionHandle);
     return (gAdpf.updateTarget(session, static_cast<int64_t>(targetDurationNanos)) == 0) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -149,7 +150,7 @@ Java_com_ruralerides_snapvm_core_thermal_SnapThermalJniBridge_nativeSetPreferPow
 ) {
     gAdpf.initOnce();
     if (!gAdpf.setPowerEfficiency || sessionHandle == 0L) return JNI_FALSE;
-    auto* session = reinterpret_cast<APerformanceHintSession*>(sessionHandle);
+    auto* session = reinterpret_cast<SnapPerformanceHintSession*>(sessionHandle);
     return (gAdpf.setPowerEfficiency(session, enabled == JNI_TRUE) == 0) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -159,7 +160,7 @@ Java_com_ruralerides_snapvm_core_thermal_SnapThermalJniBridge_nativeCloseHintSes
 ) {
     gAdpf.initOnce();
     if (!gAdpf.closeSession || sessionHandle == 0L) return;
-    auto* session = reinterpret_cast<APerformanceHintSession*>(sessionHandle);
+    auto* session = reinterpret_cast<SnapPerformanceHintSession*>(sessionHandle);
     gAdpf.closeSession(session);
 }
 
