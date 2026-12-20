@@ -54,8 +54,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -540,6 +544,7 @@ private fun BundledWebsiteWebViewTab(
     publicWebsiteUrl: String
 ) {
     var showMobileEdition by rememberSaveable { mutableStateOf(false) }
+    val ioScope = rememberCoroutineScope()
     val activeAssetUrl = if (showMobileEdition) {
         "file:///android_asset/website/mobile.html"
     } else {
@@ -585,14 +590,18 @@ private fun BundledWebsiteWebViewTab(
                 }
                 OutlinedButton(
                     onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         val htmlFile = if (showMobileEdition) "website/mobile.html" else "website/index.html"
-                        val htmlText = try {
-                            context.assets.open(htmlFile).bufferedReader().use { it.readText() }
-                        } catch (_: Exception) {
-                            publicWebsiteUrl
+                        ioScope.launch {
+                            val htmlText = withContext(Dispatchers.IO) {
+                                try {
+                                    context.assets.open(htmlFile).bufferedReader().use { it.readText() }
+                                } catch (_: Exception) {
+                                    publicWebsiteUrl
+                                }
+                            }
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Website HTML", htmlText))
                         }
-                        cm?.setPrimaryClip(ClipData.newPlainText("SnapVM Website HTML", htmlText))
                     },
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -650,6 +659,7 @@ private fun BinarySourceAndPublicGitHubTab(
     publicGitHubRepoUrl: String,
     publicWebsiteUrl: String
 ) {
+    val ioScope = rememberCoroutineScope()
     val publicGitAndSeoCommands = remember {
         """
 # 1. Push Full Source Code, Native Binaries & Screenshots to Public GitHub
@@ -739,13 +749,17 @@ gh repo edit bradley3398/Snap-VM-Studio --visibility public \
 
                         OutlinedButton(
                             onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val readmeText = try {
-                                    context.assets.open("website/README.md").bufferedReader().use { it.readText() }
-                                } catch (_: Exception) {
-                                    publicGitHubRepoUrl
+                                ioScope.launch {
+                                    val readmeText = withContext(Dispatchers.IO) {
+                                        try {
+                                            context.assets.open("website/README.md").bufferedReader().use { it.readText() }
+                                        } catch (_: Exception) {
+                                            publicGitHubRepoUrl
+                                        }
+                                    }
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("SnapVM README.md", readmeText))
                                 }
-                                cm?.setPrimaryClip(ClipData.newPlainText("SnapVM README.md", readmeText))
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -822,13 +836,17 @@ gh repo edit bradley3398/Snap-VM-Studio --visibility public \
                     ) {
                         FilledTonalButton(
                             onClick = {
-                                val scriptFile = File(context.filesDir, "build_kits/build_86box_arm64.sh")
-                                val text = runCatching {
-                                    if (scriptFile.exists()) scriptFile.readText()
-                                    else "cmake -B build-android -DNEW_DYNAREC=ON -DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-z,max-page-size=16384\""
-                                }.getOrDefault("cmake -B build-android -DNEW_DYNAREC=ON -DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-z,max-page-size=16384\"")
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("86Box Build Script", text))
+                                ioScope.launch {
+                                    val text = withContext(Dispatchers.IO) {
+                                        val scriptFile = File(context.filesDir, "build_kits/build_86box_arm64.sh")
+                                        runCatching {
+                                            if (scriptFile.exists()) scriptFile.readText()
+                                            else "cmake -B build-android -DNEW_DYNAREC=ON -DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-z,max-page-size=16384\""
+                                        }.getOrDefault("cmake -B build-android -DNEW_DYNAREC=ON -DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-z,max-page-size=16384\"")
+                                    }
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("86Box Build Script", text))
+                                }
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -840,13 +858,17 @@ gh repo edit bradley3398/Snap-VM-Studio --visibility public \
 
                         OutlinedButton(
                             onClick = {
-                                val scriptFile = File(context.filesDir, "build_kits/build_dosbox_x_arm64.sh")
-                                val text = runCatching {
-                                    if (scriptFile.exists()) scriptFile.readText()
-                                    else "pkg install -y x11-repo && pkg install -y dosbox-x"
-                                }.getOrDefault("pkg install -y x11-repo && pkg install -y dosbox-x")
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("DOSBox-X Termux Script", text))
+                                ioScope.launch {
+                                    val text = withContext(Dispatchers.IO) {
+                                        val scriptFile = File(context.filesDir, "build_kits/build_dosbox_x_arm64.sh")
+                                        runCatching {
+                                            if (scriptFile.exists()) scriptFile.readText()
+                                            else "pkg install -y x11-repo && pkg install -y dosbox-x"
+                                        }.getOrDefault("pkg install -y x11-repo && pkg install -y dosbox-x")
+                                    }
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("DOSBox-X Termux Script", text))
+                                }
                             },
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)

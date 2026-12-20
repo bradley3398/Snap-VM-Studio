@@ -849,6 +849,13 @@ fun WineAppProfilesSheet(
                 }
             }
 
+            WinePhase2ProfilePanel(
+                containerId = "vm_${vm.id}",
+                executableInput = exeInput,
+                filesDir = filesDir,
+                onStatusMessage = { msg -> statusMessage = msg }
+            )
+
             OutlinedButton(
                 onClick = {
                     val key = WineAppProfileOverride.normalizeExecutableKey(exeInput)

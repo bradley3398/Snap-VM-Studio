@@ -860,14 +860,33 @@ object SnapOsThemeAndBrandingEngine {
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/lxqt/panel.conf", lxqtPanelConf)
     }
 
-    private fun writeSnapOsDesktopLaunchers(distroRoot: File) {
+    /**
+     * Refreshes all pinned panel launchers (`launcher-2`..`launcher-9`), `/usr/share/applications` `.desktop` files,
+     * `/root/Desktop/RuralErides.desktop`, and `/usr/local/bin` super-command scripts on Warm Boot so
+     * existing containers self-heal launcher/panel mismatches without re-provisioning.
+     */
+    fun refreshSnapOsLaunchersAndScripts(
+        distroRoot: File,
+        apiPort: Int = SnapApiBridgeServer.DEFAULT_PORT,
+        apiToken: String = ""
+    ) {
+        writeSnapOsDesktopLaunchers(distroRoot)
+        writeGuestSuperCommandScripts(distroRoot, apiPort, apiToken)
+    }
+
+    /**
+     * Writes `/root/Desktop/RuralErides.desktop`, `/usr/share/applications` `.desktop` files, and exact 1-to-1
+     * XFCE panel `launcher-2`..`launcher-9` entries matching `xfce4-panel.xml` (`plugin-2`..`plugin-9`).
+     */
+    fun writeSnapOsDesktopLaunchers(distroRoot: File) {
         val ruralDesktopContent = buildString {
             appendLine("[Desktop Entry]")
             appendLine("Version=1.0")
             appendLine("Type=Application")
             appendLine("Name=Rural Erides")
             appendLine("Comment=SnapVM Studio Official Channel (${AppBrandConfig.BRAND_ORG})")
-            appendLine("Exec=snap-open-android ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}")
+            appendLine("Exec=/usr/local/bin/snap-open-android ${AppBrandConfig.RURAL_ERIDES_YOUTUBE_URL}")
+            appendLine("Path=/root")
             appendLine("Icon=rural-erides")
             appendLine("Terminal=false")
             appendLine("Categories=Network;WebBrowser;")
@@ -875,29 +894,59 @@ object SnapOsThemeAndBrandingEngine {
         }
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/Desktop/RuralErides.desktop", ruralDesktopContent, executable = true)
 
-        val pinnedApps = listOf(
-            Triple("snapshell.desktop", "SnapShell Terminal", "xfce4-terminal --title=\"SnapShell\" -e /bin/sh") to "snapshell",
-            Triple("thunar.desktop", "Files (Thunar)", "thunar /root/SnapShared") to "system-file-manager",
-            Triple("firefox.desktop", "Firefox Browser", "firefox") to "web-browser",
-            Triple("snapstore.desktop", "SnapStore Hub", "xfce4-terminal --title=\"SnapStore\" -e snap-store") to "snapstore",
-            Triple("snapai.desktop", "SnapAI Local", "xfce4-terminal --title=\"SnapAI\" -e snap-ai") to "snapai"
+        // Exact 1-to-1 order matching xfce4-panel.xml plugin-2 .. plugin-9:
+        //   plugin-2 = firefox.desktop          plugin-6 = snapstore.desktop
+        //   plugin-3 = thunar.desktop           plugin-7 = steam-snapos.desktop
+        //   plugin-4 = snapshell.desktop        plugin-8 = snapai.desktop
+        //   plugin-5 = mousepad.desktop         plugin-9 = snapos-settings.desktop
+        data class PanelLauncherSpec(
+            val pluginId: Int,
+            val fileName: String,
+            val name: String,
+            val execCmd: String,
+            val iconName: String,
+            val categories: String
+        )
+        val panelLaunchers = listOf(
+            PanelLauncherSpec(2, "firefox.desktop", "Web Browser", "/usr/local/bin/firefox", "web-browser", "Network;WebBrowser;"),
+            PanelLauncherSpec(3, "thunar.desktop", "Files (Thunar)", "/usr/local/bin/snap-files", "system-file-manager", "System;FileTools;FileManager;"),
+            PanelLauncherSpec(4, "snapshell.desktop", "SnapShell Terminal", "/usr/local/bin/snap-shell", "snapshell", "System;TerminalEmulator;"),
+            PanelLauncherSpec(5, "mousepad.desktop", "Text Editor (Mousepad)", "/usr/local/bin/snap-editor", "accessories-text-editor", "Utility;TextEditor;"),
+            PanelLauncherSpec(6, "snapstore.desktop", "SnapStore Hub", "/usr/local/bin/snap-store-gui", "snapstore", "System;PackageManager;"),
+            PanelLauncherSpec(7, "steam-snapos.desktop", "Steam (SnapOS Gaming)", "/usr/local/bin/snap-steam", "steam", "Game;"),
+            PanelLauncherSpec(8, "snapai.desktop", "SnapAI Local", "/usr/local/bin/snap-ai-gui", "snapai", "Utility;Development;"),
+            PanelLauncherSpec(9, "snapos-settings.desktop", "SnapOS Settings", "/usr/local/bin/snapos-settings", "preferences-system", "Settings;System;")
         )
 
-        pinnedApps.forEachIndexed { idx, (triple, iconName) ->
-            val (fileName, name, execCmd) = triple
+        panelLaunchers.forEach { spec ->
             val content = buildString {
                 appendLine("[Desktop Entry]")
                 appendLine("Version=1.0")
                 appendLine("Type=Application")
-                appendLine("Name=$name")
-                appendLine("Exec=$execCmd")
-                appendLine("Icon=$iconName")
+                appendLine("Name=${spec.name}")
+                appendLine("Exec=${spec.execCmd}")
+                appendLine("Path=/root")
+                appendLine("Icon=${spec.iconName}")
                 appendLine("Terminal=false")
-                appendLine("Categories=Utility;System;")
+                appendLine("Categories=${spec.categories}")
+                appendLine("X-SnapVM-Trusted=true")
             }
-            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/applications/$fileName", content, executable = true)
-            // Mirror into XFCE panel launcher directory (`launcher-2` .. `launcher-6`)
-            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/xfce4/panel/launcher-${idx + 2}/$fileName", content, executable = true)
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/applications/${spec.fileName}", content, executable = true)
+            // Purge any stale mismatched `.desktop` files inside `launcher-<pluginId>/` from older builds
+            val launcherDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/xfce4/panel/launcher-${spec.pluginId}")
+            if (launcherDir.isDirectory) {
+                launcherDir.listFiles()?.forEach { existing ->
+                    if (existing.isFile && existing.name.endsWith(".desktop") && existing.name != spec.fileName) {
+                        runCatching { existing.delete() }
+                    }
+                }
+            }
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.config/xfce4/panel/launcher-${spec.pluginId}/${spec.fileName}",
+                content,
+                executable = true
+            )
         }
     }
 

@@ -87,6 +87,79 @@ class QmpClient {
         )
     }
 
+    /**
+     * Crash-safe quiesced live snapshot:
+     * 1. Issues `guest-fsfreeze-freeze` on `guestAgentSocketPath` (if available).
+     * 2. Executes `savevm <tag>` over QMP.
+     * 3. **Always** invokes `guest-fsfreeze-thaw` inside `finally` even if `savevm` fails or throws,
+     *    preventing a permanently frozen guest filesystem.
+     */
+    suspend fun saveQuiescedSnapshot(
+        qmpSocketPath: String,
+        guestAgentSocketPath: String?,
+        tag: String,
+        freezeExecutor: (suspend (String) -> QmpResponse)? = null,
+        thawExecutor: (suspend (String) -> QmpResponse)? = null,
+        snapshotExecutor: (suspend (String, String) -> QmpResponse)? = null
+    ): QmpResponse {
+        val safeTag = sanitizeQmpString(tag)
+        var frozen = false
+        val hasQga = !guestAgentSocketPath.isNullOrBlank() &&
+            (freezeExecutor != null || File(guestAgentSocketPath).exists())
+        if (hasQga && guestAgentSocketPath != null) {
+            val freezeRes = if (freezeExecutor != null) {
+                freezeExecutor(guestAgentSocketPath)
+            } else {
+                executeGuestAgentCommand(guestAgentSocketPath, """{"execute":"guest-fsfreeze-freeze"}""", "Guest FS frozen")
+            }
+            frozen = freezeRes.success
+        }
+        return try {
+            if (snapshotExecutor != null) {
+                snapshotExecutor(qmpSocketPath, safeTag)
+            } else {
+                saveSnapshot(qmpSocketPath, safeTag)
+            }
+        } finally {
+            if (frozen && guestAgentSocketPath != null) {
+                runCatching {
+                    if (thawExecutor != null) {
+                        thawExecutor(guestAgentSocketPath)
+                    } else {
+                        executeGuestAgentCommand(guestAgentSocketPath, """{"execute":"guest-fsfreeze-thaw"}""", "Guest FS thawed")
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun executeGuestAgentCommand(
+        guestAgentSocketPath: String,
+        jsonCommand: String,
+        successLabel: String,
+        timeoutMs: Int = DEFAULT_COMMAND_TIMEOUT_MS
+    ): QmpResponse = withContext(Dispatchers.IO) {
+        val sockFile = File(guestAgentSocketPath)
+        if (!sockFile.exists()) {
+            return@withContext QmpResponse(false, "", "Guest Agent socket not active at $guestAgentSocketPath")
+        }
+        val localSocket = LocalSocket()
+        try {
+            localSocket.connect(LocalSocketAddress(guestAgentSocketPath, LocalSocketAddress.Namespace.FILESYSTEM))
+            localSocket.soTimeout = timeoutMs.coerceAtLeast(DEFAULT_COMMAND_TIMEOUT_MS)
+            val reader = BufferedReader(InputStreamReader(localSocket.inputStream, StandardCharsets.UTF_8))
+            val writer = OutputStreamWriter(localSocket.outputStream, StandardCharsets.UTF_8)
+            writer.write(jsonCommand + "\n")
+            writer.flush()
+            val reply = reader.readLine().orEmpty()
+            evaluateQmpReply(reply, successLabel)
+        } catch (e: Exception) {
+            QmpResponse(false, "", "QGA socket error: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            runCatching { localSocket.close() }
+        }
+    }
+
     suspend fun loadSnapshot(socketPath: String, tag: String): QmpResponse {
         val safeTag = sanitizeQmpString(tag)
         val payload = """{"execute":"human-monitor-command","arguments":{"command-line":"loadvm $safeTag"}}"""
@@ -852,10 +925,17 @@ class QmpClient {
                     )
                 }
 
-                // 2. Negotiate qmp_capabilities
+                // 2. Negotiate qmp_capabilities and verify negotiation succeeded
                 writer.write("""{"execute":"qmp_capabilities"}""" + "\n")
                 writer.flush()
-                readNonEventReply(reader) // {"return": {}}
+                val capReply = readNonEventReply(reader)
+                if (capReply.isBlank() || capReply.contains("\"error\"")) {
+                    return@withLock QmpResponse(
+                        success = false,
+                        rawJson = capReply,
+                        message = "QMP qmp_capabilities negotiation failed: $capReply"
+                    )
+                }
 
                 // 3. Send requested QMP command
                 writer.write(jsonCommand + "\n")

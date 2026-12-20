@@ -88,6 +88,7 @@ import com.ruralerides.snapvm.engine.VirtualizationEngineType
 import com.ruralerides.snapvm.engine.VmStartupChime
 import com.ruralerides.snapvm.engine.WindowsUnattendedConfig
 import com.ruralerides.snapvm.ui.components.LinuxCloudInitWizardDialog
+import com.ruralerides.snapvm.ui.components.QemuPhase4HypervisorPanel
 import com.ruralerides.snapvm.ui.components.WindowsUnattendedWizardDialog
 import com.ruralerides.snapvm.ui.theme.LocalSnapVmThemeTokens
 import com.ruralerides.snapvm.ui.theme.SnapVmWindowHeaderStrip
@@ -119,7 +120,8 @@ private val EDIT_VM_CATEGORIES = listOf(
     EditVmHardwareTab("7. Network", Icons.Default.Lan, "edit_cat_network"),
     EditVmHardwareTab("8. USB & Input", Icons.Default.Usb, "edit_cat_usb"),
     EditVmHardwareTab("9. BIOS & TPM", Icons.Default.Security, "edit_cat_bios"),
-    EditVmHardwareTab("10. CLI", Icons.Default.Tune, "edit_cat_cli")
+    EditVmHardwareTab("10. CLI", Icons.Default.Tune, "edit_cat_cli"),
+    EditVmHardwareTab("11. Hypervisor", Icons.Default.Bolt, "edit_cat_hypervisor")
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2126,6 +2128,15 @@ fun EditVmBottomSheet(
                                                 .testTag("edit_input_custom_cli_flags")
                                         )
                                     }
+                                }
+
+                                // TAB 11: PHASE 4 HYPERVISOR, VIRTIO & LIVE SNAPSHOTS
+                                10 -> {
+                                    QemuPhase4HypervisorPanel(
+                                        vm = vm,
+                                        qemuCapabilities = preFlight.capabilities,
+                                        avfSupported = preFlight.avfSupported
+                                    )
                                 }
                             }
                         }

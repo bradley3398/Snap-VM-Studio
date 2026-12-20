@@ -98,6 +98,19 @@ android {
     compose = true
     buildConfig = true
   }
+  val sdkRootDir = System.getenv("ANDROID_SDK_ROOT")?.let(::File)
+    ?: System.getenv("ANDROID_HOME")?.let(::File)
+  val hasLocalNdkAndCmake = sdkRootDir != null &&
+    File(sdkRootDir, "ndk").listFiles()?.any { it.isDirectory } == true &&
+    File(sdkRootDir, "cmake").listFiles()?.any { it.isDirectory } == true
+  if (hasLocalNdkAndCmake) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+      }
+    }
+  }
   androidResources {
     noCompress += listOf("zbin")
   }

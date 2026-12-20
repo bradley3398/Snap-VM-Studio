@@ -38,6 +38,11 @@ class SnapVmApplication : Application() {
                 }
             }
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.onTrimMemory(level)
+    }
 }
 
 object CrashRecoveryStore {

@@ -80,7 +80,8 @@ import java.util.Locale
 enum class SnapLinuxBridgeTab(val label: String) {
     CLIPBOARD("Clipboard"),
     FILES("SnapShared"),
-    SNAPSHOTS("Snapshots")
+    SNAPSHOTS("Snapshots"),
+    ENGINE("Engine")
 }
 
 /**
@@ -419,6 +420,15 @@ fun SnapLinuxBridgeSheet(
                                     }
                                 }
                             }
+                        )
+                    }
+
+                    SnapLinuxBridgeTab.ENGINE -> {
+                        LinuxPhase3RuntimePanel(
+                            containerId = containerDir?.name ?: "snaplinux_default",
+                            filesDir = context.filesDir,
+                            containerRootfsDir = containerDir,
+                            onStatusMessage = { msg -> statusBanner = msg }
                         )
                     }
                 }

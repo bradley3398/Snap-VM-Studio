@@ -308,11 +308,15 @@ class GamepadControllerMapper(
         }
     }
 
+    private var leftTriggerActive = false
+    private var rightTriggerActive = false
+
     fun handlePhysicalMotionEvent(event: MotionEvent, useWasd: Boolean = true): Boolean {
-        val lsX = event.getAxisValue(MotionEvent.AXIS_X)
-        val lsY = event.getAxisValue(MotionEvent.AXIS_Y)
-        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
-        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        fun safeAxis(axis: Int): Float = event.getAxisValue(axis).let { if (it.isFinite()) it else 0f }
+        val lsX = safeAxis(MotionEvent.AXIS_X)
+        val lsY = safeAxis(MotionEvent.AXIS_Y)
+        val hatX = safeAxis(MotionEvent.AXIS_HAT_X)
+        val hatY = safeAxis(MotionEvent.AXIS_HAT_Y)
         val effectiveX = if (abs(hatX) > abs(lsX)) hatX else lsX
         val effectiveY = if (abs(hatY) > abs(lsY)) hatY else lsY
 
@@ -322,10 +326,23 @@ class GamepadControllerMapper(
         setVirtualKeyState(if (useWasd) KEY_W else KEY_UP, (mask and 4) != 0)
         setVirtualKeyState(if (useWasd) KEY_S else KEY_DOWN, (mask and 8) != 0)
 
-        val rsX = event.getAxisValue(MotionEvent.AXIS_Z)
-        val rsY = event.getAxisValue(MotionEvent.AXIS_RZ)
+        val rsX = safeAxis(MotionEvent.AXIS_Z)
+        val rsY = safeAxis(MotionEvent.AXIS_RZ)
         if (abs(rsX) > 0.18f || abs(rsY) > 0.18f) {
             sendMouseDelta(rsX * 14f, rsY * 14f)
+        }
+
+        val lt = maxOf(safeAxis(MotionEvent.AXIS_LTRIGGER), safeAxis(MotionEvent.AXIS_BRAKE))
+        val rt = maxOf(safeAxis(MotionEvent.AXIS_RTRIGGER), safeAxis(MotionEvent.AXIS_GAS))
+        val ltNow = lt > 0.35f
+        val rtNow = rt > 0.35f
+        if (ltNow != leftTriggerActive) {
+            leftTriggerActive = ltNow
+            sendMouseButton(1, ltNow)
+        }
+        if (rtNow != rightTriggerActive) {
+            rightTriggerActive = rtNow
+            sendMouseButton(4, rtNow)
         }
         return true
     }
@@ -334,6 +351,14 @@ class GamepadControllerMapper(
         val snapshot = activeKeys.toList()
         activeKeys.clear()
         snapshot.forEach { sendKey(it, false) }
+        if (leftTriggerActive) {
+            leftTriggerActive = false
+            sendMouseButton(1, false)
+        }
+        if (rightTriggerActive) {
+            rightTriggerActive = false
+            sendMouseButton(4, false)
+        }
     }
 }
 

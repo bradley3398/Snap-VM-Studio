@@ -398,10 +398,13 @@ object SnapSpeedBenchmarkEngine {
                 }
             }
 
-            val fpsValid = parsedFps != null && parsedFps.isFinite() && parsedFps > 0.0 && parsedFps <= 10_000.0
-            val ftValid = parsedFt != null && parsedFt.isFinite() && parsedFt > 0.0 && parsedFt <= 60_000.0
+            val fpsPresent = parsedFps != null
+            val ftPresent = parsedFt != null
+            val fpsValid = fpsPresent && parsedFps!!.isFinite() && parsedFps > 0.0 && parsedFps <= 10_000.0
+            val ftValid = ftPresent && parsedFt!!.isFinite() && parsedFt > 0.0 && parsedFt <= 60_000.0
 
-            if (!fpsValid && !ftValid) {
+            // Reject if neither metric is valid OR if an explicitly provided field is corrupt (e.g. -5,10 or NaN,16.6)
+            if ((!fpsValid && !ftValid) || (fpsPresent && !fpsValid) || (ftPresent && !ftValid)) {
                 discarded++
                 continue
             }

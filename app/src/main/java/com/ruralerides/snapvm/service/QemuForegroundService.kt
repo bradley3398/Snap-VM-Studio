@@ -99,7 +99,7 @@ class QemuForegroundService : Service() {
                 "SnapVMStudio::QemuHypervisorWakeLock"
             ).apply {
                 setReferenceCounted(false)
-                acquire()
+                acquire(4L * 60L * 60L * 1000L) // 4-hour safety cap (renewed on status updates)
             }
         }
     }
@@ -195,6 +195,20 @@ class QemuForegroundService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        releaseWakeLock()
+        val stopCb = onStopVmCallback
+        if (stopCb != null) {
+            Thread {
+                runCatching { stopCb.invoke() }
+                com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.onSessionShutdown()
+            }.start()
+        }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { stopSelf() }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_DETACH)
@@ -203,6 +217,7 @@ class QemuForegroundService : Service() {
 
     override fun onDestroy() {
         releaseWakeLock()
+        com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.onSessionShutdown()
         super.onDestroy()
     }
 

@@ -30,6 +30,18 @@ object SnapLinuxWorkstationToolsEngine {
     // 1. SINGLE-APP .DESKTOP SCANNER
     // =========================================================================
 
+    private val CHROMIUM_ELECTRON_TOKENS = setOf(
+        "chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
+        "brave", "brave-browser", "vivaldi", "code", "codium", "vscodium",
+        "electron", "discord", "obsidian", "spotify", "slack", "element-desktop",
+        "signal-desktop", "postman", "cursor"
+    )
+
+    private val FIREFOX_GECKO_TOKENS = setOf(
+        "firefox", "firefox-esr", "firefox-nightly", "librewolf", "waterfox",
+        "floorp", "thunderbird"
+    )
+
     data class DesktopAppEntry(
         val id: String,
         val name: String,
@@ -40,25 +52,77 @@ object SnapLinuxWorkstationToolsEngine {
         val desktopFileRelativePath: String,
         val workingDir: String = "/root"
     ) {
+        fun executableBasename(): String {
+            val trimmed = execRaw.trim()
+            if (trimmed.isEmpty()) return ""
+            val tokens = Regex("""'[^']*'|"[^"]*"|\S+""").findAll(trimmed).map {
+                it.value.trim('"', '\'')
+            }.toList()
+            // Skip leading env / env assignments (e.g. `env FOO=1 /usr/bin/firefox %u`)
+            var idx = 0
+            while (idx < tokens.size) {
+                val tok = tokens[idx]
+                if (tok == "env" || tok == "/usr/bin/env" || (tok.contains('=') && !tok.startsWith("-"))) {
+                    idx++
+                } else {
+                    break
+                }
+            }
+            val bin = tokens.getOrNull(idx) ?: tokens.firstOrNull().orEmpty()
+            return bin.substringAfterLast('/').lowercase(Locale.ROOT)
+        }
+
+        fun isChromiumOrElectron(): Boolean {
+            val base = executableBasename()
+            return base in CHROMIUM_ELECTRON_TOKENS ||
+                base.startsWith("chromium") ||
+                base.contains("electron")
+        }
+
+        fun isFirefoxOrGecko(): Boolean {
+            val base = executableBasename()
+            return base in FIREFOX_GECKO_TOKENS || base.startsWith("firefox")
+        }
+
         fun buildLaunchCommand(
             noSandbox: Boolean = false,
             extraEnv: Map<String, String> = emptyMap(),
-            displayEnv: String = "127.0.0.1:10"
+            displayEnv: String = "127.0.0.1:10",
+            autoCompatFlags: Boolean = true
         ): String {
             fun shSingleQuote(raw: String): String = "'" + raw.replace("'", "'\"'\"'") + "'"
             val validEnvKeyRegex = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
-            // Strip freedesktop field codes (%u, %U, %f, %F, etc.)
-            var cleaned = execRaw.replace(Regex("""\s+%[fFuUdDnNickvm]"""), "").trim()
-            if (noSandbox && !cleaned.contains("--no-sandbox")) {
+            // Strip freedesktop field codes (%u, %U, %f, %F, %i, %c, %k, %d, %D, %n, %N, %v, %m),
+            // including single- or double-quoted forms like `"%U"` or `'%F'`, and unescape `%%` -> `%`.
+            var cleaned = execRaw
+                .replace(Regex("""(?<=^|\s)["']?%[fFuUdDnNickvm]["']?(?=\s|$)"""), "")
+                .replace("%%", "%")
+                .replace(Regex("""\s{2,}"""), " ")
+                .trim()
+
+            val needsNoSandbox = noSandbox || (autoCompatFlags && isChromiumOrElectron())
+            if (needsNoSandbox && !cleaned.contains("--no-sandbox")) {
                 cleaned = "$cleaned --no-sandbox"
             }
+            if (autoCompatFlags && isChromiumOrElectron() && !cleaned.contains("--disable-dev-shm-usage")) {
+                cleaned = "$cleaned --disable-dev-shm-usage"
+            }
+
+            val mergedEnv = linkedMapOf<String, String>()
+            if (autoCompatFlags && isFirefoxOrGecko()) {
+                mergedEnv["MOZ_FAKE_NO_SANDBOX"] = "1"
+            }
+            extraEnv.forEach { (k, v) ->
+                val trimmedKey = k.trim()
+                if (validEnvKeyRegex.matches(trimmedKey)) {
+                    mergedEnv[trimmedKey] = v
+                }
+            }
+
             val envPrefix = buildString {
                 append("export DISPLAY=${shSingleQuote(displayEnv)}; ")
-                extraEnv.forEach { (k, v) ->
-                    val trimmedKey = k.trim()
-                    if (validEnvKeyRegex.matches(trimmedKey)) {
-                        append("export $trimmedKey=${shSingleQuote(v)}; ")
-                    }
+                mergedEnv.forEach { (k, v) ->
+                    append("export $k=${shSingleQuote(v)}; ")
                 }
             }
             return "$envPrefix cd ${shSingleQuote(workingDir)} 2>/dev/null || true; exec $cleaned"
@@ -111,17 +175,29 @@ object SnapLinuxWorkstationToolsEngine {
         return apps.values.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
+    private fun sanitizeIconName(raw: String): String {
+        val cleaned = raw.trim().filter { it >= ' ' && it != '\u007F' }
+        if (cleaned.isEmpty()) return ""
+        // Reject path traversal segments in malformed Icon= paths
+        if (cleaned.replace('\\', '/').split('/').any { it == ".." }) return ""
+        return cleaned.take(256)
+    }
+
     fun parseDesktopEntry(content: String, relativePath: String): DesktopAppEntry? {
         var inMain = false
         var name = ""
+        var localizedNameFallback = ""
         var exec = ""
         var icon = ""
         var cats = ""
+        var type = ""
         var terminal = false
         var noDisplay = false
+        var hidden = false
         var path = "/root"
         content.lineSequence().forEach { raw ->
             val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEach
             if (line.startsWith("[")) {
                 inMain = line == "[Desktop Entry]"
                 return@forEach
@@ -129,21 +205,26 @@ object SnapLinuxWorkstationToolsEngine {
             if (!inMain || !line.contains('=')) return@forEach
             val k = line.substringBefore('=').trim()
             val v = line.substringAfter('=').trim()
-            when (k) {
-                "Name" -> if (name.isEmpty()) name = v
-                "Exec" -> if (exec.isEmpty()) exec = v
-                "Icon" -> icon = v
-                "Categories" -> cats = v
-                "Terminal" -> terminal = v.equals("true", ignoreCase = true)
-                "NoDisplay" -> noDisplay = v.equals("true", ignoreCase = true)
-                "Path" -> if (v.isNotBlank()) path = v
+            when {
+                k == "Type" -> if (type.isEmpty()) type = v
+                k == "Name" -> if (name.isEmpty()) name = v
+                k.startsWith("Name[") && k.endsWith("]") -> if (localizedNameFallback.isEmpty()) localizedNameFallback = v
+                k == "Exec" -> if (exec.isEmpty()) exec = v
+                k == "Icon" -> if (icon.isEmpty()) icon = sanitizeIconName(v)
+                k == "Categories" -> if (cats.isEmpty()) cats = v
+                k == "Terminal" -> terminal = v.equals("true", ignoreCase = true)
+                k == "NoDisplay" -> noDisplay = v.equals("true", ignoreCase = true)
+                k == "Hidden" -> hidden = v.equals("true", ignoreCase = true)
+                k == "Path" -> if (v.isNotBlank() && !v.contains('\u0000')) path = v
             }
         }
-        if (noDisplay || name.isBlank() || exec.isBlank()) return null
-        val slug = relativePath.substringAfterLast('/').removeSuffix(".desktop")
+        if (type.isNotBlank() && !type.equals("Application", ignoreCase = true)) return null
+        val resolvedName = name.ifBlank { localizedNameFallback }
+        if (noDisplay || hidden || resolvedName.isBlank() || exec.isBlank()) return null
+        val slug = relativePath.substringAfterLast('/').removeSuffix(".desktop").ifBlank { "app" }
         return DesktopAppEntry(
             id = slug,
-            name = name,
+            name = resolvedName,
             execRaw = exec,
             iconName = icon,
             categories = cats.split(';').map { it.trim() }.filter { it.isNotEmpty() },

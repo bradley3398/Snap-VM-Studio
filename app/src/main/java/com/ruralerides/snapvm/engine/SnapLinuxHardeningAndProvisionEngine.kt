@@ -565,8 +565,8 @@ object SnapLinuxHardeningAndProvisionEngine {
     ): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> when (desktopProfile) {
             SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> listOf(
-                "xfce4", "xfwm4", "xfce4-panel", "xfdesktop4", "xfce4-terminal",
-                "thunar", "dbus-x11", "librsvg2-common", "fonts-dejavu", "xclip", "ca-certificates"
+                "xfce4", "xfwm4", "xfce4-panel", "xfdesktop4", "xfce4-terminal", "xfce4-settings",
+                "exo-utils", "thunar", "dbus-x11", "librsvg2-common", "fonts-dejavu", "xclip", "ca-certificates"
             )
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
                 "lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates",

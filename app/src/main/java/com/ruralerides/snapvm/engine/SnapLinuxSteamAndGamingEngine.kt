@@ -160,8 +160,14 @@ object SnapLinuxSteamAndGamingEngine {
             elif [ -x /usr/lib/steam/bin_steam.sh ]; then
               exec /usr/lib/steam/bin_steam.sh -no-cef-sandbox "${'$'}@"
             else
-              echo "[snap-steam] Steam is not installed in this container yet. Tap 'Setup Steam' in SnapLinux or SnapStore."
-              exit 1
+              if [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
+                zenity --info --title="Steam Setup (SnapOS)" --text="Steam is not installed in this Linux container yet.\n\nOpen SnapLinux -> Container Configure -> Setup Steam (Box64 + Steam) or install it from SnapLinux Store." 2>/dev/null || true
+              elif [ -n "${'$'}DISPLAY" ] && command -v xfce4-terminal >/dev/null 2>&1; then
+                exec xfce4-terminal --title="Steam Setup" --hold -e /bin/sh -c 'echo "[snap-steam] Steam is not installed in this container yet."; echo "Tap Setup Steam in SnapLinux Container Configure or open SnapLinux Store."'
+              else
+                echo "[snap-steam] Steam is not installed in this container yet. Tap 'Setup Steam' in SnapLinux or SnapStore."
+              fi
+              exit 0
             fi
             """.trimIndent() + "\n",
             executable = true

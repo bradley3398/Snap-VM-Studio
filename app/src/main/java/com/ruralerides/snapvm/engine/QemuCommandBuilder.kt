@@ -3639,10 +3639,10 @@ object QemuCommandBuilder {
             args.add("virtio-rng-pci,rng=rng0")
         }
 
-        // VirtIO Dynamic Memory Balloon (-device virtio-balloon-pci)
+        // VirtIO Dynamic Memory Balloon with free-page-reporting so unused guest RAM returns to Android host
         if (vm.virtioBalloonEnabled && !suppressLegacyVirtioClutter) {
             args.add("-device")
-            args.add("virtio-balloon-pci")
+            args.add("virtio-balloon-pci,free-page-reporting=on")
         }
 
         // QEMU Guest Agent (QGA) & SPICE vdagent VirtIO Serial Channels (single shared vserial0 bus)
@@ -3851,7 +3851,9 @@ object QemuCommandBuilder {
             else -> 16
         }
         val refMb = (l2Mb / 4).coerceIn(2, 16)
-        return ",l2-cache-size=${l2Mb}M,refcount-cache-size=${refMb}M,cache-clean-interval=900"
+        val entrySize = com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.runtimePageSizeBytes()
+            .coerceIn(4096, 65536)
+        return ",l2-cache-size=${l2Mb}M,l2-cache-entry-size=$entrySize,refcount-cache-size=${refMb}M,cache-clean-interval=900"
     }
 
     fun resolveQcow2CacheOpts(
@@ -3861,7 +3863,34 @@ object QemuCommandBuilder {
     ): String {
         val l2Mb = if (qcow2L2Cache32Mb) 32 else l2CacheSizeMb.coerceIn(4, 64)
         val refMb = (l2Mb / 4).coerceIn(2, 16)
-        return ",l2-cache-size=${l2Mb}M,refcount-cache-size=${refMb}M,cache-clean-interval=$cacheCleanIntervalSec"
+        val entrySize = com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.runtimePageSizeBytes()
+            .coerceIn(4096, 65536)
+        return ",l2-cache-size=${l2Mb}M,l2-cache-entry-size=$entrySize,refcount-cache-size=${refMb}M,cache-clean-interval=$cacheCleanIntervalSec"
+    }
+
+    /**
+     * Overflow-safe 64-bit QCOW2 L2 cache calculation:
+     * `l2_bytes = (diskSizeBytes / clusterSizeBytes) * 8L` (divides BEFORE multiplying to prevent
+     * 64-bit overflow even on multi-TB images), safely clamped to available host RAM, with
+     * `l2-cache-entry-size` matched to runtime host page size (`4096` or `16384`).
+     */
+    fun computeDynamicQcow2L2CacheOpts(
+        diskSizeBytes: Long,
+        clusterSizeBytes: Int = 131_072,
+        availableHostRamMb: Int = 4096,
+        hostPageSizeBytes: Int = com.ruralerides.snapvm.core.memory.SnapMemoryHygieneBridge.runtimePageSizeBytes()
+    ): String {
+        val safeCluster = clusterSizeBytes.coerceIn(4096, 2_097_152).toLong()
+        val safeDisk = diskSizeBytes.coerceAtLeast(64L * 1024L * 1024L)
+        val clusters = safeDisk / safeCluster
+        val idealL2Bytes = clusters.coerceAtMost(Long.MAX_VALUE / 8L) * 8L
+        val idealL2Mb = ((idealL2Bytes + (1024L * 1024L - 1L)) / (1024L * 1024L)).coerceAtLeast(4L)
+        val maxRamBudgetMb = (availableHostRamMb / 32).coerceIn(8, 64).toLong()
+        val l2Mb = idealL2Mb.coerceIn(4L, maxRamBudgetMb).toInt()
+        val refMb = (l2Mb / 4).coerceIn(2, 16)
+        val entrySize = if (hostPageSizeBytes >= 16384) 16384 else 4096
+        val safeEntry = entrySize.coerceAtMost(safeCluster.toInt())
+        return ",l2-cache-size=${l2Mb}M,l2-cache-entry-size=$safeEntry,refcount-cache-size=${refMb}M,cache-clean-interval=900"
     }
 
     /**

@@ -642,6 +642,11 @@ fun TelemetryDashboardScreen(
                 }
             }
         }
+
+        // Phase 5: Unified Studio Diagnostics, Live Hardware Benchmark Suite & SPDX License Compliance
+        item {
+            com.ruralerides.snapvm.ui.components.StudioPhase5CommandPanel()
+        }
     }
 }
 

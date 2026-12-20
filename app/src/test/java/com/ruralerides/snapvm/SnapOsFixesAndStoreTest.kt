@@ -4,6 +4,7 @@ import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerLogStore
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
+import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapStoreAndAppHubEngine
 import com.ruralerides.snapvm.engine.TouchInputCalibration
@@ -335,4 +336,66 @@ class SnapOsFixesAndStoreTest {
             SnapLinuxContainerLogStore.detectSeverity(geanyGtkWarn)
         )
     }
+
+    @Test
+    fun panelLaunchersAlignOneToOneWithXfcePanelXmlAndAllWrapperScriptsPassPosixSyntax() {
+        val root = tempFolder.newFolder("panel_align_rootfs")
+        // Seed a stale mismatched launcher-2/snapshell.desktop (legacy bug) to verify Warm Boot purge
+        val staleLauncher = File(root, "root/.config/xfce4/panel/launcher-2/snapshell.desktop").apply {
+            parentFile?.mkdirs()
+            writeText("[Desktop Entry]\nName=Stale\n")
+        }
+        assertTrue(staleLauncher.isFile)
+
+        SnapOsThemeAndBrandingEngine.refreshSnapOsLaunchersAndScripts(root)
+        SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root)
+        SnapLinuxSteamAndGamingEngine.writeProotSafeSteamLauncher(root, isAdrenoGpu = false)
+
+        // Verify stale file was purged and every plugin-2..9 matches its exact launcher-N folder
+        assertFalse("Stale mismatched snapshell.desktop in launcher-2 must be purged", staleLauncher.exists())
+        val expectedPanelMap = mapOf(
+            2 to "firefox.desktop",
+            3 to "thunar.desktop",
+            4 to "snapshell.desktop",
+            5 to "mousepad.desktop",
+            6 to "snapstore.desktop",
+            7 to "steam-snapos.desktop",
+            8 to "snapai.desktop",
+            9 to "snapos-settings.desktop"
+        )
+        val panelXml = SnapLinuxPowerOsSuiteEngine.generateXfce4PanelXml(
+            layout = SnapLinuxPowerOsSuiteEngine.SnapOsDesktopLayout.UBUNTU_LEFT_DOCK
+        )
+        expectedPanelMap.forEach { (pluginId, desktopName) ->
+            assertTrue("xfce4-panel.xml plugin-$pluginId must reference $desktopName", panelXml.contains("plugin-$pluginId") && panelXml.contains(desktopName))
+            val panelFile = File(root, "root/.config/xfce4/panel/launcher-$pluginId/$desktopName")
+            assertTrue("Missing aligned panel launcher: ${panelFile.path}", panelFile.isFile)
+            val appFile = File(root, "usr/share/applications/$desktopName")
+            assertTrue("Missing /usr/share/applications/$desktopName", appFile.isFile)
+            assertTrue("Launcher $desktopName must use absolute /usr/local/bin Exec path", panelFile.readText().contains("Exec=/usr/local/bin/"))
+            assertFalse("Launcher $desktopName must not contain broken single-quoted sh -c", panelFile.readText().contains("sh -c '"))
+        }
+
+        // Verify all wrapper scripts exist and pass POSIX /bin/sh -n syntax check
+        val wrapperNames = listOf(
+            "snap-files", "snap-shell", "snap-editor", "snap-store-gui",
+            "snap-ai-gui", "snap-steam", "exo-open", "snapos-settings", "firefox"
+        )
+        wrapperNames.forEach { scriptName ->
+            val f = File(root, "usr/local/bin/$scriptName")
+            assertTrue("Missing wrapper script /usr/local/bin/$scriptName", f.isFile)
+            val proc = ProcessBuilder("/bin/sh", "-n", f.absolutePath).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("POSIX /bin/sh -n failed for $scriptName: $out", 0, proc.waitFor())
+        }
+
+        // Verify snap-desktop-session.sh exports GDK_CORE_DEVICE_EVENTS=1 and /usr/local/bin in PATH
+        val sessionScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("Session script must export GDK_CORE_DEVICE_EVENTS=1 for GTK3 Core X11 clicks", sessionScript.contains("export GDK_CORE_DEVICE_EVENTS=\"1\""))
+        assertTrue("Session script must prepend /usr/local/bin to PATH", sessionScript.contains("export PATH=\"/usr/local/bin:"))
+        assertTrue("Session script must chmod 0755 desktop & panel launchers", sessionScript.contains("chmod 0755 /root/Desktop/*.desktop"))
+    }
 }
+

@@ -1,0 +1,112 @@
+package com.ruralerides.snapvm.core.display
+
+import android.view.Surface
+import java.nio.ByteBuffer
+
+/**
+ * JNI bridge to `libsnapvm_core.so` (`snap_display_host.cpp`).
+ *
+ * When compiled with the Android NDK, provides zero-copy `ANativeWindow` / `AHardwareBuffer`
+ * presentation, hardware cursor compositing, `memfd_create` + `SCM_RIGHTS` FD passing, and
+ * lock-free SPSC damage/input rings. Falls back cleanly when the native `.so` is absent.
+ */
+object NativeDisplayJniBridge {
+
+    val isNativeLoaded: Boolean = try {
+        System.loadLibrary("snapvm_core")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @JvmStatic
+    external fun nativeCreateHost(width: Int, height: Int): Long
+
+    @JvmStatic
+    external fun nativeDestroyHost(handle: Long)
+
+    @JvmStatic
+    external fun nativeBindSurface(handle: Long, surface: Surface?, width: Int, height: Int): Boolean
+
+    @JvmStatic
+    external fun nativePresentRgbaDirect(
+        handle: Long,
+        directByteBuffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        strideBytes: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePresentShmFd(
+        handle: Long,
+        shmFd: Int,
+        offsetBytes: Int,
+        width: Int,
+        height: Int,
+        strideBytes: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativeUpdateCursor(
+        handle: Long,
+        rgbaPixels: IntArray?,
+        w: Int,
+        h: Int,
+        hotX: Int,
+        hotY: Int,
+        x: Int,
+        y: Int,
+        visible: Boolean
+    )
+
+    @JvmStatic
+    external fun nativeSupportsHardwareBuffer(): Boolean
+
+    @JvmStatic
+    external fun nativeGetHostPageSize(): Int
+
+    @JvmStatic
+    external fun nativeCreateSharedRingFd(name: String, minBytes: Int): Int
+
+    @JvmStatic
+    external fun nativeSendFdOverUnixSocket(sockFd: Int, fdToSend: Int, tag: Int): Boolean
+
+    @JvmStatic
+    external fun nativeRecvFdOverUnixSocket(sockFd: Int): Int
+
+    @JvmStatic
+    external fun nativeDupFdCloexec(fd: Int): Int
+
+    @JvmStatic
+    external fun nativeAttachDamageRingFd(handle: Long, ringFd: Int): Boolean
+
+    @JvmStatic
+    external fun nativePushDamageEvent(
+        handle: Long,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        frameSeq: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePopDamageEvent(handle: Long, outFiveInts: IntArray): Boolean
+
+    @JvmStatic
+    external fun nativeAttachInputRingFd(handle: Long, ringFd: Int): Boolean
+
+    @JvmStatic
+    external fun nativePushInputEvent(
+        handle: Long,
+        type: Int,
+        code: Int,
+        x: Int,
+        y: Int,
+        value: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun nativePopInputEvent(handle: Long, outFiveInts: IntArray): Boolean
+}

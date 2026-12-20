@@ -19,6 +19,7 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -181,14 +182,45 @@ object SnapOciAndPackageEngine {
     }
 
     /**
-     * Parses `WWW-Authenticate: Bearer realm="...",service="...",scope="..."` headers.
+     * Parses `WWW-Authenticate: Bearer realm="...",service="...",scope="..."` headers,
+     * handling both quoted and unquoted tokens per RFC 7235.
      */
     fun parseBearerChallenge(header: String): Map<String, String> {
         val out = linkedMapOf<String, String>()
-        Regex("""(\w+)="([^"]*)"""").findAll(header).forEach { m ->
-            out[m.groupValues[1].lowercase(Locale.ROOT)] = m.groupValues[2]
+        val trimmed = header.trim()
+        val body = if (trimmed.startsWith("Bearer ", ignoreCase = true)) {
+            trimmed.substring(7)
+        } else {
+            trimmed
+        }
+        Regex("""(\w+)=(?:"([^"]*)"|([^,\s]+))""").findAll(body).forEach { m ->
+            val key = m.groupValues[1].lowercase(Locale.ROOT)
+            val value = m.groupValues[2].ifEmpty { m.groupValues[3] }
+            out[key] = value
         }
         return out
+    }
+
+    /**
+     * Verifies a downloaded OCI blob against its `sha256:<hex>` digest using streaming SHA-256.
+     */
+    fun verifyFileSha256(file: File, expectedDigest: String): Boolean {
+        if (!file.isFile) return false
+        val cleanExpected = expectedDigest.trim().lowercase(Locale.ROOT)
+        if (!cleanExpected.startsWith("sha256:")) return false
+        val expectedHex = cleanExpected.removePrefix("sha256:")
+        if (expectedHex.length != 64 || !expectedHex.all { it in '0'..'9' || it in 'a'..'f' }) return false
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { fis ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        val actualHex = md.digest().joinToString("") { "%02x".format(it) }
+        return actualHex == expectedHex
     }
 
     /**
@@ -240,13 +272,21 @@ object SnapOciAndPackageEngine {
                 val size = layer.optLong("size", 0L)
                 val blobUrl = "https://${ref.registryHost}/v2/${ref.repository}/blobs/$digest"
                 val blobFile = File(layerCache, digest.replace(":", "_") + ".layer.tar.gz")
-                if (!blobFile.isFile || (size > 0L && blobFile.length() != size)) {
+                val cacheValid = blobFile.isFile &&
+                    (size <= 0L || blobFile.length() == size) &&
+                    (!digest.startsWith("sha256:", ignoreCase = true) || verifyFileSha256(blobFile, digest))
+                if (!cacheValid) {
+                    if (blobFile.exists()) blobFile.delete()
                     val startMs = System.currentTimeMillis()
                     onLog("[OCI] Downloading layer ${i + 1}/${layers.length()} (${size / 1024} KB)...")
-                    downloadBlobStreaming(blobUrl, token, blobFile) { done ->
+                    token = downloadBlobStreaming(blobUrl, token, blobFile) { done ->
                         val sec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000f
                         val mbps = (done / (1024f * 1024f)) / sec
                         onProgress(OciPullProgress("Downloading layer ${i + 1}/${layers.length()}", i + 1, layers.length(), done, size, mbps))
+                    }
+                    if (digest.startsWith("sha256:", ignoreCase = true) && !verifyFileSha256(blobFile, digest)) {
+                        blobFile.delete()
+                        throw SecurityException("SHA-256 digest mismatch for OCI layer $digest")
                     }
                 }
                 onProgress(OciPullProgress("Extracting layer ${i + 1}/${layers.length()}", i + 1, layers.length(), size, size, 0f))
@@ -286,7 +326,17 @@ object SnapOciAndPackageEngine {
         val normRoot = rootfsDir.toPath().toAbsolutePath().normalize()
         Files.createDirectories(normRoot)
         val buffered = BufferedInputStream(rawStream, 65536)
-        val tarSource = if (isGzipped) GzipCompressorInputStream(buffered) else buffered
+        // Auto-detect gzip magic bytes (0x1F 0x8B) so uncompressed OCI tar layers never fail.
+        val effectiveGzip = if (isGzipped) {
+            buffered.mark(2)
+            val b0 = buffered.read()
+            val b1 = buffered.read()
+            buffered.reset()
+            (b0 == 0x1F && b1 == 0x8B)
+        } else {
+            false
+        }
+        val tarSource = if (effectiveGzip) GzipCompressorInputStream(buffered) else buffered
         TarArchiveInputStream(tarSource).use { tar ->
             while (true) {
                 val entry = tar.nextEntry ?: break
@@ -303,11 +353,17 @@ object SnapOciAndPackageEngine {
                 val fileName = cleanRel.substringAfterLast('/')
                 val parentRel = if (cleanRel.contains('/')) cleanRel.substringBeforeLast('/') else ""
                 val parentDir = if (parentRel.isEmpty()) normRoot.toFile() else RootfsSafeIo.resolveInsideRootfs(rootfsDir, parentRel)
+                val normParent = parentDir.toPath().toAbsolutePath().normalize()
+                if (!normParent.startsWith(normRoot)) {
+                    throw SecurityException("OCI layer parent escaped rootfs jail: ${entry.name}")
+                }
 
                 // Handle OCI opaque directory whiteout (.wh..wh..opq)
                 if (fileName == ".wh..wh..opq") {
-                    parentDir.listFiles()?.forEach { child ->
-                        RootfsSafeIo.deleteDirectoryNoFollow(child)
+                    if (!Files.isSymbolicLink(normParent)) {
+                        parentDir.listFiles()?.forEach { child ->
+                            RootfsSafeIo.deleteDirectoryNoFollow(child)
+                        }
                     }
                     continue
                 }
@@ -337,21 +393,34 @@ object SnapOciAndPackageEngine {
                         Files.createDirectories(normTarget)
                     }
                     entry.isSymbolicLink -> {
+                        val rawLink = entry.linkName.replace('\\', '/')
+                        if (!rawLink.startsWith("/")) {
+                            // Verify relative symlink stays within the rootfs jail
+                            val resolvedRel = normTarget.parent.resolve(rawLink).normalize()
+                            if (!resolvedRel.startsWith(normRoot)) {
+                                throw SecurityException("Rejected escaping relative symlink in OCI layer: ${entry.name} -> ${entry.linkName}")
+                            }
+                        }
                         RootfsSafeIo.prepareFileForOverwrite(targetFile)
-                        RootfsSafeIo.createSymlinkSafe(entry.linkName, targetFile)
+                        RootfsSafeIo.createSymlinkSafe(rawLink, targetFile)
                     }
                     entry.isLink -> {
-                        val linkRel = entry.linkName.trimStart('/')
-                        if (linkRel.split('/').none { it == ".." }) {
-                            val linkTarget = RootfsSafeIo.resolveInsideRootfs(rootfsDir, linkRel)
-                            if (linkTarget.isFile) {
-                                RootfsSafeIo.prepareFileForOverwrite(targetFile)
-                                runCatching { Files.createLink(normTarget, linkTarget.toPath()) }
-                                    .onFailure {
-                                        targetFile.parentFile?.mkdirs()
-                                        linkTarget.copyTo(targetFile, overwrite = true)
-                                    }
-                            }
+                        val linkRel = entry.linkName.replace('\\', '/').trimStart('/')
+                        if (linkRel.split('/').any { it == ".." }) {
+                            throw SecurityException("Rejected escaping hardlink in OCI layer: ${entry.name} -> ${entry.linkName}")
+                        }
+                        val linkTarget = RootfsSafeIo.resolveInsideRootfs(rootfsDir, linkRel)
+                        val normLinkTarget = linkTarget.toPath().toAbsolutePath().normalize()
+                        if (!normLinkTarget.startsWith(normRoot)) {
+                            throw SecurityException("Hardlink target escaped rootfs jail: ${entry.linkName}")
+                        }
+                        if (linkTarget.isFile && !Files.isSymbolicLink(normLinkTarget)) {
+                            RootfsSafeIo.prepareFileForOverwrite(targetFile)
+                            runCatching { Files.createLink(normTarget, normLinkTarget) }
+                                .onFailure {
+                                    targetFile.parentFile?.mkdirs()
+                                    linkTarget.copyTo(targetFile, overwrite = true)
+                                }
                         }
                     }
                     entry.isFile -> {
@@ -495,77 +564,134 @@ object SnapOciAndPackageEngine {
         httpClient.newCall(req).execute().use { resp ->
             if (resp.code != 401) return@runCatching null
             val challenge = resp.header("WWW-Authenticate") ?: return@runCatching null
-            val params = parseBearerChallenge(challenge)
-            val realm = params["realm"] ?: return@runCatching null
-            val q = buildList {
-                params["service"]?.let { add("service=${java.net.URLEncoder.encode(it, "UTF-8")}") }
-                params["scope"]?.let { add("scope=${java.net.URLEncoder.encode(it, "UTF-8")}") }
-            }.joinToString("&")
-            val tokenUrl = if (q.isNotEmpty()) "$realm?$q" else realm
-            val tReq = Request.Builder().url(tokenUrl).build()
-            httpClient.newCall(tReq).execute().use { tResp ->
-                if (!tResp.isSuccessful) return@runCatching null
-                val json = JSONObject(tResp.body?.string().orEmpty())
-                json.optString("token").ifBlank { json.optString("access_token").ifBlank { null } }
-            }
+            requestTokenFromChallenge(challenge)
+        }
+    }.getOrNull()
+
+    private fun requestTokenFromChallenge(challenge: String): String? = runCatching {
+        val params = parseBearerChallenge(challenge)
+        val realm = params["realm"] ?: return@runCatching null
+        val q = buildList {
+            params["service"]?.let { add("service=${java.net.URLEncoder.encode(it, "UTF-8")}") }
+            params["scope"]?.let { add("scope=${java.net.URLEncoder.encode(it, "UTF-8")}") }
+        }.joinToString("&")
+        val sep = if (realm.contains('?')) "&" else "?"
+        val tokenUrl = if (q.isNotEmpty()) "$realm$sep$q" else realm
+        val tReq = Request.Builder().url(tokenUrl).build()
+        httpClient.newCall(tReq).execute().use { tResp ->
+            if (!tResp.isSuccessful) return@runCatching null
+            val json = JSONObject(tResp.body?.string().orEmpty())
+            json.optString("token").ifBlank { json.optString("access_token").ifBlank { null } }
         }
     }.getOrNull()
 
     private fun httpGetTextWithToken(urlStr: String, accept: String, token: String?): String {
-        val builder = Request.Builder()
-            .url(urlStr)
-            .header("Accept", accept)
-        if (!token.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $token")
-        }
-        httpClient.newCall(builder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("OCI HTTP ${resp.code} from $urlStr")
+        var activeToken = token
+        repeat(2) { attempt ->
+            val builder = Request.Builder()
+                .url(urlStr)
+                .header("Accept", accept)
+            if (!activeToken.isNullOrBlank()) {
+                builder.header("Authorization", "Bearer $activeToken")
             }
-            return resp.body?.string().orEmpty()
+            httpClient.newCall(builder.build()).execute().use { resp ->
+                if (resp.code == 401 && attempt == 0) {
+                    val challenge = resp.header("WWW-Authenticate")
+                    activeToken = challenge?.let { requestTokenFromChallenge(it) }
+                    if (!activeToken.isNullOrBlank()) return@use
+                }
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("OCI HTTP ${resp.code} from $urlStr")
+                }
+                return resp.body?.string().orEmpty()
+            }
         }
+        throw IllegalStateException("OCI HTTP 401 unauthorized from $urlStr after token refresh")
     }
 
+    /**
+     * Streams an OCI layer blob to [dest], stripping `Authorization` across cross-host CDN
+     * redirects (Docker Hub -> Cloudflare R2 / S3) and refreshing expired Bearer tokens on 401.
+     */
     private fun downloadBlobStreaming(
         urlStr: String,
         token: String?,
         dest: File,
         onBytes: (Long) -> Unit
-    ) {
+    ): String? {
         dest.parentFile?.mkdirs()
         val tmp = File(dest.parentFile, ".${dest.name}.part")
-        val builder = Request.Builder().url(urlStr)
-        if (!token.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $token")
-        }
+        val noRedirectClient = httpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        var activeToken = token
+        var currentUrl = urlStr
+        var sendAuth = true
+        var redirects = 0
+        var refreshedAuth = false
         try {
-            httpClient.newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("OCI blob HTTP ${resp.code} from $urlStr")
+            while (true) {
+                val builder = Request.Builder().url(currentUrl)
+                if (sendAuth && !activeToken.isNullOrBlank()) {
+                    builder.header("Authorization", "Bearer $activeToken")
                 }
-                val body = resp.body ?: throw IllegalStateException("Empty OCI blob response from $urlStr")
-                var total = 0L
-                body.byteStream().use { inp ->
-                    FileOutputStream(tmp).use { out ->
-                        val buf = ByteArray(32768)
-                        var lastEmit = 0L
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            total += n
-                            if (total - lastEmit >= 128L * 1024L) {
-                                lastEmit = total
-                                onBytes(total)
-                            }
+                noRedirectClient.newCall(builder.build()).execute().use { resp ->
+                    if (resp.code == 401 && !refreshedAuth) {
+                        refreshedAuth = true
+                        val challenge = resp.header("WWW-Authenticate")
+                        val fresh = challenge?.let { requestTokenFromChallenge(it) }
+                        if (!fresh.isNullOrBlank()) {
+                            activeToken = fresh
+                            sendAuth = true
+                            return@use
                         }
-                        out.flush()
                     }
-                }
-                onBytes(total)
-                if (!tmp.renameTo(dest)) {
-                    tmp.copyTo(dest, overwrite = true)
-                    tmp.delete()
+                    if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                        val location = resp.header("Location")
+                            ?: throw IllegalStateException("OCI blob redirect ${resp.code} missing Location")
+                        redirects++
+                        if (redirects > 8) {
+                            throw IllegalStateException("Too many OCI blob redirects for $urlStr")
+                        }
+                        val resolved = resp.request.url.resolve(location)
+                            ?: throw IllegalStateException("Invalid OCI blob redirect URL: $location")
+                        // Strip registry Bearer token when redirected to a different CDN host
+                        if (!resolved.host.equals(resp.request.url.host, ignoreCase = true)) {
+                            sendAuth = false
+                        }
+                        currentUrl = resolved.toString()
+                        return@use
+                    }
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("OCI blob HTTP ${resp.code} from $currentUrl")
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty OCI blob response from $currentUrl")
+                    var total = 0L
+                    body.byteStream().use { inp ->
+                        FileOutputStream(tmp).use { out ->
+                            val buf = ByteArray(32768)
+                            var lastEmit = 0L
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                total += n
+                                if (total - lastEmit >= 128L * 1024L) {
+                                    lastEmit = total
+                                    onBytes(total)
+                                }
+                            }
+                            out.flush()
+                            runCatching { out.fd.sync() }
+                        }
+                    }
+                    onBytes(total)
+                    if (!tmp.renameTo(dest)) {
+                        tmp.copyTo(dest, overwrite = true)
+                        tmp.delete()
+                    }
+                    return activeToken
                 }
             }
         } catch (t: Throwable) {

@@ -1379,6 +1379,80 @@ object SnapLinuxPowerOsSuiteEngine {
                 ffmpeg -y -t "${'$'}SECS" -video_size "${'$'}RES" -framerate 15 -f x11grab -i "${'$'}{DISPLAY:-127.0.0.1:0}" -vf "fps=12,scale=800:-1:flags=lanczos" "${'$'}OUT" >/tmp/snap-gif.log 2>&1
                 snap-notify "SnapCapture GIF Ready" "Saved ${'$'}OUT"
                 echo "[snap-gif-record] Saved: ${'$'}OUT"
+            """.trimIndent(),
+
+            // Crash-proof File Manager launcher (ensures /root/SnapShared exists & falls back gracefully)
+            "snap-files" to """
+                #!/bin/sh
+                mkdir -p /root/SnapShared 2>/dev/null || true
+                TARGET="${'$'}{1:-/root/SnapShared}"
+                [ ! -d "${'$'}TARGET" ] && TARGET="/root"
+                if command -v thunar >/dev/null 2>&1; then
+                  exec thunar "${'$'}TARGET"
+                elif command -v pcmanfm-qt >/dev/null 2>&1; then
+                  exec pcmanfm-qt "${'$'}TARGET"
+                elif command -v caja >/dev/null 2>&1; then
+                  exec caja "${'$'}TARGET"
+                elif command -v xfce4-terminal >/dev/null 2>&1; then
+                  exec xfce4-terminal --working-directory="${'$'}TARGET" --title="SnapFiles"
+                fi
+            """.trimIndent(),
+
+            // Crash-proof Terminal launcher
+            "snap-shell" to """
+                #!/bin/sh
+                if command -v xfce4-terminal >/dev/null 2>&1; then
+                  exec xfce4-terminal --title="SnapShell" "${'$'}@"
+                elif command -v qterminal >/dev/null 2>&1; then
+                  exec qterminal "${'$'}@"
+                elif command -v mate-terminal >/dev/null 2>&1; then
+                  exec mate-terminal "${'$'}@"
+                elif command -v lxterminal >/dev/null 2>&1; then
+                  exec lxterminal "${'$'}@"
+                elif command -v xterm >/dev/null 2>&1; then
+                  exec xterm -T "SnapShell" "${'$'}@"
+                fi
+            """.trimIndent(),
+
+            // Crash-proof Text Editor launcher (eliminates invalid single-quote .desktop Exec parsing)
+            "snap-editor" to """
+                #!/bin/sh
+                for ED in mousepad geany leafpad featherpad pluma gedit; do
+                  if command -v "${'$'}ED" >/dev/null 2>&1; then
+                    exec "${'$'}ED" "${'$'}@"
+                  fi
+                done
+                if command -v xfce4-terminal >/dev/null 2>&1; then
+                  if command -v nano >/dev/null 2>&1; then
+                    exec xfce4-terminal --title="SnapOS Editor" -e nano "${'$'}@"
+                  else
+                    exec xfce4-terminal --title="SnapOS Editor" -e vi "${'$'}@"
+                  fi
+                fi
+            """.trimIndent(),
+
+            // Interactive SnapStore Terminal Hub (stays open instead of flashing and closing in 50ms)
+            "snap-store-gui" to """
+                #!/bin/sh
+                if command -v xfce4-terminal >/dev/null 2>&1; then
+                  exec xfce4-terminal --title="SnapStore Hub" -e "/bin/sh -c 'snap-store; echo \"\"; echo \"Examples: snap-store search firefox | snap-store install htop\"; exec /bin/sh'"
+                elif command -v xterm >/dev/null 2>&1; then
+                  exec xterm -T "SnapStore Hub" -e /bin/sh -c 'snap-store; echo ""; exec /bin/sh'
+                else
+                  exec /usr/local/bin/snap-store "${'$'}@"
+                fi
+            """.trimIndent(),
+
+            // Interactive SnapAI Terminal Hub (stays open instead of closing immediately)
+            "snap-ai-gui" to """
+                #!/bin/sh
+                if command -v xfce4-terminal >/dev/null 2>&1; then
+                  exec xfce4-terminal --title="SnapAI Local" -e "/bin/sh -c 'snap-ai; echo \"\"; exec /bin/sh'"
+                elif command -v xterm >/dev/null 2>&1; then
+                  exec xterm -T "SnapAI Local" -e /bin/sh -c 'snap-ai; echo ""; exec /bin/sh'
+                else
+                  exec /usr/local/bin/snap-ai "${'$'}@"
+                fi
             """.trimIndent()
         )
 
@@ -1386,11 +1460,44 @@ object SnapLinuxPowerOsSuiteEngine {
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/local/bin/$name", body + "\n", executable = true)
         }
 
+        // Write a safe `/usr/local/bin/exo-open` fallback ONLY when `/usr/bin/exo-open` is absent so
+        // clicking XFCE's built-in `Home` desktop folder icon always launches Thunar/FileManager.
+        val systemExoOpen = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/bin/exo-open")
+        if (!systemExoOpen.exists()) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "usr/local/bin/exo-open",
+                """
+                #!/bin/sh
+                if [ "${'$'}1" = "--launch" ]; then
+                  KIND="${'$'}2"
+                  shift 2 2>/dev/null || true
+                  case "${'$'}KIND" in
+                    FileManager*) exec /usr/local/bin/snap-files "${'$'}@" ;;
+                    WebBrowser*) exec /usr/local/bin/firefox "${'$'}@" ;;
+                    TerminalEmulator*) exec /usr/local/bin/snap-shell "${'$'}@" ;;
+                  esac
+                fi
+                for ARG in "${'$'}@"; do
+                  case "${'$'}ARG" in
+                    http://*|https://*) exec /usr/local/bin/firefox "${'$'}ARG" ;;
+                    /*|file://*)
+                      CLEAN="${'$'}{ARG#file://}"
+                      exec /usr/local/bin/snap-files "${'$'}CLEAN"
+                      ;;
+                  esac
+                done
+                exec /usr/local/bin/snap-files /root
+                """.trimIndent() + "\n",
+                executable = true
+            )
+        }
+
         // Write SnapOS Settings + Mousepad + Steam `.desktop` files so pinned launchers always resolve
         val extraEntries = listOf(
-            Triple("snapos-settings.desktop", "SnapOS Settings", "snapos-settings") to "preferences-system",
-            Triple("mousepad.desktop", "Text Editor (Mousepad)", "sh -c 'mousepad || geany || xfce4-terminal -e nano'") to "accessories-text-editor",
-            Triple("steam-snapos.desktop", "Steam (SnapOS Gaming)", "snap-steam") to "steam"
+            Triple("snapos-settings.desktop", "SnapOS Settings", "/usr/local/bin/snapos-settings") to "preferences-system",
+            Triple("mousepad.desktop", "Text Editor (Mousepad)", "/usr/local/bin/snap-editor") to "accessories-text-editor",
+            Triple("steam-snapos.desktop", "Steam (SnapOS Gaming)", "/usr/local/bin/snap-steam") to "steam"
         )
         extraEntries.forEach { (triple, icon) ->
             val (fileName, name, exec) = triple
@@ -1400,6 +1507,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 Type=Application
                 Name=$name
                 Exec=$exec
+                Path=/root
                 Icon=$icon
                 Terminal=false
                 Categories=System;Utility;Game;
@@ -1407,13 +1515,13 @@ object SnapLinuxPowerOsSuiteEngine {
             """.trimIndent() + "\n"
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "usr/share/applications/$fileName", body, executable = true)
         }
-        // Pre-trusted Desktop shortcuts
+        // Pre-trusted Desktop shortcuts (pointing directly to crash-proof `/usr/local/bin/` wrappers)
         listOf(
-            "WebBrowser.desktop" to ("Web Browser" to ("firefox" to "web-browser")),
-            "SnapShell.desktop" to ("SnapShell" to ("xfce4-terminal --title=SnapShell" to "snapshell")),
-            "SnapStore.desktop" to ("SnapStore" to ("xfce4-terminal --title=SnapStore -e snap-store" to "snapstore")),
-            "Steam.desktop" to ("Steam" to ("snap-steam" to "steam")),
-            "SnapOS-Settings.desktop" to ("SnapOS Settings" to ("snapos-settings" to "preferences-system"))
+            "WebBrowser.desktop" to ("Web Browser" to ("/usr/local/bin/firefox" to "web-browser")),
+            "SnapShell.desktop" to ("SnapShell" to ("/usr/local/bin/snap-shell" to "snapshell")),
+            "SnapStore.desktop" to ("SnapStore" to ("/usr/local/bin/snap-store-gui" to "snapstore")),
+            "Steam.desktop" to ("Steam" to ("/usr/local/bin/snap-steam" to "steam")),
+            "SnapOS-Settings.desktop" to ("SnapOS Settings" to ("/usr/local/bin/snapos-settings" to "preferences-system"))
         ).forEach { (fileName, spec) ->
             val (title, execIcon) = spec
             RootfsSafeIo.safeWriteRootfsText(
@@ -1425,6 +1533,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 Type=Application
                 Name=$title
                 Exec=${execIcon.first}
+                Path=/root
                 Icon=${execIcon.second}
                 Terminal=false
                 X-SnapVM-Trusted=true

@@ -342,6 +342,9 @@ class WinlatorXServer(
     @Volatile
     private var activePointerGrabClient: X11ClientSession? = null
 
+    @Volatile
+    private var implicitButtonGrabWindowId: Int = 0
+
     private val lastX11EventTimestampMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     private fun nextX11Timestamp(): Int {
@@ -1222,20 +1225,38 @@ class WinlatorXServer(
                 }
             }
 
-            val (target, absX, absY) = resolvePointerTargetAt(clampedX, clampedY)
+            val rawHit = resolvePointerTargetAt(clampedX, clampedY)
                 ?: (windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) } ?: return)
+            val isExplicitGrab = activePointerGrabWindowId != 0
+            val activeImplicitWin = if (!isExplicitGrab && implicitButtonGrabWindowId != 0) {
+                windows[implicitButtonGrabWindowId]?.takeIf { isWindowViewable(it) }
+                    ?: run {
+                        implicitButtonGrabWindowId = 0
+                        null
+                    }
+            } else {
+                null
+            }
+            val effectiveHit = if (activeImplicitWin != null) {
+                val (gAbsX, gAbsY) = computeWindowAbsoluteOrigin(activeImplicitWin.id)
+                Triple(activeImplicitWin, gAbsX, gAbsY)
+            } else {
+                rawHit
+            }
+            val (target, absX, absY) = effectiveHit
             val xState = vncMaskToX11State(buttonMask)
             val ts = nextX11Timestamp()
 
-            // Emit LeaveNotify (8) / EnterNotify (7) when crossing between windows (required by GTK3 menus & hover)
+            // Emit LeaveNotify (8) / EnterNotify (7) when crossing between windows (including InputOnly GtkButton event_windows)
             val prevPtrId = lastPointerWindowId
             if (prevPtrId != target.id) {
                 if (prevPtrId != ROOT_WINDOW_ID) {
                     windows[prevPtrId]?.let { prevWin ->
-                        if (prevWin.mapped && !prevWin.inputOnly) {
+                        if (prevWin.mapped && !prevWin.minimized) {
                             val (pAbsX, pAbsY) = computeWindowAbsoluteOrigin(prevWin.id)
-                            sendEventToWindow(
+                            sendPointerEventToWindow(
                                 prevWin,
+                                X11_LEAVE_WINDOW_MASK,
                                 buildCrossingEvent(
                                     code = 8, // LeaveNotify
                                     detail = 3, // NotifyNonlinear
@@ -1255,8 +1276,9 @@ class WinlatorXServer(
                 }
                 lastPointerWindowId = target.id
                 if (target.id != ROOT_WINDOW_ID) {
-                    sendEventToWindow(
+                    sendPointerEventToWindow(
                         target,
+                        X11_ENTER_WINDOW_MASK,
                         buildCrossingEvent(
                             code = 7, // EnterNotify
                             detail = 3, // NotifyNonlinear
@@ -1274,23 +1296,39 @@ class WinlatorXServer(
                 }
             }
 
-            // MotionNotify (opcode 6)
-            sendEventToWindow(target, buildPointerEvent(
-                code = 6,
-                detail = 0,
-                timestamp = ts,
-                root = ROOT_WINDOW_ID,
-                eventWin = target.id,
-                child = 0,
-                rootX = clampedX,
-                rootY = clampedY,
-                eventX = clampedX - absX,
-                eventY = clampedY - absY,
-                state = xState
-            ))
+            // MotionNotify (opcode 6) — propagate up ancestor chain to the window selecting motion masks
+            val motionMask = X11_POINTER_MOTION_MASK or
+                (if (buttonMask != 0) X11_BUTTON_MOTION_MASK else 0) or
+                (if ((buttonMask and 1) != 0) X11_BUTTON1_MOTION_MASK else 0) or
+                (if ((buttonMask and 2) != 0) X11_BUTTON2_MOTION_MASK else 0) or
+                (if ((buttonMask and 4) != 0) X11_BUTTON3_MOTION_MASK else 0)
+            val (motionTriple, motionChild) = if (isExplicitGrab || activeImplicitWin != null) {
+                effectiveHit to 0
+            } else {
+                resolveEventTargetForMask(effectiveHit, motionMask)
+            }
+            val (motionWin, motionAbsX, motionAbsY) = motionTriple
+            sendPointerEventToWindow(
+                motionWin,
+                motionMask,
+                buildPointerEvent(
+                    code = 6,
+                    detail = 0,
+                    timestamp = ts,
+                    root = ROOT_WINDOW_ID,
+                    eventWin = motionWin.id,
+                    child = motionChild,
+                    rootX = clampedX,
+                    rootY = clampedY,
+                    eventX = clampedX - motionAbsX,
+                    eventY = clampedY - motionAbsY,
+                    state = xState
+                )
+            )
 
             // Button transitions: VNC bits 0=Left(1), 1=Middle(2), 2=Right(3), 3=WheelUp(4), 4=WheelDown(5)
-            // X11 protocol requires ButtonPress/ButtonRelease `state` to reflect the mask JUST PRIOR to the event.
+            // X11 protocol requires ButtonPress/ButtonRelease `state` to reflect the mask JUST PRIOR to the event,
+            // and activates an implicit active pointer grab on ButtonPress until all buttons are released.
             var runningMask = prevMask
             for (bit in 0..4) {
                 val bitFlag = 1 shl bit
@@ -1299,38 +1337,50 @@ class WinlatorXServer(
                 if (wasDown != isDown) {
                     val xButton = bit + 1
                     val priorState = vncMaskToX11State(runningMask)
-                    val canTakeFocus = target.id != ROOT_WINDOW_ID &&
-                        !target.overrideRedirect &&
-                        !target.isPopupOrMenu &&
-                        !target.isDesktopWindow &&
-                        !target.isDockWindow &&
-                        !target.isSplashWindow
-                    if (isDown && canTakeFocus && focusedWindowId != target.id) {
+                    val buttonEventMask = if (isDown) X11_BUTTON_PRESS_MASK else X11_BUTTON_RELEASE_MASK
+                    val (btnTriple, btnChild) = if (isExplicitGrab || activeImplicitWin != null) {
+                        effectiveHit to 0
+                    } else {
+                        resolveEventTargetForMask(rawHit, buttonEventMask)
+                    }
+                    val (btnWin, btnAbsX, btnAbsY) = btnTriple
+                    if (isDown && !isExplicitGrab && implicitButtonGrabWindowId == 0 && bit <= 2) {
+                        implicitButtonGrabWindowId = btnWin.id
+                    }
+                    val topFocusCandidate = resolveTopLevelFocusableAncestor(btnWin)
+                    if (isDown && topFocusCandidate != null && focusedWindowId != topFocusCandidate.id) {
                         val prevFocus = focusedWindowId
-                        if (prevFocus != ROOT_WINDOW_ID && prevFocus != target.id) {
+                        if (prevFocus != ROOT_WINDOW_ID && prevFocus != topFocusCandidate.id) {
                             windows[prevFocus]?.let { prevWin ->
                                 sendEventToWindow(prevWin, buildFocusOutEvent(prevWin.id))
                             }
                         }
-                        focusedWindowId = target.id
-                        updateRootActiveWindowProperty(target.id)
+                        focusedWindowId = topFocusCandidate.id
+                        updateRootActiveWindowProperty(topFocusCandidate.id)
                         publishMappedWindowsSnapshot()
                     }
-                    sendEventToWindow(target, buildPointerEvent(
-                        code = if (isDown) 4 else 5, // ButtonPress = 4, ButtonRelease = 5
-                        detail = xButton,
-                        timestamp = nextX11Timestamp(),
-                        root = ROOT_WINDOW_ID,
-                        eventWin = target.id,
-                        child = 0,
-                        rootX = clampedX,
-                        rootY = clampedY,
-                        eventX = clampedX - absX,
-                        eventY = clampedY - absY,
-                        state = priorState
-                    ))
+                    sendPointerEventToWindow(
+                        btnWin,
+                        buttonEventMask,
+                        buildPointerEvent(
+                            code = if (isDown) 4 else 5, // ButtonPress = 4, ButtonRelease = 5
+                            detail = xButton,
+                            timestamp = nextX11Timestamp(),
+                            root = ROOT_WINDOW_ID,
+                            eventWin = btnWin.id,
+                            child = btnChild,
+                            rootX = clampedX,
+                            rootY = clampedY,
+                            eventX = clampedX - btnAbsX,
+                            eventY = clampedY - btnAbsY,
+                            state = priorState
+                        )
+                    )
                     runningMask = if (isDown) (runningMask or bitFlag) else (runningMask and bitFlag.inv())
                 }
+            }
+            if ((buttonMask and 0x7) == 0) {
+                implicitButtonGrabWindowId = 0
             }
     }
 
@@ -3115,7 +3165,7 @@ class WinlatorXServer(
     private fun findDeepestWindowAt(x: Int, y: Int): Triple<XWindow, Int, Int>? {
         val root = windows[ROOT_WINDOW_ID] ?: return null
         fun walk(parent: XWindow, parentAbsX: Int, parentAbsY: Int, depth: Int): Triple<XWindow, Int, Int> {
-            if (depth < 12) {
+            if (depth < 16) {
                 val ordered = if (parent.id == ROOT_WINDOW_ID) {
                     parent.children.sortedBy { cid ->
                         windows[cid]?.let { resolveTreeWindowLayer(it) } ?: 1
@@ -3125,7 +3175,8 @@ class WinlatorXServer(
                 }
                 for (i in ordered.size - 1 downTo 0) {
                     val child = windows[ordered[i]] ?: continue
-                    if (!child.mapped || child.minimized || child.inputOnly) continue
+                    // Include InputOnly child windows (GTK3 GtkButton/toolbar/panel launcher event_windows!)
+                    if (!child.mapped || child.minimized) continue
                     val absX = parentAbsX + child.x
                     val absY = parentAbsY + child.y
                     if (x >= absX && x < absX + child.width && y >= absY && y < absY + child.height) {
@@ -3136,6 +3187,74 @@ class WinlatorXServer(
             return Triple(parent, parentAbsX, parentAbsY)
         }
         return walk(root, 0, 0, 0)
+    }
+
+    /**
+     * Implements X11 Core Protocol pointer event propagation: walks up from [deepest] to the first
+     * ancestor that selected [eventMaskBit]. Falls back to [deepest] if no window in the chain
+     * explicitly configured event masks (preserving compatibility with raw X11 clients/tests).
+     */
+    internal fun resolveEventTargetForMask(
+        deepest: Triple<XWindow, Int, Int>,
+        eventMaskBit: Int
+    ): Pair<Triple<XWindow, Int, Int>, Int> {
+        var cur: XWindow = deepest.first
+        var childId = 0
+        var depth = 0
+        var anyMaskSelected = false
+        while (depth < 16) {
+            if (cur.eventMask != 0) anyMaskSelected = true
+            if ((cur.eventMask and eventMaskBit) != 0) {
+                val (absX, absY) = computeWindowAbsoluteOrigin(cur.id)
+                return Triple(cur, absX, absY) to childId
+            }
+            if (cur.id == ROOT_WINDOW_ID) break
+            val parent = windows[cur.parentId] ?: break
+            childId = cur.id
+            cur = parent
+            depth++
+        }
+        // If an ancestor selected OTHER masks (e.g. a transparent InputOnly overlay with eventMask == 0
+        // over a parent window), prefer the nearest non-inputOnly ancestor when the leaf is InputOnly with 0 mask.
+        if (deepest.first.inputOnly && deepest.first.eventMask == 0 && !anyMaskSelected) {
+            var p: XWindow? = windows[deepest.first.parentId]
+            var d = 0
+            while (p != null && p.inputOnly && p.id != ROOT_WINDOW_ID && d < 16) {
+                p = windows[p.parentId]
+                d++
+            }
+            if (p != null) {
+                val (absX, absY) = computeWindowAbsoluteOrigin(p.id)
+                return Triple(p, absX, absY) to deepest.first.id
+            }
+        }
+        return deepest to 0
+    }
+
+    private fun resolveTopLevelFocusableAncestor(win: XWindow): XWindow? {
+        var cur: XWindow? = win
+        var depth = 0
+        while (cur != null && cur.id != ROOT_WINDOW_ID && depth < 16) {
+            if (cur.parentId == ROOT_WINDOW_ID) {
+                val canTakeFocus = !cur.inputOnly &&
+                    !cur.overrideRedirect &&
+                    !cur.isPopupOrMenu &&
+                    !cur.isDesktopWindow &&
+                    !cur.isDockWindow &&
+                    !cur.isSplashWindow
+                return if (canTakeFocus) cur else null
+            }
+            cur = windows[cur.parentId]
+            depth++
+        }
+        return null
+    }
+
+    private fun sendPointerEventToWindow(win: XWindow, eventMaskBit: Int, event32: ByteArray) {
+        val delivered = sendEventToSubscribers(win, eventMaskBit, event32)
+        if (delivered == 0) {
+            sendEventToWindow(win, event32)
+        }
     }
 
     private fun isWindowViewable(win: XWindow): Boolean {
@@ -3169,6 +3288,10 @@ class WinlatorXServer(
             activePointerGrabWindowId = 0
             activePointerGrabOwnerEvents = false
             activePointerGrabClient = null
+        }
+        val impId = implicitButtonGrabWindowId
+        if (impId != 0 && (impId == affectedWid || isSameOrDescendantWindow(impId, affectedWid))) {
+            implicitButtonGrabWindowId = 0
         }
         val lastPtr = lastPointerWindowId
         if (lastPtr != ROOT_WINDOW_ID && (lastPtr == affectedWid || isSameOrDescendantWindow(lastPtr, affectedWid))) {
@@ -3204,7 +3327,7 @@ class WinlatorXServer(
         val childrenSnapshot = win.children.toList()
         for (i in childrenSnapshot.size - 1 downTo 0) {
             val child = windows[childrenSnapshot[i]] ?: continue
-            if (!child.mapped || child.minimized || child.inputOnly) continue
+            if (!child.mapped || child.minimized) continue
             if (winX >= child.x && winX < child.x + child.width && winY >= child.y && winY < child.y + child.height) {
                 directChildId = child.id
                 break
@@ -5354,6 +5477,33 @@ class WinlatorXServer(
                         reply.put(raw)
                         sendReply(client, opcode, seq, reply.array())
                     }
+                    51 -> { // XIGrabDevice -> GrabSuccess (0)
+                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 51)
+                        reply.put(8, 0) // status = GrabSuccess
+                        sendReply(client, opcode, seq, reply.array())
+                    }
+                    52 -> { // XIUngrabDevice -> void
+                    }
+                    54 -> { // XIQueryPointer -> current pointer coordinates in FP1616
+                        val wid = if (body.size >= 4) ByteBuffer.wrap(body).order(client.byteOrder).getInt(0) else ROOT_WINDOW_ID
+                        val (winX, winY, directChildId) = computeQueryPointerReplyCoords(wid) ?: Triple(pointerX, pointerY, 0)
+                        val reply = allocateReply(client.byteOrder, 56, seq, dataByte = 54)
+                        reply.putInt(8, ROOT_WINDOW_ID)
+                        reply.putInt(12, directChildId)
+                        reply.putInt(16, pointerX shl 16) // root_x FP1616
+                        reply.putInt(20, pointerY shl 16) // root_y FP1616
+                        reply.putInt(24, winX shl 16)     // win_x FP1616
+                        reply.putInt(28, winY shl 16)     // win_y FP1616
+                        reply.put(32, 1)                  // same_screen = true
+                        reply.putShort(34, 1)             // buttons_len = 1 (4 bytes)
+                        // mods (16 bytes: base/latched/locked/effective) + group (4 bytes) + buttons (4 bytes)
+                        var xiBtns = 0
+                        if ((pointerButtonMask and 1) != 0) xiBtns = xiBtns or (1 shl 1)
+                        if ((pointerButtonMask and 2) != 0) xiBtns = xiBtns or (1 shl 2)
+                        if ((pointerButtonMask and 4) != 0) xiBtns = xiBtns or (1 shl 3)
+                        reply.putInt(52, xiBtns)
+                        sendReply(client, opcode, seq, reply.array())
+                    }
                     59 -> { // XIGetProperty -> None / empty
                         val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 59)
                         reply.putInt(8, 0) // type = None
@@ -6812,6 +6962,15 @@ class WinlatorXServer(
         const val SHM_OPCODE = 141
         const val SHM_EVENT_BASE = 99
         const val SHM_ERROR_BASE = 172
+        const val X11_BUTTON_PRESS_MASK = 1 shl 2
+        const val X11_BUTTON_RELEASE_MASK = 1 shl 3
+        const val X11_ENTER_WINDOW_MASK = 1 shl 4
+        const val X11_LEAVE_WINDOW_MASK = 1 shl 5
+        const val X11_POINTER_MOTION_MASK = 1 shl 6
+        const val X11_BUTTON1_MOTION_MASK = 1 shl 8
+        const val X11_BUTTON2_MOTION_MASK = 1 shl 9
+        const val X11_BUTTON3_MOTION_MASK = 1 shl 10
+        const val X11_BUTTON_MOTION_MASK = 1 shl 13
         const val STRUCTURE_NOTIFY_MASK = 1 shl 17
         const val SUBSTRUCTURE_NOTIFY_MASK = 1 shl 19
         const val SUBSTRUCTURE_REDIRECT_MASK = 1 shl 20

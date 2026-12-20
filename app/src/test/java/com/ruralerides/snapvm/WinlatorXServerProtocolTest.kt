@@ -1027,6 +1027,99 @@ class WinlatorXServerProtocolTest {
             xServer.stop()
         }
     }
+
+    @Test
+    fun gtkButtonInputOnlyEventWindowReceivesClicksAndPropagatesUnsubscribedOverlays() {
+        val display = findFreeDisplayOffset()
+        val xServer = WinlatorXServer(
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayNumber = display,
+            enableHostWindowDecorations = false
+        )
+        assertTrue(xServer.start())
+        try {
+            Socket("127.0.0.1", xServer.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(BufferedInputStream(sock.getInputStream()))
+                val xidBase = performX11Handshake(out, dis)
+
+                val panelWin = xidBase or 1
+                val gtkButtonEventWin = xidBase or 2
+                val passiveOverlayWin = xidBase or 3
+                val buttonMasks = WinlatorXServer.X11_BUTTON_PRESS_MASK or
+                    WinlatorXServer.X11_BUTTON_RELEASE_MASK or
+                    WinlatorXServer.X11_ENTER_WINDOW_MASK or
+                    WinlatorXServer.X11_LEAVE_WINDOW_MASK
+
+                // seq=1: CreateWindow(panelWin at 0,40 size 52x500, InputOutput, selects ButtonPress|ButtonRelease)
+                val panelBody = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(panelWin); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(0); putShort(40); putShort(52); putShort(500)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                    putInt(1 shl 11) // CWEventMask
+                    putInt(buttonMasks)
+                }
+                writeRequest(out, opcode = 1, dataByte = 24, body = panelBody.array())
+
+                // seq=2: CreateWindow(gtkButtonEventWin at 4,10 size 44x44 inside panelWin, InputOnly = class 2, selects buttonMasks)
+                val btnBody = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(gtkButtonEventWin); putInt(panelWin)
+                    putShort(4); putShort(10); putShort(44); putShort(44)
+                    putShort(0); putShort(2); putInt(0)
+                    putInt(1 shl 11) // CWEventMask
+                    putInt(buttonMasks)
+                }
+                writeRequest(out, opcode = 1, dataByte = 0, body = btnBody.array())
+
+                // seq=3: CreateWindow(passiveOverlayWin at 4,100 size 44x44 inside panelWin, InputOnly = class 2, eventMask = 0)
+                val overlayBody = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(passiveOverlayWin); putInt(panelWin)
+                    putShort(4); putShort(100); putShort(44); putShort(44)
+                    putShort(0); putShort(2); putInt(0); putInt(0)
+                }
+                writeRequest(out, opcode = 1, dataByte = 0, body = overlayBody.array())
+
+                // seq=4..6: MapWindow all three
+                listOf(panelWin, gtkButtonEventWin, passiveOverlayWin).forEach { w ->
+                    writeRequest(out, opcode = 8, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(w).array())
+                }
+                // seq=7: GetInputFocus sync barrier
+                writeRequest(out, opcode = 43, dataByte = 0)
+                readNextReply(dis, expectedSeq = 7)
+
+                // Hit-testing over GtkButton InputOnly event_window (x=20, y=60 -> inside panel 0..52,40..540 & button 4..48,50..94)
+                val btnHit = xServer.resolvePointerTargetAt(20, 60)
+                org.junit.Assert.assertNotNull(btnHit)
+                assertEquals("GtkButton InputOnly event_window must be hit-tested directly", gtkButtonEventWin, btnHit!!.first.id)
+                val (resolvedBtnTarget, resolvedBtnChild) = xServer.resolveEventTargetForMask(btnHit, WinlatorXServer.X11_BUTTON_PRESS_MASK)
+                assertEquals(gtkButtonEventWin, resolvedBtnTarget.first.id)
+                assertEquals(0, resolvedBtnChild)
+
+                // Inject click on gtkButtonEventWin and verify BOTH ButtonPress (4) and ButtonRelease (5) arrive for gtkButtonEventWin!
+                xServer.injectPointerClick(20, 60, 1, settleMs = 4L, holdMs = 8L)
+                Thread.sleep(60)
+                // seq=8: QueryPointer(panelWin) must report gtkButtonEventWin as direct child AND drain click events
+                writeRequest(out, opcode = 38, dataByte = 0, body = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(panelWin).array())
+                val qpReply = readNextReply(dis, expectedSeq = 8)
+                assertTrue("Client must receive ButtonPress (4) on GtkButton InputOnly event_window, got=${qpReply.observedEvents}", qpReply.observedEvents.contains(4))
+                assertTrue("Client must receive ButtonRelease (5) on GtkButton InputOnly event_window, got=${qpReply.observedEvents}", qpReply.observedEvents.contains(5))
+                val qpChild = ByteBuffer.wrap(qpReply.header32).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
+                assertEquals("QueryPointer on panelWin must return InputOnly GtkButton event_window as child", gtkButtonEventWin, qpChild)
+
+                // Hit-testing over passive InputOnly overlay (eventMask=0 at x=20, y=160) must propagate ButtonPress up to panelWin with child=passiveOverlayWin
+                val overlayHit = xServer.resolvePointerTargetAt(20, 160)
+                org.junit.Assert.assertNotNull(overlayHit)
+                assertEquals(passiveOverlayWin, overlayHit!!.first.id)
+                val (propagatedTarget, propagatedChild) = xServer.resolveEventTargetForMask(overlayHit, WinlatorXServer.X11_BUTTON_PRESS_MASK)
+                assertEquals("Unsubscribed InputOnly overlay must propagate ButtonPress to parent panelWin", panelWin, propagatedTarget.first.id)
+                assertEquals("Propagated event must report passiveOverlayWin as direct child", passiveOverlayWin, propagatedChild)
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
 }
 
 

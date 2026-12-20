@@ -66,8 +66,37 @@
 }
 -keep class * extends androidx.glance.appwidget.GlanceAppWidget { *; }
 
+# Keep Phase 1 Shared Zero-Copy Core Backbone & JNI Bridges (R8 Full-Mode safe)
+-keep class com.ruralerides.snapvm.core.** { *; }
+-keepclassmembers class com.ruralerides.snapvm.core.** { *; }
+-keepclasseswithmembernames,includedescriptorclasses class com.ruralerides.snapvm.core.** {
+    native <methods>;
+}
+
+# Keep Phase 2 Bionic Proton ARM64EC / FEXCore / Wayland Wine Engine models & enums
+-keep class com.ruralerides.snapvm.core.wine.** { *; }
+-keepclassmembers class com.ruralerides.snapvm.core.wine.** { *; }
+
+# Keep Phase 3 Rootless Linux PRoot / OCI / Desktop Portal Engine models & enums
+-keep class com.ruralerides.snapvm.core.linux.** { *; }
+-keepclassmembers class com.ruralerides.snapvm.core.linux.** { *; }
+
+# Keep Phase 4 QEMU / KVM / AVF Hypervisor, QCOW2 Snapshot & QGA Engine models & enums
+-keep class com.ruralerides.snapvm.core.qemu.** { *; }
+-keepclassmembers class com.ruralerides.snapvm.core.qemu.** { *; }
+
+# Keep Phase 5 Unified Diagnostics, Live Benchmark Suite & SPDX License Registry models
+-keep class com.ruralerides.snapvm.core.diagnostics.** { *; }
+-keepclassmembers class com.ruralerides.snapvm.core.diagnostics.** { *; }
+-keep class com.ruralerides.snapvm.core.licenses.** { *; }
+-keepclassmembers class com.ruralerides.snapvm.core.licenses.** { *; }
+
+# Preserve optional Android Virtualization Framework (AVF) reflection on API 34+
+-dontwarn android.system.virtualmachine.**
+
 # Suppress optional ML Kit / ZXing / Compose warnings under R8
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.zxing.**
 -dontwarn androidx.biometric.**
+
 

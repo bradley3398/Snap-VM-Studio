@@ -1,0 +1,82 @@
+package com.ruralerides.snapvm.core.memory
+
+import android.content.ComponentCallbacks2
+import android.system.Os
+import android.system.OsConstants
+
+/**
+ * Native Scudo allocator & ZRAM memory hygiene controller (`snap_memory_hygiene.cpp`).
+ *
+ * - Queries exact host page size at runtime (`sysconf(_SC_PAGESIZE)` — 4096 or 16384 on Android 16).
+ * - Triggers `mallopt(M_DECAY_TIME, 0)` on worker idle and `mallopt(M_PURGE, 0)` on session
+ *   shutdown / `ComponentCallbacks2.onTrimMemory` to prevent lingering RSS from provoking `lmkd`.
+ * - Provides reusable >64 KB virtual reservations that immediately zero + `MADV_DONTNEED` physical
+ *   pages upon release.
+ */
+object SnapMemoryHygieneBridge {
+
+    val isNativeLoaded: Boolean = try {
+        System.loadLibrary("snapvm_core")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @JvmStatic
+    external fun nativeGetRuntimePageSize(): Int
+
+    @JvmStatic
+    external fun nativeHintScudoDecayNow(): Boolean
+
+    @JvmStatic
+    external fun nativePurgeScudoPages(): Boolean
+
+    @JvmStatic
+    external fun nativeReserveReusableBuffer(minSizeBytes: Long): Long
+
+    @JvmStatic
+    external fun nativeReleaseBufferPagesDontNeed(bufferHandle: Long): Boolean
+
+    @JvmStatic
+    external fun nativeFreeReusableBuffer(bufferHandle: Long)
+
+    fun runtimePageSizeBytes(): Int {
+        if (isNativeLoaded) {
+            val nativePs = runCatching { nativeGetRuntimePageSize() }.getOrDefault(0)
+            if (nativePs >= 4096) return nativePs
+        }
+        return runCatching {
+            Os.sysconf(OsConstants._SC_PAGESIZE).toInt()
+        }.getOrDefault(4096).coerceAtLeast(4096)
+    }
+
+    fun alignToRuntimePage(bytes: Long): Long {
+        val ps = runtimePageSizeBytes().toLong()
+        if (bytes <= 0L) return ps
+        return ((bytes + ps - 1L) / ps) * ps
+    }
+
+    fun onWorkerIdle() {
+        if (isNativeLoaded) {
+            runCatching { nativeHintScudoDecayNow() }
+        }
+    }
+
+    fun onSessionShutdown() {
+        if (isNativeLoaded) {
+            runCatching { nativePurgeScudoPages() }
+        }
+    }
+
+    fun onTrimMemory(level: Int) {
+        if (!isNativeLoaded) return
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                runCatching { nativePurgeScudoPages() }
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                runCatching { nativeHintScudoDecayNow() }
+            }
+        }
+    }
+}

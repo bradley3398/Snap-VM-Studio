@@ -166,5 +166,16 @@ object OpenSourceCredits {
             roleInSnapVm = "Optional retro x86/RISC-V emulator execution adapters.",
             copyrightNotice = "Copyright (c) Bochs, 86Box, DOSBox-X Contributors, and Fabrice Bellard."
         )
-    )
+    ) + com.ruralerides.snapvm.core.licenses.OpenSourceLicensesRegistry.entries
+        .filterNot { it.id in setOf("qemu", "mesa_turnip", "wine_proton", "box64") }
+        .map { reg ->
+            UpstreamCreditEntry(
+                id = reg.id,
+                name = reg.component,
+                spdxLicense = reg.license,
+                repositoryUrl = reg.upstreamUrl,
+                roleInSnapVm = reg.linkingModel,
+                copyrightNotice = reg.notice
+            )
+        }
 }
