@@ -3231,10 +3231,10 @@ class SnapVmProductionAuditTest {
                 desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
                 enableConkyHud = true
             )
-            val idxXfwm4 = xfceCmd.indexOf("xfwm4 --compositor=off &")
+            val idxXfwm4 = xfceCmd.indexOf("xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &")
             val idxPanel = xfceCmd.indexOf("xfce4-panel")
             val idxDesktop = xfceCmd.indexOf("xfdesktop --disable-wm-check")
-            assertTrue("XFCE4 session must launch xfwm4 --compositor=off foreground-attached", idxXfwm4 >= 0)
+            assertTrue("XFCE4 session must launch xfwm4 --compositor=off foreground-attached with log capture", idxXfwm4 >= 0)
             assertFalse("XFCE4 session must NOT use --daemon fork fall-through", xfceCmd.contains("xfwm4 --compositor=off --daemon"))
             assertTrue("xfwm4 must launch BEFORE xfce4-panel", idxXfwm4 < idxPanel)
             assertTrue("xfwm4 must launch BEFORE xfdesktop", idxXfwm4 < idxDesktop)

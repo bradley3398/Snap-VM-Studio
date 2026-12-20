@@ -317,6 +317,7 @@ class WinlatorXServer(
     private val atomsById = ConcurrentHashMap<Int, String>()
     private val nextAtomId = AtomicInteger(69)
     private val selectionOwners = ConcurrentHashMap<Int, Int>()
+    private val randrSelectClients = ConcurrentHashMap<X11ClientSession, Int>()
 
     @Volatile
     private var focusedWindowId: Int = ROOT_WINDOW_ID
@@ -686,12 +687,19 @@ class WinlatorXServer(
         val rrScreenEvt = buildRRScreenChangeNotifyEvent(targetW, targetH, wMm, hMm)
         val rrCrtcEvt = buildRRCrtcChangeNotifyEvent(targetW, targetH)
         val rootCfgEvt = buildConfigureNotifyEvent(ROOT_WINDOW_ID, ROOT_WINDOW_ID, 0, 0, 0, targetW, targetH, false)
-        clients.forEach { c ->
-            if (!c.closed.get()) {
-                c.sendEvent(rrScreenEvt)
-                c.sendEvent(rrCrtcEvt)
-                c.sendEvent(rootCfgEvt)
+        // Per X11/RandR spec: deliver RRScreenChangeNotify/RRCrtcChangeNotify only to subscribed clients
+        for ((subClient, rrMask) in randrSelectClients) {
+            if (!subClient.closed.get()) {
+                if ((rrMask and 0x1) != 0) { // RRScreenChangeNotifyMask
+                    subClient.sendEvent(rrScreenEvt)
+                }
+                if ((rrMask and 0x2) != 0) { // RRCrtcChangeNotifyMask
+                    subClient.sendEvent(rrCrtcEvt)
+                }
             }
+        }
+        windows[ROOT_WINDOW_ID]?.let { rootWin ->
+            sendEventToSubscribers(rootWin, STRUCTURE_NOTIFY_MASK, rootCfgEvt)
         }
 
         _livePerfMetrics.value = _livePerfMetrics.value.copy(
@@ -3449,6 +3457,7 @@ class WinlatorXServer(
         } finally {
             client.close()
             clients.remove(client)
+            randrSelectClients.remove(client)
             connectedClientCount = clients.size
             if (activePointerGrabClient === client) {
                 activePointerGrabWindowId = 0
@@ -4068,7 +4077,29 @@ class WinlatorXServer(
                 if (body.size < 12) return
                 val owner = bb.int
                 val selection = bb.int
-                selectionOwners[selection] = owner
+                val time = bb.int
+                val prevOwner = selectionOwners[selection]
+                if (owner == 0) {
+                    selectionOwners.remove(selection)
+                } else {
+                    selectionOwners[selection] = owner
+                }
+                if (prevOwner != null && prevOwner != 0 && prevOwner != owner) {
+                    val prevWin = windows[prevOwner]
+                    val newOwnerClient = if (owner != 0) windows[owner]?.ownerClient else null
+                    if (prevWin != null && prevWin.ownerClient !== newOwnerClient) {
+                        val clearEv = ByteBuffer.allocate(32).order(client.byteOrder)
+                        clearEv.put(0, 29) // SelectionClear
+                        clearEv.putInt(4, if (time != 0) time else nextX11Timestamp())
+                        clearEv.putInt(8, prevOwner)
+                        clearEv.putInt(12, selection)
+                        sendEventToWindow(prevWin, clearEv.array())
+                    }
+                }
+                val selName = atomsById[selection]
+                if (selName == "WM_S0" && owner != 0) {
+                    onLog("SYSTEM", "[SNAPVM-X11] Selection WM_S0 claimed by window 0x${owner.toString(16)} (client #${client.clientId})")
+                }
                 // If Wine claimed CLIPBOARD and already populated a text property, sync to Android ClipboardManager
                 val clipboardAtom = atomsByName["CLIPBOARD"] ?: -1
                 if (owner != 0 && selection == clipboardAtom) {
@@ -4967,6 +4998,12 @@ class WinlatorXServer(
                         reply.put(10, XRES_EVENT_BASE.toByte())
                         reply.put(11, XRES_ERROR_BASE.toByte())
                     }
+                    "XKEYBOARD" -> {
+                        reply.put(8, 1)
+                        reply.put(9, XKB_OPCODE.toByte())
+                        reply.put(10, XKB_EVENT_BASE.toByte())
+                        reply.put(11, XKB_ERROR_BASE.toByte())
+                    }
                     else -> {
                         reply.put(8, 0) // present = false
                     }
@@ -5165,8 +5202,18 @@ class WinlatorXServer(
                         reply.putShort(20, 0)
                         sendReply(client, opcode, seq, reply.array())
                     }
-                    4, 7, 12, 13, 14, 17, 18, 19, 24, 26, 30, 43, 44 -> {
-                        // Void RANDR requests (SelectInput, SetScreenSize, ChangeOutputProperty, SetCrtcGamma, SetOutputPrimary, etc.)
+                    4 -> { // RRSelectInput (window + enable mask)
+                        if (body.size >= 6) {
+                            val enable = bb.getShort(4).toInt() and 0xFFFF
+                            if (enable == 0) {
+                                randrSelectClients.remove(client)
+                            } else {
+                                randrSelectClients[client] = enable
+                            }
+                        }
+                    }
+                    7, 12, 13, 14, 17, 18, 19, 24, 26, 30, 43, 44 -> {
+                        // Void RANDR requests (SetScreenSize, ChangeOutputProperty, SetCrtcGamma, SetOutputPrimary, etc.)
                     }
                     16 -> { // RRCreateMode -> return RR_MODE_ID
                         val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 0)
@@ -5450,9 +5497,34 @@ class WinlatorXServer(
                         reply.put(12, 1) // present = true
                         sendReply(client, opcode, seq, reply.array())
                     }
-                    2 -> { // ListInputDevices -> 0 legacy XI1 devices
-                        val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 2)
-                        reply.put(8, 0) // ndevices = 0
+                    2 -> { // ListInputDevices -> Virtual Core Pointer (2) + Virtual Core Keyboard (3)
+                        val mouseAtom = ensureAtom("MOUSE")
+                        val kbdAtom = ensureAtom("KEYBOARD")
+                        val ptrName = "Virtual core pointer".toByteArray(Charsets.ISO_8859_1)
+                        val kbdName = "Virtual core keyboard".toByteArray(Charsets.ISO_8859_1)
+                        val namesRawLen = (1 + ptrName.size) + (1 + kbdName.size)
+                        val namesPaddedLen = namesRawLen + pad4(namesRawLen)
+                        val payloadLen = 16 + namesPaddedLen // 2 * xDeviceInfo(8B) + padded xString list
+                        val reply = allocateReply(client.byteOrder, 32 + payloadLen, seq, dataByte = 2)
+                        reply.put(8, 2) // ndevices = 2
+                        reply.position(32)
+                        // xDeviceInfo[0]: Virtual core pointer (id=2, use=0 IsXPointer)
+                        reply.putInt(mouseAtom)
+                        reply.put(2)
+                        reply.put(0) // num_classes
+                        reply.put(0) // IsXPointer
+                        reply.put(0) // pad
+                        // xDeviceInfo[1]: Virtual core keyboard (id=3, use=1 IsXKeyboard)
+                        reply.putInt(kbdAtom)
+                        reply.put(3)
+                        reply.put(0) // num_classes
+                        reply.put(1) // IsXKeyboard
+                        reply.put(0) // pad
+                        // Device names (length-prefixed STR8 list)
+                        reply.put(ptrName.size.toByte())
+                        reply.put(ptrName)
+                        reply.put(kbdName.size.toByte())
+                        reply.put(kbdName)
                         sendReply(client, opcode, seq, reply.array())
                     }
                     45 -> { // XIGetClientPointer -> Virtual Core Pointer (deviceid=2)
@@ -5571,6 +5643,11 @@ class WinlatorXServer(
             XRES_OPCODE -> { // X-Resource 1.2 (client resource inspection & PID resolution)
                 client.annotateLastOp("XRES(min=$dataByte)")
                 handleXResRequest(client, dataByte, body, seq)
+            }
+
+            XKB_OPCODE -> { // XKEYBOARD 1.0 (keyboard & accessibility settings support for xfsettingsd/GTK3)
+                client.annotateLastOp("XKB(min=$dataByte)")
+                handleXkbRequest(client, dataByte, body, seq)
             }
 
             else -> {
@@ -6027,6 +6104,73 @@ class WinlatorXServer(
                     reply.put(payload)
                 }
                 sendReply(client, XRES_OPCODE, seq, reply.array())
+            }
+        }
+    }
+
+    private fun handleXkbRequest(client: X11ClientSession, minorOpcode: Int, body: ByteArray, seq: Int) {
+        val bb = ByteBuffer.wrap(body).order(client.byteOrder)
+        when (minorOpcode) {
+            0 -> { // XkbUseExtension -> 1.0 supported
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 1) // supported = true
+                reply.putShort(8, 1) // serverMajor
+                reply.putShort(10, 0) // serverMinor
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            1, 3, 5, 7, 9, 11, 14, 16, 18 -> {
+                // Void XKB requests (SelectEvents, Bell, LatchLockState, SetControls, SetMap, SetCompatMap, SetIndicatorMap, SetNamedIndicator, SetNames)
+            }
+            4 -> { // XkbGetState
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3) // deviceID = core keyboard
+                reply.putInt(8, nextX11Timestamp())
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            6 -> { // XkbGetControls (sz_xkbGetControlsReply == 92 bytes -> lengthWords = 15)
+                val reply = allocateReply(client.byteOrder, 92, seq, dataByte = 3)
+                reply.put(8, 1) // mouseKeysDfltBtn
+                reply.put(9, 1) // numGroups
+                reply.putShort(24, 500) // repeatDelay ms
+                reply.putShort(26, 30)  // repeatInterval ms
+                reply.putShort(28, 300) // slowKeysDelay ms
+                reply.putShort(30, 300) // debounceDelay ms
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            8 -> { // XkbGetMap (sz_xkbGetMapReply == 40 bytes -> lengthWords = 2)
+                val reply = allocateReply(client.byteOrder, 40, seq, dataByte = 3)
+                reply.put(10, 8)   // minKeyCode
+                reply.put(11, 255.toByte()) // maxKeyCode
+                reply.putShort(12, 0) // present = 0
+                reply.put(17, 8)   // firstKeySym
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            10, 12, 13 -> { // XkbGetCompatMap / XkbGetIndicatorState / XkbGetIndicatorMap
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3)
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            15 -> { // XkbGetNamedIndicator
+                val atom = if (body.size >= 8) bb.getInt(4) else 0
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3)
+                reply.putInt(8, atom)
+                reply.put(12, 0) // found = false
+                reply.put(13, 0) // on = false
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            17 -> { // XkbGetNames
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3)
+                reply.put(12, 8)   // minKeyCode
+                reply.put(13, 255.toByte()) // maxKeyCode
+                reply.put(20, 8)   // firstKey
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            21 -> { // XkbPerClientFlags
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3)
+                reply.putInt(8, 0x1F) // supported flags
+                reply.putInt(12, 0)   // current value
+                sendReply(client, XKB_OPCODE, seq, reply.array())
+            }
+            23, 24, 25, 101 -> { // XkbListComponents / XkbGetKbdByName / XkbGetDeviceInfo / XkbGetGeometry
+                val reply = allocateReply(client.byteOrder, 32, seq, dataByte = 3)
+                sendReply(client, XKB_OPCODE, seq, reply.array())
             }
         }
     }
@@ -6976,6 +7120,7 @@ class WinlatorXServer(
             win.id == ROOT_WINDOW_ID && supportingWmCheckAtom > 0 && propertyAtom == supportingWmCheckAtom && finalData.size >= 4 -> {
                 val wmWinId = ByteBuffer.wrap(finalData).order(byteOrder).int
                 externalWmActive = wmWinId != 0
+                onLog("SYSTEM", "[SNAPVM-X11] External WM _NET_SUPPORTING_WM_CHECK=0x${wmWinId.toString(16)} (active=$externalWmActive)")
                 needsRecomposite = true
             }
             propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom) -> {
@@ -7443,6 +7588,9 @@ class WinlatorXServer(
         const val XRES_OPCODE = 143
         const val XRES_EVENT_BASE = 101
         const val XRES_ERROR_BASE = 176
+        const val XKB_OPCODE = 144
+        const val XKB_EVENT_BASE = 102
+        const val XKB_ERROR_BASE = 177
         const val X11_BUTTON_PRESS_MASK = 1 shl 2
         const val X11_BUTTON_RELEASE_MASK = 1 shl 3
         const val X11_ENTER_WINDOW_MASK = 1 shl 4
@@ -7462,7 +7610,7 @@ class WinlatorXServer(
         const val XI2_ADVERTISED_MINOR = 2
 
         val SUPPORTED_EXTENSIONS: List<String> = listOf(
-            "BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC", "XInputExtension", "RENDER", "SHAPE", "X-Resource"
+            "BIG-REQUESTS", "XC-MISC", "XINERAMA", "RANDR", "XFIXES", "SYNC", "XInputExtension", "RENDER", "SHAPE", "X-Resource", "XKEYBOARD"
         )
 
         fun hasXInput2Support(extensions: List<String> = SUPPORTED_EXTENSIONS): Boolean =

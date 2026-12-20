@@ -95,6 +95,7 @@ object SnapLinuxDesktopSessionManager {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + sessionExceptionHandler)
+    private var autoFitResizeJob: Job? = null
 
     private val _state = MutableStateFlow(DesktopSessionState())
     val state: StateFlow<DesktopSessionState> = _state.asStateFlow()
@@ -479,30 +480,44 @@ object SnapLinuxDesktopSessionManager {
                 append("fi\n\n")
                 append("if command -v xfwm4 >/dev/null 2>&1; then\n")
                 append("    echo \"[SnapLinux] Starting XFCE4 components foreground-attached on DISPLAY=\$DISPLAY\"\n")
-                append("    xfwm4 --compositor=off &\n")
+                append("    xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &\n")
                 append("    WM_PID=\$!\n")
                 append("    _wm_wait=0\n")
-                append("    while [ \"\$_wm_wait\" -lt 20 ]; do\n")
+                append("    _wm_registered=0\n")
+                append("    while [ \"\$_wm_wait\" -lt 30 ]; do\n")
                 append("        if ! kill -0 \"\$WM_PID\" 2>/dev/null; then break; fi\n")
                 append("        if command -v xprop >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then\n")
-                append("            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then break; fi\n")
-                append("        elif [ \"\$_wm_wait\" -ge 5 ]; then\n")
+                append("            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then _wm_registered=1; break; fi\n")
+                append("        elif [ \"\$_wm_wait\" -ge 6 ]; then\n")
                 append("            break\n")
                 append("        fi\n")
                 append("        sleep 0.1\n")
                 append("        _wm_wait=\$((_wm_wait + 1))\n")
                 append("    done\n")
+                append("    if ! kill -0 \"\$WM_PID\" 2>/dev/null; then\n")
+                append("        echo \"[SnapLinux WARN] xfwm4 exited early; see /tmp/xfwm4.log:\"\n")
+                append("        cat /tmp/xfwm4.log 2>/dev/null | head -n 20 || true\n")
+                append("        if command -v openbox >/dev/null 2>&1; then\n")
+                append("            echo \"[SnapLinux] Starting fallback window manager: openbox\"\n")
+                append("            openbox --replace &\n")
+                append("            WM_PID=\$!\n")
+                append("            sleep 0.3\n")
+                append("        fi\n")
+                append("    elif [ \"\$_wm_registered\" -eq 0 ] && [ -s /tmp/xfwm4.log ]; then\n")
+                append("        echo \"[SnapLinux WARN] xfwm4 did not publish _NET_SUPPORTING_WM_CHECK yet:\"\n")
+                append("        cat /tmp/xfwm4.log 2>/dev/null | head -n 20 || true\n")
+                append("    fi\n")
                 append("    if command -v xfsettingsd >/dev/null 2>&1; then\n")
                 append("        xfsettingsd --sm-client-disable &\n")
                 append("        sleep 0.25\n")
                 append("    fi\n")
                 append("    PANEL_PID=\"\"\n")
                 append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
-                append("        xfce4-panel --disable-wm-check &\n")
+                append("        xfce4-panel --disable-wm-check --sm-client-disable &\n")
                 append("        PANEL_PID=\$!\n")
                 append("    fi\n")
                 append("    if command -v xfdesktop >/dev/null 2>&1; then\n")
-                append("        xfdesktop --disable-wm-check &\n")
+                append("        xfdesktop --disable-wm-check --sm-client-disable &\n")
                 append("    fi\n")
                 append("    if command -v xfce4-notifyd >/dev/null 2>&1; then\n")
                 append("        xfce4-notifyd &\n")
@@ -619,7 +634,7 @@ object SnapLinuxDesktopSessionManager {
             append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
             append("chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
             append("chmod 0755 /root/Desktop/*.desktop /usr/share/applications/*.desktop /root/.config/xfce4/panel/launcher-*/*.desktop 2>/dev/null || true\n")
-            append("for _p in org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gtk; do\n")
+            append("for _p in org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gtk org.a11y.Bus; do\n")
             append("    [ -f \"/usr/share/dbus-1/services/\${_p}.service\" ] && mv -f \"/usr/share/dbus-1/services/\${_p}.service\" \"/usr/share/dbus-1/services/\${_p}.service.snapvm-disabled\" 2>/dev/null || true\n")
             append("done\n\n")
             append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
@@ -1665,8 +1680,14 @@ object SnapLinuxDesktopSessionManager {
             viewportHeightPx = viewportHeightPx
         )
         if (srv.screenWidth == targetW && srv.screenHeight == targetH) return
-        scope.launch {
-            val changed = srv.resizeScreen(targetW, targetH)
+        autoFitResizeJob?.cancel()
+        autoFitResizeJob = scope.launch {
+            // Debounce transient layout settling passes (e.g. during boot/rotation) so XFCE/GTK3 isn't hammered
+            kotlinx.coroutines.delay(250L)
+            val currentSrv = activeXServer ?: return@launch
+            if (!_state.value.autoFitOrientation) return@launch
+            if (currentSrv.screenWidth == targetW && currentSrv.screenHeight == targetH) return@launch
+            val changed = currentSrv.resizeScreen(targetW, targetH)
             if (changed) {
                 _state.update { cur ->
                     cur.copy(

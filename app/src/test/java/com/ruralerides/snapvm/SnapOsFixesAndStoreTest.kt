@@ -441,6 +441,72 @@ class SnapOsFixesAndStoreTest {
             SnapOsThemeAndBrandingEngine.ensureSnapOsIconActionsAndCssUpToDate(root)
         )
     }
+
+    @Test
+    fun desktopSessionHardensWmDiagnosticsDisablesSessionManagerAndA11yBus() {
+        val sessionScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("xfsettingsd must disable SM client", sessionScript.contains("xfsettingsd --sm-client-disable"))
+        assertTrue("xfce4-panel must disable SM client", sessionScript.contains("xfce4-panel --disable-wm-check --sm-client-disable"))
+        assertTrue("xfdesktop must disable SM client", sessionScript.contains("xfdesktop --disable-wm-check --sm-client-disable"))
+        assertTrue("org.a11y.Bus must be masked to match NO_AT_BRIDGE=1", sessionScript.contains("org.a11y.Bus"))
+        assertTrue("xfwm4 stderr/stdout must be captured to /tmp/xfwm4.log", sessionScript.contains("xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &"))
+        assertTrue("openbox fallback must be wired when xfwm4 exits early", sessionScript.contains("openbox --replace &"))
+
+        val scriptFile = tempFolder.newFile("snapvm_wm_hardening_check.sh")
+        scriptFile.writeText(sessionScript)
+        val proc = ProcessBuilder("/bin/sh", "-n", scriptFile.absolutePath).redirectErrorStream(true).start()
+        val out = proc.inputStream.bufferedReader().readText()
+        assertEquals("Desktop session script failed /bin/sh -n: $out", 0, proc.waitFor())
+    }
+
+    @Test
+    fun firefoxWrapperDetectsSnapStubAndShellEditorUseDisableServer() {
+        val root = tempFolder.newFolder("wrappers_v2_rootfs")
+        SnapLinuxPowerOsSuiteEngine.writeProotServiceManagerAndPowerScripts(root)
+
+        val firefoxFile = File(root, "usr/local/bin/firefox")
+        val shellFile = File(root, "usr/local/bin/snap-shell")
+        val editorFile = File(root, "usr/local/bin/snap-editor")
+
+        val ffText = firefoxFile.readText()
+        assertTrue("firefox wrapper must detect Ubuntu snap stub", ffText.contains("is_snap_stub"))
+        assertTrue("firefox wrapper must configure nosnap.pref", ffText.contains("nosnap.pref"))
+        assertTrue("firefox wrapper must reference Mozilla PPA for native .deb Firefox", ffText.contains("ppa:mozillateam/ppa"))
+        assertTrue("firefox wrapper must write standalone installer script", ffText.contains("/tmp/snap-install-browser.sh"))
+        assertTrue("firefox wrapper must launch xfce4-terminal with --disable-server", ffText.contains("xfce4-terminal --disable-server"))
+
+        assertTrue("snap-shell must pass --disable-server to xfce4-terminal", shellFile.readText().contains("xfce4-terminal --disable-server"))
+        assertTrue("snap-editor must pass --disable-server to mousepad", editorFile.readText().contains("mousepad --disable-server"))
+        assertTrue("snap-editor must pass --disable-server to xfce4-terminal", editorFile.readText().contains("xfce4-terminal --disable-server"))
+
+        listOf(firefoxFile, shellFile, editorFile).forEach { f ->
+            val proc = ProcessBuilder("/bin/sh", "-n", f.absolutePath).redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("POSIX /bin/sh -n failed for ${f.name}: $out", 0, proc.waitFor())
+        }
+
+        // Execute the exact is_snap_stub function against a simulated Ubuntu 24.04 snap stub and a non-stub binary
+        val snapStub = tempFolder.newFile("fake_ubuntu_firefox_stub").apply {
+            writeText("#!/bin/sh\necho \"Command '/usr/bin/firefox' requires the firefox snap to be installed.\"\nexit 1\n")
+            setExecutable(true)
+        }
+        val realBin = tempFolder.newFile("fake_real_firefox").apply {
+            writeText("#!/bin/sh\nexit 0\n")
+            setExecutable(true)
+        }
+        val fnBlock = ffText.substringAfter("is_snap_stub() {").substringBefore("\n}")
+        val probeScript = "is_snap_stub() {\n$fnBlock\n}\n" +
+            "if is_snap_stub '${snapStub.absolutePath}'; then echo STUB_YES; else echo STUB_NO; fi\n" +
+            "if is_snap_stub '${realBin.absolutePath}'; then echo REAL_STUB_YES; else echo REAL_STUB_NO; fi\n"
+        val probeProc = ProcessBuilder("/bin/sh", "-c", probeScript).redirectErrorStream(true).start()
+        val probeOut = probeProc.inputStream.bufferedReader().readText()
+        assertEquals(0, probeProc.waitFor())
+        assertTrue("Expected fake Ubuntu snap stub to be detected: $probeOut", probeOut.contains("STUB_YES"))
+        assertTrue("Expected non-stub executable to NOT be skipped: $probeOut", probeOut.contains("REAL_STUB_NO"))
+    }
 }
+
 
 

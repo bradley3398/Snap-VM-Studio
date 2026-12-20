@@ -1065,30 +1065,66 @@ object SnapLinuxPowerOsSuiteEngine {
                 esac
             """.trimIndent(),
 
-            // PRoot-safe Firefox / Chromium wrapper (never silently exits when browser is not installed yet)
+            // PRoot-safe Firefox / Chromium wrapper (skips Ubuntu 24.04 snap stub & offers native .deb Mozilla PPA / ESR install)
             "firefox" to """
                 #!/bin/sh
                 export MOZ_DISABLE_CONTENT_SANDBOX=1
                 export MOZ_FAKE_NO_SANDBOX=1
                 export MOZ_ENABLE_WAYLAND=0
-                for BIN in /usr/bin/firefox-esr /usr/bin/firefox /usr/lib/firefox/firefox /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/falkon /usr/bin/midori /usr/bin/epiphany-browser /usr/bin/netsurf-gtk3; do
-                  if [ -x "${'$'}BIN" ]; then
+                is_snap_stub() {
+                  [ ! -f "${'$'}1" ] && return 0
+                  [ ! -x "${'$'}1" ] && return 0
+                  _sz=${'$'}(wc -c < "${'$'}1" 2>/dev/null || echo 999999)
+                  if [ "${'$'}_sz" -lt 16384 ]; then
+                    if grep -qE 'requires the firefox snap|snap (install|run) firefox' "${'$'}1" 2>/dev/null; then
+                      return 0
+                    fi
+                  fi
+                  return 1
+                }
+                for BIN in /usr/bin/firefox-esr /usr/bin/firefox /usr/lib/firefox/firefox /usr/lib/firefox-esr/firefox-esr /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/falkon /usr/bin/midori /usr/bin/epiphany-browser /usr/bin/netsurf-gtk3; do
+                  if [ -x "${'$'}BIN" ] && ! is_snap_stub "${'$'}BIN"; then
                     case "${'$'}BIN" in
                       *chromium*) exec "${'$'}BIN" --no-sandbox --disable-dev-shm-usage "${'$'}@" ;;
                       *) exec "${'$'}BIN" "${'$'}@" ;;
                     esac
                   fi
                 done
+                write_installer() {
+                  cat > /tmp/snap-install-browser.sh <<'SNAPBR'
+                #!/bin/sh
+                echo "Ubuntu /usr/bin/firefox is a Snap stub (unsupported in PRoot)."
+                echo "Installing native browser package (no snap)..."
+                if command -v apt-get >/dev/null 2>&1; then
+                  if grep -qi ubuntu /etc/os-release 2>/dev/null; then
+                    printf "Package: snapd\nPin: release a=*\nPin-Priority: -1\n\nPackage: firefox*\nPin: release o=Ubuntu*\nPin-Priority: -1\n" > /etc/apt/preferences.d/nosnap.pref
+                    apt-get update && apt-get install -y software-properties-common && add-apt-repository -y ppa:mozillateam/ppa && printf "Package: firefox*\nPin: release o=LP-PPA-mozillateam\nPin-Priority: 1001\n" > /etc/apt/preferences.d/mozilla && apt-get update && apt-get install -y firefox || apt-get install -y chromium falkon netsurf-gtk3
+                  else
+                    apt-get update && (apt-get install -y firefox-esr || apt-get install -y chromium || apt-get install -y falkon)
+                  fi
+                elif command -v apk >/dev/null 2>&1; then
+                  apk add firefox || apk add chromium
+                elif command -v pacman >/dev/null 2>&1; then
+                  pacman -Sy --noconfirm firefox
+                elif command -v dnf >/dev/null 2>&1; then
+                  dnf install -y firefox
+                fi
+                echo "Done! You can now launch Web Browser."
+                SNAPBR
+                  chmod +x /tmp/snap-install-browser.sh
+                }
                 if [ -n "${'$'}DISPLAY" ] && command -v zenity >/dev/null 2>&1; then
-                  if zenity --question --title="Web Browser Not Installed" --ok-label="Install Firefox Now" --cancel-label="Close" --text="No Linux web browser is installed in this container yet.\nInstall Firefox ESR right now or pick a browser from SnapLinux Store?"; then
+                  if zenity --question --title="Native Browser Required (No Snap)" --ok-label="Install Native Firefox" --cancel-label="Close" --text="Ubuntu's /usr/bin/firefox is a Snap stub (unsupported in PRoot).\nInstall native .deb Firefox (Mozilla PPA) or ESR right now?"; then
                     if command -v xfce4-terminal >/dev/null 2>&1; then
-                      exec xfce4-terminal --title="Installing Firefox Browser" --hold -e /bin/sh -c 'if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y firefox-esr || apt-get install -y firefox || apt-get install -y chromium; elif command -v apk >/dev/null 2>&1; then apk add firefox || apk add chromium; elif command -v pacman >/dev/null 2>&1; then pacman -Sy --noconfirm firefox; elif command -v dnf >/dev/null 2>&1; then dnf install -y firefox; fi; echo "Done! You can now launch Web Browser."'
+                      write_installer
+                      exec xfce4-terminal --disable-server --title="Installing Native Firefox" --hold -e /tmp/snap-install-browser.sh
                     fi
                   fi
                 elif [ -n "${'$'}DISPLAY" ] && command -v xfce4-terminal >/dev/null 2>&1; then
-                  exec xfce4-terminal --title="Web Browser Not Installed" --hold -e /bin/sh -c 'echo "No Linux web browser is installed yet."; echo "Install one now with:"; echo "  apt-get update && apt-get install -y firefox-esr"; echo "or open SnapLinux Store inside SnapVM Studio."'
+                  write_installer
+                  exec xfce4-terminal --disable-server --title="Install Native Firefox (No Snap)" --hold -e /tmp/snap-install-browser.sh
                 else
-                  echo "[SnapLinux] Web browser not installed yet. Install Firefox or Chromium from SnapStore."
+                  echo "[SnapLinux] /usr/bin/firefox is a Snap stub or missing. Install native firefox-esr / Mozilla PPA .deb / chromium."
                 fi
                 exit 0
             """.trimIndent(),
@@ -1398,11 +1434,11 @@ object SnapLinuxPowerOsSuiteEngine {
                 fi
             """.trimIndent(),
 
-            // Crash-proof Terminal launcher
+            // Crash-proof Terminal launcher (--disable-server prevents 25s GApplication D-Bus timeout in PRoot)
             "snap-shell" to """
                 #!/bin/sh
                 if command -v xfce4-terminal >/dev/null 2>&1; then
-                  exec xfce4-terminal --title="SnapShell" "${'$'}@"
+                  exec xfce4-terminal --disable-server --title="SnapShell" "${'$'}@"
                 elif command -v qterminal >/dev/null 2>&1; then
                   exec qterminal "${'$'}@"
                 elif command -v mate-terminal >/dev/null 2>&1; then
@@ -1414,19 +1450,22 @@ object SnapLinuxPowerOsSuiteEngine {
                 fi
             """.trimIndent(),
 
-            // Crash-proof Text Editor launcher (eliminates invalid single-quote .desktop Exec parsing)
+            // Crash-proof Text Editor launcher (standalone flags prevent 25s GApplication D-Bus timeout in PRoot)
             "snap-editor" to """
                 #!/bin/sh
                 for ED in mousepad geany leafpad featherpad pluma gedit; do
                   if command -v "${'$'}ED" >/dev/null 2>&1; then
+                    if [ "${'$'}ED" = "mousepad" ] && mousepad --help 2>&1 | grep -q -- '--disable-server'; then
+                      exec mousepad --disable-server "${'$'}@"
+                    fi
                     exec "${'$'}ED" "${'$'}@"
                   fi
                 done
                 if command -v xfce4-terminal >/dev/null 2>&1; then
                   if command -v nano >/dev/null 2>&1; then
-                    exec xfce4-terminal --title="SnapOS Editor" -e nano "${'$'}@"
+                    exec xfce4-terminal --disable-server --title="SnapOS Editor" -e nano "${'$'}@"
                   else
-                    exec xfce4-terminal --title="SnapOS Editor" -e vi "${'$'}@"
+                    exec xfce4-terminal --disable-server --title="SnapOS Editor" -e vi "${'$'}@"
                   fi
                 fi
             """.trimIndent(),

@@ -901,14 +901,24 @@ class WinlatorXServerProtocolTest {
                 val r3 = readNextReply(dis, expectedSeq = 3)
                 val geomAtom = ByteBuffer.wrap(r3.header32, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
-                // Live resize to portrait 720x1440 -> must update server geometry & broadcast RRScreenChangeNotify
+                // seq=4: RRSelectInput(root, RRScreenChangeNotifyMask = 0x1) + seq=5 barrier before resize
+                val rrSelBody = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(0x1)
+                    putShort(0)
+                }.array()
+                writeRequest(out, opcode = WinlatorXServer.RANDR_OPCODE, dataByte = 4, body = rrSelBody)
+                writeRequest(out, opcode = 43, dataByte = 0)
+                readNextReply(dis, expectedSeq = 5)
+
+                // Live resize to portrait 720x1440 -> must update server geometry & deliver RRScreenChangeNotify to subscriber
                 assertTrue(xServer.resizeScreen(720, 1440))
                 assertEquals(720, xServer.screenWidth)
                 assertEquals(1440, xServer.screenHeight)
 
-                // seq=4: GetProperty(_NET_DESKTOP_GEOMETRY) -> verifies 720x1440 AND captures RRScreenChangeNotify
+                // seq=6: GetProperty(_NET_DESKTOP_GEOMETRY) -> verifies 720x1440 AND captures RRScreenChangeNotify
                 writeRequest(out, opcode = 20, dataByte = 0, body = getPropertyBody(WinlatorXServer.ROOT_WINDOW_ID, geomAtom))
-                val r4 = readNextReply(dis, expectedSeq = 4)
+                val r4 = readNextReply(dis, expectedSeq = 6)
                 assertTrue(
                     "Client must receive RRScreenChangeNotify (${WinlatorXServer.RANDR_EVENT_BASE}) on resizeScreen, observed=${r4.observedEvents}",
                     r4.observedEvents.contains(WinlatorXServer.RANDR_EVENT_BASE)
@@ -1271,7 +1281,170 @@ class WinlatorXServerProtocolTest {
             xServer.stop()
         }
     }
+
+    @Test
+    fun `XKEYBOARD 1_0, XI1 ListInputDevices, RRSelectInput gating, and SelectionClear follow X11 wire specs`() {
+        val xServer = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = findFreeDisplayOffset(),
+            enableHostWindowDecorations = false
+        )
+        assertTrue(xServer.start())
+        try {
+            // Client A: unsubscribed to RandR; verifies XKB, XI1, and receives SelectionClear on WM_S0 takeover
+            Socket("127.0.0.1", xServer.tcpPort).use { sockA ->
+                sockA.soTimeout = 3000
+                val outA = sockA.getOutputStream()
+                val disA = DataInputStream(BufferedInputStream(sockA.getInputStream()))
+                val xidBaseA = performX11Handshake(outA, disA)
+
+                // seq=1: QueryExtension("XKEYBOARD")
+                writeRequest(outA, opcode = 98, dataByte = 0, body = queryExtensionBody("XKEYBOARD"))
+                val xkbExt = readNextReply(disA, expectedSeq = 1)
+                assertEquals(1, xkbExt.header32[8].toInt() and 0xFF)
+                assertEquals(WinlatorXServer.XKB_OPCODE, xkbExt.header32[9].toInt() and 0xFF)
+                assertEquals(WinlatorXServer.XKB_EVENT_BASE, xkbExt.header32[10].toInt() and 0xFF)
+                assertEquals(WinlatorXServer.XKB_ERROR_BASE, xkbExt.header32[11].toInt() and 0xFF)
+
+                // seq=2: XkbUseExtension(1.0)
+                val useExtBody = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putShort(1).putShort(0).array()
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 0, body = useExtBody)
+                val useExtReply = readNextReply(disA, expectedSeq = 2)
+                assertEquals(1, useExtReply.dataByte) // supported = true
+                assertEquals(1, ByteBuffer.wrap(useExtReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(8).toInt() and 0xFFFF)
+                assertEquals(0, ByteBuffer.wrap(useExtReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(10).toInt() and 0xFFFF)
+
+                // seq=3: XkbGetState
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 4, body = byteArrayOf(0, 1, 0, 0))
+                val stateReply = readNextReply(disA, expectedSeq = 3)
+                assertEquals(3, stateReply.dataByte) // core keyboard deviceID
+                assertEquals(0, stateReply.replyLengthWords)
+
+                // seq=4: XkbGetControls (exact 92 bytes -> lengthWords = 15)
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 6, body = byteArrayOf(0, 1, 0, 0))
+                val ctrlReply = readNextReply(disA, expectedSeq = 4)
+                assertEquals(3, ctrlReply.dataByte)
+                assertEquals(15, ctrlReply.replyLengthWords)
+                assertEquals(60, ctrlReply.payload.size)
+                assertEquals(1, ctrlReply.header32[9].toInt() and 0xFF) // numGroups
+                assertEquals(500, ByteBuffer.wrap(ctrlReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(24).toInt() and 0xFFFF)
+                assertEquals(30, ByteBuffer.wrap(ctrlReply.header32).order(ByteOrder.LITTLE_ENDIAN).getShort(26).toInt() and 0xFFFF)
+
+                // seq=5: XkbGetMap (exact 40 bytes -> lengthWords = 2)
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 8, body = ByteArray(24))
+                val mapReply = readNextReply(disA, expectedSeq = 5)
+                assertEquals(3, mapReply.dataByte)
+                assertEquals(2, mapReply.replyLengthWords)
+                assertEquals(8, mapReply.payload.size)
+                assertEquals(8, mapReply.header32[10].toInt() and 0xFF) // minKeyCode
+                assertEquals(255, mapReply.header32[11].toInt() and 0xFF) // maxKeyCode
+
+                // seq=6: XkbGetNames
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 17, body = ByteArray(8))
+                val namesReply = readNextReply(disA, expectedSeq = 6)
+                assertEquals(8, namesReply.header32[12].toInt() and 0xFF)
+                assertEquals(255, namesReply.header32[13].toInt() and 0xFF)
+                assertEquals(8, namesReply.header32[20].toInt() and 0xFF)
+
+                // seq=7: XkbPerClientFlags
+                writeRequest(outA, opcode = WinlatorXServer.XKB_OPCODE, dataByte = 21, body = ByteArray(24))
+                val pcfReply = readNextReply(disA, expectedSeq = 7)
+                assertEquals(0x1F, ByteBuffer.wrap(pcfReply.header32).order(ByteOrder.LITTLE_ENDIAN).getInt(8))
+
+                // seq=8: XI ListInputDevices -> 2 real core devices with padded STR8 names
+                writeRequest(outA, opcode = WinlatorXServer.XI_OPCODE, dataByte = 2)
+                val xiReply = readNextReply(disA, expectedSeq = 8)
+                val numDevices = xiReply.header32[8].toInt() and 0xFF
+                assertEquals("Expected core pointer and core keyboard", 2, numDevices)
+                assertTrue("ListInputDevices payload must contain names", xiReply.payload.size > numDevices * 8)
+                val devText = String(xiReply.payload, Charsets.ISO_8859_1)
+                assertTrue(devText.contains("Virtual core pointer"))
+                assertTrue(devText.contains("Virtual core keyboard"))
+
+                // seq=9: InternAtom("WM_S0") + seq=10: SetSelectionOwner(winA, WM_S0, time=0)
+                writeRequest(outA, opcode = 16, dataByte = 0, body = internAtomBody("WM_S0"))
+                val wmS0Atom = ByteBuffer.wrap(readNextReply(disA, expectedSeq = 9).header32).order(ByteOrder.LITTLE_ENDIAN).getInt(8)
+                val winA = xidBaseA or 1
+                val cwA = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winA); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    putShort(0); putShort(0); putShort(10); putShort(10)
+                    putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                }
+                writeRequest(outA, opcode = 1, dataByte = 24, body = cwA.array()) // seq=10
+                val setSelA = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    putInt(winA); putInt(wmS0Atom); putInt(0)
+                }
+                writeRequest(outA, opcode = 22, dataByte = 0, body = setSelA.array()) // seq=11
+                writeRequest(outA, opcode = 43, dataByte = 0) // seq=12 barrier
+                readNextReply(disA, expectedSeq = 12)
+
+                // Client B: subscribes to RRSelectInput and takes over WM_S0
+                Socket("127.0.0.1", xServer.tcpPort).use { sockB ->
+                    sockB.soTimeout = 3000
+                    val outB = sockB.getOutputStream()
+                    val disB = DataInputStream(BufferedInputStream(sockB.getInputStream()))
+                    val xidBaseB = performX11Handshake(outB, disB)
+                    val winB = xidBaseB or 1
+
+                    // Client B seq=1: RRSelectInput(root, RRScreenChangeNotifyMask | RRCrtcChangeNotifyMask = 0x3)
+                    val rrSel = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                        putShort(0x3)
+                        putShort(0)
+                    }
+                    writeRequest(outB, opcode = WinlatorXServer.RANDR_OPCODE, dataByte = 4, body = rrSel.array())
+                    writeRequest(outB, opcode = 43, dataByte = 0) // seq=2 barrier
+                    readNextReply(disB, expectedSeq = 2)
+
+                    // Trigger live resize -> only subscribed Client B should get RRScreenChangeNotify (89)
+                    xServer.resizeScreen(1024, 768)
+
+                    // Client B seq=3: CreateWindow + seq=4: SetSelectionOwner(winB, WM_S0) + seq=5 barrier
+                    val cwB = ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(winB); putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                        putShort(0); putShort(0); putShort(10); putShort(10)
+                        putShort(0); putShort(1); putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID); putInt(0)
+                    }
+                    writeRequest(outB, opcode = 1, dataByte = 24, body = cwB.array())
+                    val setSelB = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+                        putInt(winB); putInt(wmS0Atom); putInt(0)
+                    }
+                    writeRequest(outB, opcode = 22, dataByte = 0, body = setSelB.array())
+                    writeRequest(outB, opcode = 43, dataByte = 0)
+                    val drainB = readNextReply(disB, expectedSeq = 5)
+                    assertTrue(
+                        "Subscribed Client B must receive RRScreenChangeNotify (${WinlatorXServer.RANDR_EVENT_BASE}), got=${drainB.observedEvents}",
+                        drainB.observedEvents.contains(WinlatorXServer.RANDR_EVENT_BASE)
+                    )
+                    assertTrue(
+                        "Subscribed Client B must receive RRNotify (${WinlatorXServer.RANDR_EVENT_BASE + 1}), got=${drainB.observedEvents}",
+                        drainB.observedEvents.contains(WinlatorXServer.RANDR_EVENT_BASE + 1)
+                    )
+                }
+
+                // Client A seq=13 barrier: must receive SelectionClear (29) and NO unsolicited RandR events
+                writeRequest(outA, opcode = 43, dataByte = 0)
+                val drainA = readNextReply(disA, expectedSeq = 13)
+                assertFalse(
+                    "Unsubscribed Client A must NOT receive RRScreenChangeNotify, got=${drainA.observedEvents}",
+                    drainA.observedEvents.contains(WinlatorXServer.RANDR_EVENT_BASE)
+                )
+                assertFalse(
+                    "Unsubscribed Client A must NOT receive RRNotify, got=${drainA.observedEvents}",
+                    drainA.observedEvents.contains(WinlatorXServer.RANDR_EVENT_BASE + 1)
+                )
+                assertTrue(
+                    "Displaced WM_S0 owner Client A must receive SelectionClear (29), got=${drainA.observedEvents}",
+                    drainA.observedEvents.contains(29)
+                )
+            }
+        } finally {
+            xServer.stop()
+        }
+    }
 }
+
 
 
 
