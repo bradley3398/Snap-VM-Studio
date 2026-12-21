@@ -85,7 +85,7 @@ object SnapLinuxContainerEngine {
         DNF(
             binary = "dnf",
             updateCmd = "dnf makecache -y",
-            installPrefix = "dnf install -y --assumeyes",
+            installPrefix = "dnf install -y --assumeyes --setopt=tsflags=nocaps",
             repairCmd = "dnf distro-sync -y --assumeyes --allowerasing"
         ),
         APK(
@@ -1574,6 +1574,12 @@ object SnapLinuxContainerEngine {
             if (caps.supportsKillOnExit) {
                 add("--kill-on-exit")
             }
+            if (caps.supportsSysvIpc) {
+                add("--sysvipc")
+            }
+            if (caps.supportsShortL) {
+                add("-L")
+            }
             val kernelSpoof = config?.kernelReleaseSpoof?.trim().orEmpty()
             if (kernelSpoof.isNotEmpty()) {
                 add("-k")
@@ -1583,10 +1589,22 @@ object SnapLinuxContainerEngine {
             add(distroRoot.absolutePath)
             add("-b")
             add("/dev")
+            // proot-distro standard: prevent /dev/random entropy blocking on Android
+            add("-b")
+            add("/dev/urandom:/dev/random")
             add("-b")
             add("${prootShm.absolutePath}:/dev/shm")
             add("-b")
             add("/proc")
+            // proot-distro standard: guarantee /dev/fd & stdio device nodes for bash <(...), dpkg, pacman & gpg
+            add("-b")
+            add("/proc/self/fd:/dev/fd")
+            add("-b")
+            add("/proc/self/fd/0:/dev/stdin")
+            add("-b")
+            add("/proc/self/fd/1:/dev/stdout")
+            add("-b")
+            add("/proc/self/fd/2:/dev/stderr")
             // Android 14–17 SELinux /proc fallback: bind synthetic readable replacements for blocked files
             val containerParent = distroRoot.parentFile ?: distroRoot
             val fakeProcBinds = runCatching {
@@ -1733,6 +1751,19 @@ object SnapLinuxContainerEngine {
                 glibSettingsDir.setReadable(true, false)
                 glibSettingsDir.setWritable(true, true)
                 glibSettingsDir.setExecutable(true, false)
+            }
+        val runDbusDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "run/dbus/.keep").parentFile
+            ?: File(distroRoot, "run/dbus")
+        runDbusDir.mkdirs()
+        runCatching { Os.chmod(runDbusDir.absolutePath, 0x1ED /* 0755 */) }
+        val runUserRoot = RootfsSafeIo.resolveInsideRootfs(distroRoot, "run/user/0/.keep").parentFile
+            ?: File(distroRoot, "run/user/0")
+        runUserRoot.mkdirs()
+        runCatching { Os.chmod(runUserRoot.absolutePath, 0x1C0 /* 0700 */) }
+            .onFailure {
+                runUserRoot.setReadable(true, true)
+                runUserRoot.setWritable(true, true)
+                runUserRoot.setExecutable(true, true)
             }
         val hostsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/hosts")
         val existingHosts = runCatching {

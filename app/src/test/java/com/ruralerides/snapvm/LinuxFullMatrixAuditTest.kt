@@ -1676,6 +1676,126 @@ class LinuxFullMatrixAuditTest {
         assertTrue("PRoot script runner must auto-confirm stdin by default", text.contains("autoConfirmStdin: Boolean = true"))
         assertTrue("PRoot runner must write y\\n lines and close stdin", text.contains("stdin.write(\"y\\n\".repeat(128)"))
     }
+
+    @Test
+    fun `PRoot runtime adopts proot-distro and debian-noroot flags, stdio device binds, shims, and per-distro hardening`() {
+        val tmp = Files.createTempDirectory("snap_proot_distro_parity_").toFile()
+        try {
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val cacheDir = File(tmp, "cache").apply { mkdirs() }
+            val root = File(tmp, "containers/debian_13/rootfs").apply { mkdirs() }
+            File(root, "sbin").mkdirs()
+
+            val fakeProot = File(tmp, "snaplinux_bin/proot").apply {
+                parentFile?.mkdirs()
+                writeText(
+                    """
+                    #!/bin/sh
+                    cat <<'EOF'
+                    Usage: proot [option] ... [command]
+                      --link2symlink    Replace hard links with symlinks
+                      --kill-on-exit    Kill all processes on command exit
+                      --sysvipc         Handle System V IPC syscalls in proot
+                      -L                Correct the size returned from lstat for link folders
+                    EOF
+                    """.trimIndent() + "\n"
+                )
+                setExecutable(true, false)
+            }
+
+            val caps = SnapLinuxHardeningAndProvisionEngine.probeProotCapabilities(fakeProot)
+            assertTrue("Must detect --link2symlink from proot --help", caps.supportsLink2Symlink)
+            assertTrue("Must detect --kill-on-exit from proot --help", caps.supportsKillOnExit)
+            assertTrue("Must detect --sysvipc from proot --help", caps.supportsSysvIpc)
+            assertTrue("Must detect -L from proot --help", caps.supportsShortL)
+
+            val (cmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                prootBinary = fakeProot,
+                distroRoot = root,
+                guestCommand = listOf("/bin/sh", "-c", "true")
+            )
+            assertTrue("Must pass --sysvipc when supported", cmd.contains("--sysvipc"))
+            assertTrue("Must pass -L when supported", cmd.contains("-L"))
+            assertTrue("Must bind /dev/urandom:/dev/random", cmd.contains("/dev/urandom:/dev/random"))
+            assertTrue("Must bind /proc/self/fd:/dev/fd", cmd.contains("/proc/self/fd:/dev/fd"))
+            assertTrue("Must bind /proc/self/fd/0:/dev/stdin", cmd.contains("/proc/self/fd/0:/dev/stdin"))
+            assertTrue("Must bind /proc/self/fd/1:/dev/stdout", cmd.contains("/proc/self/fd/1:/dev/stdout"))
+            assertTrue("Must bind /proc/self/fd/2:/dev/stderr", cmd.contains("/proc/self/fd/2:/dev/stderr"))
+
+            // Debian/APT hardening: /run/dbus, /run/user/0, dual policy-rc.d, ischroot & systemd-detect-virt shims
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = root,
+                distroId = "debian_13",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.APT
+            )
+            assertTrue("Must pre-create /run/dbus", File(root, "run/dbus").isDirectory)
+            assertTrue("Must pre-create /run/user/0", File(root, "run/user/0").isDirectory)
+            assertTrue("Must write /usr/sbin/policy-rc.d", File(root, "usr/sbin/policy-rc.d").isFile)
+            assertTrue("Must also write /sbin/policy-rc.d when /sbin is a real dir", File(root, "sbin/policy-rc.d").isFile)
+            val ischroot = File(root, "usr/local/bin/ischroot")
+            assertTrue("Must install PRoot-safe /usr/local/bin/ischroot", ischroot.isFile && ischroot.readText().contains("exit 0"))
+            val detectVirt = File(root, "usr/local/bin/systemd-detect-virt")
+            assertTrue("Must install PRoot-safe /usr/local/bin/systemd-detect-virt", detectVirt.isFile && detectVirt.readText().contains("echo container"))
+
+            // Arch Pacman hardening: IgnorePkg kernel/firmware/mkinitcpio guard
+            val archRoot = File(tmp, "containers/arch_linux/rootfs").apply { mkdirs() }
+            File(archRoot, "etc/pacman.conf").apply {
+                parentFile?.mkdirs()
+                writeText("[options]\nCheckSpace\nSigLevel = Required\n")
+            }
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = archRoot,
+                distroId = "arch_linux",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.PACMAN
+            )
+            val archConf = File(archRoot, "etc/pacman.conf").readText()
+            assertTrue("Arch pacman.conf must ignore kernel/firmware packages in PRoot", archConf.contains("IgnorePkg =") && archConf.contains("linux-aarch64") && archConf.contains("mkinitcpio"))
+
+            // Fedora DNF hardening: tsflags=nocaps + assumeyes=True + skip_if_unavailable=True
+            val fedoraRoot = File(tmp, "containers/fedora/rootfs").apply { mkdirs() }
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = fedoraRoot,
+                distroId = "fedora",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.DNF
+            )
+            val dnfConf = File(fedoraRoot, "etc/dnf/dnf.conf").readText()
+            assertTrue("Fedora dnf.conf must set tsflags=nocaps", dnfConf.contains("tsflags=nocaps"))
+            assertTrue("Fedora dnf.conf must set assumeyes=True", dnfConf.contains("assumeyes=True"))
+            val dnfScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+                distroId = "fedora",
+                pm = SnapLinuxContainerEngine.PackageManagerKind.DNF,
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+            )
+            assertTrue("Fedora install script must pass --setopt=tsflags=nocaps", dnfScript.contains("--setopt=tsflags=nocaps"))
+            assertTrue("DNF installPrefix must pass --setopt=tsflags=nocaps", SnapLinuxContainerEngine.PackageManagerKind.DNF.installPrefix.contains("--setopt=tsflags=nocaps"))
+            assertShSyntaxOk("fedora_nocaps_install.sh", dnfScript)
+
+            // Alpine host-side community repo enablement
+            val alpineRoot = File(tmp, "containers/alpine/rootfs").apply { mkdirs() }
+            val apkRepos = File(alpineRoot, "etc/apk/repositories").apply {
+                parentFile?.mkdirs()
+                writeText(
+                    """
+                    https://dl-cdn.alpinelinux.org/alpine/v3.21/main
+                    #https://dl-cdn.alpinelinux.org/alpine/v3.21/community
+                    """.trimIndent() + "\n"
+                )
+            }
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = alpineRoot,
+                distroId = "alpine",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.APK
+            )
+            assertTrue(
+                "Alpine host-side hardening must uncomment community repository",
+                apkRepos.readText().lines().any { it.trim() == "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" }
+            )
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
 }
 
 

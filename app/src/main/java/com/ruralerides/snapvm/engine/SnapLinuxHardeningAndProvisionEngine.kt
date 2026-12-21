@@ -78,9 +78,14 @@ object SnapLinuxHardeningAndProvisionEngine {
     val BROWSER_PRIORITY_PACMAN: List<String> = listOf("firefox", "chromium", "falkon")
     val BROWSER_PRIORITY_DNF: List<String> = listOf("firefox", "chromium", "falkon")
 
+    const val ARCH_PROOT_IGNORE_PKGS: String =
+        "linux-aarch64 linux-aarch64-headers linux-armv7 linux-armv7-headers linux-firmware mkinitcpio"
+
     data class ProotCapabilities(
         val supportsLink2Symlink: Boolean = true,
         val supportsKillOnExit: Boolean = true,
+        val supportsSysvIpc: Boolean = false,
+        val supportsShortL: Boolean = false,
         val probedBinaryPath: String = ""
     )
 
@@ -288,8 +293,9 @@ object SnapLinuxHardeningAndProvisionEngine {
     val packQueueState: StateFlow<FeaturePackQueueState> = _packQueueState.asStateFlow()
 
     /**
-     * Auto-probes the ARM64 `proot` binary once and caches whether `--link2symlink` and
-     * `--kill-on-exit` are supported. Safe on Android devices and JVM tests.
+     * Auto-probes the ARM64 `proot` binary once and caches whether `--link2symlink`,
+     * `--kill-on-exit`, `--sysvipc`, and `-L` (Termux `proot-distro` flags) are supported.
+     * Sets `LD_LIBRARY_PATH` to the binary's parent dir so bundled `libtalloc.so.2` resolves cleanly.
      */
     fun probeProotCapabilities(prootBinary: File): ProotCapabilities {
         val key = "${prootBinary.absolutePath}:${prootBinary.length()}"
@@ -300,10 +306,15 @@ object SnapLinuxHardeningAndProvisionEngine {
                 return@runCatching ProotCapabilities(
                     supportsLink2Symlink = true,
                     supportsKillOnExit = true,
+                    supportsSysvIpc = false,
+                    supportsShortL = false,
                     probedBinaryPath = prootBinary.absolutePath
                 )
             }
             val pb = ProcessBuilder(prootBinary.absolutePath, "--help")
+            prootBinary.parentFile?.takeIf { it.isDirectory }?.let { binDir ->
+                pb.environment()["LD_LIBRARY_PATH"] = binDir.absolutePath
+            }
             pb.redirectErrorStream(true)
             val proc = pb.start()
             val out = proc.inputStream.bufferedReader().use { it.readText() }
@@ -313,12 +324,19 @@ object SnapLinuxHardeningAndProvisionEngine {
                 ProotCapabilities(
                     supportsLink2Symlink = true,
                     supportsKillOnExit = true,
+                    supportsSysvIpc = false,
+                    supportsShortL = false,
                     probedBinaryPath = prootBinary.absolutePath
                 )
             } else {
+                val hasShortL = Regex("(?m)^\\s*-L(\\s|,|$)").containsMatchIn(out) ||
+                    out.contains(" -L,") ||
+                    out.contains("--link-check")
                 ProotCapabilities(
                     supportsLink2Symlink = out.contains("--link2symlink") || out.contains("link2symlink"),
                     supportsKillOnExit = out.contains("--kill-on-exit") || out.contains("kill-on-exit"),
+                    supportsSysvIpc = out.contains("--sysvipc") || out.contains("sysvipc"),
+                    supportsShortL = hasShortL,
                     probedBinaryPath = prootBinary.absolutePath
                 )
             }
@@ -326,6 +344,8 @@ object SnapLinuxHardeningAndProvisionEngine {
             ProotCapabilities(
                 supportsLink2Symlink = true,
                 supportsKillOnExit = true,
+                supportsSysvIpc = false,
+                supportsShortL = false,
                 probedBinaryPath = prootBinary.absolutePath
             )
         )
@@ -462,6 +482,34 @@ object SnapLinuxHardeningAndProvisionEngine {
                 glibSettingsDir.setExecutable(true, false)
             }
 
+        // 1a. Pre-create /run/dbus, /var/run/dbus (when not symlinked), /run/user/0 (0700),
+        // and PRoot-safe /usr/local/bin/ischroot & systemd-detect-virt shims (debian-noroot / proot-distro)
+        val runDbusDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "run/dbus/.keep").parentFile
+            ?: File(distroRoot, "run/dbus")
+        runDbusDir.mkdirs()
+        runCatching { Os.chmod(runDbusDir.absolutePath, 0x1ED /* 0755 */) }
+        val varRunFile = File(distroRoot, "var/run")
+        if (!Files.isSymbolicLink(varRunFile.toPath())) {
+            val varRunDbus = RootfsSafeIo.resolveInsideRootfs(distroRoot, "var/run/dbus/.keep").parentFile
+                ?: File(distroRoot, "var/run/dbus")
+            varRunDbus.mkdirs()
+            runCatching { Os.chmod(varRunDbus.absolutePath, 0x1ED /* 0755 */) }
+        }
+        val runUserRoot = RootfsSafeIo.resolveInsideRootfs(distroRoot, "run/user/0/.keep").parentFile
+            ?: File(distroRoot, "run/user/0")
+        runUserRoot.mkdirs()
+        runCatching { Os.chmod(runUserRoot.absolutePath, 0x1C0 /* 0700 */) }
+            .onFailure {
+                runUserRoot.setReadable(true, true)
+                runUserRoot.setWritable(true, true)
+                runUserRoot.setExecutable(true, true)
+            }
+        val localBinDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "usr/local/bin/.keep").parentFile
+            ?: File(distroRoot, "usr/local/bin").apply { mkdirs() }
+        localBinDir.mkdirs()
+        writeUnixFile(File(localBinDir, "ischroot"), "#!/bin/sh\nexit 0\n", executable = true)
+        writeUnixFile(File(localBinDir, "systemd-detect-virt"), "#!/bin/sh\necho container\nexit 0\n", executable = true)
+
         // 1b. Guarantee valid /etc/hosts (prevents X11/D-Bus/XFCE loopback lookup stalls)
         val etcDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/.keep").parentFile
             ?: File(distroRoot, "etc").apply { mkdirs() }
@@ -561,6 +609,10 @@ object SnapLinuxHardeningAndProvisionEngine {
 
             val policyRcD = File(distroRoot, POLICY_RC_D_REL).apply { parentFile?.mkdirs() }
             writeUnixFile(policyRcD, buildPolicyRcDScript(), executable = true)
+            val sbinDir = File(distroRoot, "sbin")
+            if (sbinDir.isDirectory && !Files.isSymbolicLink(sbinDir.toPath())) {
+                writeUnixFile(File(sbinDir, "policy-rc.d"), buildPolicyRcDScript(), executable = true)
+            }
 
             // Skip slow man-db & doc indexing during provisioning
             val dpkgCfgDir = File(distroRoot, "etc/dpkg/dpkg.cfg.d").apply { mkdirs() }
@@ -593,8 +645,18 @@ object SnapLinuxHardeningAndProvisionEngine {
             }
         }
 
-        // 4b. Arch Linux Pacman 7+ PRoot hardening (DisableSandbox + comment out CheckSpace)
+        // 4b. Arch Linux Pacman 7+ PRoot hardening (DisableSandbox, CheckSpace, SigLevel, IgnorePkg)
         hardenPacmanConfig(distroRoot)
+
+        // 4c. Fedora / DNF PRoot hardening (tsflags=nocaps, assumeyes=True, skip_if_unavailable=True)
+        if (pkgManager == SnapLinuxContainerEngine.PackageManagerKind.DNF || File(distroRoot, "etc/dnf/dnf.conf").isFile) {
+            hardenDnfConfig(distroRoot)
+        }
+
+        // 4d. Alpine host-side community repository enablement
+        if (pkgManager == SnapLinuxContainerEngine.PackageManagerKind.APK || File(distroRoot, "etc/apk/repositories").isFile) {
+            hardenApkRepositories(distroRoot)
+        }
 
         // 5. Mask FUSE/systemd-dependent xdg-desktop-portal / xdg-document-portal services & autostart
         applyProotPortalSuppression(distroRoot)
@@ -622,8 +684,10 @@ object SnapLinuxHardeningAndProvisionEngine {
         var changed = false
         var hasDisableSandbox = false
         var hasGlobalSigLevelNever = false
+        var hasIgnorePkg = false
         var optionsIdx = -1
         var currentSection = ""
+        val requiredIgnorePkgs = ARCH_PROOT_IGNORE_PKGS.split(' ').filter { it.isNotBlank() }
         for (i in lines.indices) {
             val trimmed = lines[i].trim()
             if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
@@ -640,6 +704,14 @@ object SnapLinuxHardeningAndProvisionEngine {
             } else if (trimmed.equals("CheckSpace", ignoreCase = true)) {
                 lines[i] = "#CheckSpace"
                 changed = true
+            } else if (currentSection == "[options]" && trimmed.startsWith("IgnorePkg", ignoreCase = true) && trimmed.contains("=")) {
+                val existingPkgs = trimmed.substringAfter("=").trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                val merged = (existingPkgs + requiredIgnorePkgs).distinct()
+                if (merged.size != existingPkgs.size) {
+                    lines[i] = "IgnorePkg = ${merged.joinToString(" ")}"
+                    changed = true
+                }
+                hasIgnorePkg = true
             } else if (trimmed.startsWith("SigLevel", ignoreCase = true) && trimmed.contains("=")) {
                 val value = trimmed.substringAfter("=").trim()
                 if (!value.equals("Never", ignoreCase = true)) {
@@ -670,6 +742,11 @@ object SnapLinuxHardeningAndProvisionEngine {
         if (!hasGlobalSigLevelNever) {
             val insertAt = if (optionsIdx >= 0) optionsIdx + 1 else 1
             lines.add(insertAt.coerceAtMost(lines.size), "SigLevel = Never")
+            changed = true
+        }
+        if (!hasIgnorePkg) {
+            val insertAt = if (optionsIdx >= 0) optionsIdx + 1 else 1
+            lines.add(insertAt.coerceAtMost(lines.size), "IgnorePkg = $ARCH_PROOT_IGNORE_PKGS")
             changed = true
         }
         if (changed) {
@@ -705,6 +782,80 @@ object SnapLinuxHardeningAndProvisionEngine {
 
         val mirrorChanged = ensureArchArmMirrorlist(distroRoot)
         return changed || hygieneChanged || mirrorChanged
+    }
+
+    /**
+     * Hardens `/etc/dnf/dnf.conf` for Android PRoot (`proot-distro` Fedora pattern):
+     * enables `tsflags=nocaps` (so RPM scriptlets calling `setcap` never fail in unprivileged PRoot),
+     * `assumeyes=True`, `skip_if_unavailable=True`, `fastestmirror=True`, and `max_parallel_downloads=5`.
+     */
+    fun hardenDnfConfig(distroRoot: File): Boolean {
+        val conf = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/dnf/dnf.conf")
+        val existing = if (conf.isFile && !Files.isSymbolicLink(conf.toPath())) {
+            runCatching { conf.readText(Charsets.UTF_8) }.getOrDefault("")
+        } else {
+            "[main]\ngpgcheck=True\ninstallonly_limit=3\nclean_requirements_on_remove=True\n"
+        }
+        val lines = existing.replace("\r\n", "\n").split("\n").toMutableList()
+        if (lines.none { it.trim().equals("[main]", ignoreCase = true) }) {
+            lines.add(0, "[main]")
+        }
+        val desired = linkedMapOf(
+            "assumeyes" to "True",
+            "skip_if_unavailable" to "True",
+            "fastestmirror" to "True",
+            "max_parallel_downloads" to "5",
+            "tsflags" to "nocaps"
+        )
+        var changed = !conf.isFile
+        val seenKeys = mutableSetOf<String>()
+        for (i in lines.indices) {
+            val trimmed = lines[i].trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || !trimmed.contains("=")) continue
+            val k = trimmed.substringBefore("=").trim().lowercase(Locale.ROOT)
+            val v = trimmed.substringAfter("=").trim()
+            val targetVal = desired[k] ?: continue
+            seenKeys += k
+            if (k == "tsflags") {
+                val flags = v.split(Regex("[,\\s]+")).filter { it.isNotBlank() }
+                if (flags.none { it.equals("nocaps", ignoreCase = true) }) {
+                    lines[i] = "tsflags=${(flags + "nocaps").joinToString(",")}"
+                    changed = true
+                }
+            } else if (!v.equals(targetVal, ignoreCase = true)) {
+                lines[i] = "$k=$targetVal"
+                changed = true
+            }
+        }
+        val mainIdx = lines.indexOfFirst { it.trim().equals("[main]", ignoreCase = true) }.coerceAtLeast(0)
+        var insertOffset = mainIdx + 1
+        desired.forEach { (k, v) ->
+            if (k !in seenKeys) {
+                lines.add(insertOffset.coerceAtMost(lines.size), "$k=$v")
+                insertOffset++
+                changed = true
+            }
+        }
+        if (changed) {
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/dnf/dnf.conf", lines.joinToString("\n").trimEnd() + "\n")
+        }
+        val staleLock = RootfsSafeIo.resolveInsideRootfs(distroRoot, "var/cache/dnf/metadata_lock.pid")
+        val removedLock = staleLock.exists() && runCatching { staleLock.delete() }.getOrDefault(false)
+        return changed || removedLock
+    }
+
+    /**
+     * Enables the Alpine `community` repository in `/etc/apk/repositories` host-side so direct
+     * `apk add` commands (SnapStore / SnapShell / Desktop Provisioner) resolve GUI & workstation packages.
+     */
+    fun hardenApkRepositories(distroRoot: File): Boolean {
+        val repoFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/apk/repositories")
+        if (!repoFile.isFile || Files.isSymbolicLink(repoFile.toPath())) return false
+        val raw = runCatching { repoFile.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+        val updated = raw.replace(Regex("(?m)^#(https?://[^\\s]+/community)\\b"), "$1")
+        if (updated == raw) return false
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/apk/repositories", updated)
+        return true
     }
 
     /**
@@ -1043,33 +1194,37 @@ object SnapLinuxHardeningAndProvisionEngine {
     }
 
     /**
-     * Android 14–17 `/proc` SELinux fallback: probes which host `/proc` pseudo-files are readable
-     * and generates clean synthetic replacements in `<containerDir>/fake_proc/` for any unreadable one
-     * so `htop`, `btop`, `ps`, `free`, and XFCE monitors never crash with `Permission denied`.
+     * Android 14–17 `/proc` SELinux fallback (`proot-distro` + `debian-noroot` pattern):
+     * probes which host `/proc` pseudo-files are readable and generates clean synthetic replacements
+     * in `<containerDir>/fake_proc/` for any unreadable one so `htop`, `btop`, `ps`, `free`,
+     * `libcap`, `dbus`, `Node/V8`, and XFCE monitors never crash with `Permission denied`.
      */
     fun prepareFakeProcBindings(containerDir: File): Map<String, File> {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val synthetic = mapOf(
-            "stat" to buildString {
+        val synthetic = linkedMapOf(
+            "/proc/stat" to ("stat" to buildString {
                 append("cpu  12000 0 8000 980000 100 0 0 0 0 0\n")
                 for (i in 0 until cores) append("cpu$i 1500 0 1000 122500 12 0 0 0 0 0\n")
                 append("intr 0\nctxt 50000\nbtime 1700000000\nprocesses 1000\nprocs_running 1\nprocs_blocked 0\n")
-            },
-            "uptime" to "3600.00 14400.00\n",
-            "loadavg" to "0.25 0.20 0.15 1/128 1234\n",
-            "vmstat" to "nr_free_pages 524288\nnr_active_anon 131072\nnr_inactive_anon 65536\npgpgin 1024\npgpgout 512\n",
-            "version" to "Linux version 6.1.0-snapvm-arm64 (snapvm@android) #1 SMP PREEMPT\n"
+            }),
+            "/proc/uptime" to ("uptime" to "3600.00 14400.00\n"),
+            "/proc/loadavg" to ("loadavg" to "0.25 0.20 0.15 1/128 1234\n"),
+            "/proc/vmstat" to ("vmstat" to "nr_free_pages 524288\nnr_active_anon 131072\nnr_inactive_anon 65536\npgpgin 1024\npgpgout 512\n"),
+            "/proc/version" to ("version" to "Linux version 6.1.0-snapvm-arm64 (snapvm@android) #1 SMP PREEMPT\n"),
+            "/proc/sys/kernel/cap_last_cap" to ("cap_last_cap" to "40\n"),
+            "/proc/sys/vm/max_map_count" to ("max_map_count" to "262144\n")
         )
         val fakeDir = File(containerDir, "fake_proc")
         val binds = linkedMapOf<String, File>()
-        synthetic.forEach { (name, body) ->
-            val hostFile = File("/proc/$name")
+        synthetic.forEach { (guestProcPath, pair) ->
+            val (localName, body) = pair
+            val hostFile = File(guestProcPath)
             val readable = runCatching { hostFile.isFile && hostFile.canRead() && hostFile.bufferedReader().use { it.readLine() != null } }.getOrDefault(false)
             if (!readable) {
                 fakeDir.mkdirs()
-                val out = File(fakeDir, name)
+                val out = File(fakeDir, localName)
                 writeUnixFile(out, body)
-                binds["/proc/$name"] = out
+                binds[guestProcPath] = out
             }
         }
         return binds
@@ -1325,6 +1480,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("    sed -i 's|^#DisableSandbox|DisableSandbox|; s|^CheckSpace|#CheckSpace|; s|^[[:space:]]*SigLevel[[:space:]]*=.*|SigLevel = Never|g; s|^[[:space:]]*LocalFileSigLevel[[:space:]]*=.*|LocalFileSigLevel = Optional|g' /etc/pacman.conf 2>/dev/null || true\n")
                 append("    grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\\[options\\]/a DisableSandbox' /etc/pacman.conf 2>/dev/null || true\n")
                 append("    grep -q '^SigLevel[[:space:]]*=[[:space:]]*Never' /etc/pacman.conf || sed -i '/^\\[options\\]/a SigLevel = Never' /etc/pacman.conf 2>/dev/null || true\n")
+                append("    grep -q '^IgnorePkg[[:space:]]*=' /etc/pacman.conf || sed -i '/^\\[options\\]/a IgnorePkg = $ARCH_PROOT_IGNORE_PKGS' /etc/pacman.conf 2>/dev/null || true\n")
                 append("fi\n")
                 append("mkdir -p /etc/pacman.d/gnupg 2>/dev/null || true\n")
                 append("rm -f /etc/pacman.d/gnupg/S.* /etc/pacman.d/gnupg/*.lock 2>/dev/null || true\n")
@@ -1414,16 +1570,16 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("done\n")
                 append("[ \"\$DNF_OK\" = \"1\" ] || exit 10\n")
                 append("echo \"[SNAP-STAGE:2] Installing Full Desktop Suite (${desktopProfile.label})...\"\n")
-                append("dnf install -y --assumeyes --setopt=strict=0 --skip-broken ${tier1.joinToString(" ")} 2>&1\n")
+                append("dnf install -y --assumeyes --setopt=tsflags=nocaps --setopt=strict=0 --skip-broken ${tier1.joinToString(" ")} 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
                     append("command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1 || exit 100\n")
                 }
                 if (includeTier2 && tier2.isNotEmpty()) {
                     append("echo \"[SNAP-STAGE:3] Resolving Browser & Full Plumbing (single batched DNF install)...\"\n")
                     append("for br in ${BROWSER_PRIORITY_DNF.joinToString(" ")}; do\n")
-                    append("    dnf install -y --assumeyes \"\$br\" 2>&1 && break\n")
+                    append("    dnf install -y --assumeyes --setopt=tsflags=nocaps \"\$br\" 2>&1 && break\n")
                     append("done\n")
-                    append("dnf install -y --assumeyes --setopt=strict=0 --skip-broken ${tier2.joinToString(" ")} 2>&1 || true\n")
+                    append("dnf install -y --assumeyes --setopt=tsflags=nocaps --setopt=strict=0 --skip-broken ${tier2.joinToString(" ")} 2>&1 || true\n")
                 }
                 append(buildPostInstallCacheRebuildSnippet())
                 append("exit 0\n")
@@ -2112,7 +2268,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             }
             SnapLinuxContainerEngine.PackageManagerKind.DNF -> buildString {
                 append("#!/bin/sh\nset +e\ndnf makecache -y 2>&1 || true\n")
-                append("dnf install -y --assumeyes --setopt=strict=0 --skip-broken ${pkgs.joinToString(" ")} 2>&1 || true\n")
+                append("dnf install -y --assumeyes --setopt=tsflags=nocaps --setopt=strict=0 --skip-broken ${pkgs.joinToString(" ")} 2>&1 || true\n")
                 append("exit 0\n")
             }
         }
