@@ -1459,6 +1459,19 @@ class WineContainerProcessManager(
         val vulkanTierActive = gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.WINED3D_OPENGL &&
             gpuResolution.tier != WineEngineFutureGuard.VerifiedGpuTier.SOFTWARE_GL
         if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            if (useFexArm64Ec && (!fexSync.registryUpdated || !fexSync.amd64Registered)) {
+                val postInitFexSync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                    containerId = vm.id,
+                    wineRoot = readyWineRootfs,
+                    prefixDir = prefixDir,
+                    filesDir = context.filesDir
+                )
+                fexSync = postInitFexSync
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-FEX-POSTINIT] Post-wineboot Wow64 sync: regUpdated=${postInitFexSync.registryUpdated} amd64=${postInitFexSync.amd64Registered} x86=${postInitFexSync.x86Registered} copied=${postInitFexSync.copiedDlls.size}"
+                )
+            }
             if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = vulkanTierActive)) {
                 appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg/system.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
             }
@@ -2669,6 +2682,23 @@ class WineContainerProcessManager(
                 builtEnv.remove("SNAPVM_ARM64EC_ACTIVE")
             }
             VirtualAddressSpaceProber.applyProtonMemoryAndPacingEnvironment(builtEnv, readyWineRootfs, isProtonExec)
+            val execSyncProbe = WineSyncAndTopologyEngine.probeKernelSync(wineCfg.syncPrimitive)
+            WineSyncAndTopologyEngine.applySyncEnvironment(
+                probe = execSyncProbe,
+                env = builtEnv,
+                enableLargeAddressAware = wineCfg.enableLargeAddressAware,
+                enableStagingSharedMemory = false,
+                enableStagingWriteCopy = wineCfg.enableStagingWriteCopy
+            )
+            val execCpuTopo = WineSyncAndTopologyEngine.probeCpuTopology()
+            WineSyncAndTopologyEngine.applyCpuTopologyEnvironment(execCpuTopo, builtEnv, pinBigCores = true)
+            val execShaderDir = VulkanCapabilityProber.getShaderCacheDir(prefixDir)
+            builtEnv.putIfAbsent("DXVK_STATE_CACHE_PATH", execShaderDir.absolutePath)
+            builtEnv.putIfAbsent("MESA_SHADER_CACHE_DIR", execShaderDir.absolutePath)
+            WinePerformanceManager.applyRuntimeSpeedups(
+                envMap = builtEnv,
+                pacerMode = SnapVmFramePacer.loadMode(context)
+            )
             val geckoPreflight = ExePreflightAutoDetector.prepareForLaunch(
                 guestCommand = guestExecutable,
                 prefixDir = prefixDir,
@@ -3519,12 +3549,19 @@ class WineContainerProcessManager(
                 }
             }
 
+            val isFexActive = env["SNAPVM_ARM64EC_ACTIVE"] == "1" ||
+                env["HODLL"].orEmpty().contains("fex", ignoreCase = true)
+
             // 2. 16KB page-size kernels require aligned atomics & disabled MAP_32BIT assumptions
             if (is16KbKernel) {
                 env["BOX64_DYNAREC_ALIGNED_ATOMICS"] = "1"
                 env["BOX64_MMAP32"] = "0"
                 env.putIfAbsent("BOX64_DYNAREC_STRONGMEM", "1")
                 env["BOX64_NOBANNER"] = "1"
+                if (isFexActive) {
+                    env["FEX_TSOENABLED"] = "1"
+                    env["FEX_HALFBARRIERTSOENABLED"] = "0"
+                }
                 guards.add("16KB_aligned_atomics+mmap32=0")
             }
 
@@ -3537,6 +3574,14 @@ class WineContainerProcessManager(
                 env["BOX64_DYNAREC_CALLRET"] = "0"
                 env["BOX64_MMAP32"] = "0"
                 env["BOX64_NOBANNER"] = "1"
+                if (isFexActive) {
+                    env["FEX_TSOENABLED"] = "1"
+                    env["FEX_VECTORTSOENABLED"] = "1"
+                    env["FEX_MEMCPYSETTSOENABLED"] = "1"
+                    env["FEX_HALFBARRIERTSOENABLED"] = "0"
+                    env["FEX_MULTIBLOCK"] = "0"
+                    env["FEX_X87REDUCEDPRECISION"] = "0"
+                }
                 env["WINE_D3D_CONFIG"] = "renderer=gl"
                 env["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
                     env["WINEDLLOVERRIDES"],
@@ -3548,6 +3593,11 @@ class WineContainerProcessManager(
             // 4. Stage 2 auto-heal: Pure Box64 interpreter (immune to ARM64 dynarec alignment SIGBUS)
             if (hwSafeRetryStage >= 2) {
                 env["BOX64_DYNAREC"] = "0"
+                if (isFexActive) {
+                    env["FEX_TSOENABLED"] = "1"
+                    env["FEX_MULTIBLOCK"] = "0"
+                    env["FEX_X87REDUCEDPRECISION"] = "0"
+                }
                 guards.add("pure_box64_interpreter")
             }
 

@@ -1099,8 +1099,10 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
 
         if (isWineBinArm64 || resolved.kind == WineUserspaceTranslatorPipeline.TranslatorKind.FEX_EMU) {
             env["FEX_ROOTFS"] = bionicSysrootDir.absolutePath
-            env["FEX_TSO_ENABLED"] = "1"
-            env["FEX_MULTIBLOCK"] = "1"
+            env.putIfAbsent("FEX_TSOENABLED", "1")
+            env.putIfAbsent("FEX_MULTIBLOCK", "1")
+            env.putIfAbsent("FEX_HALFBARRIERTSOENABLED", "1")
+            env.putIfAbsent("FEX_X87REDUCEDPRECISION", "1")
         }
 
         // Clean stale .wine-* Unix domain sockets left over from previous stopped or crashed runs

@@ -565,37 +565,89 @@ object SnapLinuxDesktopSessionManager {
             }
             SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> buildString {
                 append("export XDG_CONFIG_HOME=\"/root/.config\"\n")
+                append("export XDG_CONFIG_DIRS=\"/etc/xdg\"\n")
                 append("export XDG_MENU_PREFIX=\"lxqt-\"\n")
+                append("export LXQT_SESSION_CONFIG=\"session\"\n")
                 append("pkill -x picom 2>/dev/null || true\n")
                 append("pkill -x compton 2>/dev/null || true\n")
+                append("_lxqt_fallback() {\n")
+                append("    if command -v openbox >/dev/null 2>&1; then\n")
+                append("        openbox --replace >/tmp/lxqt_wm.log 2>&1 &\n")
+                append("        WM_PID=\$!\n")
+                append("        sleep 0.4\n")
+                append("        if command -v lxqt-panel >/dev/null 2>&1; then\n")
+                append("            lxqt-panel >/tmp/lxqt_panel.log 2>&1 &\n")
+                append("        fi\n")
+                append("        if command -v pcmanfm-qt >/dev/null 2>&1; then\n")
+                append("            pcmanfm-qt --desktop --profile=lxqt >/tmp/lxqt_desktop.log 2>&1 &\n")
+                append("        fi\n")
+                append("        wait \"\$WM_PID\"\n")
+                append("    elif command -v xterm >/dev/null 2>&1; then\n")
+                append("        exec xterm\n")
+                append("    fi\n")
+                append("}\n")
                 append("if command -v startlxqt >/dev/null 2>&1; then\n")
-                append("    exec startlxqt\n")
-                append("elif command -v openbox >/dev/null 2>&1; then\n")
-                append("    exec openbox\n")
+                append("    _lxqt_t0=\$(date +%s 2>/dev/null || echo 0)\n")
+                append("    startlxqt\n")
+                append("    _lxqt_rc=\$?\n")
+                append("    _lxqt_t1=\$(date +%s 2>/dev/null || echo 0)\n")
+                append("    if [ \"\$_lxqt_rc\" -ne 0 ] || [ \$((_lxqt_t1 - _lxqt_t0)) -lt 5 ]; then\n")
+                append("        echo \"[SnapLinux] startlxqt exited early (rc=\$_lxqt_rc); falling back to Openbox + LXQt panel\"\n")
+                append("        _lxqt_fallback\n")
+                append("    fi\n")
                 append("else\n")
-                append("    exec xterm\n")
+                append("    _lxqt_fallback\n")
                 append("fi\n")
             }
             SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> buildString {
+                append("export XDG_CONFIG_DIRS=\"/etc/xdg\"\n")
                 append("if command -v gsettings >/dev/null 2>&1; then\n")
                 append("    gsettings set org.mate.Marco.general compositing-manager false 2>/dev/null || true\n")
                 append("fi\n")
+                append("_mate_fallback() {\n")
+                append("    if command -v marco >/dev/null 2>&1; then\n")
+                append("        marco --no-composite --replace >/tmp/mate_wm.log 2>&1 &\n")
+                append("        WM_PID=\$!\n")
+                append("        sleep 0.4\n")
+                append("        if command -v mate-panel >/dev/null 2>&1; then\n")
+                append("            mate-panel >/tmp/mate_panel.log 2>&1 &\n")
+                append("        fi\n")
+                append("        if command -v caja >/dev/null 2>&1; then\n")
+                append("            caja --no-default-window --force-desktop >/tmp/mate_caja.log 2>&1 &\n")
+                append("        fi\n")
+                append("        wait \"\$WM_PID\"\n")
+                append("    elif command -v xterm >/dev/null 2>&1; then\n")
+                append("        exec xterm\n")
+                append("    fi\n")
+                append("}\n")
                 append("if command -v mate-session >/dev/null 2>&1; then\n")
-                append("    exec mate-session\n")
-                append("elif command -v marco >/dev/null 2>&1; then\n")
-                append("    marco --no-composite &\n")
-                append("    exec mate-panel\n")
+                append("    _mate_t0=\$(date +%s 2>/dev/null || echo 0)\n")
+                append("    mate-session\n")
+                append("    _mate_rc=\$?\n")
+                append("    _mate_t1=\$(date +%s 2>/dev/null || echo 0)\n")
+                append("    if [ \"\$_mate_rc\" -ne 0 ] || [ \$((_mate_t1 - _mate_t0)) -lt 5 ]; then\n")
+                append("        echo \"[SnapLinux] mate-session exited early (rc=\$_mate_rc); falling back to Marco + MATE panel\"\n")
+                append("        _mate_fallback\n")
+                append("    fi\n")
                 append("else\n")
-                append("    exec xterm\n")
+                append("    _mate_fallback\n")
                 append("fi\n")
             }
             SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> buildString {
+                append("export XDG_CONFIG_DIRS=\"/etc/xdg\"\n")
                 append("export KWIN_COMPOSE=\"N\"\n")
+                append("export KWIN_X11_NO_SYNC_TO_VBLANK=\"1\"\n")
+                append("export KWIN_X11_REFRESH_RATE=\"60000\"\n")
                 if (config?.safeModeForced == true) {
                     append("export QMLSCENE_DEVICE=\"softwarecontext\"\n")
+                    append("export QT_QUICK_BACKEND=\"software\"\n")
                 }
                 append("export KDE_FULL_SESSION=\"true\"\n")
-                append("export KDE_SESSION_VERSION=\"5\"\n")
+                append("if command -v plasmashell >/dev/null 2>&1 && plasmashell --version 2>/dev/null | grep -Eq '(^|[[:space:]])6\\.'; then\n")
+                append("    export KDE_SESSION_VERSION=\"6\"\n")
+                append("else\n")
+                append("    export KDE_SESSION_VERSION=\"5\"\n")
+                append("fi\n")
                 append("if command -v startplasma-x11 >/dev/null 2>&1; then\n")
                 append("    exec startplasma-x11\n")
                 append("elif command -v kwin_x11 >/dev/null 2>&1; then\n")
@@ -660,6 +712,8 @@ object SnapLinuxDesktopSessionManager {
             append("export XDG_DATA_HOME=\"/root/.local/share\"\n")
             append("export XDG_DATA_DIRS=\"/root/.local/share:/usr/local/share:/usr/share\"\n")
             append("export XDG_CONFIG_HOME=\"/root/.config\"\n")
+            append("export XDG_CONFIG_DIRS=\"/etc/xdg\"\n")
+            append("export XDG_CACHE_HOME=\"/root/.cache\"\n")
             append("export PORTAL_FUSE_DISABLED=\"1\"\n")
             append("export XDG_CURRENT_DESKTOP=\"$xdgDesktop\"\n")
             append("export GTK_THEME=\"${SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME}\"\n")
@@ -688,7 +742,7 @@ object SnapLinuxDesktopSessionManager {
             append(gpuExports)
             append("\n")
             append("rm -rf /tmp/.ICE-unix /tmp/dbus-* /root/.Xauthority /tmp/runtime-root/doc 2>/dev/null || true\n")
-            append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/SnapShared /root/.config /root/.config/autostart 2>/dev/null || true\n")
+            append("mkdir -p /tmp/runtime-root /dev/shm /tmp/.X11-unix /root/Desktop /root/SnapShared /root/.config /root/.config/autostart /root/.cache 2>/dev/null || true\n")
             append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
             append("chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
             append("mkdir -p /root/.config/xfce4 /root/.local/share/xfce4/helpers\n")
@@ -709,12 +763,29 @@ object SnapLinuxDesktopSessionManager {
             append("for _p in org.freedesktop.portal.Documents org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gtk org.a11y.Bus; do\n")
             append("    [ -f \"/usr/share/dbus-1/services/\${_p}.service\" ] && mv -f \"/usr/share/dbus-1/services/\${_p}.service\" \"/usr/share/dbus-1/services/\${_p}.service.snapvm-disabled\" 2>/dev/null || true\n")
             append("done\n\n")
+            append("SESSION_DBUS_PID=\"\"\n")
             append("if [ \"\${1:-}\" != \"--in-dbus\" ] && command -v dbus-run-session >/dev/null 2>&1; then\n")
             append("    unset DBUS_SESSION_BUS_ADDRESS\n")
             append("    rm -rf /tmp/runtime-root/bus 2>/dev/null || true\n")
             append("    mkdir -p /tmp/runtime-root 2>/dev/null || true\n")
             append("    chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
             append("    exec env DISPLAY=\"127.0.0.1:$displayNumber\" dbus-run-session -- /bin/sh $DESKTOP_SESSION_SCRIPT_GUEST_PATH --in-dbus\n")
+            append("elif [ -z \"\${DBUS_SESSION_BUS_ADDRESS:-}\" ] && command -v dbus-daemon >/dev/null 2>&1; then\n")
+            append("    rm -f /tmp/runtime-root/bus 2>/dev/null || true\n")
+            append("    mkdir -p /tmp/runtime-root 2>/dev/null || true\n")
+            append("    chmod 0700 /tmp/runtime-root 2>/dev/null || true\n")
+            append("    dbus-daemon --session --address=\"unix:path=/tmp/runtime-root/bus\" --nofork --nopidfile >/dev/null 2>&1 &\n")
+            append("    SESSION_DBUS_PID=\$!\n")
+            append("    _sess_dbus_wait=0\n")
+            append("    while [ \"\$_sess_dbus_wait\" -lt 20 ]; do\n")
+            append("        [ -S /tmp/runtime-root/bus ] && break\n")
+            append("        kill -0 \"\$SESSION_DBUS_PID\" 2>/dev/null || break\n")
+            append("        sleep 0.05\n")
+            append("        _sess_dbus_wait=\$((_sess_dbus_wait + 1))\n")
+            append("    done\n")
+            append("    if [ -S /tmp/runtime-root/bus ]; then\n")
+            append("        export DBUS_SESSION_BUS_ADDRESS=\"unix:path=/tmp/runtime-root/bus\"\n")
+            append("    fi\n")
             append("fi\n\n")
             append("if [ -f /etc/profile.d/snapvm_hidpi.sh ]; then\n")
             append("    _SAVED_DBUS_ADDR=\"\${DBUS_SESSION_BUS_ADDRESS:-}\"\n")
@@ -751,7 +822,7 @@ object SnapLinuxDesktopSessionManager {
             append("SNAPDBUS\n")
             append("    dbus-daemon --config-file=/tmp/snapvm-system-dbus.conf --nofork --nopidfile >/dev/null 2>&1 &\n")
             append("    SYS_DBUS_PID=\$!\n")
-            append("    trap '[ -n \"\${SYS_DBUS_PID:-}\" ] && kill \"\$SYS_DBUS_PID\" 2>/dev/null || true; rm -f /run/dbus/system_bus_socket 2>/dev/null || true' EXIT INT TERM\n")
+            append("    trap '[ -n \"\${SYS_DBUS_PID:-}\" ] && kill \"\$SYS_DBUS_PID\" 2>/dev/null || true; [ -n \"\${SESSION_DBUS_PID:-}\" ] && kill \"\$SESSION_DBUS_PID\" 2>/dev/null || true; rm -f /run/dbus/system_bus_socket /tmp/runtime-root/bus 2>/dev/null || true' EXIT INT TERM\n")
             append("    _sys_dbus_wait=0\n")
             append("    while [ \"\$_sys_dbus_wait\" -lt 20 ]; do\n")
             append("        [ -S /run/dbus/system_bus_socket ] && break\n")
@@ -1399,11 +1470,17 @@ object SnapLinuxDesktopSessionManager {
             if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4) {
                 runCatching { writeLxqtSessionConfig(effectiveInstance.rootDir) }
             }
-            // Refresh writable /dev/shm & /etc/nsswitch.conf & fake_proc before every boot
+            // Refresh writable /dev/shm, /etc/nsswitch.conf, PM hardening & fake_proc while preserving live host DNS
             runCatching {
+                val bootPm = SnapLinuxContainerEngine.detectPackageManager(
+                    effectiveInstance.rootDir,
+                    effectiveInstance.distro.pkgManager
+                )
                 SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
                     distroRoot = effectiveInstance.rootDir,
-                    distroId = effectiveInstance.distro.id
+                    distroId = effectiveInstance.distro.id,
+                    pkgManager = bootPm,
+                    liveDnsServers = liveDns
                 )
             }
             val pulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()
@@ -1422,6 +1499,8 @@ object SnapLinuxDesktopSessionManager {
             val extraEnv = linkedMapOf(
                 "DISPLAY" to boundDisplayEnv,
                 "TZ" to deviceTimezone,
+                "XDG_CONFIG_DIRS" to "/etc/xdg",
+                "XDG_CACHE_HOME" to "/root/.cache",
                 "GTK_THEME" to SnapOsThemeAndBrandingEngine.LINUX_THEME_NAME,
                 "GDK_BACKEND" to "x11",
                 "GDK_CORE_DEVICE_EVENTS" to "1",

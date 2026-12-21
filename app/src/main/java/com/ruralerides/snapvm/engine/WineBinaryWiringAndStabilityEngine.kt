@@ -320,7 +320,7 @@ object WineBinaryWiringAndStabilityEngine {
             env["WINEARCH"] = "win64"
         }
         env["WINE_LARGE_ADDRESS_AWARE"] = "1"
-        env["STAGING_SHARED_MEMORY"] = "1"
+        env["STAGING_SHARED_MEMORY"] = "0"
         env["VKD3D_CONFIG"] = "no_upload_hvv"
         env["PULSE_SERVER"] = "tcp:127.0.0.1:4713"
         env["PULSE_LATENCY_MSEC"] = pulseLatencyMs.coerceIn(20, 300).toString()

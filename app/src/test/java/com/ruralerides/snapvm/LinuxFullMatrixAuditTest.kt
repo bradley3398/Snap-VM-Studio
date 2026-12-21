@@ -9,6 +9,9 @@ import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
 import com.ruralerides.snapvm.engine.SnapQemuHardeningEngine
+import com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine
+import com.ruralerides.snapvm.engine.WineContainerProcessManager
+import com.ruralerides.snapvm.engine.WineEngineFutureGuard
 import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import org.junit.Assert.assertEquals
@@ -1792,6 +1795,203 @@ class LinuxFullMatrixAuditTest {
                 "Alpine host-side hardening must uncomment community repository",
                 apkRepos.readText().lines().any { it.trim() == "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" }
             )
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `deep audit - Linux session scripts pass sh -n for all DEs with dbus-daemon fallback, XDG_CONFIG_DIRS, KDE Plasma 5+6 detect, and live DNS preservation`() {
+        val tmp = Files.createTempDirectory("snapvm_deep_linux_session_audit").toFile()
+        try {
+            val root = File(tmp, "rootfs").apply { mkdirs() }
+            val liveDns = listOf("10.0.0.53", "192.168.1.1")
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                distroRoot = root,
+                distroId = "debian_13",
+                pkgManager = SnapLinuxContainerEngine.PackageManagerKind.APT,
+                liveDnsServers = liveDns
+            )
+            val resolv = File(root, "etc/resolv.conf").readText()
+            assertTrue("Live host DNS 10.0.0.53 must be preserved in resolv.conf", resolv.contains("nameserver 10.0.0.53"))
+            assertTrue("Live host DNS 192.168.1.1 must be preserved in resolv.conf", resolv.contains("nameserver 192.168.1.1"))
+
+            for (profile in SnapLinuxContainerEngine.DesktopGuiProfile.entries) {
+                val safeCfg = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                    containerId = "test_${profile.name}",
+                    name = "Test ${profile.name}",
+                    distroId = "debian_13",
+                    safeModeForced = (profile == SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA)
+                )
+                val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                    desktopProfile = profile,
+                    config = safeCfg,
+                    enableConkyHud = false,
+                    isAdrenoGpu = true,
+                    pulseServerEndpoint = "127.0.0.1:4713",
+                    dpi = 120,
+                    scaleFactor = 1.25f,
+                    displayNumber = 10,
+                    timezoneId = "UTC"
+                )
+                assertShSyntaxOk("session_${profile.name}.sh", script)
+                assertTrue("${profile.name} must export XDG_CONFIG_DIRS=/etc/xdg", script.contains("export XDG_CONFIG_DIRS=\"/etc/xdg\""))
+                assertTrue("${profile.name} must export XDG_CACHE_HOME=/root/.cache", script.contains("export XDG_CACHE_HOME=\"/root/.cache\""))
+                assertTrue(
+                    "${profile.name} must provide dbus-daemon --session fallback when dbus-run-session is absent",
+                    script.contains("dbus-daemon --session --address=\"unix:path=/tmp/runtime-root/bus\"")
+                )
+            }
+
+            val lxqtScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4
+            )
+            assertTrue("LXQt must include early-exit Openbox+lxqt-panel fallback", lxqtScript.contains("_lxqt_fallback") && lxqtScript.contains("lxqt-panel"))
+
+            val mateScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28
+            )
+            assertTrue("MATE must include early-exit Marco+mate-panel fallback", mateScript.contains("_mate_fallback") && mateScript.contains("marco --no-composite"))
+
+            val kdeScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA,
+                config = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                    containerId = "test_kde",
+                    name = "Test KDE",
+                    distroId = "debian_13",
+                    safeModeForced = true
+                )
+            )
+            assertTrue("KDE Plasma must dynamically detect Plasma 6 vs 5", kdeScript.contains("export KDE_SESSION_VERSION=\"6\"") && kdeScript.contains("export KDE_SESSION_VERSION=\"5\""))
+            assertTrue("KDE Plasma must export KWIN_X11_NO_SYNC_TO_VBLANK=1", kdeScript.contains("export KWIN_X11_NO_SYNC_TO_VBLANK=\"1\""))
+            assertTrue("KDE Plasma Safe Mode must export QT_QUICK_BACKEND=software", kdeScript.contains("export QT_QUICK_BACKEND=\"software\""))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `deep audit - Wine Bionic STAGING_SHARED_MEMORY=0 invariant, FEXCore defaults, and 16KB + Stage-1 FEX hardware guard`() {
+        val tmp = Files.createTempDirectory("snapvm_deep_wine_audit").toFile()
+        try {
+            val filesDir = File(tmp, "files").apply { mkdirs() }
+            val cacheDir = File(tmp, "cache").apply { mkdirs() }
+            val prefixDir = File(tmp, "prefix").apply { mkdirs() }
+            val wineRoot = File(filesDir, "wine_rootfs/bionic_proton_11_arm64ec").apply { mkdirs() }
+            val wineBin = File(wineRoot, "bin/wine64").apply {
+                parentFile?.mkdirs()
+                val hdr = ByteArray(64)
+                hdr[0] = 0x7F; hdr[1] = 'E'.code.toByte(); hdr[2] = 'L'.code.toByte(); hdr[3] = 'F'.code.toByte()
+                hdr[4] = 2; hdr[5] = 1
+                hdr[18] = 0xB7.toByte(); hdr[19] = 0x00
+                writeBytes(hdr)
+            }
+            assertTrue(wineBin.isFile)
+            File(wineRoot, "lib/wine/aarch64-windows/libarm64ecfex.dll").apply {
+                parentFile?.mkdirs()
+                writeBytes(ByteArray(128) { 0x4D })
+            }
+            File(wineRoot, "lib/wine/aarch64-windows/libwow64fex.dll").apply {
+                parentFile?.mkdirs()
+                writeBytes(ByteArray(128) { 0x4D })
+            }
+
+            val wiredEnv = WineBinaryWiringAndStabilityEngine.buildHardenedLaunchEnv(
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                prefixDir = prefixDir,
+                prefixId = "p1",
+                displayNumber = 1,
+                isArm64EcOrX86_64Proton = true
+            )
+            assertEquals("Android Bionic Wine must set STAGING_SHARED_MEMORY=0", "0", wiredEnv["STAGING_SHARED_MEMORY"])
+
+            val fexEnv = linkedMapOf("FEX_MULTIBLOCK" to "0")
+            val probe = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                wineRoot = wineRoot,
+                prefixDir = prefixDir,
+                env = fexEnv,
+                preferArm64Ec = true,
+                enableAvx = true,
+                filesDir = filesDir
+            )
+            assertTrue("Probe must detect libarm64ecfex.dll", probe.hasArm64EcFex)
+            assertEquals("1", fexEnv["SNAPVM_ARM64EC_ACTIVE"])
+            assertEquals("1", fexEnv["FEX_TSOENABLED"])
+            assertEquals("1", fexEnv["FEX_HALFBARRIERTSOENABLED"])
+            assertEquals("1", fexEnv["FEX_X87REDUCEDPRECISION"])
+            assertEquals("1", fexEnv["FEX_VOLATILEMETADATA"])
+            assertEquals("Explicit user override FEX_MULTIBLOCK=0 must be preserved", "0", fexEnv["FEX_MULTIBLOCK"])
+
+            val fex16kEnv = linkedMapOf(
+                "SNAPVM_ARM64EC_ACTIVE" to "1",
+                "HODLL" to "libarm64ecfex.dll",
+                "FEX_TSOENABLED" to "0",
+                "FEX_HALFBARRIERTSOENABLED" to "1"
+            )
+            WineContainerProcessManager.applyHardwareSafeWineEnv(
+                env = fex16kEnv,
+                pageSizeBytes = 16384L,
+                vaBits = 39,
+                hwSafeRetryStage = 0,
+                forceSafeMode = false
+            )
+            assertEquals("1", fex16kEnv["FEX_TSOENABLED"])
+            assertEquals("0", fex16kEnv["FEX_HALFBARRIERTSOENABLED"])
+
+            val fexStage1Env = linkedMapOf(
+                "SNAPVM_ARM64EC_ACTIVE" to "1",
+                "HODLL" to "libarm64ecfex.dll",
+                "FEX_MULTIBLOCK" to "1",
+                "FEX_X87REDUCEDPRECISION" to "1"
+            )
+            WineContainerProcessManager.applyHardwareSafeWineEnv(
+                env = fexStage1Env,
+                pageSizeBytes = 4096L,
+                vaBits = 48,
+                hwSafeRetryStage = 1,
+                forceSafeMode = false
+            )
+            assertEquals("1", fexStage1Env["FEX_TSOENABLED"])
+            assertEquals("1", fexStage1Env["FEX_VECTORTSOENABLED"])
+            assertEquals("1", fexStage1Env["FEX_MEMCPYSETTSOENABLED"])
+            assertEquals("0", fexStage1Env["FEX_HALFBARRIERTSOENABLED"])
+            assertEquals("0", fexStage1Env["FEX_MULTIBLOCK"])
+            assertEquals("0", fexStage1Env["FEX_X87REDUCEDPRECISION"])
+
+            val preBootSync = kotlinx.coroutines.runBlocking {
+                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                    containerId = 9001,
+                    wineRoot = wineRoot,
+                    prefixDir = prefixDir,
+                    filesDir = filesDir
+                )
+            }
+            assertFalse("Before wineboot --init, registryUpdated must be false", preBootSync.registryUpdated)
+            val healthyReg = buildString {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine(";; All keys relative to \\\\Machine")
+                appendLine("#arch=win64")
+                appendLine()
+                repeat(1500) { appendLine("[Software\\\\SnapVM\\\\Pad$it] 1700000000\n\"v\"=\"0123456789abcdef\"") }
+            }
+            File(prefixDir, "system.reg").writeText(healthyReg)
+            val postBootSync = kotlinx.coroutines.runBlocking {
+                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                    containerId = 9001,
+                    wineRoot = wineRoot,
+                    prefixDir = prefixDir,
+                    filesDir = filesDir
+                )
+            }
+            assertTrue("Post-wineboot FEXCore sync must register system.reg", postBootSync.registryUpdated)
+            assertTrue("amd64 Wow64 key must be registered", postBootSync.amd64Registered)
+            assertTrue("x86 Wow64 key must be registered", postBootSync.x86Registered)
+            val sysRegText = File(prefixDir, "system.reg").readText()
+            assertTrue(sysRegText.contains("[Software\\\\Microsoft\\\\Wow64\\\\amd64]"))
+            assertTrue(sysRegText.contains("@=\"libarm64ecfex.dll\""))
+            assertTrue(sysRegText.contains("[Software\\\\Microsoft\\\\Wow64\\\\x86]"))
+            assertTrue(sysRegText.contains("@=\"libwow64fex.dll\""))
         } finally {
             tmp.deleteRecursively()
         }

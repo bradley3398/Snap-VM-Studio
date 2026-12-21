@@ -872,7 +872,7 @@ object WineLaunchSpecBuilder {
             env.putIfAbsent("DXVK_STATE_CACHE_PATH", File(prefixDir, "shader_cache/dxvk").apply { mkdirs() }.absolutePath)
             env.putIfAbsent("VKD3D_SHADER_CACHE_PATH", File(prefixDir, "shader_cache/vkd3d").apply { mkdirs() }.absolutePath)
             env.putIfAbsent("WINE_LARGE_ADDRESS_AWARE", "1")
-            env.putIfAbsent("STAGING_SHARED_MEMORY", "1")
+            env.putIfAbsent("STAGING_SHARED_MEMORY", "0")
             env.putIfAbsent("VKD3D_CONFIG", "no_upload_hvv")
             env["HOME"] = resolvedHome
             env["TMPDIR"] = resolvedTmp

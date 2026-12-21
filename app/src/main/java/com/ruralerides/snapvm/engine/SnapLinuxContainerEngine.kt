@@ -1482,6 +1482,8 @@ object SnapLinuxContainerEngine {
             "DISPLAY" to "127.0.0.1:$displayNumber",
             "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
             "XDG_DATA_DIRS" to "/root/.local/share:/usr/local/share:/usr/share",
+            "XDG_CONFIG_DIRS" to "/etc/xdg",
+            "XDG_CACHE_HOME" to "$activeHome/.cache",
             "DBUS_SESSION_BUS_ADDRESS" to "",
             "GSETTINGS_BACKEND" to "keyfile",
             "GDK_DISABLE_SHM" to "1",

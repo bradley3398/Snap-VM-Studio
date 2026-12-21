@@ -410,6 +410,13 @@ object WineEngineFutureGuard {
             } else {
                 env.remove("SNAPVM_ARM64EC_ACTIVE")
             }
+            if (probe.hasArm64EcFex || probe.hasWow64Fex) {
+                env.putIfAbsent("FEX_TSOENABLED", "1")
+                env.putIfAbsent("FEX_MULTIBLOCK", "1")
+                env.putIfAbsent("FEX_HALFBARRIERTSOENABLED", "1")
+                env.putIfAbsent("FEX_X87REDUCEDPRECISION", "1")
+                env.putIfAbsent("FEX_VOLATILEMETADATA", "1")
+            }
             env.putIfAbsent("BOX64_AVX", "1")
         }
         return probe
