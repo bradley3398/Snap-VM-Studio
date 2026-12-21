@@ -484,7 +484,7 @@ object SnapLinuxDesktopSessionManager {
                 append("    WM_PID=\$!\n")
                 append("    _wm_wait=0\n")
                 append("    _wm_registered=0\n")
-                append("    while [ \"\$_wm_wait\" -lt 30 ]; do\n")
+                append("    while [ \"\$_wm_wait\" -lt 60 ]; do\n")
                 append("        if ! kill -0 \"\$WM_PID\" 2>/dev/null; then break; fi\n")
                 append("        if command -v xprop >/dev/null 2>&1 && xprop -root _NET_SUPPORTING_WM_CHECK >/dev/null 2>&1; then\n")
                 append("            if xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then _wm_registered=1; break; fi\n")
@@ -504,12 +504,16 @@ object SnapLinuxDesktopSessionManager {
                 append("            sleep 0.3\n")
                 append("        fi\n")
                 append("    elif [ \"\$_wm_registered\" -eq 0 ] && [ -s /tmp/xfwm4.log ]; then\n")
-                append("        echo \"[SnapLinux WARN] xfwm4 did not publish _NET_SUPPORTING_WM_CHECK yet:\"\n")
+                append("        echo \"[SnapLinux WARN] xfwm4 still initializing _NET_SUPPORTING_WM_CHECK after 6s:\"\n")
                 append("        cat /tmp/xfwm4.log 2>/dev/null | head -n 20 || true\n")
                 append("    fi\n")
                 append("    if command -v xfsettingsd >/dev/null 2>&1; then\n")
                 append("        xfsettingsd --sm-client-disable &\n")
                 append("        sleep 0.25\n")
+                append("    fi\n")
+                append("    if command -v thunar >/dev/null 2>&1; then\n")
+                append("        thunar --daemon >/dev/null 2>&1 &\n")
+                append("        sleep 0.15\n")
                 append("    fi\n")
                 append("    PANEL_PID=\"\"\n")
                 append("    if command -v xfce4-panel >/dev/null 2>&1; then\n")
@@ -1038,7 +1042,7 @@ object SnapLinuxDesktopSessionManager {
                     ownerName = AppBrandConfig.CREATOR_NAME,
                     onLog = { level, msg ->
                         if (level == "E" || level == "W" || level == "STDERR" || msg.contains("connected", ignoreCase = true) || msg.contains("listening", ignoreCase = true)) {
-                            appendLog("[SNAPVM-X11] $msg")
+                            appendLog(if (msg.startsWith("[SNAPVM-X11")) msg else "[SNAPVM-X11] $msg")
                         }
                     },
                     onClientConnected = { clientId ->

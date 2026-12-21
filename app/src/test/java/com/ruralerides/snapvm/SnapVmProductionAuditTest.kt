@@ -5248,7 +5248,8 @@ class SnapVmProductionAuditTest {
         assertFalse(eng.hasEnoughDiskSpaceForBundles(900L * 1024L * 1024L, ids))
 
         val cmd = eng.buildEssentialBundleInstallCommand(setOf("gimp", "vlc", "vscode"))
-        assertTrue(cmd.contains("apt-get install -y --no-install-recommends"))
+        assertTrue(cmd.contains("apt-get install -y"))
+        assertFalse("Full installs must not pass --no-install-recommends", cmd.contains("--no-install-recommends"))
         assertTrue(cmd.contains("gimp"))
         assertTrue(cmd.contains("vlc"))
         assertTrue(cmd.contains("VSCodium"))
@@ -6420,7 +6421,7 @@ class SnapVmProductionAuditTest {
             includeTier2 = true
         )
         assertTrue(dnfScript.contains("--setopt=strict=0"))
-        assertTrue(dnfScript.contains("--setopt=install_weak_deps=False"))
+        assertFalse("Full DNF installs must not disable weak deps", dnfScript.contains("install_weak_deps=False"))
         assertFalse("DNF Tier 2 must not loop per-package dnf install", dnfScript.contains("dnf install -y --skip-broken \"\$pkg\""))
 
         val shBin = File("/bin/sh")

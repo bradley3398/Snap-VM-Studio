@@ -73,7 +73,7 @@ object SnapLinuxContainerEngine {
         APT(
             binary = "apt-get",
             updateCmd = "apt-get update",
-            installPrefix = "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends",
+            installPrefix = "DEBIAN_FRONTEND=noninteractive apt-get install -y",
             repairCmd = "dpkg --configure -a && apt-get -f install -y"
         ),
         PACMAN(
@@ -109,94 +109,169 @@ object SnapLinuxContainerEngine {
     ) {
         XFCE_4_20(
             id = "xfce",
-            label = "XFCE4 Desktop",
+            label = "XFCE4 Full Desktop",
             startCommand = "startxfce4",
             binaryCheckName = "startxfce4",
             approxRamMb = 420,
             aptPackages = listOf(
-                "xfce4", "xfce4-goodies", "xfce4-terminal", "thunar", "dbus-x11",
-                "x11-xserver-utils", "fonts-dejavu", "adwaita-icon-theme", "curl", "ca-certificates",
-                "gvfs", "tumbler", "librsvg2-common",
+                "xfce4", "xfce4-goodies", "xfce4-settings", "xfce4-terminal", "thunar", "dbus-x11",
+                "x11-xserver-utils", "fonts-dejavu", "fonts-liberation", "adwaita-icon-theme", "curl", "ca-certificates",
+                "gvfs", "gvfs-backends", "tumbler", "librsvg2-common",
                 "xfce4-notifyd", "xfce4-clipman", "xclip", "zenity",
                 "firefox-esr", "mousepad", "galculator", "ristretto", "rofi", "conky-std",
-                "pulseaudio-utils", "mesa-utils", "vulkan-tools"
+                "pulseaudio-utils", "pavucontrol", "mesa-utils", "vulkan-tools"
             ),
             apkPackages = listOf(
-                "xfce4", "xfce4-terminal", "thunar", "dbus-x11", "font-dejavu",
+                "xfce4", "xfce4-terminal", "thunar", "dbus-x11", "font-dejavu", "font-liberation",
                 "adwaita-icon-theme", "xrdb", "xrandr", "curl", "ca-certificates", "bash",
                 "gvfs", "tumbler", "librsvg", "xfce4-notifyd", "xfce4-clipman-plugin",
                 "xclip", "zenity", "firefox", "mousepad", "galculator", "ristretto",
-                "rofi", "conky", "pulseaudio-utils", "mesa-demos", "vulkan-tools"
+                "rofi", "conky", "pulseaudio-utils", "pavucontrol", "mesa-demos", "vulkan-tools"
             ),
             pacmanPackages = listOf(
-                "xfce4", "xfce4-terminal", "thunar", "dbus", "ttf-dejavu",
+                "xfce4", "xfce4-goodies", "xfce4-terminal", "thunar", "dbus", "ttf-dejavu", "ttf-liberation",
                 "adwaita-icon-theme", "xorg-xrdb", "xorg-xrandr", "curl",
                 "gvfs", "tumbler", "librsvg",
                 "xfce4-notifyd", "xfce4-clipman-plugin", "xclip", "zenity",
                 "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
-                "libpulse", "mesa-utils", "vulkan-tools"
+                "libpulse", "pavucontrol", "mesa-utils", "vulkan-tools"
             ),
             dnfPackages = listOf(
-                "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "dejavu-sans-fonts",
+                "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "dejavu-sans-fonts", "liberation-fonts",
                 "gvfs", "tumbler", "librsvg2", "xfce4-notifyd",
                 "xclip", "zenity", "firefox", "mousepad", "galculator", "ristretto", "rofi", "conky",
-                "pulseaudio-utils", "glx-utils", "vulkan-tools"
+                "pulseaudio-utils", "pavucontrol", "glx-utils", "vulkan-tools"
             )
         ),
         LXQT_2_4(
             id = "lxqt",
-            label = "LXQt Lightweight",
+            label = "LXQt Full Desktop",
             startCommand = "startlxqt",
             binaryCheckName = "startlxqt",
-            approxRamMb = 300,
-            aptPackages = listOf("lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "x11-xserver-utils", "xclip"),
-            apkPackages = listOf("lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu", "xrdb", "xrandr", "xclip"),
-            pacmanPackages = listOf("lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr", "xclip"),
-            dnfPackages = listOf("@lxqt-desktop-environment", "dbus-x11", "xclip")
+            approxRamMb = 360,
+            aptPackages = listOf(
+                "lxqt", "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt",
+                "lxqt-archiver", "pavucontrol-qt", "dbus-x11", "fonts-dejavu", "fonts-liberation",
+                "x11-xserver-utils", "xclip", "gvfs", "gvfs-backends", "pulseaudio-utils", "mesa-utils", "vulkan-tools"
+            ),
+            apkPackages = listOf(
+                "lxqt-session", "lxqt-panel", "lxqt-runner", "lxqt-config", "lxqt-themes",
+                "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt",
+                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "pulseaudio-utils"
+            ),
+            pacmanPackages = listOf(
+                "lxqt", "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt",
+                "pavucontrol-qt", "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "libpulse"
+            ),
+            dnfPackages = listOf(
+                "@lxqt-desktop-environment", "openbox", "qterminal", "pcmanfm-qt", "featherpad",
+                "dbus-x11", "dejavu-sans-fonts", "xclip", "gvfs", "pulseaudio-utils"
+            )
         ),
         MATE_1_28(
             id = "mate",
-            label = "MATE Classic",
+            label = "MATE Full Desktop",
             startCommand = "mate-session",
             binaryCheckName = "mate-session",
-            approxRamMb = 480,
-            aptPackages = listOf("mate-desktop-environment-core", "mate-terminal", "dbus-x11", "fonts-dejavu", "x11-xserver-utils"),
-            apkPackages = listOf("mate-desktop-environment", "mate-terminal", "dbus-x11", "font-dejavu", "xrdb", "xrandr"),
-            pacmanPackages = listOf("mate", "mate-terminal", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr"),
-            dnfPackages = listOf("@mate-desktop-environment", "dbus-x11")
+            approxRamMb = 540,
+            aptPackages = listOf(
+                "mate-desktop-environment", "mate-desktop-environment-extras", "mate-terminal",
+                "caja", "pluma", "engrampa", "atril", "eom", "mate-calc", "mate-system-monitor",
+                "dbus-x11", "fonts-dejavu", "fonts-liberation", "x11-xserver-utils", "xclip",
+                "gvfs", "gvfs-backends", "pulseaudio-utils", "mesa-utils", "vulkan-tools"
+            ),
+            apkPackages = listOf(
+                "mate-desktop-environment", "mate-terminal", "caja", "pluma", "engrampa",
+                "atril", "eom", "mate-calc", "mate-system-monitor",
+                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "pulseaudio-utils"
+            ),
+            pacmanPackages = listOf(
+                "mate", "mate-extra", "mate-terminal", "caja", "pluma", "engrampa", "atril", "eom",
+                "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "libpulse"
+            ),
+            dnfPackages = listOf(
+                "@mate-desktop-environment", "mate-terminal", "caja", "pluma", "engrampa", "atril",
+                "dbus-x11", "dejavu-sans-fonts", "xclip", "gvfs", "pulseaudio-utils"
+            )
         ),
         KDE_PLASMA(
             id = "kde",
-            label = "KDE Plasma",
+            label = "KDE Plasma Full",
             startCommand = "startplasma-x11",
             binaryCheckName = "startplasma-x11",
-            approxRamMb = 920,
-            aptPackages = listOf("kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu", "x11-xserver-utils"),
-            apkPackages = listOf("plasma-desktop", "konsole", "dbus-x11", "font-dejavu", "xrdb", "xrandr"),
-            pacmanPackages = listOf("plasma-desktop", "konsole", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr"),
-            dnfPackages = listOf("@kde-desktop-environment", "konsole")
+            approxRamMb = 1024,
+            aptPackages = listOf(
+                "kde-standard", "kde-plasma-desktop", "konsole", "dolphin", "kate",
+                "ark", "okular", "gwenview", "kcalc", "systemsettings",
+                "dbus-x11", "fonts-dejavu", "fonts-liberation", "x11-xserver-utils", "xclip",
+                "gvfs", "gvfs-backends", "pulseaudio-utils", "mesa-utils", "vulkan-tools"
+            ),
+            apkPackages = listOf(
+                "plasma-desktop", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc",
+                "dbus-x11", "font-dejavu", "font-liberation", "xrdb", "xrandr", "xclip", "gvfs", "pulseaudio-utils"
+            ),
+            pacmanPackages = listOf(
+                "plasma", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc",
+                "dbus", "ttf-dejavu", "ttf-liberation", "xorg-xrdb", "xorg-xrandr", "xclip", "gvfs", "libpulse"
+            ),
+            dnfPackages = listOf(
+                "@kde-desktop-environment", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc",
+                "dbus-x11", "xclip", "gvfs", "pulseaudio-utils"
+            )
         ),
         TILING_WM(
             id = "tiling",
-            label = "i3 / Openbox Tiling WM",
+            label = "i3 / Openbox Full WM",
             startCommand = "openbox-session",
             binaryCheckName = "openbox",
-            approxRamMb = 180,
-            aptPackages = listOf("openbox", "i3", "rofi", "xfce4-terminal", "dbus-x11", "fonts-dejavu", "x11-xserver-utils", "xclip"),
-            apkPackages = listOf("openbox", "i3wm", "rofi", "xfce4-terminal", "dbus-x11", "font-dejavu", "xrdb", "xrandr", "xclip"),
-            pacmanPackages = listOf("openbox", "i3-wm", "rofi", "xfce4-terminal", "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr", "xclip"),
-            dnfPackages = listOf("openbox", "i3", "rofi", "xfce4-terminal", "dbus-x11", "dejavu-sans-fonts", "xclip")
+            approxRamMb = 240,
+            aptPackages = listOf(
+                "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "suckless-tools",
+                "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs", "gvfs-backends",
+                "dbus-x11", "fonts-dejavu", "fonts-liberation", "x11-xserver-utils", "xclip", "pulseaudio-utils"
+            ),
+            apkPackages = listOf(
+                "openbox", "obconf", "tint2", "i3wm", "i3status", "i3lock", "dmenu",
+                "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs",
+                "dbus-x11", "font-dejavu", "xrdb", "xrandr", "xclip", "pulseaudio-utils"
+            ),
+            pacmanPackages = listOf(
+                "openbox", "obconf", "tint2", "i3-wm", "i3status", "i3lock", "dmenu",
+                "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs",
+                "dbus", "ttf-dejavu", "xorg-xrdb", "xorg-xrandr", "xclip", "libpulse"
+            ),
+            dnfPackages = listOf(
+                "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "dmenu",
+                "rofi", "thunar", "mousepad", "ristretto", "xfce4-terminal", "gvfs",
+                "dbus-x11", "dejavu-sans-fonts", "xclip", "pulseaudio-utils"
+            )
         ),
         TERMINAL_ONLY(
             id = "cli",
-            label = "Terminal Only (CLI)",
+            label = "Full Terminal Workstation (CLI)",
             startCommand = "/bin/sh -l",
             binaryCheckName = "sh",
-            approxRamMb = 64,
-            aptPackages = listOf("bash", "curl", "git", "nano", "ca-certificates"),
-            apkPackages = listOf("bash", "curl", "git", "nano", "ca-certificates"),
-            pacmanPackages = listOf("bash", "curl", "git", "nano"),
-            dnfPackages = listOf("bash", "curl", "git", "nano")
+            approxRamMb = 128,
+            aptPackages = listOf(
+                "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                "python3", "unzip", "zip", "tar", "gzip", "xz-utils", "file", "less",
+                "openssh-client", "iproute2", "build-essential", "ca-certificates", "procps", "psmisc"
+            ),
+            apkPackages = listOf(
+                "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                "python3", "unzip", "zip", "tar", "gzip", "xz", "file", "less",
+                "openssh", "iproute2", "build-base", "ca-certificates", "procps", "psmisc"
+            ),
+            pacmanPackages = listOf(
+                "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                "python", "unzip", "zip", "tar", "gzip", "xz", "file", "less",
+                "openssh", "iproute2", "base-devel", "ca-certificates", "procps-ng", "psmisc"
+            ),
+            dnfPackages = listOf(
+                "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                "python3", "unzip", "zip", "tar", "gzip", "xz", "file", "less",
+                "openssh-clients", "iproute", "gcc", "make", "ca-certificates", "procps-ng", "psmisc"
+            )
         );
 
         fun packagesFor(pm: PackageManagerKind): List<String> = when (pm) {
@@ -410,7 +485,7 @@ object SnapLinuxContainerEngine {
                 "lxc://alpine/3.21"
             ),
             approxSizeMb = 4,
-            description = "Ultra-fast ~4 MB aarch64 minirootfs with batched apk installs, XFCE4/LXQt desktops, and dynamic latest-stable resolution.",
+            description = "Official Alpine ARM64 rootfs expanded into a full desktop & workstation environment via batched apk installs.",
             defaultShell = "/bin/sh"
         ),
         LinuxDistroSpec(
@@ -501,12 +576,13 @@ object SnapLinuxContainerEngine {
             displayName = "Kali Linux ARM64",
             version = "Rolling",
             pkgManager = PackageManagerKind.APT,
-            rootfsUrlArm64 = "https://kali.download/nethunter-images/current/rootfs/kali-nethunter-rootfs-minimal-arm64.tar.xz",
+            rootfsUrlArm64 = "https://kali.download/nethunter-images/current/rootfs/kali-nethunter-rootfs-full-arm64.tar.xz",
             fallbackUrlsArm64 = listOf(
+                "https://kali.download/nethunter-images/current/rootfs/kali-nethunter-rootfs-minimal-arm64.tar.xz",
                 "lxc://kali/current"
             ),
-            approxSizeMb = 135,
-            description = "Security & NetOps ARM64 rootfs with APT metapackages and XFCE desktop support."
+            approxSizeMb = 1750,
+            description = "Full Kali Linux ARM64 NetHunter rootfs with complete security toolset, APT metapackages, and full desktop support."
         ),
         LinuxDistroSpec(
             id = "custom_local",

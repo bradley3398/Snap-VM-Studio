@@ -346,7 +346,7 @@ object SnapAiLocalEngine {
             SnapLinuxContainerEngine.PackageManagerKind.APK ->
                 "apk update && apk add --no-cache git cmake build-base curl curl-dev linux-headers"
             SnapLinuxContainerEngine.PackageManagerKind.APT ->
-                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git cmake build-essential curl libcurl4-openssl-dev ca-certificates"
+                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git cmake build-essential curl libcurl4-openssl-dev ca-certificates"
             SnapLinuxContainerEngine.PackageManagerKind.PACMAN ->
                 "pacman -Sy --noconfirm git cmake base-devel curl"
             SnapLinuxContainerEngine.PackageManagerKind.DNF ->

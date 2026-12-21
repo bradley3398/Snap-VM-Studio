@@ -1424,7 +1424,7 @@ private fun DevAndSshTabContent(
                                 val cmd = if (distroFamily == "alpine") {
                                     "apk add --no-cache ${recipe.apkPackages.joinToString(" ")}"
                                 } else {
-                                    "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${recipe.aptPackages.joinToString(" ")}"
+                                    "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ${recipe.aptPackages.joinToString(" ")}"
                                 }
                                 val res = SnapLinuxContainerEngine.runProotCommandStreaming(
                                     context = context,

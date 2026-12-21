@@ -3787,7 +3787,7 @@ class WinlatorXServer(
             client.resourceIdBase = resourceIdBase
             client.resourceIdMask = resourceIdMask
             writeSetupSuccessReply(client, resourceIdBase, resourceIdMask)
-            onLog("SYSTEM", "[SNAPVM-X11] Wine X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
+            onLog("SYSTEM", "[SNAPVM-X11] X11 client #${client.clientId} connected via ${client.transportLabel} (X$major.$minor, ${if (order == ByteOrder.LITTLE_ENDIAN) "LSB" else "MSB"}, xidBase=0x${resourceIdBase.toString(16)})")
             onClientConnected?.invoke(client.clientId)
 
             val traceJob = if (client.clientId <= 2) {
@@ -7732,15 +7732,31 @@ class WinlatorXServer(
         return computeWorkArea(framebuffer.width, framebuffer.height, struts)
     }
 
-    internal fun recomputeRootWorkArea() {
+    @Volatile
+    private var netNumberOfDesktops: Int = 1
+
+    internal fun recomputeRootWorkArea(notifyRootSubscribers: Boolean = false) {
         val root = windows[ROOT_WINDOW_ID] ?: return
         val cardinalType = atomsByName["CARDINAL"] ?: 6
         val wa = currentWorkArea()
-        atomsByName["_NET_WORKAREA"]?.let { atom ->
-            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(wa.x, wa.y, wa.width, wa.height))
+        val count = netNumberOfDesktops.coerceIn(1, 16)
+        val packed = IntArray(count * 4)
+        for (i in 0 until count) {
+            val base = i * 4
+            packed[base] = wa.x
+            packed[base + 1] = wa.y
+            packed[base + 2] = wa.width
+            packed[base + 3] = wa.height
+        }
+        val workAreaAtom = atomsByName["_NET_WORKAREA"]
+        workAreaAtom?.let { atom ->
+            root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(*packed))
         }
         atomsByName["_GTK_WORKAREAS_D0"]?.let { atom ->
             root.properties[atom] = XProperty(cardinalType, 32, packInt32ArrayLE(wa.x, wa.y, wa.width, wa.height))
+        }
+        if (notifyRootSubscribers && workAreaAtom != null && (root.eventMask and PROPERTY_CHANGE_MASK) != 0) {
+            sendEventToSubscribers(root, PROPERTY_CHANGE_MASK, buildPropertyNotifyEvent(root.id, workAreaAtom, deleted = false))
         }
     }
 
@@ -7802,6 +7818,7 @@ class WinlatorXServer(
         val netWmStrutPartialAtom = atomsByName["_NET_WM_STRUT_PARTIAL"] ?: -1
         val motifHintsAtom = atomsByName["_MOTIF_WM_HINTS"] ?: -1
         val supportingWmCheckAtom = atomsByName["_NET_SUPPORTING_WM_CHECK"] ?: -1
+        val netNumberOfDesktopsAtom = atomsByName["_NET_NUMBER_OF_DESKTOPS"] ?: -1
         val fullscreenStateAtom = atomsByName["_NET_WM_STATE_FULLSCREEN"] ?: -1
         val belowStateAtom = atomsByName["_NET_WM_STATE_BELOW"] ?: -1
         val aboveStateAtom = atomsByName["_NET_WM_STATE_ABOVE"] ?: -1
@@ -7824,6 +7841,11 @@ class WinlatorXServer(
                 externalWmActive = wmWinId != 0
                 onLog("SYSTEM", "[SNAPVM-X11] External WM _NET_SUPPORTING_WM_CHECK=0x${wmWinId.toString(16)} (active=$externalWmActive)")
                 needsRecomposite = true
+            }
+            win.id == ROOT_WINDOW_ID && netNumberOfDesktopsAtom > 0 && propertyAtom == netNumberOfDesktopsAtom && finalData.size >= 4 -> {
+                val requested = ByteBuffer.wrap(finalData).order(byteOrder).int.coerceIn(1, 16)
+                netNumberOfDesktops = requested
+                recomputeRootWorkArea(notifyRootSubscribers = true)
             }
             propertyAtom == 39 || (netWmNameAtom > 0 && propertyAtom == netWmNameAtom) -> {
                 val charset = if (typeAtom == 31) Charsets.ISO_8859_1 else Charsets.UTF_8
@@ -7918,9 +7940,14 @@ class WinlatorXServer(
         val netWmStrutPartialAtom = atomsByName["_NET_WM_STRUT_PARTIAL"] ?: -1
         val motifHintsAtom = atomsByName["_MOTIF_WM_HINTS"] ?: -1
         val supportingWmCheckAtom = atomsByName["_NET_SUPPORTING_WM_CHECK"] ?: -1
+        val netNumberOfDesktopsAtom = atomsByName["_NET_NUMBER_OF_DESKTOPS"] ?: -1
         when {
             win.id == ROOT_WINDOW_ID && supportingWmCheckAtom > 0 && propAtom == supportingWmCheckAtom -> {
                 externalWmActive = false
+            }
+            win.id == ROOT_WINDOW_ID && netNumberOfDesktopsAtom > 0 && propAtom == netNumberOfDesktopsAtom -> {
+                netNumberOfDesktops = 1
+                recomputeRootWorkArea(notifyRootSubscribers = true)
             }
             propAtom == 39 -> {
                 win.wmName = ""

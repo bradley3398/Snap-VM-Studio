@@ -984,4 +984,129 @@ class LinuxFullMatrixAuditTest {
             emptyPrefix.deleteRecursively()
         }
     }
+
+    @Test
+    fun `X11 _NET_WORKAREA stays synchronized with _NET_NUMBER_OF_DESKTOPS for multi-workspace WMs`() {
+        val srv = WinlatorXServer(screenWidth = 1024, screenHeight = 768)
+        val root = srv.rootWindowForTest()!!
+        val workAreaAtom = srv.atomIdForName("_NET_WORKAREA")!!
+        val numDesktopsAtom = srv.atomIdForName("_NET_NUMBER_OF_DESKTOPS")!!
+        val cardinalAtom = srv.atomIdForName("CARDINAL") ?: 6
+
+        // Default single workspace => 4 CARDINALs (16 bytes)
+        assertEquals(16, root.properties[workAreaAtom]!!.data.size)
+
+        // WM sets _NET_NUMBER_OF_DESKTOPS = 2 => _NET_WORKAREA must contain 8 CARDINALs (32 bytes)
+        val twoBytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(2).array()
+        srv.applyWindowProperty(
+            win = root,
+            propertyAtom = numDesktopsAtom,
+            typeAtom = cardinalAtom,
+            format = 32,
+            finalData = twoBytes,
+            byteOrder = ByteOrder.LITTLE_ENDIAN
+        )
+        val wa2 = root.properties[workAreaAtom]!!.data
+        assertEquals("Expected 2 workareas (8 CARDINALs / 32 bytes)", 32, wa2.size)
+        val buf2 = ByteBuffer.wrap(wa2).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0, buf2.int)
+        assertEquals(0, buf2.int)
+        assertEquals(1024, buf2.int)
+        assertEquals(768, buf2.int)
+        assertEquals(0, buf2.int)
+        assertEquals(0, buf2.int)
+        assertEquals(1024, buf2.int)
+        assertEquals(768, buf2.int)
+
+        // Deleting _NET_NUMBER_OF_DESKTOPS resets back to 1 workarea (16 bytes)
+        srv.clearWindowProperty(root, numDesktopsAtom)
+        assertEquals(16, root.properties[workAreaAtom]!!.data.size)
+    }
+
+    @Test
+    fun `X11 server client log drops misleading Wine prefix and XFCE4 session avoids Thunar D-Bus race`() {
+        val x11Src = File("src/main/java/com/ruralerides/snapvm/engine/WinlatorXServer.kt").readText()
+        assertFalse("Generic X11 connection log must not say 'Wine X11 client'", x11Src.contains("Wine X11 client #"))
+        assertTrue("Generic X11 connection log must say 'X11 client #'", x11Src.contains("[SNAPVM-X11] X11 client #"))
+
+        val sessionMgrSrc = File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxDesktopSessionManager.kt").readText()
+        assertTrue(
+            "Session manager must avoid duplicating [SNAPVM-X11] prefix from WinlatorXServer",
+            sessionMgrSrc.contains("msg.startsWith(\"[SNAPVM-X11\")")
+        )
+
+        val xfceScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertShSyntaxOk("XFCE4 hardened session script", xfceScript)
+        assertTrue("XFCE4 script must poll _NET_SUPPORTING_WM_CHECK up to 6s (60 ticks)", xfceScript.contains("-lt 60"))
+        assertTrue("XFCE4 script must pre-start a single thunar --daemon", xfceScript.contains("thunar --daemon"))
+    }
+
+    @Test
+    fun `All distros and desktop environments use full non-stripped suites and install recommended packages`() {
+        val kali = SnapLinuxContainerEngine.DISTRO_CATALOG.first { it.id == "kali_rolling" }
+        assertTrue(
+            "Kali ARM64 primary rootfs must be full NetHunter archive",
+            kali.rootfsUrlArm64.contains("kali-nethunter-rootfs-full-arm64.tar.xz")
+        )
+
+        assertFalse(
+            "APT installPrefix must not pass --no-install-recommends",
+            SnapLinuxContainerEngine.PackageManagerKind.APT.installPrefix.contains("--no-install-recommends")
+        )
+
+        val xfceAptT1 = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            SnapLinuxContainerEngine.PackageManagerKind.APT
+        )
+        assertTrue("XFCE APT Tier 1 must include full xfce4-goodies", xfceAptT1.contains("xfce4-goodies"))
+
+        val lxqtAptT1 = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4,
+            SnapLinuxContainerEngine.PackageManagerKind.APT
+        )
+        assertTrue("LXQt APT Tier 1 must use full 'lxqt' metapackage", lxqtAptT1.contains("lxqt"))
+        assertFalse("LXQt APT Tier 1 must not use stripped 'lxqt-core'", lxqtAptT1.contains("lxqt-core"))
+
+        val mateAptT1 = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28,
+            SnapLinuxContainerEngine.PackageManagerKind.APT
+        )
+        assertTrue("MATE APT Tier 1 must use full 'mate-desktop-environment'", mateAptT1.contains("mate-desktop-environment"))
+        assertTrue("MATE APT Tier 1 must include 'mate-desktop-environment-extras'", mateAptT1.contains("mate-desktop-environment-extras"))
+        assertFalse("MATE APT Tier 1 must not use stripped 'mate-desktop-environment-core'", mateAptT1.contains("mate-desktop-environment-core"))
+
+        val kdeAptT1 = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA,
+            SnapLinuxContainerEngine.PackageManagerKind.APT
+        )
+        assertTrue("KDE APT Tier 1 must include full 'kde-standard'", kdeAptT1.contains("kde-standard"))
+        assertTrue("KDE APT Tier 1 must include Dolphin/Konsole/Kate/Okular", listOf("dolphin", "konsole", "kate", "okular").all { it in kdeAptT1 })
+
+        val cliAptT1 = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+            SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY,
+            SnapLinuxContainerEngine.PackageManagerKind.APT
+        )
+        assertTrue("Terminal profile must include full CLI workstation tools", listOf("vim", "tmux", "htop", "python3", "build-essential").all { it in cliAptT1 })
+
+        // Verify Tier 2 keeps full icons, gvfs-backends, and archive tools across all desktop profiles
+        val xfceAptT2 = SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(
+            SnapLinuxContainerEngine.PackageManagerKind.APT,
+            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("Full APT Tier 2 must include breeze-icon-theme", xfceAptT2.contains("breeze-icon-theme"))
+        assertTrue("Full APT Tier 2 must include gvfs-backends", xfceAptT2.contains("gvfs-backends"))
+        assertTrue("Full APT Tier 2 must include p7zip-full and unzip", xfceAptT2.contains("p7zip-full") && xfceAptT2.contains("unzip"))
+
+        val xfceScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "debian_trixie",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.APT,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertShSyntaxOk("Debian Trixie XFCE4 full install script", xfceScript)
+        assertFalse("Full APT install script must not pass --no-install-recommends", xfceScript.contains("--no-install-recommends"))
+        assertTrue("Full XFCE4 install script must include xfce4-goodies", xfceScript.contains("xfce4-goodies"))
+    }
 }
+

@@ -362,7 +362,7 @@ object SnapSystemReadinessAndSelfCheckEngine {
             .trim()
         val parts = mutableListOf<String>()
         if (pkgs.isNotEmpty()) {
-            parts += "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y --no-install-recommends $pkgs"
+            parts += "DEBIAN_FRONTEND=noninteractive apt-get update && apt-get install -y $pkgs"
         }
         if ("vscode" in selectedIds) {
             parts += "echo '[SnapLinux] Fetching VSCodium ARM64 tip: use Store or apt repo for VS Code/VSCodium'"

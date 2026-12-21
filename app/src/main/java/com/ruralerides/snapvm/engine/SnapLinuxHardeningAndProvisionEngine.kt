@@ -720,23 +720,29 @@ object SnapLinuxHardeningAndProvisionEngine {
             )
             when (desktopProfile) {
                 SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
-                    "xfce4", "xfwm4", "xfce4-panel", "xfdesktop4", "xfce4-terminal", "xfce4-settings",
-                    "exo-utils", "thunar", "mousepad"
+                    "xfce4", "xfce4-goodies", "xfwm4", "xfce4-panel", "xfdesktop4", "xfce4-terminal",
+                    "xfce4-settings", "xfce4-session", "exo-utils", "thunar", "mousepad", "ristretto", "galculator"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
-                    "lxqt-core", "openbox", "qterminal", "pcmanfm-qt", "featherpad"
+                    "lxqt", "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt",
+                    "lxqt-archiver", "pavucontrol-qt"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
-                    "mate-desktop-environment-core", "mate-terminal", "caja", "pluma"
+                    "mate-desktop-environment", "mate-desktop-environment-extras", "mate-terminal",
+                    "caja", "pluma", "engrampa", "atril", "eom", "mate-calc", "mate-system-monitor"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "kde-plasma-desktop", "konsole", "dolphin", "kate"
+                    "kde-standard", "kde-plasma-desktop", "konsole", "dolphin", "kate",
+                    "ark", "okular", "gwenview", "kcalc", "systemsettings"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
-                    "openbox", "i3", "xfce4-terminal", "thunar", "mousepad"
+                    "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "suckless-tools",
+                    "rofi", "xfce4-terminal", "thunar", "mousepad", "ristretto"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
-                    "bash", "curl", "git", "nano", "ca-certificates", "procps", "psmisc"
+                    "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                    "python3", "unzip", "zip", "tar", "gzip", "xz-utils", "file", "less",
+                    "openssh-client", "iproute2", "build-essential", "ca-certificates", "procps", "psmisc"
                 )
             }
         }
@@ -753,22 +759,28 @@ object SnapLinuxHardeningAndProvisionEngine {
             )
             when (desktopProfile) {
                 SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
-                    "xfce4", "xfwm4", "xfce4-panel", "xfdesktop", "xfce4-terminal", "thunar", "mousepad"
+                    "xfce4", "xfwm4", "xfce4-panel", "xfdesktop", "xfce4-terminal", "xfce4-settings",
+                    "thunar", "mousepad", "ristretto", "galculator"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
-                    "lxqt-session", "openbox", "qterminal", "pcmanfm-qt", "featherpad"
+                    "lxqt-session", "lxqt-panel", "lxqt-runner", "lxqt-config", "lxqt-themes",
+                    "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
-                    "mate-desktop-environment", "mate-terminal", "caja", "pluma"
+                    "mate-desktop-environment", "mate-terminal", "caja", "pluma",
+                    "engrampa", "atril", "eom", "mate-calc", "mate-system-monitor"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "plasma-desktop", "konsole", "dolphin"
+                    "plasma-desktop", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
-                    "openbox", "i3wm", "xfce4-terminal", "thunar"
+                    "openbox", "obconf", "tint2", "i3wm", "i3status", "i3lock", "dmenu",
+                    "rofi", "xfce4-terminal", "thunar", "mousepad", "ristretto"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
-                    "bash", "curl", "git", "nano", "ca-certificates", "procps", "psmisc"
+                    "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                    "python3", "unzip", "zip", "tar", "gzip", "xz", "file", "less",
+                    "openssh", "iproute2", "build-base", "ca-certificates", "procps", "psmisc"
                 )
             }
         }
@@ -785,22 +797,25 @@ object SnapLinuxHardeningAndProvisionEngine {
             )
             when (desktopProfile) {
                 SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
-                    "xfce4", "xfce4-terminal", "thunar", "mousepad"
+                    "xfce4", "xfce4-goodies", "xfce4-terminal", "thunar", "mousepad", "ristretto", "galculator"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
-                    "lxqt", "openbox", "qterminal", "pcmanfm-qt"
+                    "lxqt", "openbox", "qterminal", "pcmanfm-qt", "featherpad", "lximage-qt", "pavucontrol-qt"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
-                    "mate", "mate-terminal", "caja", "pluma"
+                    "mate", "mate-extra", "mate-terminal", "caja", "pluma", "engrampa", "atril", "eom"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "plasma-desktop", "konsole", "dolphin"
+                    "plasma", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
-                    "openbox", "i3-wm", "xfce4-terminal", "thunar"
+                    "openbox", "obconf", "tint2", "i3-wm", "i3status", "i3lock", "dmenu",
+                    "rofi", "xfce4-terminal", "thunar", "mousepad", "ristretto"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
-                    "bash", "curl", "git", "nano", "ca-certificates", "procps-ng", "psmisc"
+                    "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                    "python", "unzip", "zip", "tar", "gzip", "xz", "file", "less",
+                    "openssh", "iproute2", "base-devel", "ca-certificates", "procps-ng", "psmisc"
                 )
             }
         }
@@ -817,32 +832,38 @@ object SnapLinuxHardeningAndProvisionEngine {
             )
             when (desktopProfile) {
                 SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
-                    "@xfce-desktop-environment", "xfce4-terminal", "thunar", "mousepad"
+                    "@xfce-desktop-environment", "xfce4-terminal", "thunar", "mousepad", "ristretto", "galculator"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
-                    "@lxqt-desktop-environment", "openbox", "qterminal"
+                    "@lxqt-desktop-environment", "openbox", "qterminal", "pcmanfm-qt", "featherpad"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
-                    "@mate-desktop-environment", "mate-terminal", "caja"
+                    "@mate-desktop-environment", "mate-terminal", "caja", "pluma", "engrampa", "atril"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
-                    "@kde-desktop-environment", "konsole", "dolphin"
+                    "@kde-desktop-environment", "konsole", "dolphin", "kate", "ark", "okular", "gwenview", "kcalc"
                 ) + universalGui + qtXcbGlue).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
-                    "openbox", "i3", "xfce4-terminal", "thunar"
+                    "openbox", "obconf", "tint2", "i3", "i3status", "i3lock", "dmenu",
+                    "rofi", "xfce4-terminal", "thunar", "mousepad", "ristretto"
                 ) + universalGui).distinct()
                 SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
-                    "bash", "curl", "git", "nano", "ca-certificates", "procps-ng", "psmisc"
+                    "bash", "curl", "wget", "git", "vim", "nano", "tmux", "htop", "btop",
+                    "python3", "unzip", "zip", "tar", "gzip", "xz", "file", "less",
+                    "openssh-clients", "iproute", "gcc", "make", "ca-certificates", "procps-ng", "psmisc"
                 )
             }
         }
     }
 
     /**
-     * Tier 2: Pre-filtered optional desktop, plumbing, GPU, audio, and CLI power tools
-     * (never crashes boot if a single candidate is absent on a distro/release).
+     * Tier 2: Full desktop plumbing, icons, codecs, archives, GPU, audio, and CLI workstation tools
+     * (installed resiliently so one unavailable candidate on a release never blocks boot).
      */
-    fun tier2OptionalPlumbingPackages(pm: SnapLinuxContainerEngine.PackageManagerKind): List<String> = when (pm) {
+    fun tier2OptionalPlumbingPackages(
+        pm: SnapLinuxContainerEngine.PackageManagerKind,
+        desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile? = null
+    ): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> listOf(
             "x11-xserver-utils", "xkb-data", "xdg-utils", "desktop-file-utils", "shared-mime-info",
             "fontconfig", "fonts-dejavu-core", "fonts-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
@@ -855,7 +876,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
             "rofi", "conky-std", "flameshot", "mousepad", "galculator", "geany",
             "mesa-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
-            "ffmpeg", "htop", "btop", "fastfetch", "git", "curl", "wget",
+            "ffmpeg", "unzip", "zip", "p7zip-full", "xz-utils", "zstd", "bzip2",
+            "tar", "file", "less", "vim", "tmux", "openssh-client", "iproute2",
+            "htop", "btop", "fastfetch", "git", "curl", "wget",
             "python3", "zenity", "wmctrl", "xdotool", "sct"
         )
         SnapLinuxContainerEngine.PackageManagerKind.APK -> listOf(
@@ -867,7 +890,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             "poppler-utils", "xfce4-notifyd", "libnotify",
             "xfce4-clipman-plugin", "rofi", "conky", "mousepad", "galculator", "geany",
             "mesa-demos", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
-            "ffmpeg", "htop", "btop", "fastfetch", "git", "curl", "wget",
+            "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2",
+            "tar", "file", "less", "vim", "tmux", "openssh", "iproute2",
+            "htop", "btop", "fastfetch", "git", "curl", "wget",
             "python3", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> listOf(
@@ -879,8 +904,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
             "flameshot", "mousepad", "galculator", "geany", "mesa-utils", "vulkan-tools",
-            "libpulse", "pavucontrol", "ffmpeg", "htop", "btop", "fastfetch",
-            "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
+            "libpulse", "pavucontrol", "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2",
+            "tar", "file", "less", "vim", "tmux", "openssh", "iproute2",
+            "htop", "btop", "fastfetch", "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.DNF -> listOf(
             "xrandr", "xrdb", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
@@ -891,8 +917,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
             "glx-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
-            "ffmpeg", "htop", "btop", "fastfetch", "git", "curl", "wget",
-            "python3", "zenity", "wmctrl", "xdotool"
+            "ffmpeg", "unzip", "zip", "p7zip", "xz", "zstd", "bzip2",
+            "tar", "file", "less", "vim", "tmux", "openssh-clients", "iproute",
+            "htop", "btop", "fastfetch", "git", "curl", "wget", "python3", "zenity", "wmctrl", "xdotool"
         )
     }
 
@@ -966,7 +993,7 @@ object SnapLinuxHardeningAndProvisionEngine {
     ): String {
         val tier1 = tier1CoreDesktopPackages(desktopProfile, pm)
         val tier2 = if (includeTier2 && desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
-            tier2OptionalPlumbingPackages(pm)
+            tier2OptionalPlumbingPackages(pm, desktopProfile)
         } else {
             emptyList()
         }
@@ -1056,8 +1083,8 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("    '\n")
                 append("}\n\n")
 
-                append("APT_OPTS=\"-y --no-install-recommends -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"\n")
-                append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
+                append("APT_OPTS=\"-y -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"\n")
+                append("echo \"[SNAP-STAGE:2] Installing Full Desktop Suite (${desktopProfile.label})...\"\n")
                 append("TIER1_AVAIL=\$(apt_filter_avail ${tier1.joinToString(" ")} | tr '\\n' ' ')\n")
                 append("if [ -n \"\$TIER1_AVAIL\" ]; then\n")
                 append("    apt-get install \$APT_OPTS \$TIER1_AVAIL 2>&1\n")
@@ -1247,17 +1274,17 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("    sleep \$_try\n")
                 append("done\n")
                 append("[ \"\$DNF_OK\" = \"1\" ] || exit 10\n")
-                append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
-                append("dnf install -y --setopt=strict=0 --skip-broken --setopt=install_weak_deps=False ${tier1.joinToString(" ")} 2>&1\n")
+                append("echo \"[SNAP-STAGE:2] Installing Full Desktop Suite (${desktopProfile.label})...\"\n")
+                append("dnf install -y --setopt=strict=0 --skip-broken ${tier1.joinToString(" ")} 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
                     append("command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1 || exit 100\n")
                 }
                 if (includeTier2 && tier2.isNotEmpty()) {
-                    append("echo \"[SNAP-STAGE:3] Resolving Browser & Filtered Plumbing (single batched DNF install)...\"\n")
+                    append("echo \"[SNAP-STAGE:3] Resolving Browser & Full Plumbing (single batched DNF install)...\"\n")
                     append("for br in ${BROWSER_PRIORITY_DNF.joinToString(" ")}; do\n")
-                    append("    dnf install -y --setopt=install_weak_deps=False \"\$br\" 2>&1 && break\n")
+                    append("    dnf install -y \"\$br\" 2>&1 && break\n")
                     append("done\n")
-                    append("dnf install -y --setopt=strict=0 --skip-broken --setopt=install_weak_deps=False ${tier2.joinToString(" ")} 2>&1 || true\n")
+                    append("dnf install -y --setopt=strict=0 --skip-broken ${tier2.joinToString(" ")} 2>&1 || true\n")
                 }
                 append(buildPostInstallCacheRebuildSnippet())
                 append("exit 0\n")
@@ -1878,9 +1905,9 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("apt-get update 2>&1 || true\n")
                 append("AVAIL=\$(apt-cache policy ${pkgs.joinToString(" ")} 2>/dev/null | awk '/^[^[:space:]].*:$/ { p=\$1; sub(/:$/,\"\",p) } /Candidate:/ && \$2 != \"(none)\" && \$2 != \"\" && p != \"\" { print p; p=\"\" }' | tr '\\n' ' ')\n")
                 append("if [ -n \"\$AVAIL\" ]; then\n")
-                append("    apt-get install -y --no-install-recommends \$AVAIL 2>&1 || {\n")
+                append("    apt-get install -y \$AVAIL 2>&1 || {\n")
                 append("        for pkg in \$AVAIL; do\n")
-                append("            apt-get install -y --no-install-recommends \"\$pkg\" 2>&1 || true\n")
+                append("            apt-get install -y \"\$pkg\" 2>&1 || true\n")
                 append("        done\n")
                 append("    }\n")
                 append("fi\n")
@@ -1926,7 +1953,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             }
             SnapLinuxContainerEngine.PackageManagerKind.DNF -> buildString {
                 append("#!/bin/sh\nset +e\ndnf makecache -y 2>&1 || true\n")
-                append("dnf install -y --setopt=strict=0 --skip-broken --setopt=install_weak_deps=False ${pkgs.joinToString(" ")} 2>&1 || true\n")
+                append("dnf install -y --setopt=strict=0 --skip-broken ${pkgs.joinToString(" ")} 2>&1 || true\n")
                 append("exit 0\n")
             }
         }

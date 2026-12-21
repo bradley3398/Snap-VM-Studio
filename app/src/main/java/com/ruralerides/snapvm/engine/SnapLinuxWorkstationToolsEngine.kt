@@ -613,7 +613,7 @@ object SnapLinuxWorkstationToolsEngine {
         XFCE4_TRIXIE_PLUGINS.forEach { pkg ->
             appendLine("if apt-cache show '$pkg' >/dev/null 2>&1; then INSTALL_LIST=\"\$INSTALL_LIST $pkg\"; fi")
         }
-        appendLine("if [ -n \"\$INSTALL_LIST\" ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \$INSTALL_LIST; fi")
+        appendLine("if [ -n \"\$INSTALL_LIST\" ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y \$INSTALL_LIST; fi")
     }
 
     fun buildDynamicXfcePanelXml(installedPlugins: Set<String>): String {
