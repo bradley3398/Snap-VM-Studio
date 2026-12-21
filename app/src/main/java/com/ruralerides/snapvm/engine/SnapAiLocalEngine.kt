@@ -304,6 +304,12 @@ object SnapAiLocalEngine {
                 matchedSignature = "Signal 9 / Phantom Process",
                 recommendedAction = "Enable 'Disable child process restrictions' in Android Developer Options and set Battery to Unrestricted."
             )
+            low.contains("exists in filesystem") -> CrashAnalysisReport(
+                severity = "HIGH",
+                rootCauseTitle = "Pacman File Conflict (exists in filesystem)",
+                matchedSignature = "exists in filesystem",
+                recommendedAction = "Tap 'Repair Pacman / Keyring' to re-run Pacman with --overwrite '*' over pre-seeded files and complete desktop installation."
+            )
             low.contains("keyring is not writable") ||
                 low.contains("required key missing from keyring") ||
                 low.contains("unknown trust") ||
@@ -383,7 +389,7 @@ object SnapAiLocalEngine {
             SnapLinuxContainerEngine.PackageManagerKind.APT ->
                 "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git cmake build-essential curl libcurl4-openssl-dev ca-certificates"
             SnapLinuxContainerEngine.PackageManagerKind.PACMAN ->
-                "pacman -Sy --noconfirm git cmake base-devel curl"
+                "pacman -Sy --noconfirm --overwrite '*' git cmake base-devel curl"
             SnapLinuxContainerEngine.PackageManagerKind.DNF ->
                 "dnf install -y git cmake gcc-c++ make curl libcurl-devel"
         }

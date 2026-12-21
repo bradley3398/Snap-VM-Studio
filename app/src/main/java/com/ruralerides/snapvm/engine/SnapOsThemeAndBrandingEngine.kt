@@ -1099,14 +1099,14 @@ object SnapOsThemeAndBrandingEngine {
                     case "${'$'}PM" in
                       apk) apk update && apk add "${'$'}@" ;;
                       apt) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y "${'$'}@" ;;
-                      pacman) pacman -Sy --noconfirm "${'$'}@" ;;
+                      pacman) pacman -Sy --noconfirm --overwrite '*' "${'$'}@" ;;
                       dnf) dnf install -y "${'$'}@" ;;
                     esac ;;
                   update)
                     case "${'$'}PM" in
                       apk) apk update && apk upgrade ;;
                       apt) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y ;;
-                      pacman) pacman -Syu --noconfirm ;;
+                      pacman) pacman -Syu --noconfirm --overwrite '*' ;;
                       dnf) dnf upgrade -y ;;
                     esac ;;
                   catalog)

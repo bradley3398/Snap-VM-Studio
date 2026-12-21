@@ -1119,7 +1119,7 @@ object SnapLinuxPowerOsSuiteEngine {
                 elif command -v apk >/dev/null 2>&1; then
                   apk add firefox || apk add chromium
                 elif command -v pacman >/dev/null 2>&1; then
-                  pacman -Sy --noconfirm firefox
+                  pacman -Sy --noconfirm --overwrite '*' firefox
                 elif command -v dnf >/dev/null 2>&1; then
                   dnf install -y firefox
                 fi

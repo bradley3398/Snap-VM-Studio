@@ -359,25 +359,25 @@ object SnapStoreAndAppHubEngine {
         if (clean.isEmpty()) return "true"
         return when (pm) {
             SnapLinuxContainerEngine.PackageManagerKind.APT ->
-                "DEBIAN_FRONTEND=noninteractive apt-get remove -y ${clean.joinToString(" ")} && apt-get autoremove -y"
+                "DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true apt-get remove -y ${clean.joinToString(" ")} && DEBIAN_FRONTEND=noninteractive apt-get autoremove -y"
             SnapLinuxContainerEngine.PackageManagerKind.APK ->
-                "apk del ${clean.joinToString(" ")}"
+                "apk del --no-interactive ${clean.joinToString(" ")}"
             SnapLinuxContainerEngine.PackageManagerKind.PACMAN ->
                 "pacman -Rs --noconfirm ${clean.joinToString(" ")}"
             SnapLinuxContainerEngine.PackageManagerKind.DNF ->
-                "dnf remove -y ${clean.joinToString(" ")}"
+                "dnf remove -y --assumeyes ${clean.joinToString(" ")}"
         }
     }
 
     fun buildUpdateAllCommand(pm: SnapLinuxContainerEngine.PackageManagerKind): String = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT ->
-            "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"
+            "apt-get update && DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true apt-get upgrade -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
         SnapLinuxContainerEngine.PackageManagerKind.APK ->
-            "apk update && apk upgrade"
+            "apk update && apk upgrade --no-interactive"
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN ->
-            "pacman -Syu --noconfirm"
+            "pacman -Syu --noconfirm --ask=4 --overwrite '*'"
         SnapLinuxContainerEngine.PackageManagerKind.DNF ->
-            "dnf upgrade -y"
+            "dnf upgrade -y --assumeyes"
     }
 
     fun buildBrokenPackageRepairCommand(pm: SnapLinuxContainerEngine.PackageManagerKind): String =
@@ -403,6 +403,7 @@ object SnapStoreAndAppHubEngine {
             distroRoot = distro.rootDir,
             shellCommand = cmd,
             processTag = "snapstore_install_${itemTitle.take(16)}",
+            autoConfirmStdin = true,
             onLogLine = onLogLine
         )
         if (res.exitCode == 0) {
@@ -429,6 +430,7 @@ object SnapStoreAndAppHubEngine {
             distroRoot = distro.rootDir,
             shellCommand = cmd,
             processTag = "snapstore_remove_${itemTitle.take(16)}",
+            autoConfirmStdin = true,
             onLogLine = onLogLine
         )
     }
@@ -447,6 +449,7 @@ object SnapStoreAndAppHubEngine {
             distroRoot = distro.rootDir,
             shellCommand = cmd,
             processTag = "snapstore_update_all",
+            autoConfirmStdin = true,
             onLogLine = onLogLine
         )
     }
@@ -465,6 +468,7 @@ object SnapStoreAndAppHubEngine {
             distroRoot = distro.rootDir,
             shellCommand = cmd,
             processTag = "snapstore_repair",
+            autoConfirmStdin = true,
             onLogLine = onLogLine
         )
     }

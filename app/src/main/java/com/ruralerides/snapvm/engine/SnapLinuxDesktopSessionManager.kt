@@ -1702,7 +1702,10 @@ object SnapLinuxDesktopSessionManager {
     ): String {
         val low = logText.lowercase()
         val inferredPm = when {
-            low.contains("pacman") || low.contains("keyring is not writable") || low.contains("required key missing from keyring") ->
+            low.contains("pacman") ||
+                low.contains("keyring is not writable") ||
+                low.contains("required key missing from keyring") ||
+                low.contains("exists in filesystem") ->
                 SnapLinuxContainerEngine.PackageManagerKind.PACMAN
             low.contains("apk ") || low.contains("(apk)") ->
                 SnapLinuxContainerEngine.PackageManagerKind.APK
@@ -1720,6 +1723,8 @@ object SnapLinuxDesktopSessionManager {
             low.contains("dri2") && low.contains("failed") ||
             low.contains("freedreno") && (low.contains("error") || low.contains("fault") || low.contains("segfault"))
         return when {
+            low.contains("exists in filesystem") ->
+                "Pacman aborted because a pre-seeded desktop or config file already exists on disk. Tap '$repairLabel' to re-run Pacman with --overwrite '*' and finish installing the desktop."
             low.contains("keyring is not writable") ||
                 low.contains("required key missing from keyring") ||
                 low.contains("unknown trust") ||

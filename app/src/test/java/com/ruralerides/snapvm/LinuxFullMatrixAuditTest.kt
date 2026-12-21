@@ -1547,6 +1547,11 @@ class LinuxFullMatrixAuditTest {
             )
             assertTrue("In-guest PACMAN script must enforce SigLevel = Never", pacScript.contains("SigLevel = Never"))
             assertTrue("In-guest PACMAN script must clean gnupg locks/sockets", pacScript.contains("/etc/pacman.d/gnupg/S.*"))
+            assertTrue("In-guest PACMAN script must pass --overwrite '*' to prevent pre-seeded file conflicts", pacScript.contains("--overwrite '*'"))
+            assertTrue(
+                "PackageManagerKind.PACMAN installPrefix must include --overwrite '*'",
+                SnapLinuxContainerEngine.PackageManagerKind.PACMAN.installPrefix.contains("--overwrite '*'")
+            )
             assertShSyntaxOk("pacman_keyring_hardened_install.sh", pacScript)
         } finally {
             root.deleteRecursively()
@@ -1554,7 +1559,7 @@ class LinuxFullMatrixAuditTest {
     }
 
     @Test
-    fun `Recovery Watchdog repair label is PM-aware and SnapAI diagnoses pacman keyring errors without GPU false positive`() {
+    fun `Recovery Watchdog repair label is PM-aware and SnapAI diagnoses pacman keyring and file conflict errors without GPU false positive`() {
         assertEquals(
             "Repair APT/DPKG",
             SnapLinuxDesktopSessionManager.repairActionLabel(SnapLinuxContainerEngine.PackageManagerKind.APT)
@@ -1605,8 +1610,75 @@ class LinuxFullMatrixAuditTest {
         )
         assertTrue("Hint must mention Pacman keyring & Repair Pacman / Keyring, got: $hint", hint.contains("Repair Pacman / Keyring"))
         assertFalse("Must NOT falsely report GPU driver mismatch on libglib/libglvnd package names", hint.contains("GPU driver mismatch", ignoreCase = true))
+
+        val liveConflictLog = """
+            thunar: /usr/share/applications/thunar.desktop exists in filesystem
+            Errors occurred, no packages were upgraded.
+            [SnapLinux ERROR] Core XFCE4 Full Desktop install failed (exit=100). Tap 'Repair Pacman / Keyring' or 'Retry Provision'.
+        """.trimIndent()
+        val conflictReport = com.ruralerides.snapvm.engine.SnapAiLocalEngine.analyzeCrashLog(liveConflictLog)
+        assertEquals("HIGH", conflictReport.severity)
+        assertTrue("Expected Pacman File Conflict title, got: ${conflictReport.rootCauseTitle}", conflictReport.rootCauseTitle.contains("File Conflict", ignoreCase = true))
+        val conflictHint = SnapLinuxDesktopSessionManager.diagnoseLinuxCrashHeuristics(
+            liveConflictLog,
+            SnapLinuxContainerEngine.PackageManagerKind.PACMAN
+        )
+        assertTrue("Conflict hint must explain --overwrite '*' and Repair Pacman / Keyring, got: $conflictHint", conflictHint.contains("--overwrite") && conflictHint.contains("Repair Pacman / Keyring"))
+    }
+
+    @Test
+    fun `All package managers and PRoot installers run fully non-interactive with automatic yes confirmation`() {
+        val aptScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "debian_13",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.APT,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("APT must export DEBIAN_FRONTEND=noninteractive", aptScript.contains("DEBIAN_FRONTEND=noninteractive"))
+        assertTrue("APT must export DEBCONF_NONINTERACTIVE_SEEN=true", aptScript.contains("DEBCONF_NONINTERACTIVE_SEEN=true"))
+        assertTrue("APT must pass -y and --force-confold", aptScript.contains("-y") && aptScript.contains("--force-confold"))
+        assertShSyntaxOk("apt_autoyes.sh", aptScript)
+
+        val pacScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "arch_linux",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.PACMAN,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("Pacman must pass --noconfirm", pacScript.contains("--noconfirm"))
+        assertTrue("Pacman must pass --ask=4 to auto-confirm conflict removals", pacScript.contains("--ask=4"))
+        assertTrue("Pacman must pass --overwrite '*'", pacScript.contains("--overwrite '*'"))
+        assertShSyntaxOk("pacman_autoyes.sh", pacScript)
+
+        val apkScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "alpine",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.APK,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("APK must pass --no-interactive", apkScript.contains("--no-interactive"))
+        assertShSyntaxOk("apk_autoyes.sh", apkScript)
+
+        val dnfScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "fedora",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.DNF,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertTrue("DNF must pass -y --assumeyes", dnfScript.contains("-y --assumeyes"))
+        assertShSyntaxOk("dnf_autoyes.sh", dnfScript)
+
+        assertTrue(SnapLinuxContainerEngine.PackageManagerKind.APT.installPrefix.contains("DEBCONF_NONINTERACTIVE_SEEN=true"))
+        assertTrue(SnapLinuxContainerEngine.PackageManagerKind.PACMAN.installPrefix.contains("--ask=4"))
+        assertTrue(SnapLinuxContainerEngine.PackageManagerKind.APK.installPrefix.contains("--no-interactive"))
+        assertTrue(SnapLinuxContainerEngine.PackageManagerKind.DNF.installPrefix.contains("--assumeyes"))
+
+        val containerSrc = File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt")
+            .takeIf { it.isFile }
+            ?: File("app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxContainerEngine.kt")
+        val text = containerSrc.readText()
+        assertTrue("PRoot script runner must auto-confirm stdin by default", text.contains("autoConfirmStdin: Boolean = true"))
+        assertTrue("PRoot runner must write y\\n lines and close stdin", text.contains("stdin.write(\"y\\n\".repeat(128)"))
     }
 }
+
+
 
 
 

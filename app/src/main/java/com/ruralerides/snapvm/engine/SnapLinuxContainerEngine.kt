@@ -73,26 +73,26 @@ object SnapLinuxContainerEngine {
         APT(
             binary = "apt-get",
             updateCmd = "apt-get update",
-            installPrefix = "DEBIAN_FRONTEND=noninteractive apt-get install -y",
-            repairCmd = "dpkg --configure -a && apt-get -f install -y"
+            installPrefix = "DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold",
+            repairCmd = "DEBIAN_FRONTEND=noninteractive dpkg --configure -a --force-confdef --force-confold && DEBIAN_FRONTEND=noninteractive apt-get -f install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
         ),
         PACMAN(
             binary = "pacman",
             updateCmd = "pacman -Sy --noconfirm",
-            installPrefix = "pacman -S --noconfirm --needed",
-            repairCmd = "rm -f /var/lib/pacman/db.lck && pacman -Syyu --noconfirm"
+            installPrefix = "pacman -S --noconfirm --ask=4 --needed --overwrite '*'",
+            repairCmd = "rm -f /var/lib/pacman/db.lck && pacman -Syyu --noconfirm --ask=4 --overwrite '*'"
         ),
         DNF(
             binary = "dnf",
             updateCmd = "dnf makecache -y",
-            installPrefix = "dnf install -y",
-            repairCmd = "dnf distro-sync -y --allowerasing"
+            installPrefix = "dnf install -y --assumeyes",
+            repairCmd = "dnf distro-sync -y --assumeyes --allowerasing"
         ),
         APK(
             binary = "apk",
             updateCmd = "apk update",
-            installPrefix = "apk add --no-cache",
-            repairCmd = "apk fix"
+            installPrefix = "apk add --no-cache --no-interactive",
+            repairCmd = "apk fix --no-interactive"
         )
     }
 
@@ -1895,6 +1895,7 @@ object SnapLinuxContainerEngine {
         config: SnapLinuxContainerConfigStore.SnapLinuxContainerConfig? = null,
         isAdrenoGpu: Boolean = false,
         extraEnv: Map<String, String> = emptyMap(),
+        autoConfirmStdin: Boolean = true,
         onLogLine: (String) -> Unit = {}
     ): ProotCommandResult = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
@@ -1928,6 +1929,15 @@ object SnapLinuxContainerEngine {
                 applySanitizedProotEnv(pb.environment(), hostEnv)
                 val started = pb.start()
                 proc = started
+                // Auto-answer any unexpected [y/N] or [Y/n] stdin prompt and close stdin so non-interactive installs never hang
+                runCatching {
+                    started.outputStream.use { stdin ->
+                        if (autoConfirmStdin) {
+                            stdin.write("y\n".repeat(128).toByteArray(Charsets.US_ASCII))
+                            stdin.flush()
+                        }
+                    }
+                }
                 val wid = "${processTag}_${System.currentTimeMillis()}"
                 watchId = wid
                 SessionProcessWatchdog.register(
@@ -1988,6 +1998,7 @@ object SnapLinuxContainerEngine {
         shellCommand: String,
         processTag: String = "snaplinux_cmd",
         extraEnv: Map<String, String> = emptyMap(),
+        autoConfirmStdin: Boolean = false,
         onLogLine: (String) -> Unit = {}
     ): ProotCommandResult = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
@@ -2033,6 +2044,14 @@ object SnapLinuxContainerEngine {
             applySanitizedProotEnv(pb.environment(), hostEnv)
             val started = pb.start()
             proc = started
+            runCatching {
+                started.outputStream.use { stdin ->
+                    if (autoConfirmStdin) {
+                        stdin.write("y\n".repeat(128).toByteArray(Charsets.US_ASCII))
+                        stdin.flush()
+                    }
+                }
+            }
             val wid = "${processTag}_${System.currentTimeMillis()}"
             watchId = wid
             SessionProcessWatchdog.register(
