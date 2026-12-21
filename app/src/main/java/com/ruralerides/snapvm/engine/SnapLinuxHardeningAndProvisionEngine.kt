@@ -53,6 +53,18 @@ object SnapLinuxHardeningAndProvisionEngine {
         "http://ftp.us.debian.org/debian"
     )
     const val UBUNTU_ARM64_PORTS_MIRROR = "http://ports.ubuntu.com/ubuntu-ports"
+    val ARCH_ARM_OFFICIAL_MIRRORS: List<String> = listOf(
+        "http://ca.us.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://fl.us.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://mi.us.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://va.us.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://de.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://de3.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://dk.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://fr.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://tw.mirror.archlinuxarm.org/\$arch/\$repo",
+        "http://mirror.archlinuxarm.org/\$arch/\$repo"
+    )
 
     val BROWSER_PRIORITY_APT: List<String> = listOf(
         "firefox-esr",
@@ -631,7 +643,36 @@ object SnapLinuxHardeningAndProvisionEngine {
         if (changed) {
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/pacman.conf", lines.joinToString("\n").trimEnd() + "\n")
         }
-        return changed
+        val mirrorChanged = ensureArchArmMirrorlist(distroRoot)
+        return changed || mirrorChanged
+    }
+
+    /**
+     * Ensures `/etc/pacman.d/mirrorlist` inside an Arch Linux ARM rootfs contains multiple official
+     * Arch Linux ARM mirrors so Pacman automatically fails over when `mirror.archlinuxarm.org`
+     * redirects to a lagging/404 mirror.
+     */
+    fun ensureArchArmMirrorlist(distroRoot: File): Boolean {
+        val ml = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/pacman.d/mirrorlist")
+        if (!ml.parentFile!!.exists() && !ml.isFile) return false
+        val existing = if (ml.isFile && !Files.isSymbolicLink(ml.toPath())) {
+            runCatching { ml.readText(Charsets.UTF_8) }.getOrDefault("")
+        } else {
+            ""
+        }
+        val activeServers = existing.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("Server") && it.contains("=") }
+            .toList()
+        if (activeServers.size >= 3) return false
+        val content = buildString {
+            append("# Official Arch Linux ARM Multi-Mirror List (SnapVM Studio — 404 failover)\n")
+            ARCH_ARM_OFFICIAL_MIRRORS.forEach { url ->
+                append("Server = $url\n")
+            }
+        }
+        RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/pacman.d/mirrorlist", content)
+        return true
     }
 
     /**
@@ -1222,30 +1263,62 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("    sed -i 's|^#DisableSandbox|DisableSandbox|; s|^CheckSpace|#CheckSpace|' /etc/pacman.conf 2>/dev/null || true\n")
                 append("    grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\\[options\\]/a DisableSandbox' /etc/pacman.conf 2>/dev/null || true\n")
                 append("fi\n")
-                append("echo \"[SNAP-STAGE:1] Syncing Pacman databases (with retry)...\"\n")
+                append("snap_ensure_arch_mirrors() {\n")
+                append("    if [ -d /etc/pacman.d ]; then\n")
+                append("        _srv_cnt=\$(grep -Ec '^[[:space:]]*Server[[:space:]]*=' /etc/pacman.d/mirrorlist 2>/dev/null || echo 0)\n")
+                append("        if [ \"\$_srv_cnt\" -lt 3 ]; then\n")
+                append("            cat > /etc/pacman.d/mirrorlist <<'SNAP_MIRROR_EOF'\n")
+                append("# Official Arch Linux ARM Multi-Mirror List (SnapVM Studio — 404 failover)\n")
+                ARCH_ARM_OFFICIAL_MIRRORS.forEach { url ->
+                    append("Server = $url\n")
+                }
+                append("SNAP_MIRROR_EOF\n")
+                append("            echo \"[SnapLinux] Enabled multi-mirror Arch Linux ARM failover list (${ARCH_ARM_OFFICIAL_MIRRORS.size} official mirrors).\"\n")
+                append("        fi\n")
+                append("    fi\n")
+                append("}\n")
+                append("snap_rotate_arch_mirror() {\n")
+                append("    if [ -f /etc/pacman.d/mirrorlist ]; then\n")
+                append("        _first=\$(grep -m1 -E '^[[:space:]]*Server[[:space:]]*=' /etc/pacman.d/mirrorlist 2>/dev/null || true)\n")
+                append("        if [ -n \"\$_first\" ]; then\n")
+                append("            awk -v first=\"\$_first\" '!dropped && \$0 == first { dropped=1; next } { print } END { print first }' /etc/pacman.d/mirrorlist > /etc/pacman.d/mirrorlist.tmp && mv -f /etc/pacman.d/mirrorlist.tmp /etc/pacman.d/mirrorlist\n")
+                append("            echo \"[SnapLinux WARN] Rotated stale/404 Arch ARM mirror to end: \$_first\"\n")
+                append("        fi\n")
+                append("    fi\n")
+                append("}\n")
+                append("snap_ensure_arch_mirrors\n")
+                append("echo \"[SNAP-STAGE:1] Force-syncing Pacman databases (multi-mirror retry)...\"\n")
                 append("if ! pgrep -x pacman >/dev/null 2>&1; then rm -f /var/lib/pacman/db.lck; fi\n")
                 append("PAC_OK=0\n")
-                append("for _try in 1 2 3; do\n")
-                append("    if pacman -Sy --noconfirm 2>&1; then PAC_OK=1; break; fi\n")
+                append("for _try in 1 2 3 4; do\n")
+                append("    if pacman -Syy --noconfirm 2>&1; then PAC_OK=1; break; fi\n")
+                append("    snap_rotate_arch_mirror\n")
                 append("    sleep \$_try\n")
                 append("done\n")
                 append("[ \"\$PAC_OK\" = \"1\" ] || exit 10\n")
                 append("PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null)\n\"\n")
                 append("pac_has_pkg() { case \"\$1\" in *\"\n\$2\n\"*) return 0 ;; *) return 1 ;; esac; }\n")
-                append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
+                append("echo \"[SNAP-STAGE:2] Installing Full Desktop Suite (${desktopProfile.label})...\"\n")
                 append("pacman -S --noconfirm --needed ${tier1.joinToString(" ")} 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
                     append("if ! command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1; then\n")
-                    append("    T1_AVAIL=\"\"\n")
-                    append("    for pkg in ${tier1.joinToString(" ")}; do\n")
-                    append("        if pac_has_pkg \"\$PAC_INDEX\" \"\$pkg\"; then T1_AVAIL=\"\$T1_AVAIL \$pkg\"; fi\n")
+                    append("    for _mtry in 1 2 3; do\n")
+                    append("        echo \"[SnapLinux WARN] Rotating Arch ARM mirror and refreshing DB (attempt \$_mtry/3)...\"\n")
+                    append("        snap_rotate_arch_mirror\n")
+                    append("        pacman -Syy --noconfirm 2>&1 || true\n")
+                    append("        PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null)\n\"\n")
+                    append("        T1_AVAIL=\"\"\n")
+                    append("        for pkg in ${tier1.joinToString(" ")}; do\n")
+                    append("            if pac_has_pkg \"\$PAC_INDEX\" \"\$pkg\"; then T1_AVAIL=\"\$T1_AVAIL \$pkg\"; fi\n")
+                    append("        done\n")
+                    append("        if [ -n \"\$T1_AVAIL\" ]; then pacman -S --noconfirm --needed \$T1_AVAIL 2>&1; fi\n")
+                    append("        if command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1; then break; fi\n")
                     append("    done\n")
-                    append("    if [ -n \"\$T1_AVAIL\" ]; then pacman -S --noconfirm --needed \$T1_AVAIL 2>&1; fi\n")
                     append("fi\n")
                     append("command -v ${desktopProfile.binaryCheckName} >/dev/null 2>&1 || exit 100\n")
                 }
                 if (includeTier2 && tier2.isNotEmpty()) {
-                    append("echo \"[SNAP-STAGE:3] Resolving Browser & Filtered Plumbing (single batched Pacman install)...\"\n")
+                    append("echo \"[SNAP-STAGE:3] Resolving Browser & Full Plumbing (single batched Pacman install)...\"\n")
                     append("BROWSER_PKG=\"\"\n")
                     append("for br in ${BROWSER_PRIORITY_PACMAN.joinToString(" ")}; do\n")
                     append("    if pac_has_pkg \"\$PAC_INDEX\" \"\$br\"; then BROWSER_PKG=\"\$br\"; break; fi\n")
@@ -1342,7 +1415,7 @@ object SnapLinuxHardeningAndProvisionEngine {
         SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf("mate-session", "marco", "mate-panel")
         SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf("startplasma-x11", "kwin_x11", "plasmashell")
         SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf("openbox")
-        SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf("sh")
+        SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf("sh", "git", "curl")
     }
 
     fun findGdkPixbufLoadersCache(distroRoot: File): File? {
@@ -1422,6 +1495,12 @@ object SnapLinuxHardeningAndProvisionEngine {
             addCheck("infra_pixbuf_cache", "gdk-pixbuf loaders.cache", pixbufCache != null, pixbufCache?.name ?: "missing", "GUI Infra")
             val fcOk = hasFontconfigCache(distroRoot)
             addCheck("infra_fontconfig_cache", "fontconfig cache", fcOk, if (fcOk) "present" else "missing", "GUI Infra")
+        } else {
+            requiredCoreBinariesForProfile(desktopProfile).forEach { bin ->
+                val present = SnapLinuxContainerEngine.hasGuestBinary(distroRoot, bin)
+                if (!present) missingBins += bin
+                addCheck("cli_bin_$bin", bin, present, if (present) "installed" else "missing", "CLI Tools")
+            }
         }
 
         // 3. Runtime config hygiene
@@ -1541,9 +1620,6 @@ object SnapLinuxHardeningAndProvisionEngine {
         distroRoot: File,
         desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile
     ): Boolean {
-        if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
-            return SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "sh")
-        }
         val marker = File(distroRoot, WARM_BOOT_MARKER_GUEST_PATH.trimStart('/'))
         if (!marker.isFile) return false
         val props = readWarmBootProps(marker)
@@ -1551,6 +1627,13 @@ object SnapLinuxHardeningAndProvisionEngine {
         val manifestDe = props["DESKTOP_PROFILE_ID"] ?: props["de"] ?: ""
         if (manifestVer < WARM_BOOT_SCHEMA_VERSION || !manifestDe.equals(desktopProfile.id, ignoreCase = true)) {
             return false
+        }
+        if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
+            if (requiredCoreBinariesForProfile(desktopProfile).any { !SnapLinuxContainerEngine.hasGuestBinary(distroRoot, it) }) {
+                return false
+            }
+            if (parseDpkgUnconfiguredPackages(distroRoot).isNotEmpty()) return false
+            return true
         }
         if (!SnapLinuxContainerEngine.hasGuestBinary(distroRoot, desktopProfile.binaryCheckName)) return false
         if (requiredCoreBinariesForProfile(desktopProfile).any { !SnapLinuxContainerEngine.hasGuestBinary(distroRoot, it) }) return false

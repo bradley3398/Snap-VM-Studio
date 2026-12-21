@@ -1795,7 +1795,8 @@ class Box64FexTranslationEngine : VirtualizationEngine {
                     prefixDir = prefixDir,
                     env = env,
                     preferArm64Ec = true,
-                    enableAvx = true
+                    enableAvx = true,
+                    filesDir = context.filesDir
                 )
             } else {
                 env.remove("HODLL")

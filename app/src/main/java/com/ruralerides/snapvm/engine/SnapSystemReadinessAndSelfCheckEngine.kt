@@ -147,8 +147,10 @@ object SnapSystemReadinessAndSelfCheckEngine {
         val signal9 = SnapDeckAndSiliconEngine.inspectPhantomProcessStatus(context)
         val prootExists = runCatching {
             val nativePath = context.applicationInfo?.nativeLibraryDir
-            if (nativePath.isNullOrBlank()) false
-            else File(nativePath).listFiles()?.any { it.name.contains("proot", ignoreCase = true) } == true
+            SnapLinuxContainerEngine.findProotBinary(context.filesDir, nativePath) != null || (
+                !nativePath.isNullOrBlank() &&
+                    File(nativePath).listFiles()?.any { it.name.contains("proot", ignoreCase = true) && it.length() > 0L } == true
+                )
         }.getOrDefault(false)
         val pageSize = runCatching {
             android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE)
@@ -223,7 +225,7 @@ object SnapSystemReadinessAndSelfCheckEngine {
             id = "proot_runtime",
             title = "ARM64 PRoot Runtime",
             severity = if (readiness.arm64ProotAvailable) CheckSeverity.PASS else CheckSeverity.WARN,
-            detail = if (readiness.arm64ProotAvailable) "Native PRoot binary present in jniLibs." else "PRoot binary not detected in nativeLibraryDir."
+            detail = if (readiness.arm64ProotAvailable) "Verified ARM64 PRoot binary ready." else "PRoot binary not yet downloaded (auto-downloads on first Linux launch)."
         )
 
         // 2. X11 / VNC disjoint port pools
@@ -306,9 +308,13 @@ object SnapSystemReadinessAndSelfCheckEngine {
         )
 
         // 8. Universal Required-Files Manifest across QEMU, Wine & SnapLinux
+        val firstLinuxRoot = runCatching {
+            SnapLinuxContainerEngine.listInstalledDistros(filesDir).firstOrNull()?.rootDir
+        }.getOrNull()
         val integrity = SnapAssetIntegrityEngine.auditAllEngines(
             filesDir = filesDir,
-            nativeLibraryDir = runCatching { File(context.applicationInfo.nativeLibraryDir) }.getOrNull()
+            nativeLibraryDir = runCatching { File(context.applicationInfo.nativeLibraryDir) }.getOrNull(),
+            linuxRootDir = firstLinuxRoot
         )
         items += SelfCheckItem(
             id = "universal_asset_integrity",

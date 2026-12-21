@@ -856,12 +856,26 @@ fun SnapSuiteDashboardSheet(
                                         scope.launch {
                                             val report = withContext(Dispatchers.IO) {
                                                 runCatching {
-                                                    java.io.File(context.filesDir, "qemu_bios").mkdirs()
+                                                    com.ruralerides.snapvm.engine.QemuFirmwareManager.ensureFirmwareExtracted(context)
                                                     java.io.File(context.filesDir, "SnapShared/VmExchange").mkdirs()
                                                     com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine.auditAndRewirePrefix(
                                                         filesDir = context.filesDir,
                                                         prefixDir = null
                                                     )
+                                                    val liveDns = runCatching {
+                                                        com.ruralerides.snapvm.engine.AndroidHostDnsSync.readActiveHostDnsServers(context)
+                                                    }.getOrDefault(emptyList())
+                                                    com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.listInstalledDistros(context.filesDir).forEach { inst ->
+                                                        runCatching {
+                                                            val pm = com.ruralerides.snapvm.engine.SnapLinuxContainerEngine.detectPackageManager(inst.rootDir, inst.distro.pkgManager)
+                                                            com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                                                                distroRoot = inst.rootDir,
+                                                                distroId = inst.distro.id,
+                                                                pkgManager = pm,
+                                                                liveDnsServers = liveDns
+                                                            )
+                                                        }
+                                                    }
                                                     SnapSystemReadinessAndSelfCheckEngine.runFullSystemSelfCheck(context)
                                                 }.getOrNull()
                                             }

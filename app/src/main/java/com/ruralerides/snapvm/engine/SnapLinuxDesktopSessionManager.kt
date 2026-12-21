@@ -1144,6 +1144,22 @@ object SnapLinuxDesktopSessionManager {
                 return@launch
             }
 
+            // 3b. Pre-launch Rootfs Integrity Guard — fail fast with actionable guidance if rootfs archive was incomplete
+            val rootfsHasCoreShell = SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, "sh") ||
+                SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, "bash") ||
+                SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, "busybox")
+            if (!effectiveInstance.rootDir.isDirectory || !rootfsHasCoreShell) {
+                val errMsg = "Container rootfs '${effectiveInstance.displayTitle}' is missing core shell (/bin/sh). Re-download or re-extract the distro rootfs before launching."
+                _state.value = _state.value.copy(
+                    phase = DesktopPhase.ERROR,
+                    earlyCrashDetected = true,
+                    lastErrorSummary = errMsg,
+                    statusMessage = errMsg
+                )
+                appendLog("[SnapLinux ERROR] $errMsg")
+                return@launch
+            }
+
             // 4. Refresh live Android DNS, hardened APT/tmp/shm, machine-id, HiDPI, Theme & Power-OS Suite
             val liveDns = AndroidHostDnsSync.readActiveHostDnsServers(context)
             SnapLinuxContainerConfigStore.saveConfig(effectiveInstance.containerDir, effectiveConfig)
@@ -1167,19 +1183,20 @@ object SnapLinuxDesktopSessionManager {
             appendLog("[SnapOS-Theme] Applied ${effectiveConfig.themeId.displayName} + ${effectiveConfig.desktopLayout.label} borderless layout (DNS=${liveDns.joinToString(",")}).")
 
             // 5. Instant 2-Second Warm Boot vs. Resilient 3-Tier First-Time Installer!
-            val preBootAudit = if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
-                SnapLinuxHardeningAndProvisionEngine.auditContainerIntegrity(effectiveInstance)
-            } else null
-            val needsDesktopInstall = desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
-                !SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(effectiveInstance.rootDir, desktopProfile)
+            val preBootAudit = SnapLinuxHardeningAndProvisionEngine.auditContainerIntegrity(effectiveInstance)
+            val needsDesktopInstall = !SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(effectiveInstance.rootDir, desktopProfile)
 
             if (needsDesktopInstall) {
                 val pm = SnapLinuxContainerEngine.detectPackageManager(effectiveInstance.rootDir, effectiveInstance.distro.pkgManager)
-                val failSummary = preBootAudit?.checks?.filter { !it.passed }?.take(5)?.joinToString(", ") { it.label }.orEmpty()
+                val failSummary = preBootAudit.checks.filter { !it.passed }.take(5).joinToString(", ") { it.label }
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.INSTALLING_DESKTOP,
                     bootStageIndex = 3,
-                    bootStageLabel = "Preparing Core Desktop (${pm.binary})",
+                    bootStageLabel = if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
+                        "Preparing Full CLI Workstation (${pm.binary})"
+                    } else {
+                        "Preparing Core Desktop (${pm.binary})"
+                    },
                     statusMessage = "Running resilient 3-tier ${desktopProfile.label} installer (${pm.binary})..."
                 )
                 appendLog("[SnapLinux] Warm-boot integrity gate triggered install/repair (${pm.binary})${if (failSummary.isNotEmpty()) " — checks: $failSummary" else ""} with wake-lock...")
@@ -1215,12 +1232,18 @@ object SnapLinuxDesktopSessionManager {
                         }
                     }
 
-                    val binaryReady = SnapLinuxContainerEngine.hasGuestBinary(
-                        effectiveInstance.rootDir,
-                        desktopProfile.binaryCheckName
-                    )
+                    val binaryReady = if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
+                        SnapLinuxHardeningAndProvisionEngine.requiredCoreBinariesForProfile(desktopProfile)
+                            .all { SnapLinuxContainerEngine.hasGuestBinary(effectiveInstance.rootDir, it) }
+                    } else {
+                        SnapLinuxContainerEngine.hasGuestBinary(
+                            effectiveInstance.rootDir,
+                            desktopProfile.binaryCheckName
+                        )
+                    }
                     if (installResult.exitCode != 0 && !binaryReady) {
-                        val errMsg = "Core desktop install failed (exit=${installResult.exitCode}). Tap 'Repair APT/DPKG' or 'Retry Provision'."
+                        val repairHint = if (pm == SnapLinuxContainerEngine.PackageManagerKind.APT) "Tap 'Repair APT/DPKG'" else "Tap 'Repair (${pm.binary})'"
+                        val errMsg = "Core ${desktopProfile.label} install failed (exit=${installResult.exitCode}). $repairHint or 'Retry Provision'."
                         _state.value = _state.value.copy(
                             phase = DesktopPhase.ERROR,
                             earlyCrashDetected = true,
@@ -1229,6 +1252,16 @@ object SnapLinuxDesktopSessionManager {
                         )
                         appendLog("[SnapLinux ERROR] $errMsg")
                         return@launch
+                    }
+
+                    // Refresh hardened /etc/*, PulseAudio client.conf, and GLib keyfile settings BEFORE postAudit!
+                    runCatching {
+                        SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(
+                            distroRoot = effectiveInstance.rootDir,
+                            distroId = effectiveInstance.distro.id,
+                            pkgManager = pm,
+                            liveDnsServers = liveDns
+                        )
                     }
 
                     // Verify full post-install integrity BEFORE stamping /etc/snapos-desktop-ready!
@@ -1241,7 +1274,8 @@ object SnapLinuxDesktopSessionManager {
                     )
                     val postGuiOk = postAudit.missingDeBinaries.isEmpty() &&
                         postAudit.unconfiguredDpkgPackages.isEmpty() &&
-                        postAudit.checks.filter { it.category == "GUI Infra" }.all { it.passed }
+                        (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY ||
+                            postAudit.checks.filter { it.category == "GUI Infra" }.all { it.passed })
                     if (postGuiOk) {
                         SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(
                             distroRoot = effectiveInstance.rootDir,

@@ -1221,14 +1221,18 @@ object SnapLinuxContainerEngine {
         if (!distroRoot.isDirectory) return false
         val probeFiles = listOf(
             File(distroRoot, "bin/sh"),
+            File(distroRoot, "usr/bin/sh"),
             File(distroRoot, "bin/busybox"),
             File(distroRoot, "usr/bin/env"),
             File(distroRoot, "bin/bash"),
+            File(distroRoot, "usr/bin/bash"),
             File(distroRoot, "etc/os-release"),
             File(distroRoot, "etc/alpine-release"),
             File(distroRoot, "etc/debian_version")
         )
-        return probeFiles.any { it.exists() || Files.isSymbolicLink(it.toPath()) }
+        return probeFiles.any { f ->
+            runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false) || (f.isFile && f.length() > 0L)
+        }
     }
 
     /**
@@ -1246,13 +1250,14 @@ object SnapLinuxContainerEngine {
 
     /**
      * Checks if a given executable binary exists inside the Linux rootfs (`/usr/bin`, `/bin`, `/usr/local/bin`, `/sbin`).
+     * Preserves guest-absolute symlinks (which appear dangling on the Android host) while rejecting 0-byte truncated files.
      */
     fun hasGuestBinary(distroRoot: File, binaryName: String): Boolean {
         val clean = binaryName.substringAfterLast('/')
         val searchDirs = listOf("usr/bin", "bin", "usr/local/bin", "usr/sbin", "sbin")
         return searchDirs.any { dir ->
             val f = File(distroRoot, "$dir/$clean")
-            f.exists() || runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+            runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false) || (f.isFile && f.length() > 0L)
         }
     }
 

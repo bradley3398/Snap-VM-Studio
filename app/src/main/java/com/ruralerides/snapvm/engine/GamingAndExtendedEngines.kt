@@ -1140,7 +1140,8 @@ class FexWineDxvkGamingEngine : VirtualizationEngine {
                 prefixDir = prefixDir,
                 env = env,
                 preferArm64Ec = true,
-                enableAvx = true
+                enableAvx = true,
+                filesDir = context.filesDir
             )
             env.remove("BOX64_PATH")
             env.remove("BOX64_LD_LIBRARY_PATH")

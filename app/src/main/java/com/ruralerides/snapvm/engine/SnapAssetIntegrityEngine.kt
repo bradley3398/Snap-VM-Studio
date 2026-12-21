@@ -58,8 +58,12 @@ object SnapAssetIntegrityEngine {
                 required = true
             )
         }
-        val biosDir = File(filesDir, "qemu_bios")
-        val presentRoms = SnapQemuHardeningEngine.REQUIRED_X86_BIOS_ROMS.count { File(biosDir, it).isFile }
+        val shareDir = File(filesDir, "qemu-share")
+        val legacyBiosDir = File(filesDir, "qemu_bios")
+        fun hasQemuAsset(fileName: String): Boolean =
+            File(shareDir, fileName).let { it.isFile && it.length() > 0L } ||
+                File(legacyBiosDir, fileName).let { it.isFile && it.length() > 0L }
+        val presentRoms = SnapQemuHardeningEngine.REQUIRED_X86_BIOS_ROMS.count { hasQemuAsset(it) }
         val totalRoms = SnapQemuHardeningEngine.REQUIRED_X86_BIOS_ROMS.size
         items += AssetCheckItem(
             EngineKind.QEMU,
@@ -69,10 +73,10 @@ object SnapAssetIntegrityEngine {
                 presentRoms > 0 -> AssetStatus.WARN
                 else -> AssetStatus.MISSING
             },
-            "$presentRoms/$totalRoms ROMs in filesDir/qemu_bios/",
+            "$presentRoms/$totalRoms ROMs in filesDir/qemu-share/",
             required = false
         )
-        val presentUefi = SnapQemuHardeningEngine.REQUIRED_UEFI_FIRMWARE_FILES.count { File(biosDir, it).isFile }
+        val presentUefi = SnapQemuHardeningEngine.REQUIRED_UEFI_FIRMWARE_FILES.count { hasQemuAsset(it) }
         items += AssetCheckItem(
             EngineKind.QEMU,
             "UEFI Firmware (CODE/VARS)",
@@ -102,32 +106,54 @@ object SnapAssetIntegrityEngine {
         }
 
         // 3. SnapLinux
-        val hasProot = nativeLibraryDir != null && (
-            nativeLibraryDir.listFiles()?.any { it.name.contains("proot", ignoreCase = true) } == true
+        val resolvedProot = SnapLinuxContainerEngine.findProotBinary(filesDir, nativeLibraryDir?.absolutePath)
+        val hasProot = resolvedProot != null || (
+            nativeLibraryDir != null &&
+                nativeLibraryDir.listFiles()?.any { it.name.contains("proot", ignoreCase = true) && it.length() > 0L } == true
             )
         items += AssetCheckItem(
             EngineKind.SNAPLINUX,
             "ARM64 PRoot Binary",
             if (hasProot) AssetStatus.OK else AssetStatus.WARN,
-            if (hasProot) "Present in nativeLibraryDir" else "Will download/resolve at launch",
+            if (resolvedProot != null) "Verified at ${resolvedProot.parentFile?.name}/${resolvedProot.name}" else if (hasProot) "Present in nativeLibraryDir" else "Will download/resolve at launch",
             required = false
         )
         if (linuxRootDir != null && linuxRootDir.isDirectory) {
+            val hasShell = SnapLinuxContainerEngine.hasGuestBinary(linuxRootDir, "sh") ||
+                SnapLinuxContainerEngine.hasGuestBinary(linuxRootDir, "bash") ||
+                SnapLinuxContainerEngine.hasGuestBinary(linuxRootDir, "busybox")
+            items += AssetCheckItem(
+                EngineKind.SNAPLINUX,
+                "Core Shell (/bin/sh)",
+                if (hasShell) AssetStatus.OK else AssetStatus.MISSING,
+                if (hasShell) "Verified" else "Missing shell binary — re-extract rootfs",
+                required = true
+            )
             listOf(
                 "etc/nsswitch.conf" to true,
                 "etc/resolv.conf" to true,
                 "etc/hosts" to true,
+                "etc/pulse/client.conf" to false,
                 "usr/local/bin/snap-desktop-session.sh" to false
             ).forEach { (rel, req) ->
                 val f = File(linuxRootDir, rel)
+                val ok = f.isFile && f.length() > 0L
                 items += AssetCheckItem(
                     EngineKind.SNAPLINUX,
                     rel,
-                    if (f.isFile) AssetStatus.OK else AssetStatus.MISSING,
-                    if (f.isFile) "Verified" else "Missing — tap Repair All",
+                    if (ok) AssetStatus.OK else AssetStatus.MISSING,
+                    if (ok) "Verified" else "Missing — tap Repair All",
                     required = req
                 )
             }
+            val glibDir = File(linuxRootDir, "root/.config/glib-2.0/settings")
+            items += AssetCheckItem(
+                EngineKind.SNAPLINUX,
+                "root/.config/glib-2.0/settings",
+                if (glibDir.isDirectory) AssetStatus.OK else AssetStatus.WARN,
+                if (glibDir.isDirectory) "Verified (GSETTINGS_BACKEND=keyfile)" else "Missing — will create before launch",
+                required = false
+            )
         }
 
         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)

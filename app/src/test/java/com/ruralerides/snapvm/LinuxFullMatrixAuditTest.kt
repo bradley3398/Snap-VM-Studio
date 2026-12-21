@@ -1,5 +1,6 @@
 package com.ruralerides.snapvm
 
+import com.ruralerides.snapvm.engine.SnapAssetIntegrityEngine
 import com.ruralerides.snapvm.engine.SnapLinuxContainerConfigStore
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
 import com.ruralerides.snapvm.engine.SnapLinuxDesktopSessionManager
@@ -7,6 +8,8 @@ import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapLinuxPowerOsSuiteEngine
 import com.ruralerides.snapvm.engine.SnapLinuxSteamAndGamingEngine
 import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
+import com.ruralerides.snapvm.engine.SnapQemuHardeningEngine
+import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.WinlatorXServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1108,5 +1111,179 @@ class LinuxFullMatrixAuditTest {
         assertFalse("Full APT install script must not pass --no-install-recommends", xfceScript.contains("--no-install-recommends"))
         assertTrue("Full XFCE4 install script must include xfce4-goodies", xfceScript.contains("xfce4-goodies"))
     }
-}
 
+    @Test
+    fun `Arch Linux ARM enables multi-mirror failover, force-refreshes pacman DB, and rotates stale 404 mirrors`() {
+        val root = Files.createTempDirectory("snap_arch_mirror_").toFile()
+        try {
+            val ml = File(root, "etc/pacman.d/mirrorlist").apply {
+                parentFile?.mkdirs()
+                writeText("Server = http://mirror.archlinuxarm.org/\$arch/\$repo\n")
+            }
+            assertTrue("Single GeoIP mirror must be upgraded to multi-mirror failover list", SnapLinuxHardeningAndProvisionEngine.ensureArchArmMirrorlist(root))
+            val upgraded = ml.readText()
+            val serverLines = upgraded.lineSequence().filter { it.trim().startsWith("Server = ") }.toList()
+            assertTrue("Expected at least 8 official Arch ARM mirrors, got ${serverLines.size}", serverLines.size >= 8)
+            assertTrue("Regional mirror should precede GeoIP mirror.archlinuxarm.org", serverLines.first().contains("ca.us.mirror.archlinuxarm.org"))
+            assertFalse("Second run must be idempotent once >=3 mirrors exist", SnapLinuxHardeningAndProvisionEngine.ensureArchArmMirrorlist(root))
+        } finally {
+            root.deleteRecursively()
+        }
+
+        val pacScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+            distroId = "arch_linux",
+            pm = SnapLinuxContainerEngine.PackageManagerKind.PACMAN,
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4
+        )
+        assertShSyntaxOk("Arch Linux ARM LXQt multi-mirror install script", pacScript)
+        assertTrue("Pacman script must enable multi-mirror failover", pacScript.contains("snap_ensure_arch_mirrors"))
+        assertTrue("Pacman script must force-refresh DB with pacman -Syy", pacScript.contains("pacman -Syy --noconfirm"))
+        assertTrue("Pacman script must rotate stale/404 mirror on failure", pacScript.contains("snap_rotate_arch_mirror"))
+        assertTrue("Pacman script must install full lxqt desktop", pacScript.contains(" lxqt ") || pacScript.contains("lxqt "))
+    }
+
+    @Test
+    fun `hasGuestBinary and hasRealRootfsContent reject 0-byte truncated files while accepting valid files and guest symlinks`() {
+        val root = Files.createTempDirectory("snap_zero_guard_").toFile()
+        try {
+            val binDir = File(root, "bin").apply { mkdirs() }
+            val truncatedSh = File(binDir, "sh").apply { createNewFile() }
+            assertEquals(0L, truncatedSh.length())
+            assertFalse("0-byte truncated /bin/sh must not pass hasGuestBinary", SnapLinuxContainerEngine.hasGuestBinary(root, "sh"))
+            assertFalse("0-byte truncated /bin/sh must not pass hasRealRootfsContent", SnapLinuxContainerEngine.hasRealRootfsContent(root))
+
+            // Guest-absolute symlink (appears dangling on Android host) must still pass!
+            val symlinkBash = File(binDir, "bash")
+            Files.createSymbolicLink(symlinkBash.toPath(), java.nio.file.Paths.get("/bin/busybox"))
+            assertTrue("Guest-absolute symlink /bin/bash must pass hasGuestBinary", SnapLinuxContainerEngine.hasGuestBinary(root, "bash"))
+            assertTrue("Guest-absolute symlink /bin/bash must pass hasRealRootfsContent", SnapLinuxContainerEngine.hasRealRootfsContent(root))
+
+            // Writing real bytes makes /bin/sh valid
+            truncatedSh.writeText("#!/bin/sh\n")
+            assertTrue("Non-empty /bin/sh must pass hasGuestBinary", SnapLinuxContainerEngine.hasGuestBinary(root, "sh"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `TERMINAL_ONLY container requires versioned manifest and full CLI tools before warm-booting`() {
+        val root = Files.createTempDirectory("snap_cli_warmboot_").toFile()
+        try {
+            val binDir = File(root, "bin").apply { mkdirs() }
+            val usrBinDir = File(root, "usr/bin").apply { mkdirs() }
+            File(binDir, "sh").writeText("#!/bin/sh\n")
+
+            // Bare rootfs with only /bin/sh must NOT skip full CLI provisioning
+            assertFalse(
+                "TERMINAL_ONLY must not warm-boot without manifest and full CLI binaries",
+                SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(
+                    root,
+                    SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY
+                )
+            )
+
+            // Install git + curl and stamp versioned manifest
+            File(usrBinDir, "git").writeText("#!/bin/sh\n")
+            File(usrBinDir, "curl").writeText("#!/bin/sh\n")
+            SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(
+                distroRoot = root,
+                distroId = "debian_trixie",
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY
+            )
+            assertTrue(
+                "TERMINAL_ONLY must warm-boot once manifest + sh/git/curl are present",
+                SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(
+                    root,
+                    SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY
+                )
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `SnapAssetIntegrityEngine detects qemu-share firmware, downloaded PRoot binary, and Linux required files`() {
+        val filesDir = Files.createTempDirectory("snap_asset_audit_").toFile()
+        try {
+            // 1. Seed QEMU ROMs & UEFI firmware in real filesDir/qemu-share/
+            val shareDir = File(filesDir, "qemu-share").apply { mkdirs() }
+            SnapQemuHardeningEngine.REQUIRED_X86_BIOS_ROMS.forEach {
+                File(shareDir, it).apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            }
+            SnapQemuHardeningEngine.REQUIRED_UEFI_FIRMWARE_FILES.forEach {
+                File(shareDir, it).apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            }
+
+            // 2. Seed downloaded ELF64 ARM64 PRoot in filesDir/snaplinux_bin/proot
+            val prootFile = File(SnapLinuxContainerEngine.snapLinuxBinDir(filesDir), "proot").apply {
+                parentFile?.mkdirs()
+                val elf = ByteArray(128)
+                elf[0] = 0x7F; elf[1] = 'E'.code.toByte(); elf[2] = 'L'.code.toByte(); elf[3] = 'F'.code.toByte()
+                elf[4] = 2 // ELFCLASS64
+                elf[5] = 1 // ELFDATA2LSB
+                elf[18] = 0xB7.toByte() // EM_AARCH64 (183)
+                elf[19] = 0x00
+                writeBytes(elf)
+                setExecutable(true, false)
+            }
+            assertTrue(prootFile.isFile)
+
+            // 3. Seed hardened Linux rootfs
+            val linuxRoot = File(filesDir, "snaplinux_containers/c1/rootfs").apply { mkdirs() }
+            File(linuxRoot, "bin").mkdirs()
+            File(linuxRoot, "bin/sh").writeText("#!/bin/sh\n")
+            SnapLinuxHardeningAndProvisionEngine.prepareHardenedGuestEnvironment(linuxRoot, "debian_trixie")
+
+            val report = SnapAssetIntegrityEngine.auditAllEngines(
+                filesDir = filesDir,
+                nativeLibraryDir = null,
+                linuxRootDir = linuxRoot
+            )
+            val romItem = report.items.first { it.name == "BIOS / VGA ROM Pack" }
+            val uefiItem = report.items.first { it.name == "UEFI Firmware (CODE/VARS)" }
+            val prootItem = report.items.first { it.name == "ARM64 PRoot Binary" }
+            val shellItem = report.items.first { it.name == "Core Shell (/bin/sh)" }
+            val pulseItem = report.items.first { it.name == "etc/pulse/client.conf" }
+            val glibItem = report.items.first { it.name == "root/.config/glib-2.0/settings" }
+
+            assertEquals("QEMU ROMs in qemu-share must report OK", SnapAssetIntegrityEngine.AssetStatus.OK, romItem.status)
+            assertEquals("QEMU UEFI in qemu-share must report OK", SnapAssetIntegrityEngine.AssetStatus.OK, uefiItem.status)
+            assertEquals("Downloaded PRoot binary must report OK", SnapAssetIntegrityEngine.AssetStatus.OK, prootItem.status)
+            assertEquals("Core shell must report OK", SnapAssetIntegrityEngine.AssetStatus.OK, shellItem.status)
+            assertEquals("PulseAudio client.conf must report OK", SnapAssetIntegrityEngine.AssetStatus.OK, pulseItem.status)
+            assertEquals("GLib settings dir must report OK", SnapAssetIntegrityEngine.AssetStatus.OK, glibItem.status)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WineV2SharpnessAndStorageEngine preflightVerifyCoreRuntimeDlls auto-repairs missing ucrtbase, vcruntime140, and d3dcompiler_47`() {
+        val tmp = Files.createTempDirectory("snap_wine_core_dll_").toFile()
+        try {
+            val wineRoot = File(tmp, "wine_root").apply { mkdirs() }
+            val prefixDir = File(tmp, "prefix").apply { mkdirs() }
+            val x64Dir = File(wineRoot, "lib/wine/x86_64-windows").apply { mkdirs() }
+            val x86Dir = File(wineRoot, "lib/wine/i386-windows").apply { mkdirs() }
+            val dllNames = listOf("ucrtbase.dll", "vcruntime140.dll", "d3dcompiler_47.dll")
+            dllNames.forEach { dll ->
+                File(x64Dir, dll).writeBytes("MZ-PE64-$dll".toByteArray())
+                File(x86Dir, dll).writeBytes("MZ-PE32-$dll".toByteArray())
+            }
+
+            val report = kotlinx.coroutines.runBlocking {
+                WineV2SharpnessAndStorageEngine.preflightVerifyCoreRuntimeDlls(prefixDir, wineRoot)
+            }
+            assertTrue("All core runtime DLLs must be present after preflight repair", report.allPresent)
+            assertEquals("Expected 6 repaired DLL copies (3 sys32 + 3 syswow64)", 6, report.repairedCount)
+            dllNames.forEach { dll ->
+                assertTrue("system32/$dll must exist", File(prefixDir, "drive_c/windows/system32/$dll").length() > 0L)
+                assertTrue("syswow64/$dll must exist", File(prefixDir, "drive_c/windows/syswow64/$dll").length() > 0L)
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+}

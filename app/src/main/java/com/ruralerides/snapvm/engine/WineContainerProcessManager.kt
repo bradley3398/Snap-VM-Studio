@@ -1186,13 +1186,15 @@ class WineContainerProcessManager(
             prefixDir = prefixDir,
             env = env,
             preferArm64Ec = useFexArm64Ec,
-            enableAvx = true
+            enableAvx = true,
+            filesDir = context.filesDir
         )
         val fexSync = if (useFexArm64Ec) {
             WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
                 containerId = vm.id,
                 wineRoot = readyWineRootfs,
-                prefixDir = prefixDir
+                prefixDir = prefixDir,
+                filesDir = context.filesDir
             )
         } else {
             val cleanedFex = WineEngineFutureGuard.clearStaleFexUnixLibsAndDlls(
@@ -2291,7 +2293,12 @@ class WineContainerProcessManager(
             val isArm64Wine = activeWineBin != null && WineEngineFutureGuard.getElfMachine(activeWineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
             val isArm64EcSlot = isArm64Wine || WineLaunchSpecBuilder.isArm64EcRuntime(wineRootfs)
             if (isArm64EcSlot) {
-                val fexPostSync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(vm.id, wineRootfs, prefixDir)
+                val fexPostSync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                    containerId = vm.id,
+                    wineRoot = wineRootfs,
+                    prefixDir = prefixDir,
+                    filesDir = context.filesDir
+                )
                 appendLog(
                     "SYSTEM",
                     "[WINE-FEX-POST-INIT] Re-ran FEXCore registry wiring: regUpdated=${fexPostSync.registryUpdated} amd64=${fexPostSync.amd64Registered} x86=${fexPostSync.x86Registered} copied=${fexPostSync.copiedDlls}"
@@ -2312,6 +2319,12 @@ class WineContainerProcessManager(
                 _wineErrorBanner.value = errMsg
                 appendLog("STDERR", "[WINE-RUNTIME-SWITCH] $errMsg")
                 return false
+            }
+            val coreDllReport = runCatching {
+                WineV2SharpnessAndStorageEngine.preflightVerifyCoreRuntimeDlls(prefixDir, wineRootfs)
+            }.getOrNull()
+            if (coreDllReport != null) {
+                appendLog("SYSTEM", "[WINE-CORE-DLL] ${coreDllReport.summary}")
             }
             WineEngineFutureGuard.writePrefixMeta(
                 prefixDir,
@@ -2594,7 +2607,8 @@ class WineContainerProcessManager(
                     prefixDir = prefixDir,
                     env = builtEnv,
                     preferArm64Ec = true,
-                    enableAvx = true
+                    enableAvx = true,
+                    filesDir = context.filesDir
                 )
             } else {
                 builtEnv.remove("HODLL")

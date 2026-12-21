@@ -514,7 +514,15 @@ fun SnapLinuxContainerConfigSheet(
                                         val selected = spec.id == distroId
                                         FilterChip(
                                             selected = selected,
-                                            onClick = { distroId = spec.id },
+                                            onClick = {
+                                                val isDefaultName = name.isBlank() ||
+                                                    SnapPrefixStudioEngine.LinuxPrefixTemplate.entries.any { it.title == name } ||
+                                                    SnapLinuxContainerEngine.DISTRO_CATALOG.any { it.displayName == name }
+                                                distroId = spec.id
+                                                if (isDefaultName) {
+                                                    name = spec.displayName
+                                                }
+                                            },
                                             leadingIcon = {
                                                 SnapEcosystemLogo(
                                                     kind = SnapEcosystemLogoKind.forDistroId(spec.id),
