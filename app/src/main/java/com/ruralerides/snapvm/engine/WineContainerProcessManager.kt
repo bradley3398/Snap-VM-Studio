@@ -157,6 +157,9 @@ class WineContainerProcessManager(
 
     fun isWineSessionActive(): Boolean = activeXServer?.isRunning() == true
 
+    private fun activeWineDisplayNumber(): Int =
+        activeWineDisplayLease?.displayNumber ?: activeXServer?.displayNumber ?: 1
+
     fun copyActiveX11Bitmap(): android.graphics.Bitmap? =
         activeXServer?.copyCurrentFramebuffer() ?: activeXServer?.latestNativeBitmap()
 
@@ -404,7 +407,8 @@ class WineContainerProcessManager(
                 wineRootfs = readyWineRootfs,
                 nativeLibraryDir = nativeLibDir,
                 prefixDir = prefixDir,
-                isWinebootInit = false
+                isWinebootInit = false,
+                displayNumber = activeWineDisplayNumber()
             )
             val netDiag = WineNetworkBridgeManager.applyNetworkEnvironment(
                 filesDir = context.filesDir,
@@ -1181,7 +1185,7 @@ class WineContainerProcessManager(
             else -> resolvedContainerRuntime?.slot == BionicWineRuntimeOption.PROTON_11_ARM64EC ||
                 wineCfg.translatorEngine == WineTranslatorOption.FEX_EMU
         }
-        val hodllProbe = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+        var hodllProbe = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
             wineRoot = readyWineRootfs,
             prefixDir = prefixDir,
             env = env,
@@ -1189,7 +1193,7 @@ class WineContainerProcessManager(
             enableAvx = true,
             filesDir = context.filesDir
         )
-        val fexSync = if (useFexArm64Ec) {
+        var fexSync = if (useFexArm64Ec) {
             WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
                 containerId = vm.id,
                 wineRoot = readyWineRootfs,
@@ -1206,6 +1210,51 @@ class WineContainerProcessManager(
             env.remove("SNAPVM_ARM64EC_ACTIVE")
             appendLog("SYSTEM", "[WINE-FEX] Box64/Vanilla active (e_machine=0x${readyWineMachine.toString(16)}) — cleared $cleanedFex stale FEX file(s)")
             WineEngineFutureGuard.FexWow64SyncResult(emptyList(), false, false, false)
+        }
+        if (useFexArm64Ec && env["HODLL"].isNullOrBlank()) {
+            appendLog(
+                "SYSTEM",
+                "[WINE-FEX-AUTO] FEXCore ARM64EC / WoW64 DLL Pack missing for '${readyWineRootfs.name}' — downloading and wiring automatically..."
+            )
+            val autoProv = runCatching {
+                VmAssetDownloadManager.provisionAssetAndAwait(
+                    context = context,
+                    scope = scope,
+                    assetId = VmAssetId.FEXCORE_ARM64EC_DLL_PACK,
+                    timeoutMs = 90_000L
+                )
+            }.getOrNull()
+            if (autoProv?.phase == AssetDownloadPhase.VERIFIED_READY) {
+                runCatching {
+                    val rewire = WineFileWiringAndCustomImport.autoWireAllWineFilesForContainer(
+                        filesDir = context.filesDir,
+                        nativeLibraryDir = nativeLibDir,
+                        prefixDir = prefixDir,
+                        config = wineCfg,
+                        resolvedRuntime = resolvedContainerRuntime
+                    )
+                    appendLog("SYSTEM", "[WINE-FEX-AUTO] Wired FEXCore pack into runtime & prefix (${rewire.logSummary})")
+                }
+                hodllProbe = WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                    wineRoot = readyWineRootfs,
+                    prefixDir = prefixDir,
+                    env = env,
+                    preferArm64Ec = true,
+                    enableAvx = true,
+                    filesDir = context.filesDir
+                )
+                fexSync = WineEngineFutureGuard.syncFexCoreWow64RegistryAndDllsLocked(
+                    containerId = vm.id,
+                    wineRoot = readyWineRootfs,
+                    prefixDir = prefixDir,
+                    filesDir = context.filesDir
+                )
+            } else {
+                appendLog(
+                    "STDERR",
+                    "[WINE-FEX-AUTO] Automatic FEXCore download did not complete (${autoProv?.errorMessage ?: autoProv?.phase?.name ?: "offline/timeout"})."
+                )
+            }
         }
         appendLog(
             "SYSTEM",
@@ -1795,7 +1844,8 @@ class WineContainerProcessManager(
                     isWinebootInit = true,
                     preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
                     tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
+                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                    displayNumber = activeWineDisplayNumber()
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -1885,7 +1935,8 @@ class WineContainerProcessManager(
                             isWinebootInit = true,
                             preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
                             tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                            filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
+                            filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                            displayNumber = activeWineDisplayNumber()
                         )
                         ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                             wineRoot = wineRootfs,
@@ -2004,7 +2055,8 @@ class WineContainerProcessManager(
                     isWinebootInit = true,
                     preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
                     tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
+                    filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                    displayNumber = activeWineDisplayNumber()
                 )
                 ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                     wineRoot = wineRootfs,
@@ -2174,7 +2226,8 @@ class WineContainerProcessManager(
                         isWinebootInit = true,
                         preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
                         tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                        filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
+                        filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                        displayNumber = activeWineDisplayNumber()
                     )
                     ProtonRuntimeAuditor.applyStrictRuntimeIsolation(
                         wineRoot = wineRootfs,
@@ -2523,7 +2576,8 @@ class WineContainerProcessManager(
                 isWinebootInit = false,
                 preferAbstractUnixDisplay = activeXServer?.isAbstractUnixListening() == true,
                 tcpDisplayBound = activeXServer?.isTcpListening() != false,
-                filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true
+                filesystemUnixDisplayBound = activeXServer?.isFilesystemUnixListening() == true,
+                displayNumber = activeWineDisplayNumber()
             )
             builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.resolveEffectiveWineDebug(
                 rawDebug = wineCfg.resolveWineDebugChannels(),
@@ -2722,7 +2776,7 @@ class WineContainerProcessManager(
             pb.redirectErrorStream(true)
             val proc = pb.start()
             val pid = extractChildPid(proc) ?: -1
-            appendLog("SYSTEM", "[WINE-EXEC] Launched Windows app: $guestExecutable (PID=$pid, cwd=${workingDir.name}, gpu=${execGpu.tier.chipLabel})")
+            appendLog("SYSTEM", "[WINE-EXEC] Launched Windows app: $guestExecutable (PID=$pid, display=${builtEnv["DISPLAY"]}, cwd=${workingDir.name}, gpu=${execGpu.tier.chipLabel})")
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     var lastErrLine: String? = null
@@ -2849,7 +2903,8 @@ class WineContainerProcessManager(
                                 wineRootfs = wineRoot,
                                 nativeLibraryDir = context.applicationInfo.nativeLibraryDir ?: "",
                                 prefixDir = prefixDir,
-                                isWinebootInit = false
+                                isWinebootInit = false,
+                                displayNumber = activeWineDisplayNumber()
                             )
                             flushAndStopPrefixWineserverOnly(
                                 translatorBin = translatorFile,
@@ -3003,7 +3058,8 @@ class WineContainerProcessManager(
                         wineRootfs = wineRootfs,
                         nativeLibraryDir = context.applicationInfo.nativeLibraryDir ?: "",
                         prefixDir = prefixDir,
-                        isWinebootInit = false
+                        isWinebootInit = false,
+                        displayNumber = activeWineDisplayNumber()
                     )
                     killEnv["WINEPREFIX"] = prefixDir.absolutePath
                     val wsKill = ProcessBuilder(killCmd).apply {

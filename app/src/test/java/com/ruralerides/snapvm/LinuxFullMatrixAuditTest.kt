@@ -1286,4 +1286,134 @@ class LinuxFullMatrixAuditTest {
             tmp.deleteRecursively()
         }
     }
+
+    @Test
+    fun `Linux XML validation is XXE-safe and warm-boot idempotent for Thunar uca, xfce4-panel, and xfce4-desktop`() {
+        assertFalse(
+            "Empty XML must fail validation",
+            SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed("   ")
+        )
+        assertFalse(
+            "DOCTYPE XXE payload must be rejected",
+            SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed("<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><a/>")
+        )
+        assertFalse(
+            "Malformed unescaped ampersand must be rejected",
+            SnapLinuxPowerOsSuiteEngine.validateXmlWellFormed("<actions><action><name>A & B</name></action></actions>")
+        )
+
+        val home = Files.createTempDirectory("snap_xml_idem_").toFile()
+        try {
+            assertTrue(
+                "First call must generate uca.xml",
+                SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(home)
+            )
+            assertFalse(
+                "Second warm-boot call must NOT rewrite valid uca.xml",
+                SnapLinuxPowerOsSuiteEngine.ensureValidThunarCustomActionsXml(home)
+            )
+            assertTrue(
+                "First call must generate xfce4-panel.xml",
+                SnapLinuxPowerOsSuiteEngine.sanitizeXfcePanelXmlIfNeeded(home)
+            )
+            assertFalse(
+                "Second warm-boot call must NOT rewrite valid xfce4-panel.xml",
+                SnapLinuxPowerOsSuiteEngine.sanitizeXfcePanelXmlIfNeeded(home)
+            )
+            assertTrue(
+                "First call must generate xfce4-desktop.xml",
+                SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(home)
+            )
+            assertFalse(
+                "Second warm-boot call must NOT rewrite valid xfce4-desktop.xml",
+                SnapLinuxPowerOsSuiteEngine.ensureSnapMonitorXfdesktopXmlIfNeeded(home)
+            )
+        } finally {
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `XFCE4 xfwm4 wait gates xprop cleanly, Tier 2 includes xprop across all PMs, and Linux X11 client log is deduplicated`() {
+        val xfceScript = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+        )
+        assertShSyntaxOk("XFCE4 xprop-gated session script", xfceScript)
+        assertTrue("XFCE4 script must track _wm_has_xprop", xfceScript.contains("_wm_has_xprop=1"))
+        assertFalse(
+            "XFCE4 script must not break early at 0.6s when xprop is absent",
+            xfceScript.contains("elif [ \"\$_wm_wait\" -ge 6 ]")
+        )
+        assertTrue(
+            "XFCE4 6s warning must only fire when xprop was actually available",
+            xfceScript.contains("[ \"\$_wm_has_xprop\" -eq 1 ] && [ \"\$_wm_registered\" -eq 0 ]")
+        )
+
+        assertTrue(
+            "APT Tier 2 must include x11-utils (xprop)",
+            SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.APT).contains("x11-utils")
+        )
+        assertTrue(
+            "APK Tier 2 must include xprop",
+            SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.APK).contains("xprop")
+        )
+        assertTrue(
+            "PACMAN Tier 2 must include xorg-xprop",
+            SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.PACMAN).contains("xorg-xprop")
+        )
+        assertTrue(
+            "DNF Tier 2 must include xprop",
+            SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(SnapLinuxContainerEngine.PackageManagerKind.DNF).contains("xprop")
+        )
+
+        val sessionSrc = File("src/main/java/com/ruralerides/snapvm/engine/SnapLinuxDesktopSessionManager.kt").readText()
+        assertFalse(
+            "Session manager must not emit duplicate X11 client connected log line",
+            sessionSrc.contains("connected to DISPLAY=\${candidateLease.displayEnvTcp}")
+        )
+    }
+
+    @Test
+    fun `Wine buildWineProcessEnv honors leased displayNumber and WineContainerProcessManager auto-provisions FEXCore and forwards displayNumber`() {
+        val tmp = Files.createTempDirectory("snap_wine_disp_").toFile()
+        try {
+            val wineRoot = File(tmp, "wine_rootfs/bionic_proton_11_arm64ec").apply { mkdirs() }
+            val prefixDir = File(tmp, "wine_prefixes/wine_prefix_vm_3").apply { mkdirs() }
+            val env1 = com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.buildWineProcessEnv(
+                filesDir = tmp,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                displayNumber = 1
+            )
+            assertEquals("Leased display :1 must route to 127.0.0.1:1 (TCP 6001)", "127.0.0.1:1", env1["DISPLAY"])
+
+            val env3 = com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.buildWineProcessEnv(
+                filesDir = tmp,
+                wineRootfs = wineRoot,
+                nativeLibraryDir = "",
+                prefixDir = prefixDir,
+                displayNumber = 3
+            )
+            assertEquals("Leased display :3 must route to 127.0.0.1:3 (TCP 6003)", "127.0.0.1:3", env3["DISPLAY"])
+        } finally {
+            tmp.deleteRecursively()
+        }
+
+        val wineMgrSrc = File("src/main/java/com/ruralerides/snapvm/engine/WineContainerProcessManager.kt").readText()
+        assertTrue(
+            "WineContainerProcessManager must expose activeWineDisplayNumber()",
+            wineMgrSrc.contains("private fun activeWineDisplayNumber(): Int")
+        )
+        assertTrue(
+            "WineContainerProcessManager must pass displayNumber = activeWineDisplayNumber() to secondary apps",
+            wineMgrSrc.contains("displayNumber = activeWineDisplayNumber()")
+        )
+        assertTrue(
+            "WineContainerProcessManager must auto-provision FEXCORE_ARM64EC_DLL_PACK when missing on ARM64EC launch",
+            wineMgrSrc.contains("VmAssetDownloadManager.provisionAssetAndAwait") &&
+                wineMgrSrc.contains("VmAssetId.FEXCORE_ARM64EC_DLL_PACK")
+        )
+    }
 }
+

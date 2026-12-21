@@ -1166,6 +1166,7 @@ class VmAssetDownloadManager(
     val onDemandModules: StateFlow<List<OnDemandEngineModuleStatus>> = _onDemandModules.asStateFlow()
 
     init {
+        sharedInstance = this
         refreshLocalAssetInventory()
         refreshOnDemandModuleStatuses()
     }
@@ -3781,7 +3782,34 @@ class VmAssetDownloadManager(
     }
 
     companion object {
+        @Volatile
+        private var sharedInstance: VmAssetDownloadManager? = null
+
         val activeExtractionSlots = java.util.Collections.synchronizedSet(mutableSetOf<BionicWineRuntimeOption>())
+
+        /**
+         * Downloads and extracts [assetId] on-demand and awaits completion (up to [timeoutMs]),
+         * updating the shared [VmAssetDownloadManager] UI state when available.
+         */
+        suspend fun provisionAssetAndAwait(
+            context: Context,
+            scope: CoroutineScope,
+            assetId: VmAssetId,
+            timeoutMs: Long = 90_000L
+        ): ManagedVmAssetState? {
+            val manager = sharedInstance ?: VmAssetDownloadManager(context.applicationContext, scope)
+            val deferred = kotlinx.coroutines.CompletableDeferred<ManagedVmAssetState>()
+            manager.downloadAsset(
+                assetId = assetId,
+                resumeIfPossible = true,
+                onComplete = { finalState ->
+                    if (!deferred.isCompleted) {
+                        deferred.complete(finalState)
+                    }
+                }
+            )
+            return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { deferred.await() }
+        }
 
         /**
          * Validates that a downloaded file is non-empty and not an HTML/JSON error page

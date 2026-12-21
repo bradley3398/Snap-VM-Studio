@@ -906,7 +906,7 @@ object SnapLinuxHardeningAndProvisionEngine {
         desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile? = null
     ): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> listOf(
-            "x11-xserver-utils", "xkb-data", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "x11-xserver-utils", "x11-utils", "xkb-data", "xdg-utils", "desktop-file-utils", "shared-mime-info",
             "fontconfig", "fonts-dejavu-core", "fonts-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icon-theme", "librsvg2-common", "libgdk-pixbuf2.0-bin", "procps", "psmisc",
             "gvfs", "gvfs-backends",
@@ -923,7 +923,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "python3", "zenity", "wmctrl", "xdotool", "sct"
         )
         SnapLinuxContainerEngine.PackageManagerKind.APK -> listOf(
-            "xrdb", "xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "xrdb", "xrandr", "xprop", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
             "fontconfig", "font-dejavu", "font-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icons", "librsvg", "gdk-pixbuf", "procps", "psmisc", "gvfs", "tumbler", "ffmpegthumbnailer",
             "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
@@ -937,7 +937,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "python3", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> listOf(
-            "xorg-xrdb", "xorg-xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "xorg-xrdb", "xorg-xrandr", "xorg-xprop", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
             "fontconfig", "ttf-dejavu", "ttf-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icons", "librsvg", "gdk-pixbuf2", "procps-ng", "psmisc", "gvfs", "tumbler",
             "xcb-util-cursor", "xcb-util-wm", "xcb-util-image", "xcb-util-keysyms", "xcb-util-renderutil",
@@ -950,7 +950,7 @@ object SnapLinuxHardeningAndProvisionEngine {
             "htop", "btop", "fastfetch", "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.DNF -> listOf(
-            "xrandr", "xrdb", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "xrandr", "xrdb", "xprop", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
             "fontconfig", "dejavu-sans-fonts", "liberation-fonts", "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icon-theme", "librsvg2", "gdk-pixbuf2", "procps-ng", "psmisc", "gvfs", "tumbler",
             "xcb-util-cursor", "xcb-util-wm", "xcb-util-image", "xcb-util-keysyms", "xcb-util-renderutil",

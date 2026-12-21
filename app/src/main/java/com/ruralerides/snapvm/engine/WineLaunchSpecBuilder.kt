@@ -994,7 +994,8 @@ object WineLaunchSpecBuilder {
         preferAbstractUnixDisplay: Boolean = false,
         tcpDisplayBound: Boolean = true,
         filesystemUnixDisplayBound: Boolean = false,
-        verboseX11DebugLog: Boolean = false
+        verboseX11DebugLog: Boolean = false,
+        displayNumber: Int = 0
     ): MutableMap<String, String> {
         val env = LinkedHashMap<String, String>(baseEnv)
         return applySharedWineBionicEnv(
@@ -1009,7 +1010,8 @@ object WineLaunchSpecBuilder {
             preferAbstractUnixDisplay = preferAbstractUnixDisplay,
             tcpDisplayBound = tcpDisplayBound,
             filesystemUnixDisplayBound = filesystemUnixDisplayBound,
-            verboseX11DebugLog = verboseX11DebugLog
+            verboseX11DebugLog = verboseX11DebugLog,
+            displayNumber = displayNumber
         )
     }
 

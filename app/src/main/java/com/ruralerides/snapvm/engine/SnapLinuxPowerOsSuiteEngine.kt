@@ -346,14 +346,17 @@ object SnapLinuxPowerOsSuiteEngine {
             """.trimIndent()
         }
 
-        return """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <!-- SnapOS Desktop Layout: ${layout.id} -->
-            <!-- SnapOS-Panel-v3 -->
-            <channel name="xfce4-panel" version="1.0">
-              <property name="configver" type="int" value="2"/>
-            $panelsSection
-              <property name="plugins" type="empty">
+        val indentedPanels = panelsSection.prependIndent("  ")
+        return buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+            append("<!-- SnapOS Desktop Layout: ${layout.id} -->\n")
+            append("<!-- SnapOS-Panel-v3 -->\n")
+            append("<channel name=\"xfce4-panel\" version=\"1.0\">\n")
+            append("  <property name=\"configver\" type=\"int\" value=\"2\"/>\n")
+            append(indentedPanels).append("\n")
+            append(
+                """
+                  <property name="plugins" type="empty">
                 <property name="plugin-1" type="string" value="applicationsmenu">
                   <property name="button-title" type="string" value="SnapOS"/>
                   <property name="button-icon" type="string" value="rural-erides"/>
@@ -424,9 +427,11 @@ object SnapLinuxPowerOsSuiteEngine {
                   <property name="show-frame" type="bool" value="false"/>
                   <property name="mode" type="uint" value="2"/>
                 </property>
-              </property>
-            </channel>
-        """.trimIndent() + "\n"
+                  </property>
+                """.trimIndent().prependIndent("  ")
+            )
+            append("\n</channel>\n")
+        }
     }
 
     /**
@@ -438,9 +443,10 @@ object SnapLinuxPowerOsSuiteEngine {
         return runCatching {
             val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
                 isNamespaceAware = false
-                setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-                setFeature("http://xml.org/sax/features/external-general-entities", false)
-                setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                runCatching { isExpandEntityReferences = false }
             }
             val builder = factory.newDocumentBuilder()
             val doc = rawXml.byteInputStream(Charsets.UTF_8).use { builder.parse(it) }
@@ -632,20 +638,28 @@ object SnapLinuxPowerOsSuiteEngine {
         }
     }
 
-    fun validateXmlWellFormed(xmlContent: String): Boolean = runCatching {
-        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = false
-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-        }
-        val builder = factory.newDocumentBuilder()
-        builder.setErrorHandler(org.xml.sax.helpers.DefaultHandler())
-        xmlContent.byteInputStream(Charsets.UTF_8).use { inp ->
-            builder.parse(inp)
-        }
-        true
-    }.getOrDefault(false)
+    fun validateXmlWellFormed(xmlContent: String): Boolean {
+        if (xmlContent.isBlank()) return false
+        val lowered = xmlContent.lowercase(java.util.Locale.ROOT)
+        if (lowered.contains("<!doctype") || lowered.contains("<!entity")) return false
+        return runCatching {
+            val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                // Guard Apache/Xerces-specific features individually: Android's Harmony/Expat
+                // DocumentBuilderFactory throws ParserConfigurationException on unknown features.
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+                runCatching { isExpandEntityReferences = false }
+            }
+            val builder = factory.newDocumentBuilder()
+            builder.setErrorHandler(org.xml.sax.helpers.DefaultHandler())
+            xmlContent.byteInputStream(Charsets.UTF_8).use { inp ->
+                builder.parse(inp)
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     /**
      * Checks `<home>/.config/Thunar/uca.xml` and self-heals/overwrites it if missing or malformed
