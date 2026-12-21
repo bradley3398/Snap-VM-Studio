@@ -516,6 +516,7 @@ fun SnapLinuxContainerConfigSheet(
                                             selected = selected,
                                             onClick = {
                                                 val isDefaultName = name.isBlank() ||
+                                                    name == "Debian 13 Desktop" ||
                                                     SnapPrefixStudioEngine.LinuxPrefixTemplate.entries.any { it.title == name } ||
                                                     SnapLinuxContainerEngine.DISTRO_CATALOG.any { it.displayName == name }
                                                 distroId = spec.id

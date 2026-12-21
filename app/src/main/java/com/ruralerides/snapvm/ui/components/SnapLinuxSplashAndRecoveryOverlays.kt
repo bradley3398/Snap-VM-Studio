@@ -386,7 +386,11 @@ fun SnapLinuxEarlyCrashRecoveryOverlay(
                     ) {
                         Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Repair APT/DPKG", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(
+                            SnapLinuxDesktopSessionManager.repairActionLabel(session.activePackageManager),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
                     }
                     OutlinedButton(
                         onClick = onBootSafeMode,

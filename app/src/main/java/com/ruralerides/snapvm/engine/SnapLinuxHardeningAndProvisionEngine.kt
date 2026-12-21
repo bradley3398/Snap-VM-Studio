@@ -604,9 +604,15 @@ object SnapLinuxHardeningAndProvisionEngine {
     }
 
     /**
-     * Hardens `/etc/pacman.conf` for PRoot (Pacman 7+ Landlock `DisableSandbox` and comments out
-     * `CheckSpace` to avoid bogus `statvfs` failures on Android filesystems).
-     * Returns `true` if `/etc/pacman.conf` existed and was modified.
+     * Hardens `/etc/pacman.conf` for PRoot:
+     * - Enables Pacman 7+ Landlock `DisableSandbox`
+     * - Comments out `CheckSpace` (avoids bogus `statvfs` failures on Android filesystems)
+     * - Sets `SigLevel = Never` and `LocalFileSigLevel = Optional` so Android PRoot's
+     *   unwritable/uninitialized GPG keyring (`/etc/pacman.d/gnupg`) never aborts package
+     *   commits with `error: keyring is not writable` / `required key missing from keyring`
+     * - Cleans stale `/var/lib/pacman/db.lck` and `/etc/pacman.d/gnupg/S.*` sockets and ensures
+     *   writable permissions on `/etc/pacman.d/gnupg`.
+     * Returns `true` if `/etc/pacman.conf`, mirrorlist, or keyring hygiene was updated.
      */
     fun hardenPacmanConfig(distroRoot: File): Boolean {
         val conf = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/pacman.conf")
@@ -615,11 +621,16 @@ object SnapLinuxHardeningAndProvisionEngine {
         val lines = raw.replace("\r\n", "\n").split("\n").toMutableList()
         var changed = false
         var hasDisableSandbox = false
+        var hasGlobalSigLevelNever = false
         var optionsIdx = -1
+        var currentSection = ""
         for (i in lines.indices) {
             val trimmed = lines[i].trim()
-            if (trimmed.equals("[options]", ignoreCase = true)) {
-                optionsIdx = i
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                currentSection = trimmed.lowercase(Locale.ROOT)
+                if (currentSection == "[options]") {
+                    optionsIdx = i
+                }
             } else if (trimmed.equals("DisableSandbox", ignoreCase = true)) {
                 hasDisableSandbox = true
             } else if (trimmed.equals("#DisableSandbox", ignoreCase = true)) {
@@ -629,6 +640,21 @@ object SnapLinuxHardeningAndProvisionEngine {
             } else if (trimmed.equals("CheckSpace", ignoreCase = true)) {
                 lines[i] = "#CheckSpace"
                 changed = true
+            } else if (trimmed.startsWith("SigLevel", ignoreCase = true) && trimmed.contains("=")) {
+                val value = trimmed.substringAfter("=").trim()
+                if (!value.equals("Never", ignoreCase = true)) {
+                    lines[i] = "SigLevel = Never"
+                    changed = true
+                }
+                if (currentSection == "[options]") {
+                    hasGlobalSigLevelNever = true
+                }
+            } else if (trimmed.startsWith("LocalFileSigLevel", ignoreCase = true) && trimmed.contains("=")) {
+                val value = trimmed.substringAfter("=").trim()
+                if (!value.equals("Optional", ignoreCase = true) && !value.equals("Never", ignoreCase = true)) {
+                    lines[i] = "LocalFileSigLevel = Optional"
+                    changed = true
+                }
             }
         }
         if (!hasDisableSandbox) {
@@ -637,14 +663,48 @@ object SnapLinuxHardeningAndProvisionEngine {
             } else {
                 lines.add(0, "[options]")
                 lines.add(1, "DisableSandbox")
+                optionsIdx = 0
             }
+            changed = true
+        }
+        if (!hasGlobalSigLevelNever) {
+            val insertAt = if (optionsIdx >= 0) optionsIdx + 1 else 1
+            lines.add(insertAt.coerceAtMost(lines.size), "SigLevel = Never")
             changed = true
         }
         if (changed) {
             RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/pacman.conf", lines.joinToString("\n").trimEnd() + "\n")
         }
+
+        // Clean stale pacman lock & gnupg sockets/locks + ensure writable gnupg dir inside PRoot
+        var hygieneChanged = false
+        val dbLock = RootfsSafeIo.resolveInsideRootfs(distroRoot, "var/lib/pacman/db.lck")
+        if (dbLock.exists() && runCatching { dbLock.delete() }.getOrDefault(false)) {
+            hygieneChanged = true
+        }
+        val gnupgDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/pacman.d/gnupg/.keep").parentFile
+        if (gnupgDir != null) {
+            if (!gnupgDir.isDirectory) {
+                gnupgDir.mkdirs()
+                hygieneChanged = true
+            }
+            runCatching { Os.chmod(gnupgDir.absolutePath, 0x1C0 /* 0700 */) }
+                .onFailure {
+                    gnupgDir.setReadable(true, true)
+                    gnupgDir.setWritable(true, true)
+                    gnupgDir.setExecutable(true, true)
+                }
+            gnupgDir.listFiles()?.forEach { child ->
+                if (child.name.startsWith("S.") || child.name.endsWith(".lock")) {
+                    if (runCatching { child.delete() }.getOrDefault(false)) hygieneChanged = true
+                } else if (child.isFile) {
+                    runCatching { child.setWritable(true, true) }
+                }
+            }
+        }
+
         val mirrorChanged = ensureArchArmMirrorlist(distroRoot)
-        return changed || mirrorChanged
+        return changed || hygieneChanged || mirrorChanged
     }
 
     /**
@@ -1260,9 +1320,13 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("#!/bin/sh\n")
                 append("set +e\n")
                 append("if [ -f /etc/pacman.conf ]; then\n")
-                append("    sed -i 's|^#DisableSandbox|DisableSandbox|; s|^CheckSpace|#CheckSpace|' /etc/pacman.conf 2>/dev/null || true\n")
+                append("    sed -i 's|^#DisableSandbox|DisableSandbox|; s|^CheckSpace|#CheckSpace|; s|^[[:space:]]*SigLevel[[:space:]]*=.*|SigLevel = Never|g; s|^[[:space:]]*LocalFileSigLevel[[:space:]]*=.*|LocalFileSigLevel = Optional|g' /etc/pacman.conf 2>/dev/null || true\n")
                 append("    grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\\[options\\]/a DisableSandbox' /etc/pacman.conf 2>/dev/null || true\n")
+                append("    grep -q '^SigLevel[[:space:]]*=[[:space:]]*Never' /etc/pacman.conf || sed -i '/^\\[options\\]/a SigLevel = Never' /etc/pacman.conf 2>/dev/null || true\n")
                 append("fi\n")
+                append("mkdir -p /etc/pacman.d/gnupg 2>/dev/null || true\n")
+                append("rm -f /etc/pacman.d/gnupg/S.* /etc/pacman.d/gnupg/*.lock 2>/dev/null || true\n")
+                append("chmod -R u+rwX /etc/pacman.d/gnupg 2>/dev/null || true\n")
                 append("snap_ensure_arch_mirrors() {\n")
                 append("    if [ -d /etc/pacman.d ]; then\n")
                 append("        _srv_cnt=\$(grep -Ec '^[[:space:]]*Server[[:space:]]*=' /etc/pacman.d/mirrorlist 2>/dev/null || echo 0)\n")
@@ -1695,7 +1759,8 @@ object SnapLinuxHardeningAndProvisionEngine {
         val hasStaleLock = listOf(
             "var/lib/dpkg/lock",
             "var/lib/dpkg/lock-frontend",
-            "var/lib/apt/lists/lock"
+            "var/lib/apt/lists/lock",
+            "var/lib/pacman/db.lck"
         ).any { File(root, it).isFile }
         val steamReady = SnapLinuxContainerEngine.hasGuestBinary(root, "steam") ||
             File(root, "usr/lib/steam/bin_steam.sh").exists()
@@ -2022,7 +2087,14 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("if [ -n \"\$AVAIL\" ]; then apk add --no-interactive \$AVAIL 2>&1 || true; fi\nexit 0\n")
             }
             SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> buildString {
-                append("#!/bin/sh\nset +e\npacman -Sy --noconfirm 2>&1 || true\n")
+                append("#!/bin/sh\nset +e\n")
+                append("if [ -f /etc/pacman.conf ]; then\n")
+                append("    sed -i 's|^#DisableSandbox|DisableSandbox|; s|^CheckSpace|#CheckSpace|; s|^[[:space:]]*SigLevel[[:space:]]*=.*|SigLevel = Never|g; s|^[[:space:]]*LocalFileSigLevel[[:space:]]*=.*|LocalFileSigLevel = Optional|g' /etc/pacman.conf 2>/dev/null || true\n")
+                append("    grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\\[options\\]/a DisableSandbox' /etc/pacman.conf 2>/dev/null || true\n")
+                append("    grep -q '^SigLevel[[:space:]]*=[[:space:]]*Never' /etc/pacman.conf || sed -i '/^\\[options\\]/a SigLevel = Never' /etc/pacman.conf 2>/dev/null || true\n")
+                append("fi\n")
+                append("if ! pgrep -x pacman >/dev/null 2>&1; then rm -f /var/lib/pacman/db.lck; fi\n")
+                append("pacman -Sy --noconfirm 2>&1 || true\n")
                 append("PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null)\n\"\n")
                 append("AVAIL=\"\"\n")
                 append("for pkg in ${pkgs.joinToString(" ")}; do\n")

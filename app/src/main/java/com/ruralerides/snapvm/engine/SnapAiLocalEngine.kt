@@ -304,13 +304,48 @@ object SnapAiLocalEngine {
                 matchedSignature = "Signal 9 / Phantom Process",
                 recommendedAction = "Enable 'Disable child process restrictions' in Android Developer Options and set Battery to Unrestricted."
             )
+            low.contains("keyring is not writable") ||
+                low.contains("required key missing from keyring") ||
+                low.contains("unknown trust") ||
+                low.contains("pgp signature") -> CrashAnalysisReport(
+                severity = "HIGH",
+                rootCauseTitle = "Pacman GPG Keyring / Signature Failure in PRoot",
+                matchedSignature = "keyring is not writable / required key missing",
+                recommendedAction = "Tap 'Repair Pacman / Keyring' to set SigLevel = Never + DisableSandbox in /etc/pacman.conf and clear keyring locks."
+            )
+            low.contains("failed to commit transaction") ||
+                low.contains("errors occurred, no packages were upgraded") ||
+                low.contains("has no installation candidate") ||
+                low.contains("could not get lock") ||
+                low.contains("dpkg was interrupted") ||
+                low.contains("unable to lock database") ||
+                (low.contains("install failed (exit=") && !low.contains("exit=159")) -> CrashAnalysisReport(
+                severity = "HIGH",
+                rootCauseTitle = "Linux Package Manager Transaction Failure",
+                matchedSignature = "Package install / transaction error",
+                recommendedAction = "Tap the Recovery Watchdog Repair button to refresh mirrors, clear stale locks, and resume desktop installation."
+            )
+            low.contains("bad system call") || low.contains("sigsys") || low.contains("exit=159") -> CrashAnalysisReport(
+                severity = "HIGH",
+                rootCauseTitle = "Android Seccomp PRoot Syscall Block (SIGSYS)",
+                matchedSignature = "SIGSYS / exit=159",
+                recommendedAction = "Enable PROOT_NO_SECCOMP=1 in Container Config or tap 'Boot Safe Mode (llvmpipe)'."
+            )
+            low.contains("cannot open display") || low.contains("connection refused") -> CrashAnalysisReport(
+                severity = "HIGH",
+                rootCauseTitle = "X11 Display Handshake Timeout",
+                matchedSignature = "Cannot open display / Connection refused",
+                recommendedAction = "Tap 'Retry Provision' to restart the embedded SNAPVM-X11 server and reconnect."
+            )
             low.contains("enospc") || low.contains("no space left") -> CrashAnalysisReport(
                 severity = "HIGH",
                 rootCauseTitle = "Storage Exhaustion (ENOSPC)",
                 matchedSignature = "No space left on device",
                 recommendedAction = "Open SnapStorage Manager to compact caches/snapshots and free 3x archive headroom."
             )
-            low.contains("vk_error") || low.contains("freedreno") || low.contains("sigsegv") -> CrashAnalysisReport(
+            low.contains("vk_error") ||
+                low.contains("sigsegv") ||
+                (low.contains("freedreno") && (low.contains("error") || low.contains("fault"))) -> CrashAnalysisReport(
                 severity = "MEDIUM",
                 rootCauseTitle = "GPU / Vulkan Driver Fault",
                 matchedSignature = "VK_ERROR / SIGSEGV",

@@ -80,8 +80,16 @@ object SnapLinuxDesktopSessionManager {
         val isSnapAiDiagnosing: Boolean = false,
         val displayNumber: Int = 10,
         val tcpPort: Int = 6010,
+        val activePackageManager: SnapLinuxContainerEngine.PackageManagerKind = SnapLinuxContainerEngine.PackageManagerKind.APT,
         val logs: List<String> = emptyList()
     )
+
+    fun repairActionLabel(pm: SnapLinuxContainerEngine.PackageManagerKind): String = when (pm) {
+        SnapLinuxContainerEngine.PackageManagerKind.APT -> "Repair APT/DPKG"
+        SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> "Repair Pacman / Keyring"
+        SnapLinuxContainerEngine.PackageManagerKind.APK -> "Repair APK"
+        SnapLinuxContainerEngine.PackageManagerKind.DNF -> "Repair DNF"
+    }
 
     private val sessionExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         val summary = RootfsSafeIo.formatIoErrorSummary(throwable)
@@ -977,6 +985,10 @@ object SnapLinuxDesktopSessionManager {
                 lastErrorSummary = "",
                 snapAiDiagnosis = null,
                 isSnapAiDiagnosing = false,
+                activePackageManager = SnapLinuxContainerEngine.detectPackageManager(
+                    effectiveInstance.rootDir,
+                    effectiveInstance.distro.pkgManager
+                ),
                 logs = listOf(
                     "[SNAPVM-X11] Deploying '${effectiveInstance.displayTitle}' (${effectiveInstance.distro.displayName} • ${desktopProfile.label} • ${effectiveConfig.resolutionLabel} @ ${effectiveConfig.dpi} DPI • warmBoot=$warmReady)..."
                 )
@@ -1195,6 +1207,7 @@ object SnapLinuxDesktopSessionManager {
                 val failSummary = preBootAudit.checks.filter { !it.passed }.take(5).joinToString(", ") { it.label }
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.INSTALLING_DESKTOP,
+                    activePackageManager = pm,
                     bootStageIndex = 3,
                     bootStageLabel = if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
                         "Preparing Full CLI Workstation (${pm.binary})"
@@ -1246,10 +1259,11 @@ object SnapLinuxDesktopSessionManager {
                         )
                     }
                     if (installResult.exitCode != 0 && !binaryReady) {
-                        val repairHint = if (pm == SnapLinuxContainerEngine.PackageManagerKind.APT) "Tap 'Repair APT/DPKG'" else "Tap 'Repair (${pm.binary})'"
-                        val errMsg = "Core ${desktopProfile.label} install failed (exit=${installResult.exitCode}). $repairHint or 'Retry Provision'."
+                        val repairBtn = repairActionLabel(pm)
+                        val errMsg = "Core ${desktopProfile.label} install failed (exit=${installResult.exitCode}). Tap '$repairBtn' or 'Retry Provision'."
                         _state.value = _state.value.copy(
                             phase = DesktopPhase.ERROR,
+                            activePackageManager = pm,
                             earlyCrashDetected = true,
                             lastErrorSummary = errMsg,
                             statusMessage = errMsg
@@ -1604,14 +1618,17 @@ object SnapLinuxDesktopSessionManager {
         val inst = activeInstance ?: return
         scope.launch {
             try {
+                val pm = SnapLinuxContainerEngine.detectPackageManager(inst.rootDir, inst.distro.pkgManager)
+                val repairTitle = repairActionLabel(pm)
                 _state.value = _state.value.copy(
                     earlyCrashDetected = false,
                     phase = DesktopPhase.INSTALLING_DESKTOP,
+                    activePackageManager = pm,
                     bootStageIndex = 3,
-                    bootStageLabel = "Repairing APT/DPKG & Mirrors",
-                    statusMessage = "Running non-destructive APT/DPKG repair..."
+                    bootStageLabel = "$repairTitle & Mirrors",
+                    statusMessage = "Running non-destructive ${pm.binary} repair..."
                 )
-                appendLog("[SnapLinux-Repair] Starting non-destructive container repair...")
+                appendLog("[SnapLinux-Repair] Starting non-destructive ${pm.binary} container repair...")
                 val res = SnapLinuxHardeningAndProvisionEngine.repairContainer(
                     context = context,
                     instance = inst
@@ -1653,10 +1670,11 @@ object SnapLinuxDesktopSessionManager {
         if (_state.value.isSnapAiDiagnosing) return
         val tailLines = _state.value.logs.takeLast(40)
         val joined = tailLines.joinToString("\n")
+        val activePm = _state.value.activePackageManager
         _state.value = _state.value.copy(isSnapAiDiagnosing = true, snapAiDiagnosis = null)
         scope.launch {
             try {
-                val quickRuleHint = diagnoseLinuxCrashHeuristics(joined)
+                val quickRuleHint = diagnoseLinuxCrashHeuristics(joined, activePm)
                 val crashReport = SnapAiLocalEngine.analyzeCrashLog(joined)
                 val prompt = "Diagnose this Android PRoot SnapLinux crash in 3 concise bullet points and name the exact fix:\n$joined"
                 val aiAnswer = runCatching {
@@ -1678,21 +1696,55 @@ object SnapLinuxDesktopSessionManager {
         }
     }
 
-    fun diagnoseLinuxCrashHeuristics(logText: String): String {
+    fun diagnoseLinuxCrashHeuristics(
+        logText: String,
+        pm: SnapLinuxContainerEngine.PackageManagerKind = SnapLinuxContainerEngine.PackageManagerKind.APT
+    ): String {
         val low = logText.lowercase()
+        val inferredPm = when {
+            low.contains("pacman") || low.contains("keyring is not writable") || low.contains("required key missing from keyring") ->
+                SnapLinuxContainerEngine.PackageManagerKind.PACMAN
+            low.contains("apk ") || low.contains("(apk)") ->
+                SnapLinuxContainerEngine.PackageManagerKind.APK
+            low.contains("dnf ") || low.contains("(dnf)") ->
+                SnapLinuxContainerEngine.PackageManagerKind.DNF
+            else -> pm
+        }
+        val repairLabel = repairActionLabel(inferredPm)
+        val hasRealGpuFault = low.contains("vk_error") ||
+            low.contains("failed to load driver") ||
+            low.contains("libgl error") ||
+            low.contains("glxbad") ||
+            low.contains("eglinitialize") ||
+            low.contains("zink: could not") ||
+            low.contains("dri2") && low.contains("failed") ||
+            low.contains("freedreno") && (low.contains("error") || low.contains("fault") || low.contains("segfault"))
         return when {
+            low.contains("keyring is not writable") ||
+                low.contains("required key missing from keyring") ||
+                low.contains("unknown trust") ||
+                low.contains("pgp signature") ->
+                "Arch Linux Pacman GPG keyring is unwritable or missing keys inside PRoot. Tap '$repairLabel' to harden /etc/pacman.conf (SigLevel = Never + DisableSandbox), clean keyring locks, and finish installing the desktop."
+            low.contains("failed to commit transaction") ||
+                low.contains("errors occurred, no packages were upgraded") ||
+                low.contains("failed retrieving file") ||
+                (low.contains("install failed (exit=") && !low.contains("exit=159")) ->
+                "Package manager transaction failed during desktop provisioning. Tap '$repairLabel' to refresh official ARM64 mirrors, harden PRoot package config, and resume installation."
             low.contains("has no installation candidate") ->
-                "Missing optional package candidate in this distro mirror. Tap 'Repair APT/DPKG' to refresh clean official ARM64 mirrors and run the resilient 3-tier installer."
+                "Missing optional package candidate in this distro mirror. Tap '$repairLabel' to refresh clean official ARM64 mirrors and run the resilient 3-tier installer."
             low.contains("bad system call") || low.contains("sigsys") || low.contains("exit=159") ->
-                "Android kernel seccomp rejected a PRoot syscall (SIGSYS/159). Enable PROOT_NO_SECCOMP=1 in Container Config or tap 'Boot Safe Mode'."
-            low.contains("could not get lock") || low.contains("dpkg was interrupted") ->
-                "Interrupted dpkg/APT lock from an earlier aborted run. Tap 'Repair APT/DPKG' to clear stale locks and finish package configuration."
-            low.contains("libgl") || low.contains("vulkan") || low.contains("zink") || low.contains("freedreno") ->
+                "Android kernel seccomp rejected a PRoot syscall (SIGSYS/159). Enable PROOT_NO_SECCOMP=1 in Container Config or tap 'Boot Safe Mode (llvmpipe)'."
+            low.contains("could not get lock") ||
+                low.contains("dpkg was interrupted") ||
+                low.contains("unable to lock database") ||
+                low.contains("db.lck") ->
+                "Interrupted package manager lock from an earlier aborted run. Tap '$repairLabel' to clear stale locks and finish package configuration."
+            hasRealGpuFault ->
                 "GPU driver mismatch on this device. Tap 'Boot Safe Mode (llvmpipe)' to start cleanly using software OpenGL."
             low.contains("cannot open display") || low.contains("connection refused") ->
                 "X11 display handshake timed out on 127.0.0.1:10+. Tap 'Retry Provision' to restart SNAPVM-X11 and reconnect."
             else ->
-                "Check the last 40 log lines above. Recommended order: 1) Tap 'Repair APT/DPKG', 2) Tap 'Boot Safe Mode (llvmpipe)', or 3) Open SnapShell to inspect /tmp/xfwm4.log."
+                "Check the last 40 log lines above. Recommended order: 1) Tap '$repairLabel', 2) Tap 'Boot Safe Mode (llvmpipe)', or 3) Open SnapShell to inspect /tmp/xfwm4.log."
         }
     }
 

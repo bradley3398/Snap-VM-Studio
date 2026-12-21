@@ -1415,5 +1415,198 @@ class LinuxFullMatrixAuditTest {
                 wineMgrSrc.contains("VmAssetId.FEXCORE_ARM64EC_DLL_PACK")
         )
     }
+
+    @Test
+    fun `FEXCore pack filter rejects non-FEX arm64ec archives and extractor rejects 0-DLL packs while wiring valid PE DLLs`() {
+        // 1. Strict filename filter
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetDownloadManager.isStrictFexCoreDllPackName("FEXCore-2609.wcp"))
+        assertTrue(com.ruralerides.snapvm.engine.VmAssetDownloadManager.isStrictFexCoreDllPackName("fexcore_2508.1.wcp.xz"))
+        assertFalse("Must reject dxvk-arm64ec.wcp", com.ruralerides.snapvm.engine.VmAssetDownloadManager.isStrictFexCoreDllPackName("dxvk-2.5.3-arm64ec.wcp"))
+        assertFalse("Must reject vkd3d-arm64ec.wcp", com.ruralerides.snapvm.engine.VmAssetDownloadManager.isStrictFexCoreDllPackName("vkd3d-proton-arm64ec.wcp"))
+        assertFalse("Must reject wine-arm64ec.wcp", com.ruralerides.snapvm.engine.VmAssetDownloadManager.isStrictFexCoreDllPackName("wine-10-arm64ec.wcp"))
+        assertFalse("Must reject proton-arm64ec.wcp", com.ruralerides.snapvm.engine.VmAssetDownloadManager.isStrictFexCoreDllPackName("proton-11-arm64ec.wcp"))
+        assertFalse("Must reject Unix-only FEXCore-2609-unix.wcp", com.ruralerides.snapvm.engine.VmAssetDownloadManager.isStrictFexCoreDllPackName("FEXCore-2609-unix.wcp"))
+
+        fun writeTarXz(outFile: File, entries: Map<String, ByteArray>) {
+            outFile.outputStream().use { fos ->
+                org.tukaani.xz.XZOutputStream(fos, org.tukaani.xz.LZMA2Options(1)).use { xz ->
+                    entries.forEach { (path, bytes) ->
+                        val header = ByteArray(512)
+                        val nameBytes = path.toByteArray(Charsets.UTF_8)
+                        System.arraycopy(nameBytes, 0, header, 0, nameBytes.size.coerceAtMost(100))
+                        "0000644\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 100)
+                        "0000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 108)
+                        "0000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 116)
+                        String.format(java.util.Locale.ROOT, "%011o\u0000", bytes.size).toByteArray(Charsets.US_ASCII).copyInto(header, 124)
+                        "00000000000\u0000".toByteArray(Charsets.US_ASCII).copyInto(header, 136)
+                        for (i in 148 until 156) header[i] = ' '.code.toByte()
+                        header[156] = '0'.code.toByte()
+                        "ustar\u000000".toByteArray(Charsets.US_ASCII).copyInto(header, 257)
+                        var sum = 0
+                        for (b in header) sum += (b.toInt() and 0xFF)
+                        String.format(java.util.Locale.ROOT, "%06o\u0000 ", sum).toByteArray(Charsets.US_ASCII).copyInto(header, 148)
+                        xz.write(header)
+                        xz.write(bytes)
+                        val rem = bytes.size % 512
+                        if (rem != 0) xz.write(ByteArray(512 - rem))
+                    }
+                    xz.write(ByteArray(1024))
+                }
+            }
+        }
+
+        val tmp = Files.createTempDirectory("snap_fex_extract_").toFile()
+        try {
+            val fakePe = ByteArray(2048).apply { this[0] = 0x4D; this[1] = 0x5A } // MZ header
+            val arm64Root = File(tmp, "wine_rootfs/bionic_proton_11_arm64ec").apply { mkdirs() }
+
+            // 2. Archive containing only d3d11.dll (0 FEXCore DLLs) MUST throw IOException and delete bad archive
+            val badWcp = File(tmp, "dxvk-arm64ec.wcp")
+            writeTarXz(badWcp, mapOf("system32/d3d11.dll" to fakePe))
+            var threw = false
+            try {
+                com.ruralerides.snapvm.engine.VmAssetDownloadManager.extractAndInstallFexCoreDllPack(badWcp, tmp)
+            } catch (_: java.io.IOException) {
+                threw = true
+            }
+            assertTrue("Non-FEXCore archive must throw IOException to trigger mirror failover", threw)
+            assertFalse("Rejected non-FEXCore archive must be deleted", badWcp.exists())
+
+            // 3. Valid FEXCore .wcp MUST extract and wire libarm64ecfex.dll + libwow64fex.dll into all runtime slots
+            val goodWcp = File(tmp, "FEXCore-2609.wcp")
+            writeTarXz(
+                goodWcp,
+                mapOf(
+                    "system32/libarm64ecfex.dll" to fakePe,
+                    "system32/libwow64fex.dll" to fakePe
+                )
+            )
+            val installed = com.ruralerides.snapvm.engine.VmAssetDownloadManager.extractAndInstallFexCoreDllPack(goodWcp, tmp)
+            assertEquals("Expected both libarm64ecfex.dll and libwow64fex.dll installed", 2, installed.size)
+            assertTrue(File(tmp, "wine_fexcore_dlls/system32/libarm64ecfex.dll").length() == 2048L)
+            assertTrue(File(tmp, "wine_fexcore_dlls/system32/libwow64fex.dll").length() == 2048L)
+            assertTrue(File(arm64Root, "lib/wine/aarch64-windows/libarm64ecfex.dll").length() == 2048L)
+            assertTrue(File(arm64Root, "lib/wine/arm64ec-windows/libarm64ecfex.dll").length() == 2048L)
+
+            val env = linkedMapOf<String, String>()
+            val prefixDir = File(tmp, "wine_prefixes/wine_prefix_vm_3").apply { mkdirs() }
+            val probe = com.ruralerides.snapvm.engine.WineEngineFutureGuard.applyArm64EcAndAvxEnvironment(
+                wineRoot = arm64Root,
+                prefixDir = prefixDir,
+                env = env,
+                preferArm64Ec = true,
+                enableAvx = true,
+                filesDir = tmp
+            )
+            assertEquals("libarm64ecfex.dll", env["HODLL"])
+            assertTrue("Active translator label should confirm FEXCore", probe.activeTranslatorLabel.contains("FEXCore"))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Pacman PRoot hardening disables unwritable keyring signature blocks and cleans stale locks`() {
+        val root = Files.createTempDirectory("snap_pacman_keyring_").toFile()
+        try {
+            val conf = File(root, "etc/pacman.conf").apply {
+                parentFile?.mkdirs()
+                writeText(
+                    """
+                    [options]
+                    CheckSpace
+                    #DisableSandbox
+                    SigLevel    = Required DatabaseOptional
+                    LocalFileSigLevel = Required
+
+                    [core]
+                    SigLevel = PackageRequired
+                    Include = /etc/pacman.d/mirrorlist
+                    """.trimIndent() + "\n"
+                )
+            }
+            val dbLock = File(root, "var/lib/pacman/db.lck").apply { parentFile?.mkdirs(); writeText("1234") }
+            val staleSock = File(root, "etc/pacman.d/gnupg/S.gpg-agent").apply { parentFile?.mkdirs(); writeText("") }
+
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.hardenPacmanConfig(root))
+            val updated = conf.readText()
+            assertTrue("Must enable DisableSandbox", updated.lines().any { it.trim() == "DisableSandbox" })
+            assertTrue("Must comment out CheckSpace", updated.lines().any { it.trim() == "#CheckSpace" })
+            assertTrue("Must rewrite SigLevel to Never for PRoot", updated.lines().any { it.trim() == "SigLevel = Never" })
+            assertFalse("Must not leave SigLevel = Required", updated.contains("SigLevel    = Required"))
+            assertFalse("Must not leave SigLevel = PackageRequired", updated.contains("PackageRequired"))
+            assertTrue("Must set LocalFileSigLevel = Optional", updated.lines().any { it.trim() == "LocalFileSigLevel = Optional" })
+            assertFalse("Must remove stale /var/lib/pacman/db.lck", dbLock.exists())
+            assertFalse("Must remove stale gnupg agent socket", staleSock.exists())
+
+            val pacScript = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+                distroId = "arch_linux",
+                pm = SnapLinuxContainerEngine.PackageManagerKind.PACMAN,
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                includeTier2 = true
+            )
+            assertTrue("In-guest PACMAN script must enforce SigLevel = Never", pacScript.contains("SigLevel = Never"))
+            assertTrue("In-guest PACMAN script must clean gnupg locks/sockets", pacScript.contains("/etc/pacman.d/gnupg/S.*"))
+            assertShSyntaxOk("pacman_keyring_hardened_install.sh", pacScript)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Recovery Watchdog repair label is PM-aware and SnapAI diagnoses pacman keyring errors without GPU false positive`() {
+        assertEquals(
+            "Repair APT/DPKG",
+            SnapLinuxDesktopSessionManager.repairActionLabel(SnapLinuxContainerEngine.PackageManagerKind.APT)
+        )
+        assertEquals(
+            "Repair Pacman / Keyring",
+            SnapLinuxDesktopSessionManager.repairActionLabel(SnapLinuxContainerEngine.PackageManagerKind.PACMAN)
+        )
+        assertEquals(
+            "Repair APK",
+            SnapLinuxDesktopSessionManager.repairActionLabel(SnapLinuxContainerEngine.PackageManagerKind.APK)
+        )
+        assertEquals(
+            "Repair DNF",
+            SnapLinuxDesktopSessionManager.repairActionLabel(SnapLinuxContainerEngine.PackageManagerKind.DNF)
+        )
+
+        val overlaySrc = File("src/main/java/com/ruralerides/snapvm/ui/components/SnapLinuxSplashAndRecoveryOverlays.kt")
+            .takeIf { it.isFile }
+            ?: File("app/src/main/java/com/ruralerides/snapvm/ui/components/SnapLinuxSplashAndRecoveryOverlays.kt")
+        val overlayText = overlaySrc.readText()
+        assertTrue(
+            "Recovery Watchdog button must use dynamic repairActionLabel",
+            overlayText.contains("SnapLinuxDesktopSessionManager.repairActionLabel(session.activePackageManager)")
+        )
+        assertFalse(
+            "Recovery Watchdog button must not hardcode Repair APT/DPKG",
+            overlayText.contains("Text(\"Repair APT/DPKG\"")
+        )
+
+        val liveKeyringLog = """
+            Packages (180) libglib2.0-0 libglvnd-1.7.0 xfce4-panel-4.20
+            error: keyring is not writable
+            error: required key missing from keyring
+            error: failed to commit transaction (unexpected error)
+            Errors occurred, no packages were upgraded.
+            [SnapLinux ERROR] Core XFCE4 Full Desktop install failed (exit=100). Tap 'Repair Pacman / Keyring' or 'Retry Provision'.
+        """.trimIndent()
+
+        val report = com.ruralerides.snapvm.engine.SnapAiLocalEngine.analyzeCrashLog(liveKeyringLog)
+        assertEquals("HIGH", report.severity)
+        assertTrue("Expected Pacman keyring root cause, got: ${report.rootCauseTitle}", report.rootCauseTitle.contains("Keyring", ignoreCase = true))
+        assertFalse("Must NOT misdiagnose as No Fatal Crash", report.rootCauseTitle.contains("No Fatal Crash", ignoreCase = true))
+
+        val hint = SnapLinuxDesktopSessionManager.diagnoseLinuxCrashHeuristics(
+            liveKeyringLog,
+            SnapLinuxContainerEngine.PackageManagerKind.PACMAN
+        )
+        assertTrue("Hint must mention Pacman keyring & Repair Pacman / Keyring, got: $hint", hint.contains("Repair Pacman / Keyring"))
+        assertFalse("Must NOT falsely report GPU driver mismatch on libglib/libglvnd package names", hint.contains("GPU driver mismatch", ignoreCase = true))
+    }
 }
+
+
 

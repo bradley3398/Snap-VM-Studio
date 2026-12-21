@@ -1241,9 +1241,11 @@ class VmAssetDownloadManager(
                 VmAssetId.FEXCORE_ARM64EC_DLL_PACK ->
                     File(context.filesDir, "wine_fexcore_dlls").let { dir ->
                         dir.isDirectory && dir.walkTopDown().any {
-                            it.isFile && (it.name.equals("libarm64ecfex.dll", ignoreCase = true) ||
-                                it.name.equals("libwow64fex.dll", ignoreCase = true) ||
-                                (it.name.contains("fex", ignoreCase = true) && (it.name.endsWith(".dll", true) || it.name.endsWith(".so", true))))
+                            it.isFile && it.length() > 1024L && (
+                                it.name.equals("libarm64ecfex.dll", ignoreCase = true) ||
+                                    it.name.equals("libwow64fex.dll", ignoreCase = true) ||
+                                    it.name.equals("box64cpu.dll", ignoreCase = true)
+                                )
                         }
                     }
                 VmAssetId.TURNIP_A8XX_ADRENO_PACK ->
@@ -1581,26 +1583,22 @@ class VmAssetDownloadManager(
                             current.copy(
                                 phase = AssetDownloadPhase.DOWNLOADING,
                                 errorMessage = null,
-                                statusMessage = "Querying live FEXCore ARM64EC / WoW64 .wcp releases..."
+                                statusMessage = "Querying live FEXCore ARM64EC / WoW64 .wcp catalogs..."
                             )
                         )
-                        val liveFex = resolveGitHubReleaseAssetUrls(
+                        val catalogFex = resolveLiveFexCoreWcpUrlsFromCatalogs()
+                        val releaseFex = resolveGitHubReleaseAssetUrls(
                             repos = listOf(
                                 "StevenMXZ/Winlator-Contents",
-                                "Xnick417x/winlator-nightly-wcp",
                                 "The412Banner/Nightlies",
+                                "Xnick417x/winlator-nightly-wcp",
                                 "Arihany/WinlatorWCPHub",
                                 "K11MCH1/Winlator101"
                             ),
-                            perPage = 12,
-                            maxResults = 8
-                        ) { name ->
-                            val low = name.lowercase()
-                            (low.contains("fex") || low.contains("arm64ec")) &&
-                                !low.contains("proton") &&
-                                (low.endsWith(".wcp") || low.endsWith(".wcp.xz") || low.endsWith(".wcp.zst") || low.endsWith(".tar.xz") || low.endsWith(".zip"))
-                        }
-                        (liveFex + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
+                            perPage = 15,
+                            maxResults = 10
+                        ) { name -> isStrictFexCoreDllPackName(name) }
+                        (catalogFex + releaseFex + listOfNotNull(assetId.defaultUrl, assetId.fallbackUrl))
                             .map { it.trim() }
                             .filter { (it.startsWith("http://") || it.startsWith("https://")) && !it.endsWith("contents.json", ignoreCase = true) }
                             .distinct()
@@ -2153,9 +2151,10 @@ class VmAssetDownloadManager(
                             }
 
                             val magic = detectArchiveFormat(targetFile)
+                            val remoteName = url.substringAfterLast('/').substringBefore('?').ifBlank { targetFile.name }
                             runtimeLogCallback?.invoke(
                                 "SYSTEM",
-                                "[RUNTIME-CATALOG] DOWNLOAD_OK (bytes=${targetFile.length()}, magic=${magic.description})"
+                                "[RUNTIME-CATALOG] DOWNLOAD_OK (file=$remoteName, bytes=${targetFile.length()}, magic=${magic.description})"
                             )
 
                             updateState(
@@ -2584,75 +2583,15 @@ class VmAssetDownloadManager(
             }
 
             VmAssetId.FEXCORE_ARM64EC_DLL_PACK -> {
-                val fexDir = File(context.filesDir, "wine_fexcore_dlls").apply { mkdirs() }
-                unpackArchiveToDirectory(targetFile, fexDir)
-                val sys32Out = File(fexDir, "system32").apply { mkdirs() }
-                val enginesFexOut = File(context.filesDir, "engines/fexcore_dlls").apply { mkdirs() }
-                val bionicLibOut = File(context.filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
-                val wiredDlls = mutableListOf<File>()
-                fexDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                    val low = f.name.lowercase()
-                    when {
-                        low.endsWith(".dll") && (low.contains("fex") || low.contains("arm64ec") || low.contains("wow64")) -> {
-                            if (f.parentFile != sys32Out) {
-                                runCatching {
-                                    val staged = File(sys32Out, f.name)
-                                    f.copyTo(staged, overwrite = true)
-                                    wiredDlls += staged
-                                }
-                            } else {
-                                wiredDlls += f
-                            }
-                            runCatching { f.copyTo(File(enginesFexOut, f.name), overwrite = true) }
-                        }
-                        low.endsWith(".so") && WineEngineFutureGuard.getElfMachine(f) == WineEngineFutureGuard.ELF_MACHINE_AARCH64 -> {
-                            runCatching {
-                                val destSo = File(bionicLibOut, f.name)
-                                f.copyTo(destSo, overwrite = true)
-                                destSo.setExecutable(true)
-                            }
-                        }
-                    }
-                }
-                if (wiredDlls.isNotEmpty()) {
-                    val distinctDlls = wiredDlls.distinctBy { it.name.lowercase() }
-                    val wineBase = File(context.filesDir, "wine_rootfs")
-                    if (wineBase.isDirectory) {
-                        wineBase.listFiles { d -> d.isDirectory }?.forEach { rtDir ->
-                            val wineBin = WineEngineFutureGuard.resolveWineBinary(rtDir)
-                            val isArm64Rt = rtDir.name.contains("arm64ec", ignoreCase = true) ||
-                                (wineBin != null && WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64)
-                            if (isArm64Rt) {
-                                listOf(
-                                    File(rtDir, "lib/wine/aarch64-windows"),
-                                    File(rtDir, "lib/wine/arm64ec-windows")
-                                ).forEach { archOut ->
-                                    archOut.mkdirs()
-                                    distinctDlls.forEach { dll ->
-                                        runCatching {
-                                            val dst = File(archOut, dll.name)
-                                            ContainerLockManager.unlinkBeforeWrite(dst)
-                                            ContainerLockManager.atomicCopy(dll, dst)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val arm64EcRoot = File(wineBase, "bionic_proton_11_arm64ec").takeIf { it.isDirectory }
-                    val prefixesDir = File(context.filesDir, "wine_prefixes")
-                    if (prefixesDir.isDirectory) {
-                        prefixesDir.listFiles { d -> d.isDirectory }?.forEach { prefixDir ->
-                            runCatching {
-                                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(
-                                    wineRoot = arm64EcRoot,
-                                    prefixDir = prefixDir,
-                                    filesDir = context.filesDir
-                                )
-                            }
-                        }
-                    }
-                }
+                val installedDlls = extractAndInstallFexCoreDllPack(
+                    archiveFile = targetFile,
+                    filesDir = context.filesDir,
+                    onLog = { stream, line -> runtimeLogCallback?.invoke(stream, line) }
+                )
+                runtimeLogCallback?.invoke(
+                    "SYSTEM",
+                    "[WINE-FEX-EXTRACT] Installed ${installedDlls.size} FEXCore PE DLL(s): ${installedDlls.joinToString { "${it.name}(${it.length()}B)" }}"
+                )
             }
 
             VmAssetId.TURNIP_A8XX_ADRENO_PACK -> {
@@ -3781,11 +3720,221 @@ class VmAssetDownloadManager(
         return (orderedPreferred + orderedFallback).distinct().take(12)
     }
 
+    /**
+     * Queries Winlator `contents.json` catalogs specifically for `type == "FEXCore"` entries
+     * (newest first), excluding Unix-only `.so` packs that omit Windows PE `libarm64ecfex.dll`.
+     */
+    private fun resolveLiveFexCoreWcpUrlsFromCatalogs(): List<String> {
+        val catalogUrls = listOf(
+            "https://raw.githubusercontent.com/The412Banner/winlator-contents/main/contents.json",
+            "https://raw.githubusercontent.com/StevenMXZ/Winlator-Contents/main/contents.json",
+            "https://raw.githubusercontent.com/Xnick417x/winlator-nightly-wcp/refs/heads/main/contents.json"
+        )
+        val found = linkedSetOf<String>()
+        for (catalogUrl in catalogUrls) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(catalogUrl)
+                    .header("User-Agent", "SnapVM-Studio/1.0")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val text = resp.body?.string()?.trim().orEmpty()
+                    if (!text.startsWith("[")) return@use
+                    val arr = JSONArray(text)
+                    val entries = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val type = obj.optString("type", "").trim()
+                        val verName = obj.optString("verName", "").trim().lowercase()
+                        val remoteUrl = obj.optString("remoteUrl", "").ifBlank { obj.optString("url", "") }.trim()
+                        val lowUrl = remoteUrl.lowercase()
+                        val isUnixOnly = verName.contains("unix") || lowUrl.contains("-unix") || lowUrl.contains("_unix") || lowUrl.contains("rootfs")
+                        if (type.equals("FEXCore", ignoreCase = true) &&
+                            (remoteUrl.startsWith("https://") || remoteUrl.startsWith("http://")) &&
+                            !isUnixOnly
+                        ) {
+                            entries += remoteUrl
+                        }
+                    }
+                    // Catalogs typically append newer builds at the tail; prefer newest first.
+                    entries.asReversed().forEach { found.add(it) }
+                }
+            }
+        }
+        return found.toList()
+    }
+
     companion object {
         @Volatile
         private var sharedInstance: VmAssetDownloadManager? = null
 
         val activeExtractionSlots = java.util.Collections.synchronizedSet(mutableSetOf<BionicWineRuntimeOption>())
+
+        /**
+         * Strict filename matcher for FEXCore ARM64EC / WoW64 PE DLL archives (`.wcp`/`.tar.xz`/`.zip`).
+         * Rejects non-FEXCore `*-arm64ec.wcp` archives (DXVK, VKD3D, Wine, Proton, Box64, Turnip)
+         * and Unix-only `.so` packs (`*-unix.wcp`, `rootfs`).
+         */
+        fun isStrictFexCoreDllPackName(fileName: String): Boolean {
+            val low = fileName.trim().lowercase()
+            val hasArchiveExt = low.endsWith(".wcp") ||
+                low.endsWith(".wcp.xz") ||
+                low.endsWith(".wcp.zst") ||
+                low.endsWith(".tar.xz") ||
+                low.endsWith(".tar.zst") ||
+                low.endsWith(".zip")
+            if (!hasArchiveExt) return false
+            if (!low.contains("fex")) return false
+            val blockedTokens = listOf(
+                "proton", "wine", "dxvk", "vkd3d", "turnip", "box64",
+                "rootfs", "-unix", "_unix", "gstreamer", "mono", "gecko"
+            )
+            return blockedTokens.none { low.contains(it) }
+        }
+
+        private fun hasPeMzMagic(file: File): Boolean {
+            if (!file.isFile || file.length() < 64L) return false
+            return runCatching {
+                FileInputStream(file).use { fis ->
+                    val b0 = fis.read()
+                    val b1 = fis.read()
+                    b0 == 0x4D && b1 == 0x5A // 'M', 'Z'
+                }
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Extracts a FEXCore ARM64EC / WoW64 archive (including one level of nested archives if present),
+         * validates that real Windows PE (`MZ`) FEXCore emulator DLLs (`libarm64ecfex.dll` / `libwow64fex.dll` /
+         * `box64cpu.dll`) were extracted, and wires them into `wine_fexcore_dlls/system32`, `engines/fexcore_dlls`,
+         * every installed ARM64EC Wine runtime slot, and every Wine prefix registry.
+         *
+         * Throws [IOException] (and removes the invalid archive) if 0 FEXCore PE DLLs are found so
+         * [downloadAsset] automatically fails over to the next candidate mirror.
+         */
+        fun extractAndInstallFexCoreDllPack(
+            archiveFile: File,
+            filesDir: File,
+            onLog: ((stream: String, line: String) -> Unit)? = null
+        ): List<File> {
+            val stageDir = File(filesDir, "wine_fexcore_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+            try {
+                unpackArchiveToDirectory(archiveFile, stageDir)
+                fun findCandidateDlls(root: File): List<File> =
+                    root.walkTopDown().filter { f ->
+                        val low = f.name.lowercase()
+                        f.isFile && low.endsWith(".dll") &&
+                            (low.contains("fex") || low.contains("arm64ec") || low.contains("wow64") || low.contains("box64cpu")) &&
+                            hasPeMzMagic(f)
+                    }.toList()
+
+                var foundDlls = findCandidateDlls(stageDir)
+                if (foundDlls.isEmpty()) {
+                    // Some .wcp packages wrap a nested .tar.xz / .tzst / .tar.zst / .zip payload.
+                    val nestedArchives = stageDir.walkTopDown().filter { f ->
+                        f.isFile && f.length() > 64L && detectArchiveFormat(f) != ArchiveFormat.UNKNOWN
+                    }.toList()
+                    nestedArchives.forEachIndexed { idx, nested ->
+                        val nestedOut = File(stageDir, "nested_$idx").apply { mkdirs() }
+                        runCatching { unpackArchiveToDirectory(nested, nestedOut) }
+                    }
+                    foundDlls = findCandidateDlls(stageDir)
+                }
+
+                val hasPrimaryFexDll = foundDlls.any {
+                    val low = it.name.lowercase()
+                    low == "libarm64ecfex.dll" || low == "libwow64fex.dll" || low == "box64cpu.dll" || low == "wowbox64.dll"
+                }
+                if (foundDlls.isEmpty() || !hasPrimaryFexDll) {
+                    val sampleFiles = stageDir.walkTopDown()
+                        .filter { it.isFile }
+                        .map { it.relativeTo(stageDir).path }
+                        .take(8)
+                        .toList()
+                    onLog?.invoke(
+                        "STDERR",
+                        "[WINE-FEX-EXTRACT] REJECTED ${archiveFile.name}: 0 FEXCore PE DLLs found (sample=$sampleFiles) — failing over to next mirror"
+                    )
+                    runCatching { archiveFile.delete() }
+                    throw IOException(
+                        "Archive ${archiveFile.name} contained 0 FEXCore PE DLLs (libarm64ecfex.dll / libwow64fex.dll); sample=$sampleFiles"
+                    )
+                }
+
+                val fexDir = File(filesDir, "wine_fexcore_dlls").apply { mkdirs() }
+                val sys32Out = File(fexDir, "system32").apply { mkdirs() }
+                val enginesFexOut = File(filesDir, "engines/fexcore_dlls").apply { mkdirs() }
+                val bionicLibOut = File(filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+
+                val distinctDlls = foundDlls.distinctBy { it.name.lowercase() }
+                val installedDlls = mutableListOf<File>()
+                distinctDlls.forEach { srcDll ->
+                    val staged = File(sys32Out, srcDll.name)
+                    ContainerLockManager.unlinkBeforeWrite(staged)
+                    ContainerLockManager.atomicCopy(srcDll, staged)
+                    installedDlls += staged
+                    runCatching {
+                        val engDst = File(enginesFexOut, srcDll.name)
+                        ContainerLockManager.unlinkBeforeWrite(engDst)
+                        ContainerLockManager.atomicCopy(srcDll, engDst)
+                    }
+                }
+
+                stageDir.walkTopDown().filter { f ->
+                    f.isFile && f.name.endsWith(".so", ignoreCase = true) &&
+                        WineEngineFutureGuard.getElfMachine(f) == WineEngineFutureGuard.ELF_MACHINE_AARCH64
+                }.forEach { srcSo ->
+                    runCatching {
+                        val destSo = File(bionicLibOut, srcSo.name)
+                        ContainerLockManager.unlinkBeforeWrite(destSo)
+                        ContainerLockManager.atomicCopy(srcSo, destSo)
+                        destSo.setExecutable(true)
+                    }
+                }
+
+                val wineBase = File(filesDir, "wine_rootfs")
+                if (wineBase.isDirectory) {
+                    wineBase.listFiles { d -> d.isDirectory }?.forEach { rtDir ->
+                        val wineBin = WineEngineFutureGuard.resolveWineBinary(rtDir)
+                        val isArm64Rt = rtDir.name.contains("arm64ec", ignoreCase = true) ||
+                            (wineBin != null && WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64)
+                        if (isArm64Rt) {
+                            listOf(
+                                File(rtDir, "lib/wine/aarch64-windows"),
+                                File(rtDir, "lib/wine/arm64ec-windows")
+                            ).forEach { archOut ->
+                                archOut.mkdirs()
+                                installedDlls.forEach { dll ->
+                                    runCatching {
+                                        val dst = File(archOut, dll.name)
+                                        ContainerLockManager.unlinkBeforeWrite(dst)
+                                        ContainerLockManager.atomicCopy(dll, dst)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val arm64EcRoot = File(wineBase, "bionic_proton_11_arm64ec").takeIf { it.isDirectory }
+                val prefixesDir = File(filesDir, "wine_prefixes")
+                if (prefixesDir.isDirectory) {
+                    prefixesDir.listFiles { d -> d.isDirectory }?.forEach { prefixDir ->
+                        runCatching {
+                            WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(
+                                wineRoot = arm64EcRoot,
+                                prefixDir = prefixDir,
+                                filesDir = filesDir
+                            )
+                        }
+                    }
+                }
+                return installedDlls
+            } finally {
+                runCatching { stageDir.deleteRecursively() }
+            }
+        }
 
         /**
          * Downloads and extracts [assetId] on-demand and awaits completion (up to [timeoutMs]),
@@ -3795,13 +3944,18 @@ class VmAssetDownloadManager(
             context: Context,
             scope: CoroutineScope,
             assetId: VmAssetId,
-            timeoutMs: Long = 90_000L
+            timeoutMs: Long = 90_000L,
+            resumeIfPossible: Boolean = false
         ): ManagedVmAssetState? {
             val manager = sharedInstance ?: VmAssetDownloadManager(context.applicationContext, scope)
+            if (!resumeIfPossible) {
+                runCatching { File(manager.assetsDir, assetId.fileName).delete() }
+                runCatching { File(manager.assetsDir, "${assetId.fileName}.part").delete() }
+            }
             val deferred = kotlinx.coroutines.CompletableDeferred<ManagedVmAssetState>()
             manager.downloadAsset(
                 assetId = assetId,
-                resumeIfPossible = true,
+                resumeIfPossible = resumeIfPossible,
                 onComplete = { finalState ->
                     if (!deferred.isCompleted) {
                         deferred.complete(finalState)
@@ -4057,9 +4211,9 @@ class VmAssetDownloadManager(
                     continue
                 }
 
-                val isSymlink = entry.isSymbolicLink || entry.linkFlag == TarArchiveEntry.LF_SYMLINK || entry.linkFlag == '2'.code.toByte() || entry.linkFlag == 2.toByte() || entry.linkFlag == 50.toByte()
+                val safeLinkFlag: Byte? = try { entry.linkFlag } catch (_: LinkageError) { null }
+                val isSymlink = entry.isSymbolicLink || safeLinkFlag == TarArchiveEntry.LF_SYMLINK || safeLinkFlag == '2'.code.toByte() || safeLinkFlag == 2.toByte() || safeLinkFlag == 50.toByte()
                 if (isSymlink) {
-                    println("SYMLINK ENTRY name=${entry.name}, linkName=${entry.linkName}, linkFlag=${entry.linkFlag}")
                     outFile.parentFile?.mkdirs()
                     if (outFile.exists() || java.nio.file.Files.isSymbolicLink(outFile.toPath())) {
                         runCatching { outFile.delete() }
@@ -4103,7 +4257,7 @@ class VmAssetDownloadManager(
                     continue
                 }
 
-                val isHardlink = entry.isLink || entry.linkFlag == TarArchiveEntry.LF_LINK || entry.linkFlag == '1'.code.toByte() || entry.linkFlag == 1.toByte() || entry.linkFlag == 49.toByte()
+                val isHardlink = entry.isLink || safeLinkFlag == TarArchiveEntry.LF_LINK || safeLinkFlag == '1'.code.toByte() || safeLinkFlag == 1.toByte() || safeLinkFlag == 49.toByte()
                 if (isHardlink) {
                     outFile.parentFile?.mkdirs()
                     val linkTarget = entry.linkName.orEmpty().ifBlank { "bin/wine" }
