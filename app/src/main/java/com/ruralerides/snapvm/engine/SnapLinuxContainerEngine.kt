@@ -2729,7 +2729,12 @@ object SnapLinuxContainerEngine {
                     onStep = onStep
                 )
             }
-        }.onFailure { if (it is CancellationException) throw it }
+        }.onFailure { err ->
+            if (!File(rootfsDir, "etc").isDirectory && !File(rootfsDir, ".snaplinux_meta").isFile) {
+                runCatching { RootfsSafeIo.deleteDirectoryNoFollow(cDir) }
+            }
+            if (err is CancellationException) throw err
+        }
     }
 
     /**
@@ -2796,6 +2801,11 @@ object SnapLinuxContainerEngine {
                     onStep = onStep
                 )
             }
+        }.onFailure { err ->
+            if (!File(rootfsDir, "etc").isDirectory && !File(rootfsDir, ".snaplinux_meta").isFile) {
+                runCatching { RootfsSafeIo.deleteDirectoryNoFollow(cDir) }
+            }
+            if (err is CancellationException) throw err
         }
     }
 

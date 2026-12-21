@@ -128,6 +128,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,6 +141,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -155,8 +161,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
 import com.ruralerides.snapvm.data.VirtualMachineEntity
 import com.ruralerides.snapvm.engine.Box64WineRootfsHelper
+import com.ruralerides.snapvm.engine.HardwarePointerCaptureCallbacks
+import com.ruralerides.snapvm.engine.PointerCaptureHostView
+import com.ruralerides.snapvm.engine.SnapVmRuntimeHost
+import com.ruralerides.snapvm.ui.components.PointerCaptureHintPill
+import com.ruralerides.snapvm.ui.components.PointerCaptureOverlayLayer
 import com.ruralerides.snapvm.engine.ConsoleLogLine
 import com.ruralerides.snapvm.engine.ExternalEngineBinaryLocator
 import com.ruralerides.snapvm.engine.PerfHudDisplayMode
@@ -364,6 +376,13 @@ fun WineContainerViewerScreen(
     var showFullscreenMoreMenu by remember { mutableStateOf(false) }
     var showFullscreenTaskbar by remember(activeVm.id) { mutableStateOf(true) }
     var fullscreenPillCollapsed by remember(activeVm.id) { mutableStateOf(false) }
+    var capturePhysicalMouse by remember { mutableStateOf(true) }
+    var isMouseCaptured by remember { mutableStateOf(false) }
+    var wineCaptureHostRef by remember { mutableStateOf<PointerCaptureHostView?>(null) }
+    BackHandler(enabled = isMouseCaptured) {
+        wineCaptureHostRef?.captureController?.releaseCapture()
+        isMouseCaptured = false
+    }
     val activeSandboxSession by SandboxContainerManager.activeSandboxSession.collectAsState()
     val pendingExitSandbox by SandboxContainerManager.pendingExitSandbox.collectAsState()
     val isCurrentContainerSandboxed = activeSandboxSession?.sourceContainerId == activeVm.id
@@ -746,6 +765,12 @@ fun WineContainerViewerScreen(
                             onToggleSoftKeyboardBar = { showSoftKeyboardBar = !showSoftKeyboardBar },
                             cursorMode = cursorMode,
                             onToggleCursorMode = onToggleCursorMode,
+                            capturePhysicalMouse = capturePhysicalMouse,
+                            onToggleCapturePhysicalMouse = {
+                                val next = !capturePhysicalMouse
+                                capturePhysicalMouse = next
+                                if (!next) wineCaptureHostRef?.captureController?.releaseCapture()
+                            },
                             onRightClick = {
                                 val gx = cursorX.toInt().coerceIn(0, frameWidth - 1)
                                 val gy = cursorY.toInt().coerceIn(0, frameHeight - 1)
@@ -885,105 +910,160 @@ fun WineContainerViewerScreen(
                             .weight(1f)
                             .fillMaxWidth()
                     ) {
+                        val curCursorMode by rememberUpdatedState(cursorMode)
+                        val curFrameWidth by rememberUpdatedState(frameWidth)
+                        val curFrameHeight by rememberUpdatedState(frameHeight)
+                        val curPointerSpeed by rememberUpdatedState(pointerSpeedScale)
+                        val curCanvasSize by rememberUpdatedState(canvasSize)
+                        val curScalingMode by rememberUpdatedState(scalingMode)
+                        val curOnSendPointer by rememberUpdatedState(onSendPointer)
+                        val curOnSendMultiTouch by rememberUpdatedState(onSendMultiTouch)
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .onSizeChanged { canvasSize = it }
-                                .pointerInput(cursorMode, frameWidth, frameHeight, pointerSpeedScale, canvasSize) {
+                                .pointerInput(Unit) {
                                     detectTapGestures(
                                         onTap = { offset ->
-                                            val (gx, gy) = if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                mapTouchToWineCoords(offset, canvasSize, frameWidth, frameHeight, scalingMode).also {
+                                            val fw = curFrameWidth.coerceAtLeast(1)
+                                            val fh = curFrameHeight.coerceAtLeast(1)
+                                            val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                mapTouchToWineCoords(offset, curCanvasSize, fw, fh, curScalingMode).also {
                                                     cursorX = it.first.toFloat()
                                                     cursorY = it.second.toFloat()
                                                 }
                                             } else {
-                                                cursorX.toInt().coerceIn(0, frameWidth - 1) to
-                                                    cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                cursorX.toInt().coerceIn(0, fw - 1) to
+                                                    cursorY.toInt().coerceIn(0, fh - 1)
                                             }
                                             scope.launch {
-                                                onSendPointer(1, gx, gy)
+                                                curOnSendPointer(1, gx, gy)
                                                 delay(45L)
-                                                onSendPointer(0, gx, gy)
+                                                curOnSendPointer(0, gx, gy)
                                             }
                                         },
                                         onDoubleTap = { offset ->
-                                            val (gx, gy) = if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                mapTouchToWineCoords(offset, canvasSize, frameWidth, frameHeight, scalingMode)
+                                            val fw = curFrameWidth.coerceAtLeast(1)
+                                            val fh = curFrameHeight.coerceAtLeast(1)
+                                            val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                mapTouchToWineCoords(offset, curCanvasSize, fw, fh, curScalingMode)
                                             } else {
-                                                cursorX.toInt().coerceIn(0, frameWidth - 1) to
-                                                    cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                cursorX.toInt().coerceIn(0, fw - 1) to
+                                                    cursorY.toInt().coerceIn(0, fh - 1)
                                             }
                                             scope.launch {
-                                                onSendPointer(1, gx, gy)
+                                                curOnSendPointer(1, gx, gy)
                                                 delay(35L)
-                                                onSendPointer(0, gx, gy)
+                                                curOnSendPointer(0, gx, gy)
                                                 delay(55L)
-                                                onSendPointer(1, gx, gy)
+                                                curOnSendPointer(1, gx, gy)
                                                 delay(35L)
-                                                onSendPointer(0, gx, gy)
+                                                curOnSendPointer(0, gx, gy)
                                             }
                                         },
                                         onLongPress = { offset ->
-                                            val (gx, gy) = if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                mapTouchToWineCoords(offset, canvasSize, frameWidth, frameHeight, scalingMode)
+                                            val fw = curFrameWidth.coerceAtLeast(1)
+                                            val fh = curFrameHeight.coerceAtLeast(1)
+                                            val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                mapTouchToWineCoords(offset, curCanvasSize, fw, fh, curScalingMode)
                                             } else {
-                                                cursorX.toInt().coerceIn(0, frameWidth - 1) to
-                                                    cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                cursorX.toInt().coerceIn(0, fw - 1) to
+                                                    cursorY.toInt().coerceIn(0, fh - 1)
                                             }
                                             scope.launch {
-                                                onSendPointer(4, gx, gy)
+                                                curOnSendPointer(4, gx, gy)
                                                 delay(60L)
-                                                onSendPointer(0, gx, gy)
+                                                curOnSendPointer(0, gx, gy)
                                             }
                                         }
                                     )
                                 }
-                                .pointerInput(cursorMode, frameWidth, frameHeight, pointerSpeedScale, canvasSize) {
+                                .pointerInput(Unit) {
                                     detectDragGestures(
                                         onDrag = { change, dragAmount ->
+                                            if (change.type == PointerType.Mouse) return@detectDragGestures
                                             change.consume()
-                                            if (cursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+                                            val fw = curFrameWidth.coerceAtLeast(1)
+                                            val fh = curFrameHeight.coerceAtLeast(1)
+                                            if (curCursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
                                                 // Smooth quadratic acceleration: slow drags stay pixel-accurate, fast swipes glide across 1080p
                                                 val dist = kotlin.math.hypot(dragAmount.x, dragAmount.y)
-                                                val accel = (1.0f + (dist / 24f).coerceIn(0f, 1.4f)) * pointerSpeedScale
-                                                cursorX = (cursorX + dragAmount.x * accel).coerceIn(0f, (frameWidth - 1).toFloat())
-                                                cursorY = (cursorY + dragAmount.y * accel).coerceIn(0f, (frameHeight - 1).toFloat())
-                                                onSendPointer(0, cursorX.toInt(), cursorY.toInt())
+                                                val accel = (1.0f + (dist / 24f).coerceIn(0f, 1.4f)) * curPointerSpeed
+                                                cursorX = (cursorX + dragAmount.x * accel).coerceIn(0f, (fw - 1).toFloat())
+                                                cursorY = (cursorY + dragAmount.y * accel).coerceIn(0f, (fh - 1).toFloat())
+                                                curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
                                             } else {
                                                 val (gx, gy) = mapTouchToWineCoords(
-                                                    change.position, canvasSize, frameWidth, frameHeight, scalingMode
+                                                    change.position, curCanvasSize, fw, fh, curScalingMode
                                                 )
                                                 cursorX = gx.toFloat()
                                                 cursorY = gy.toFloat()
-                                                onSendPointer(1, gx, gy)
+                                                curOnSendPointer(1, gx, gy)
                                             }
                                         },
                                         onDragEnd = {
-                                            if (cursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                onSendPointer(0, cursorX.toInt(), cursorY.toInt())
+                                            if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
                                             }
                                         },
                                         onDragCancel = {
                                             // Always release left button so interrupted drags never leave X11 button stuck DOWN
-                                            onSendPointer(0, cursorX.toInt(), cursorY.toInt())
+                                            curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
                                         }
                                     )
                                 }
-                                .pointerInput(frameWidth, frameHeight, scalingMode, canvasSize) {
+                                .pointerInput(Unit) {
                                     awaitPointerEventScope {
                                         var prevTwoFingerY = 0f
                                         var twoFingerActive = false
                                         var twoFingerAccumScroll = 0f
                                         var twoFingerMoved = false
                                         var twoFingerDownTimeMs = 0L
+                                        var lastMouseButtonsMask = 0
                                         while (true) {
                                             val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                            val fw = curFrameWidth.coerceAtLeast(1)
+                                            val fh = curFrameHeight.coerceAtLeast(1)
+                                            val mouseChange = event.changes.firstOrNull { it.type == PointerType.Mouse }
+                                            if (mouseChange != null) {
+                                                val (gx, gy) = mapTouchToWineCoords(
+                                                    mouseChange.position, curCanvasSize, fw, fh, curScalingMode
+                                                )
+                                                cursorX = gx.toFloat()
+                                                cursorY = gy.toFloat()
+                                                val buttonsMask =
+                                                    (if (event.buttons.isPrimaryPressed) 1 else 0) or
+                                                    (if (event.buttons.isTertiaryPressed) 2 else 0) or
+                                                    (if (event.buttons.isSecondaryPressed) 4 else 0)
+                                                if (event.type == PointerEventType.Scroll) {
+                                                    val scrollY = mouseChange.scrollDelta.y
+                                                    if (scrollY != 0f) {
+                                                        // Compose scrollDelta.y > 0 means scrolling down -> X11 Button 5 (16)
+                                                        val wheelMask = if (scrollY < 0f) 8 else 16
+                                                        scope.launch {
+                                                            curOnSendPointer(wheelMask or buttonsMask, gx, gy)
+                                                            delay(16L)
+                                                            curOnSendPointer(buttonsMask, gx, gy)
+                                                        }
+                                                    }
+                                                } else if (
+                                                    event.type == PointerEventType.Move ||
+                                                    event.type == PointerEventType.Press ||
+                                                    event.type == PointerEventType.Release ||
+                                                    event.type == PointerEventType.Enter ||
+                                                    buttonsMask != lastMouseButtonsMask
+                                                ) {
+                                                    lastMouseButtonsMask = buttonsMask
+                                                    curOnSendPointer(buttonsMask, gx, gy)
+                                                }
+                                                event.changes.forEach { if (it.type == PointerType.Mouse) it.consume() }
+                                                continue
+                                            }
                                             val active = event.changes.filter { it.pressed }
                                             if (event.changes.size >= 2) {
                                                 val samples = event.changes.map { change ->
                                                     val (gx, gy) = mapTouchToWineCoords(
-                                                        change.position, canvasSize, frameWidth, frameHeight, scalingMode
+                                                        change.position, curCanvasSize, fw, fh, curScalingMode
                                                     )
                                                     com.ruralerides.snapvm.engine.WinlatorXServer.TouchPointerSample(
                                                         pointerId = change.id.value.toInt(),
@@ -992,7 +1072,7 @@ fun WineContainerViewerScreen(
                                                         pressed = change.pressed
                                                     )
                                                 }
-                                                onSendMultiTouch(samples)
+                                                curOnSendMultiTouch(samples)
                                             }
                                             if (active.size == 2) {
                                                 val avgY = (active[0].position.y + active[1].position.y) * 0.5f
@@ -1013,12 +1093,12 @@ fun WineContainerViewerScreen(
                                                     if (kotlin.math.abs(twoFingerAccumScroll) >= stepPx) {
                                                         val wheelMask = if (twoFingerAccumScroll > 0f) 8 else 16 // X11 button 4 (Up) / 5 (Down)
                                                         twoFingerAccumScroll = 0f
-                                                        val sx = cursorX.toInt().coerceIn(0, frameWidth - 1)
-                                                        val sy = cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                        val sx = cursorX.toInt().coerceIn(0, fw - 1)
+                                                        val sy = cursorY.toInt().coerceIn(0, fh - 1)
                                                         scope.launch {
-                                                            onSendPointer(wheelMask, sx, sy)
+                                                            curOnSendPointer(wheelMask, sx, sy)
                                                             delay(16L)
-                                                            onSendPointer(0, sx, sy)
+                                                            curOnSendPointer(0, sx, sy)
                                                         }
                                                     }
                                                 }
@@ -1026,12 +1106,12 @@ fun WineContainerViewerScreen(
                                                 val elapsed = System.currentTimeMillis() - twoFingerDownTimeMs
                                                 if (!twoFingerMoved && elapsed in 1L..320L) {
                                                     // Two-finger quick tap -> Right-Click context menu
-                                                    val rx = cursorX.toInt().coerceIn(0, frameWidth - 1)
-                                                    val ry = cursorY.toInt().coerceIn(0, frameHeight - 1)
+                                                    val rx = cursorX.toInt().coerceIn(0, fw - 1)
+                                                    val ry = cursorY.toInt().coerceIn(0, fh - 1)
                                                     scope.launch {
-                                                        onSendPointer(4, rx, ry)
+                                                        curOnSendPointer(4, rx, ry)
                                                         delay(55L)
-                                                        onSendPointer(0, rx, ry)
+                                                        curOnSendPointer(0, rx, ry)
                                                     }
                                                 }
                                                 twoFingerActive = false
@@ -1059,6 +1139,106 @@ fun WineContainerViewerScreen(
                                     drawWindowsArrowCursor(Offset(screenX, screenY))
                                 }
                             }
+
+                            val wineAppContext = remember(context) { context.applicationContext }
+                            val wineCaptureCallbacks = remember {
+                                object : HardwarePointerCaptureCallbacks {
+                                    override fun getFramebufferSize(): Pair<Int, Int> =
+                                        curFrameWidth.coerceAtLeast(1) to curFrameHeight.coerceAtLeast(1)
+
+                                    override fun onRelativeMove(
+                                        clampedX: Int,
+                                        clampedY: Int,
+                                        scaledDx: Float,
+                                        scaledDy: Float,
+                                        primaryButtonMask: Int
+                                    ) {
+                                        cursorX = clampedX.toFloat()
+                                        cursorY = clampedY.toFloat()
+                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        if (wineSrv != null) {
+                                            wineSrv.injectRelativePointerDelta(scaledDx, scaledDy, primaryButtonMask)
+                                        } else {
+                                            curOnSendPointer(primaryButtonMask, clampedX, clampedY)
+                                        }
+                                    }
+
+                                    override fun onButton(
+                                        x11Button: Int,
+                                        pressed: Boolean,
+                                        clampedX: Int,
+                                        clampedY: Int,
+                                        primaryButtonMask: Int
+                                    ) {
+                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        if (wineSrv != null) {
+                                            wineSrv.injectX11Button(x11Button, pressed, clampedX, clampedY)
+                                        } else if (x11Button in 1..3) {
+                                            curOnSendPointer(primaryButtonMask, clampedX, clampedY)
+                                        }
+                                    }
+
+                                    override fun onScroll(
+                                        verticalSteps: Int,
+                                        horizontalSteps: Int,
+                                        clampedX: Int,
+                                        clampedY: Int
+                                    ) {
+                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        if (wineSrv != null) {
+                                            wineSrv.injectScrollWheel(clampedX, clampedY, verticalSteps, horizontalSteps)
+                                        } else if (verticalSteps != 0) {
+                                            val wheelMask = if (verticalSteps > 0) 8 else 16
+                                            scope.launch {
+                                                repeat(kotlin.math.abs(verticalSteps).coerceAtMost(8)) {
+                                                    curOnSendPointer(wheelMask, clampedX, clampedY)
+                                                    delay(12L)
+                                                    curOnSendPointer(0, clampedX, clampedY)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    override fun onReleaseAllButtons(
+                                        releasedButtons: List<Int>,
+                                        clampedX: Int,
+                                        clampedY: Int
+                                    ) {
+                                        val wineSrv = SnapVmRuntimeHost.getWineProcessManager(wineAppContext).activeXServerFlow.value
+                                        if (wineSrv != null) {
+                                            wineSrv.releaseAllPointerButtons()
+                                        } else {
+                                            curOnSendPointer(0, clampedX, clampedY)
+                                        }
+                                    }
+
+                                    override fun onCaptureStateChanged(captured: Boolean) {
+                                        isMouseCaptured = captured
+                                    }
+                                }
+                            }
+
+                            PointerCaptureOverlayLayer(
+                                captureEnabled = capturePhysicalMouse,
+                                sensitivity = pointerSpeedScale,
+                                callbacks = wineCaptureCallbacks,
+                                onHostViewReady = { host ->
+                                    wineCaptureHostRef = host
+                                    if (host != null && !isMouseCaptured) {
+                                        host.captureController.syncCursor(cursorX, cursorY)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                testTag = "wine_pointer_capture_overlay"
+                            )
+
+                            PointerCaptureHintPill(
+                                isCaptured = isMouseCaptured,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp),
+                                testTag = "wine_pointer_capture_hint_pill"
+                            )
 
                             if (isImmersiveFullscreen) {
                                 if (fullscreenPillCollapsed) {
@@ -1157,6 +1337,12 @@ fun WineContainerViewerScreen(
                                                     onToggleSoftKeyboardBar = { showSoftKeyboardBar = !showSoftKeyboardBar },
                                                     cursorMode = cursorMode,
                                                     onToggleCursorMode = onToggleCursorMode,
+                                                    capturePhysicalMouse = capturePhysicalMouse,
+                                                    onToggleCapturePhysicalMouse = {
+                                                        val next = !capturePhysicalMouse
+                                                        capturePhysicalMouse = next
+                                                        if (!next) wineCaptureHostRef?.captureController?.releaseCapture()
+                                                    },
                                                     onRightClick = {
                                                         val gx = cursorX.toInt().coerceIn(0, frameWidth - 1)
                                                         val gy = cursorY.toInt().coerceIn(0, frameHeight - 1)
@@ -2463,6 +2649,8 @@ private fun WineQuickControlsDropdown(
     onToggleSoftKeyboardBar: () -> Unit,
     cursorMode: CursorInputMode,
     onToggleCursorMode: () -> Unit,
+    capturePhysicalMouse: Boolean = true,
+    onToggleCapturePhysicalMouse: () -> Unit = {},
     onRightClick: () -> Unit,
     onSendStartKey: () -> Unit,
     onSendAltTab: () -> Unit,
@@ -2536,6 +2724,12 @@ private fun WineQuickControlsDropdown(
             text = { Text("Send Right-Click") },
             leadingIcon = { Icon(Icons.Default.Mouse, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = { onDismiss(); onRightClick() }
+        )
+        DropdownMenuItem(
+            text = { Text(if (capturePhysicalMouse) "Capture Physical Mouse: ON" else "Capture Physical Mouse: OFF") },
+            leadingIcon = { Icon(Icons.Default.Mouse, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            onClick = { onDismiss(); onToggleCapturePhysicalMouse() },
+            modifier = Modifier.testTag("wine_capture_physical_mouse_menu_item")
         )
         DropdownMenuItem(
             text = { Text("Keys: Start / Alt+Tab / Alt+F4") },

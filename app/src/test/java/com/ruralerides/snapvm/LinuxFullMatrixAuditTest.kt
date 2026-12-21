@@ -117,6 +117,7 @@ class LinuxFullMatrixAuditTest {
                 assertTrue(script.contains("export QT_XKB_CONFIG_ROOT=\"/usr/share/X11/xkb\""))
                 assertTrue(script.contains("export XKB_CONFIG_ROOT=\"/usr/share/X11/xkb\""))
                 assertTrue(script.contains("export QT_QPA_PLATFORM=\"xcb\""))
+                assertTrue(script.contains("export QT_XCB_NO_XI2=\"1\""))
                 assertTrue(script.contains("export GDK_BACKEND=\"x11\""))
                 assertTrue(script.contains("export GDK_CORE_DEVICE_EVENTS=\"1\""))
                 assertTrue(script.contains("export SDL_VIDEODRIVER=\"x11\""))
@@ -241,6 +242,7 @@ class LinuxFullMatrixAuditTest {
         val ffCmd = ffEntry.buildLaunchCommand(displayEnv = "127.0.0.1:12")
         assertTrue("Must rewrite /usr/bin/firefox snap stub path to /usr/local/bin/firefox", ffCmd.contains("exec /usr/local/bin/firefox"))
         assertTrue(ffCmd.contains("QT_XKB_CONFIG_ROOT='/usr/share/X11/xkb'"))
+        assertTrue(ffCmd.contains("QT_XCB_NO_XI2='1'"))
         assertTrue(ffCmd.contains("XKB_CONFIG_ROOT='/usr/share/X11/xkb'"))
         assertTrue(ffCmd.contains("XDG_RUNTIME_DIR='/tmp/runtime-root'"))
         assertTrue(ffCmd.contains("MOZ_ENABLE_WAYLAND='0'"))
@@ -404,5 +406,253 @@ class LinuxFullMatrixAuditTest {
 
         assertEquals("fedora_41", SnapLinuxContainerEngine.inferDistroIdFromFilename("fedora-41-aarch64.tar.xz"))
         assertEquals("custom_void_linux", SnapLinuxContainerEngine.inferDistroIdFromFilename("void-aarch64-ROOTFS.tar.xz"))
+    }
+
+    @Test
+    fun `XI2 XISelectEvents delivers 84-byte GenericEvents for motion, buttons, scroll wheel, and keys`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 21
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = freeDisplay,
+            onLog = { _, _ -> }
+        )
+        assertTrue("Expected X11 server to bind loopback test port", srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out: OutputStream = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                // Little-endian X11 setup request
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+
+                // Query XInputExtension major opcode via op98
+                val extName = "XInputExtension".toByteArray(Charsets.ISO_8859_1)
+                val extPad = (4 - (extName.size % 4)) % 4
+                val qExtLenWords = 2 + (extName.size + extPad) / 4
+                val qExt = ByteBuffer.allocate(qExtLenWords * 4).order(ByteOrder.LITTLE_ENDIAN)
+                qExt.put(98); qExt.put(0); qExt.putShort(qExtLenWords.toShort())
+                qExt.putShort(extName.size.toShort()); qExt.putShort(0)
+                qExt.put(extName)
+                out.write(qExt.array())
+                out.flush()
+                val qReply = ByteArray(32); dis.readFully(qReply)
+                assertEquals(1, qReply[0].toInt() and 0xFF)
+                assertEquals(1, qReply[8].toInt() and 0xFF) // present
+                val xiOpcode = qReply[9].toInt() and 0xFF
+                assertEquals(WinlatorXServer.XI_OPCODE, xiOpcode)
+
+                // XISelectEvents (minor op 46) on ROOT_WINDOW_ID for XIAllMasterDevices (1)
+                val xiMask = (1 shl 2) or (1 shl 3) or (1 shl 4) or (1 shl 5) or (1 shl 6)
+                val sel = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                sel.put(xiOpcode.toByte()); sel.put(46); sel.putShort(5) // length=5 words (20 bytes)
+                sel.putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                sel.putShort(1) // num_masks
+                sel.putShort(0) // pad
+                sel.putShort(1) // XIAllMasterDevices
+                sel.putShort(1) // mask_len = 1 word (4 bytes)
+                sel.putInt(xiMask)
+                out.write(sel.array())
+                out.flush()
+                Thread.sleep(60)
+
+                fun readNextXEvent(): ByteArray {
+                    val head = ByteArray(32)
+                    dis.readFully(head)
+                    val evType = head[0].toInt() and 0xFF
+                    if (evType == 35) {
+                        val lenWords = ByteBuffer.wrap(head, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                        val full = ByteArray(32 + lenWords * 4)
+                        System.arraycopy(head, 0, full, 0, 32)
+                        dis.readFully(full, 32, lenWords * 4)
+                        return full
+                    }
+                    return head
+                }
+
+                // Wait for XI_Motion(6), XI_ButtonPress(4), XI_ButtonRelease(5), scroll Button4, XI_KeyPress(2)
+                srv.injectPointerEvent(120, 240, 0)
+                srv.injectPointerEvent(120, 240, 1)
+                srv.injectPointerEvent(120, 240, 0)
+                srv.injectScrollWheel(120, 240, verticalSteps = 1)
+                srv.injectKeyEvent('a'.code, true)
+
+                val received = mutableListOf<ByteArray>()
+                val deadline = System.currentTimeMillis() + 2500L
+                while (received.size < 12 && System.currentTimeMillis() < deadline) {
+                    val ev = try { readNextXEvent() } catch (_: java.net.SocketTimeoutException) { break }
+                    if ((ev[0].toInt() and 0xFF) == 35) {
+                        received += ev
+                        if (received.any {
+                                ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).getShort(8).toInt() == 2
+                            }
+                        ) break
+                    }
+                }
+
+                fun findXi2(evtype: Int, detail: Int? = null): ByteBuffer? =
+                    received.map { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN) }
+                        .firstOrNull { bb ->
+                            itHasHeader(bb, xiOpcode, evtype) && (detail == null || bb.getInt(16) == detail)
+                        }
+
+                val motion = findXi2(6)
+                assertTrue("Expected XI_Motion GenericEvent", motion != null)
+                assertEquals(84, motion!!.capacity())
+                assertEquals(120 shl 16, motion.getInt(32))
+                assertEquals(240 shl 16, motion.getInt(36))
+
+                assertTrue("Expected XI_ButtonPress detail=1", findXi2(4, 1) != null)
+                assertTrue("Expected XI_ButtonRelease detail=1", findXi2(5, 1) != null)
+                assertTrue("Expected XI_ButtonPress scroll Button4 (detail=4)", findXi2(4, 4) != null)
+                assertTrue("Expected XI_ButtonRelease scroll Button4 (detail=4)", findXi2(5, 4) != null)
+                val keyA = findXi2(2, srv.keySymToX11Keycode('a'.code))
+                assertTrue("Expected XI_KeyPress for 'a'", keyA != null)
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    private fun itHasHeader(bb: ByteBuffer, xiOpcode: Int, evtype: Int): Boolean =
+        (bb.get(0).toInt() and 0xFF) == 35 &&
+            (bb.get(1).toInt() and 0xFF) == xiOpcode &&
+            bb.getInt(4) == 13 &&
+            (bb.getShort(8).toInt() and 0xFFFF) == evtype
+
+    @Test
+    fun `XShape empty input region passes clicks through and click-to-focus emits FocusIn`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 22
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = freeDisplay,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out: OutputStream = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+
+                // Query SHAPE opcode
+                val shapeName = "SHAPE".toByteArray(Charsets.ISO_8859_1)
+                val pad = (4 - (shapeName.size % 4)) % 4
+                val qLen = 2 + (shapeName.size + pad) / 4
+                val q = ByteBuffer.allocate(qLen * 4).order(ByteOrder.LITTLE_ENDIAN)
+                q.put(98); q.put(0); q.putShort(qLen.toShort())
+                q.putShort(shapeName.size.toShort()); q.putShort(0); q.put(shapeName)
+                out.write(q.array()); out.flush()
+                val qReply = ByteArray(32); dis.readFully(qReply)
+                val shapeOp = qReply[9].toInt() and 0xFF
+
+                fun createAndMapWindow(wid: Int, x: Int, y: Int, w: Int, h: Int, mask: Int) {
+                    val cw = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN)
+                    cw.put(1); cw.put(24); cw.putShort(9) // op1 CreateWindow, 9 words
+                    cw.putInt(wid)
+                    cw.putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    cw.putShort(x.toShort()); cw.putShort(y.toShort())
+                    cw.putShort(w.toShort()); cw.putShort(h.toShort())
+                    cw.putShort(0); cw.putShort(1) // border, InputOutput
+                    cw.putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                    cw.putInt(0x00000800) // CWEventMask
+                    cw.putInt(mask)
+                    out.write(cw.array())
+
+                    val mw = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    mw.put(8); mw.put(0); mw.putShort(2); mw.putInt(wid) // op8 MapWindow
+                    out.write(mw.array())
+                }
+
+                // FocusChangeMask(1<<21) | ButtonPressMask(1<<2) | ButtonReleaseMask(1<<3)
+                val winMask = (1 shl 21) or (1 shl 2) or (1 shl 3)
+                val bottomWid = 0x00200001
+                val topOverlayWid = 0x00200002
+                createAndMapWindow(bottomWid, 100, 100, 200, 200, winMask)
+                createAndMapWindow(topOverlayWid, 100, 100, 200, 200, winMask)
+
+                // Set empty ShapeInput (destKind=2, op=0 ShapeSet) on topOverlayWid so clicks pass through!
+                val sh = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                sh.put(shapeOp.toByte()); sh.put(1); sh.putShort(4) // minor=1 ShapeRectangles, 4 words
+                sh.put(0) // ShapeSet
+                sh.put(2) // ShapeInput
+                sh.putShort(0) // pad
+                sh.putInt(topOverlayWid)
+                sh.putShort(0); sh.putShort(0) // x/y offset
+                out.write(sh.array())
+                out.flush()
+                Thread.sleep(80)
+
+                // Click inside overlap (150, 150) — must hit bottomWid and emit FocusIn(9) + ButtonPress(4)
+                srv.injectPointerClick(150, 150, 1)
+
+                var sawFocusInOnBottom = false
+                var sawButtonPressOnBottom = false
+                val deadline = System.currentTimeMillis() + 2000L
+                while (System.currentTimeMillis() < deadline && !(sawFocusInOnBottom && sawButtonPressOnBottom)) {
+                    val ev = ByteArray(32)
+                    try { dis.readFully(ev) } catch (_: java.net.SocketTimeoutException) { break }
+                    val code = ev[0].toInt() and 0xFF
+                    if (code == 9) { // FocusIn
+                        val eventWin = ByteBuffer.wrap(ev, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                        if (eventWin == bottomWid) sawFocusInOnBottom = true
+                    } else if (code == 4) { // ButtonPress
+                        val eventWin = ByteBuffer.wrap(ev, 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                        if (eventWin == bottomWid) sawButtonPressOnBottom = true
+                    }
+                }
+                assertTrue("Expected ButtonPress to pass through input-shaped overlay to bottom window", sawButtonPressOnBottom)
+                assertTrue("Expected FocusIn on bottom window upon click-to-focus", sawFocusInOnBottom)
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `scrubStartupOrphans removes aged orphaned container dirs while preserving valid and fresh ones`() {
+        val filesDir = Files.createTempDirectory("snap_orphan_files_").toFile()
+        val cacheDir = Files.createTempDirectory("snap_orphan_cache_").toFile()
+        try {
+            val containersRoot = File(filesDir, SnapLinuxContainerEngine.CONTAINERS_DIR_NAME)
+            val orphanDir = File(containersRoot, "debian_desktop").apply { mkdirs() }
+            orphanDir.setLastModified(System.currentTimeMillis() - 3_600_000L)
+
+            val validDir = File(containersRoot, "debian_desktop_2")
+            File(validDir, "rootfs/etc").mkdirs()
+            validDir.setLastModified(System.currentTimeMillis() - 3_600_000L)
+
+            val freshIncomplete = File(containersRoot, "fresh_partial").apply { mkdirs() }
+            freshIncomplete.setLastModified(System.currentTimeMillis())
+
+            val report = kotlinx.coroutines.runBlocking {
+                SnapLinuxHardeningAndProvisionEngine.scrubStartupOrphans(filesDir, cacheDir)
+            }
+            assertFalse("Aged orphaned container dir must be removed", orphanDir.exists())
+            assertTrue("Valid container with rootfs/etc must be preserved", validDir.isDirectory)
+            assertTrue("Fresh in-progress container dir must be preserved", freshIncomplete.isDirectory)
+            assertTrue("Report should count removed orphan", report.removedPartFiles >= 1)
+        } finally {
+            filesDir.deleteRecursively()
+            cacheDir.deleteRecursively()
+        }
     }
 }

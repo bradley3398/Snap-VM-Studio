@@ -227,7 +227,7 @@ fun FullscreenDraggableMousePuck(
                             )
                         }
                         IconButton(
-                            onClick = { onScrollStep(-2) },
+                            onClick = { onScrollStep(2) },
                             modifier = Modifier.testTag("fs_mouse_scroll_up")
                         ) {
                             Icon(
@@ -238,7 +238,7 @@ fun FullscreenDraggableMousePuck(
                             )
                         }
                         IconButton(
-                            onClick = { onScrollStep(2) },
+                            onClick = { onScrollStep(-2) },
                             modifier = Modifier.testTag("fs_mouse_scroll_down")
                         ) {
                             Icon(

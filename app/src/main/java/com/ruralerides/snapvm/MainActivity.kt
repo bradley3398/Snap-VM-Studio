@@ -1290,6 +1290,21 @@ fun SnapVmStudioApp(
                     vmViewModel.selectTab(AppTab.ASSISTANT)
                 },
                 onSelectSession = switchToSession,
+                getFramebufferSize = { vmViewModel.currentVncFramebufferSize() },
+                onCapturedMouseMove = { cx, cy, mask -> vmViewModel.sendVncPointer(mask, cx, cy) },
+                onCapturedMouseButton = { x11Btn, pressed, cx, cy, mask ->
+                    when (x11Btn) {
+                        1, 2, 3 -> vmViewModel.sendVncPointer(mask, cx, cy)
+                        8 -> vmViewModel.sendVncKey(0x1008FF26, pressed) // XF86Back
+                        9 -> vmViewModel.sendVncKey(0x1008FF27, pressed) // XF86Forward
+                    }
+                },
+                onCapturedMouseScroll = { vSteps, hSteps, cx, cy ->
+                    vmViewModel.sendVncScroll(vSteps, hSteps, cx, cy)
+                },
+                onReleaseAllCapturedButtons = { cx, cy ->
+                    vmViewModel.sendVncPointer(0, cx, cy)
+                },
                 onBack = { vmViewModel.setImmersiveFullscreen(false) }
             ) {
                 SnapVmDisplayTabHost(

@@ -619,6 +619,8 @@ object SnapLinuxDesktopSessionManager {
             append("export DISPLAY=\"127.0.0.1:$displayNumber\"\n")
             if (pulseEnabled) {
                 append("export PULSE_SERVER=\"tcp:$pulseServerEndpoint\"\n")
+            } else {
+                append("unset PULSE_SERVER\n")
             }
             append("export HOME=\"/root\"\n")
             append("export USER=\"root\"\n")
@@ -652,6 +654,7 @@ object SnapLinuxDesktopSessionManager {
             append("export QT_SCALE_FACTOR=\"$qtScale\"\n")
             append("export QT_AUTO_SCREEN_SCALE_FACTOR=\"0\"\n")
             append("export QT_X11_NO_MITSHM=\"1\"\n")
+            append("export QT_XCB_NO_XI2=\"1\"\n")
             append("export SDL_VIDEODRIVER=\"x11\"\n")
             append("export MOZ_ENABLE_WAYLAND=\"0\"\n")
             append("export MOZ_DISABLE_CONTENT_SANDBOX=\"1\"\n")
@@ -981,6 +984,20 @@ object SnapLinuxDesktopSessionManager {
             } else {
                 appendLog("[SNAPVM-AUDIO] PulseAudio disabled in container config.")
             }
+            // 1a. Write PRoot-safe /etc/pulse/client.conf, /root/.config/pulse/client.conf, and hardened LXQt panel.conf
+            val activePulseEndpoint = WineAudioBridgeServer.currentServerEndpoint()
+            WineAudioBridgeServer.writeGuestPulseClientConf(
+                distroRoot = effectiveInstance.rootDir,
+                pulseServerEndpoint = activePulseEndpoint,
+                audioEnabled = effectiveConfig.pulseAudioEnabled
+            )
+            RootfsSafeIo.safeWriteRootfsText(
+                effectiveInstance.rootDir,
+                "root/.config/lxqt/panel.conf",
+                SnapOsThemeAndBrandingEngine.buildLxqtPanelConf(
+                    pulseAudioEnabled = effectiveConfig.pulseAudioEnabled
+                )
+            )
 
             // 1b. Clean stale X11 locks/sockets/PIDs & guarantee /etc/hosts, /root, /tmp, /dev/shm (1777)
             SnapLinuxContainerEngine.prepareGuestRuntimeBasics(effectiveInstance.rootDir, cleanStaleSessionLocks = true)
@@ -1327,6 +1344,7 @@ object SnapLinuxDesktopSessionManager {
                 "QT_XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
                 "XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
                 "QT_X11_NO_MITSHM" to "1",
+                "QT_XCB_NO_XI2" to "1",
                 "SDL_VIDEODRIVER" to "x11",
                 "MOZ_ENABLE_WAYLAND" to "0",
                 "MOZ_DISABLE_CONTENT_SANDBOX" to "1",

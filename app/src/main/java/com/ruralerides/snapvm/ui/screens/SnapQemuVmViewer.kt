@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.ruralerides.snapvm.engine.HardwarePointerCaptureCallbacks
+import com.ruralerides.snapvm.engine.PointerCaptureHostView
 import com.ruralerides.snapvm.engine.QmpClient
 import com.ruralerides.snapvm.engine.SnapDisplayPortPool
 import com.ruralerides.snapvm.engine.SnapEndgameSuiteEngine
@@ -80,6 +83,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.ruralerides.snapvm.ui.components.PointerCaptureHintPill
+import com.ruralerides.snapvm.ui.components.PointerCaptureOverlayLayer
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsBadgeButton
 import com.ruralerides.snapvm.ui.components.SnapAdvancedLogsSheet
 import com.ruralerides.snapvm.ui.components.SnapMultiSessionSwitcherStrip
@@ -110,6 +115,12 @@ fun SnapQemuVmViewer(
     onForceOff: () -> Unit,
     onAskSnapAi: (String) -> Unit = {},
     onSelectSession: (SnapDisplayPortPool.ActiveSessionEntry) -> Unit = {},
+    getFramebufferSize: () -> Pair<Int, Int> = { 1280 to 720 },
+    pointerSensitivity: Float = 1.0f,
+    onCapturedMouseMove: (clampedX: Int, clampedY: Int, primaryButtonMask: Int) -> Unit = { _, _, _ -> },
+    onCapturedMouseButton: (x11Button: Int, pressed: Boolean, clampedX: Int, clampedY: Int, primaryButtonMask: Int) -> Unit = { _, _, _, _, _ -> },
+    onCapturedMouseScroll: (verticalSteps: Int, horizontalSteps: Int, clampedX: Int, clampedY: Int) -> Unit = { _, _, _, _ -> },
+    onReleaseAllCapturedButtons: (clampedX: Int, clampedY: Int) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -161,6 +172,9 @@ fun SnapQemuVmViewer(
     var showAdvancedLogs by remember { mutableStateOf(false) }
     var showParamNotebook by remember { mutableStateOf(false) }
     var showRadialWheel by remember { mutableStateOf(false) }
+    var capturePhysicalMouse by remember { mutableStateOf(true) }
+    var isMouseCaptured by remember { mutableStateOf(false) }
+    var qemuCaptureHostRef by remember { mutableStateOf<PointerCaptureHostView?>(null) }
     var upscalerMode by remember { mutableStateOf(SnapInputAndDisplayShaderEngine.UpscalerMode.NATIVE_1_1) }
     var fpsCap by remember { mutableIntStateOf(60) }
     var brightness by remember { mutableFloatStateOf(1.0f) }
@@ -190,6 +204,10 @@ fun SnapQemuVmViewer(
 
     BackHandler {
         when {
+            isMouseCaptured -> {
+                qemuCaptureHostRef?.captureController?.releaseCapture()
+                isMouseCaptured = false
+            }
             showParamNotebook -> showParamNotebook = false
             showAdvancedLogs -> showAdvancedLogs = false
             else -> quickMenuOpen = !quickMenuOpen
@@ -203,6 +221,76 @@ fun SnapQemuVmViewer(
             .testTag("snap_qemu_vm_viewer")
     ) {
         content()
+        val curGetFbSize by rememberUpdatedState(getFramebufferSize)
+        val curOnMove by rememberUpdatedState(onCapturedMouseMove)
+        val curOnButton by rememberUpdatedState(onCapturedMouseButton)
+        val curOnScroll by rememberUpdatedState(onCapturedMouseScroll)
+        val curOnReleaseAll by rememberUpdatedState(onReleaseAllCapturedButtons)
+        val qemuCaptureCallbacks = remember {
+            object : HardwarePointerCaptureCallbacks {
+                override fun getFramebufferSize(): Pair<Int, Int> {
+                    val (w, h) = curGetFbSize()
+                    return w.coerceAtLeast(1) to h.coerceAtLeast(1)
+                }
+
+                override fun onRelativeMove(
+                    clampedX: Int,
+                    clampedY: Int,
+                    scaledDx: Float,
+                    scaledDy: Float,
+                    primaryButtonMask: Int
+                ) {
+                    curOnMove(clampedX, clampedY, primaryButtonMask)
+                }
+
+                override fun onButton(
+                    x11Button: Int,
+                    pressed: Boolean,
+                    clampedX: Int,
+                    clampedY: Int,
+                    primaryButtonMask: Int
+                ) {
+                    curOnButton(x11Button, pressed, clampedX, clampedY, primaryButtonMask)
+                }
+
+                override fun onScroll(
+                    verticalSteps: Int,
+                    horizontalSteps: Int,
+                    clampedX: Int,
+                    clampedY: Int
+                ) {
+                    curOnScroll(verticalSteps, horizontalSteps, clampedX, clampedY)
+                }
+
+                override fun onReleaseAllButtons(
+                    releasedButtons: List<Int>,
+                    clampedX: Int,
+                    clampedY: Int
+                ) {
+                    curOnReleaseAll(clampedX, clampedY)
+                }
+
+                override fun onCaptureStateChanged(captured: Boolean) {
+                    isMouseCaptured = captured
+                }
+            }
+        }
+        PointerCaptureOverlayLayer(
+            captureEnabled = capturePhysicalMouse,
+            sensitivity = pointerSensitivity,
+            callbacks = qemuCaptureCallbacks,
+            onHostViewReady = { host -> qemuCaptureHostRef = host },
+            modifier = Modifier.fillMaxSize(),
+            testTag = "qemu_pointer_capture_overlay"
+        )
+        PointerCaptureHintPill(
+            isCaptured = isMouseCaptured,
+            accentColor = Color(0xFFFBBF24),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp),
+            testTag = "qemu_pointer_capture_hint_pill"
+        )
         if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.RETRO_CRT_SCANLINES) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 var y = 0f
@@ -312,6 +400,21 @@ fun SnapQemuVmViewer(
                             ownerId = vmId,
                             onClick = { showAdvancedLogs = true }
                         )
+                        FilterChip(
+                            selected = capturePhysicalMouse,
+                            onClick = {
+                                val next = !capturePhysicalMouse
+                                capturePhysicalMouse = next
+                                if (!next) qemuCaptureHostRef?.captureController?.releaseCapture()
+                            },
+                            label = {
+                                Text(
+                                    if (capturePhysicalMouse) "Capture Mouse: ON" else "Capture Mouse: OFF",
+                                    fontSize = 11.sp
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("qemu_capture_physical_mouse_chip")
+                        )
                     }
 
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -418,7 +521,10 @@ fun SnapQemuVmViewer(
                 title = { Text("Quick Radial Wheel (8-Slot)") },
                 text = {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SnapInputAndDisplayShaderEngine.DEFAULT_RADIAL_WHEEL.forEach { slot ->
+                        val qemuSlots = SnapInputAndDisplayShaderEngine.DEFAULT_RADIAL_WHEEL.filter {
+                            it.commandOrKey in setOf("F5", "F9", "ALT_TAB", "UPSCALER_CAS", "AUDIO_MUTE")
+                        }
+                        qemuSlots.forEach { slot ->
                             OutlinedButton(
                                 onClick = {
                                     haptics.performGamepadTrigger(heavy = false)
@@ -427,6 +533,10 @@ fun SnapQemuVmViewer(
                                         "F5" -> onSnapshotQcow2()
                                         "F9" -> onRestoreSnapshot()
                                         "ALT_TAB" -> onSendAltTab()
+                                        "AUDIO_MUTE" -> {
+                                            val curMuted = com.ruralerides.snapvm.engine.WineAudioBridgeServer.mixerState.value.qemuMuted
+                                            com.ruralerides.snapvm.engine.WineAudioBridgeServer.setEngineMuted(SnapDisplayPortPool.EngineKind.QEMU, !curMuted)
+                                        }
                                         "UPSCALER_CAS" -> {
                                             upscalerMode = if (upscalerMode == SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP) {
                                                 SnapInputAndDisplayShaderEngine.UpscalerMode.NATIVE_1_1
@@ -434,7 +544,6 @@ fun SnapQemuVmViewer(
                                                 SnapInputAndDisplayShaderEngine.UpscalerMode.CAS_SHARP
                                             }
                                         }
-                                        else -> {}
                                     }
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp)

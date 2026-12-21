@@ -520,6 +520,9 @@ object SnapLinuxHardeningAndProvisionEngine {
 
         // 5. Mask FUSE/systemd-dependent xdg-desktop-portal / xdg-document-portal services & autostart
         applyProotPortalSuppression(distroRoot)
+
+        // 6. Write PRoot-safe PulseAudio client.conf (autospawn=no, enable-shm=no) so libpulse never loops
+        WineAudioBridgeServer.writeGuestPulseClientConf(distroRoot)
     }
 
     /**
@@ -1515,6 +1518,21 @@ object SnapLinuxHardeningAndProvisionEngine {
                             FileVisitResult.CONTINUE
                     }
                 )
+            }
+        }
+        val containersRoot = File(filesDir, SnapLinuxContainerEngine.CONTAINERS_DIR_NAME)
+        if (containersRoot.isDirectory) {
+            containersRoot.listFiles()?.filter { it.isDirectory }?.forEach { cDir ->
+                val rootfs = File(cDir, "rootfs")
+                val hasValidRootfs = File(rootfs, "etc").isDirectory || File(rootfs, ".snaplinux_meta").isFile
+                val age = (now - cDir.lastModified()).coerceAtLeast(0L)
+                if (!hasValidRootfs && age >= minAgeMs) {
+                    runCatching {
+                        if (RootfsSafeIo.deleteDirectoryNoFollow(cDir)) {
+                            parts++
+                        }
+                    }
+                }
             }
         }
         OrphanScrubReport(parts, zeroBytes, locks, freed)

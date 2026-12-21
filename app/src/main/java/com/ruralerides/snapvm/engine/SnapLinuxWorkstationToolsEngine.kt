@@ -126,6 +126,7 @@ object SnapLinuxWorkstationToolsEngine {
                 mergedEnv["GDK_CORE_DEVICE_EVENTS"] = "1"
                 mergedEnv["QT_QPA_PLATFORM"] = "xcb"
                 mergedEnv["QT_X11_NO_MITSHM"] = "1"
+                mergedEnv["QT_XCB_NO_XI2"] = "1"
                 mergedEnv["QT_XKB_CONFIG_ROOT"] = "/usr/share/X11/xkb"
                 mergedEnv["XKB_CONFIG_ROOT"] = "/usr/share/X11/xkb"
                 mergedEnv["NO_AT_BRIDGE"] = "1"

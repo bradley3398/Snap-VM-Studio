@@ -832,10 +832,57 @@ object SnapOsThemeAndBrandingEngine {
     }
 
     /**
+     * Builds a hardened, PRoot-safe `/root/.config/lxqt/panel.conf`.
+     * When PulseAudio is enabled, includes `volume` pointing cleanly at the native bridge sink.
+     * When disabled, omits `volume` so `lxqt-panel` never spins trying to reconnect.
+     */
+    fun buildLxqtPanelConf(pulseAudioEnabled: Boolean = true): String = buildString {
+        appendLine("[General]")
+        appendLine("__userfile__=true")
+        appendLine("panels=panel1")
+        appendLine()
+        appendLine("[panel1]")
+        appendLine("alignment=0")
+        appendLine("background-color=@Variant(\\0\\0\\0\\x43\\x1\\xff\\xff\\x12\\x12\\x18\\x18\\x21\\x21\\0\\0)")
+        appendLine("background-image=")
+        appendLine("desktop=0")
+        appendLine("font-color=@Variant(\\0\\0\\0\\x43\\x1\\xff\\xff\\xe2\\xe2\\xe8\\xe8\\xf0\\xf0\\0\\0)")
+        appendLine("hidable=false")
+        appendLine("hide-on-overlap=false")
+        appendLine("iconSize=22")
+        appendLine("lineCount=1")
+        appendLine("lockPanel=true")
+        appendLine("opacity=96")
+        appendLine("panelSize=36")
+        val pluginsLine = if (pulseAudioEnabled) {
+            "mainmenu,desktopswitch,taskbar,statusnotifier,tray,volume,clock"
+        } else {
+            "mainmenu,desktopswitch,taskbar,statusnotifier,tray,clock"
+        }
+        appendLine("plugins=$pluginsLine")
+        appendLine("position=Bottom")
+        appendLine("reserve-space=true")
+        appendLine("show-delay=0")
+        appendLine("visible-margin=false")
+        appendLine("width=100")
+        appendLine("width-percent=true")
+        if (pulseAudioEnabled) {
+            appendLine()
+            appendLine("[volume]")
+            appendLine("alignment=Right")
+            appendLine("device=0")
+            appendLine("muteOnMiddleClick=true")
+            appendLine("showOnDesktop=false")
+            appendLine("step=5")
+            appendLine("type=volume")
+        }
+    }
+
+    /**
      * Writes borderless desktop/dock rules for Openbox and edge-pinned LXQt panel guards so
      * desktop surfaces and docks never render inside floating framed windows on any DE.
      */
-    internal fun writeCompositorAndPanelGuards(distroRoot: File) {
+    internal fun writeCompositorAndPanelGuards(distroRoot: File, pulseAudioEnabled: Boolean = true) {
         val openboxRc = """
             <?xml version="1.0" encoding="UTF-8"?>
             <openbox_config xmlns="http://openbox.org/3.4/rc">
@@ -865,32 +912,11 @@ object SnapOsThemeAndBrandingEngine {
         """.trimIndent() + "\n"
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/openbox/rc.xml", openboxRc)
 
-        val lxqtPanelConf = """
-            [General]
-            __userfile__=true
-            panels=panel1
-
-            [panel1]
-            alignment=0
-            background-color=@Variant(\0\0\0\x43\x1\xff\xff\x12\x12\x18\x18\x21\x21\0\0)
-            background-image=
-            desktop=0
-            font-color=@Variant(\0\0\0\x43\x1\xff\xff\xe2\xe2\xe8\xe8\xf0\xf0\0\0)
-            hidable=false
-            hide-on-overlap=false
-            iconSize=22
-            lineCount=1
-            lockPanel=true
-            opacity=96
-            panelSize=36
-            position=Bottom
-            reserve-space=true
-            show-delay=0
-            visible-margin=false
-            width=100
-            width-percent=true
-        """.trimIndent() + "\n"
-        RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/lxqt/panel.conf", lxqtPanelConf)
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "root/.config/lxqt/panel.conf",
+            buildLxqtPanelConf(pulseAudioEnabled = pulseAudioEnabled)
+        )
     }
 
     /**

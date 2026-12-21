@@ -7,9 +7,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import com.ruralerides.snapvm.engine.HardwarePointerCaptureController
 import com.ruralerides.snapvm.engine.TouchInputCalibration
 import com.ruralerides.snapvm.engine.VncClient
 import com.ruralerides.snapvm.engine.WinlatorXServer
@@ -152,10 +155,35 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
         }
     }
 
+    val captureController = HardwarePointerCaptureController(this)
+
     init {
-        isFocusable = false
-        isFocusableInTouchMode = false
+        captureController.install()
         holder.addCallback(this)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        captureController.onWindowFocusChanged(hasWindowFocus)
+    }
+
+    override fun onPointerCaptureChange(hasCapture: Boolean) {
+        super.onPointerCaptureChange(hasCapture)
+        captureController.onPointerCaptureChange(hasCapture)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent?): Boolean {
+        if (captureController.handleKeyEvent(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onTouchEvent(event: MotionEvent?): Boolean {
+        return captureController.handleTouchEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
+        if (captureController.handleGenericMotionEvent(event)) return true
+        return super.onGenericMotionEvent(event)
     }
 
     fun attachClient(client: VncClient) {
@@ -398,6 +426,7 @@ class NativeDisplaySurfaceView(context: Context) : SurfaceView(context), Surface
 
     fun releaseRenderer() {
         renderReleased = true
+        captureController.releaseCapture()
         synchronized(drawLock) {
             surfaceReady = false
         }

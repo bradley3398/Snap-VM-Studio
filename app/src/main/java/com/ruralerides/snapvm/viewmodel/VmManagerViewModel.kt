@@ -6661,6 +6661,27 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
         vncClient.sendPointerEvent(buttonMask, x, y)
     }
 
+    fun currentVncFramebufferSize(): Pair<Int, Int> = vncClient.currentFramebufferSize()
+
+    fun sendVncScroll(verticalSteps: Int, horizontalSteps: Int, x: Int, y: Int) {
+        val vCount = kotlin.math.abs(verticalSteps).coerceAtMost(8)
+        if (vCount > 0) {
+            val mask = if (verticalSteps > 0) 8 else 16 // VNC button 4 (Up) / 5 (Down)
+            repeat(vCount) {
+                vncClient.sendPointerEvent(mask, x, y)
+                vncClient.sendPointerEvent(0, x, y)
+            }
+        }
+        val hCount = kotlin.math.abs(horizontalSteps).coerceAtMost(8)
+        if (hCount > 0) {
+            val mask = if (horizontalSteps > 0) 32 else 64 // VNC button 6 (Left) / 7 (Right)
+            repeat(hCount) {
+                vncClient.sendPointerEvent(mask, x, y)
+                vncClient.sendPointerEvent(0, x, y)
+            }
+        }
+    }
+
     fun sendWineMultiTouch(pointers: List<WinlatorXServer.TouchPointerSample>) {
         if (wineProcessManager.isWineSessionActive()) {
             wineProcessManager.sendWineMultiTouchEvent(pointers)

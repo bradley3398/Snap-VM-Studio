@@ -477,7 +477,8 @@ class WinlatorXServer(
         var boundingRects: List<Rect>? = null,
         var clipRects: List<Rect>? = null,
         var inputRects: List<Rect>? = null,
-        val shapeSelectClients: ConcurrentHashMap<X11ClientSession, Boolean> = ConcurrentHashMap()
+        val shapeSelectClients: ConcurrentHashMap<X11ClientSession, Boolean> = ConcurrentHashMap(),
+        val xi2EventMasks: ConcurrentHashMap<X11ClientSession, Int> = ConcurrentHashMap()
     )
 
     data class XProperty(
@@ -1050,15 +1051,247 @@ class WinlatorXServer(
      * directly into Wine's active X11 window (`MotionNotify`, `ButtonPress`, `ButtonRelease`).
      * Always dispatches socket I/O off the Android Main Thread in strict FIFO order.
      */
+    @Volatile
+    private var relDeltaResidualX: Float = 0f
+
+    @Volatile
+    private var relDeltaResidualY: Float = 0f
+
+    private val heldExtraX11Buttons = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
+    /** Returns true while a guest X11 application holds an explicit pointer grab (e.g., 3D mouse-look). */
+    fun hasActivePointerGrab(): Boolean = activePointerGrabWindowId != 0
+
     fun injectPointerEvent(x: Int, y: Int, buttonMask: Int) {
         SnapVmAdaptiveGovernor.notifyUserInput()
-        val clampedX = x.coerceIn(0, (framebuffer.width - 1).coerceAtLeast(0))
-        val clampedY = y.coerceIn(0, (framebuffer.height - 1).coerceAtLeast(0))
+        val clampedX = x.coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
+        val clampedY = y.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
         pointerX = clampedX
         pointerY = clampedY
 
         enqueueInputEvent {
             dispatchPointerEventOnInputThread(clampedX, clampedY, buttonMask)
+        }
+    }
+
+    /**
+     * Feeds captured raw relative hardware mouse deltas (`dx`, `dy`) directly into the guest X11
+     * pointer. Clamps desktop coordinates to `[0, screenWidth-1] x [0, screenHeight-1]`, and when
+     * an application holds an active pointer grab (3D games / mouse-look), emits warp-safe relative
+     * `MotionNotify` / `XI_Motion` deltas even when the cursor rests against a screen edge.
+     */
+    fun injectRelativePointerDelta(
+        dx: Float,
+        dy: Float,
+        buttonMask: Int = pointerButtonMask
+    ) {
+        if (dx == 0f && dy == 0f) return
+        SnapVmAdaptiveGovernor.notifyUserInput()
+        val totalDx = dx + relDeltaResidualX
+        val totalDy = dy + relDeltaResidualY
+        val stepX = totalDx.toInt()
+        val stepY = totalDy.toInt()
+        relDeltaResidualX = totalDx - stepX
+        relDeltaResidualY = totalDy - stepY
+        if (stepX == 0 && stepY == 0) return
+
+        val maxX = (screenWidth - 1).coerceAtLeast(0)
+        val maxY = (screenHeight - 1).coerceAtLeast(0)
+        val nextX = (pointerX + stepX).coerceIn(0, maxX)
+        val nextY = (pointerY + stepY).coerceIn(0, maxY)
+        pointerX = nextX
+        pointerY = nextY
+
+        enqueueInputEvent {
+            val grabbedWin = if (activePointerGrabWindowId != 0) {
+                windows[activePointerGrabWindowId]?.takeIf { isWindowViewable(it) }
+            } else {
+                null
+            }
+            if (grabbedWin != null) {
+                pointerButtonMask = buttonMask
+                val (absX, absY) = computeWindowAbsoluteOrigin(grabbedWin.id)
+                val atEdgeX = (nextX == 0 && stepX < 0) || (nextX == maxX && stepX > 0)
+                val atEdgeY = (nextY == 0 && stepY < 0) || (nextY == maxY && stepY > 0)
+                val xState = vncMaskToX11State(buttonMask)
+                val ts = nextX11Timestamp()
+                val effRootX = if (atEdgeX) (nextX + stepX).coerceIn(-32768, 32767) else nextX
+                val effRootY = if (atEdgeY) (nextY + stepY).coerceIn(-32768, 32767) else nextY
+                val effEventX = (nextX - absX) + if (atEdgeX) stepX else 0
+                val effEventY = (nextY - absY) + if (atEdgeY) stepY else 0
+                sendPointerEventToWindow(
+                    grabbedWin,
+                    X11_POINTER_MOTION_MASK,
+                    buildPointerEvent(
+                        code = 6,
+                        detail = 0,
+                        timestamp = ts,
+                        root = ROOT_WINDOW_ID,
+                        eventWin = grabbedWin.id,
+                        child = 0,
+                        rootX = effRootX,
+                        rootY = effRootY,
+                        eventX = effEventX,
+                        eventY = effEventY,
+                        state = xState
+                    ),
+                    xi2Event = buildXi2DeviceEvent(
+                        evtype = 6,
+                        deviceId = 2,
+                        timestamp = ts,
+                        detail = 0,
+                        root = ROOT_WINDOW_ID,
+                        eventWin = grabbedWin.id,
+                        child = 0,
+                        rootX = effRootX,
+                        rootY = effRootY,
+                        eventX = effEventX,
+                        eventY = effEventY,
+                        state = xState,
+                        buttonMask = buttonMask
+                    )
+                )
+            } else {
+                dispatchPointerEventOnInputThread(nextX, nextY, buttonMask)
+            }
+        }
+    }
+
+    /**
+     * Dispatches an explicit X11 mouse button (`1`=Left, `2`=Middle, `3`=Right,
+     * `4..7`=Scroll, `8`=Back, `9`=Forward) without colliding with VNC button-mask scroll bits.
+     */
+    fun injectX11Button(
+        x11Button: Int,
+        pressed: Boolean,
+        x: Int = pointerX,
+        y: Int = pointerY
+    ) {
+        SnapVmAdaptiveGovernor.notifyUserInput()
+        val clampedX = x.coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
+        val clampedY = y.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
+        pointerX = clampedX
+        pointerY = clampedY
+
+        when (x11Button) {
+            1, 2, 3 -> {
+                val bit = when (x11Button) {
+                    1 -> 1
+                    2 -> 2
+                    else -> 4
+                }
+                enqueueInputEvent {
+                    val nextMask = if (pressed) (pointerButtonMask or bit) else (pointerButtonMask and bit.inv())
+                    dispatchPointerEventOnInputThread(clampedX, clampedY, nextMask)
+                }
+            }
+            4 -> if (pressed) injectScrollWheel(clampedX, clampedY, verticalSteps = 1)
+            5 -> if (pressed) injectScrollWheel(clampedX, clampedY, verticalSteps = -1)
+            6 -> if (pressed) injectScrollWheel(clampedX, clampedY, horizontalSteps = 1)
+            7 -> if (pressed) injectScrollWheel(clampedX, clampedY, horizontalSteps = -1)
+            8, 9 -> {
+                enqueueInputEvent {
+                    val changed = if (pressed) {
+                        heldExtraX11Buttons.add(x11Button)
+                    } else {
+                        heldExtraX11Buttons.remove(x11Button)
+                    }
+                    if (!changed) return@enqueueInputEvent
+                    val targetTriple = if (activePointerGrabWindowId != 0) {
+                        windows[activePointerGrabWindowId]?.takeIf { isWindowViewable(it) }?.let {
+                            val (gx, gy) = computeWindowAbsoluteOrigin(it.id)
+                            Triple(it, gx, gy)
+                        }
+                    } else {
+                        null
+                    } ?: findDeepestWindowAt(clampedX, clampedY)
+                        ?: windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) }
+                        ?: return@enqueueInputEvent
+                    val (target, absX, absY) = targetTriple
+                    val evMask = if (pressed) X11_BUTTON_PRESS_MASK else X11_BUTTON_RELEASE_MASK
+                    val ts = nextX11Timestamp()
+                    val stateMask = vncMaskToX11State(pointerButtonMask)
+                    sendPointerEventToWindow(
+                        target,
+                        evMask,
+                        buildPointerEvent(
+                            code = if (pressed) 4 else 5,
+                            detail = x11Button,
+                            timestamp = ts,
+                            root = ROOT_WINDOW_ID,
+                            eventWin = target.id,
+                            child = 0,
+                            rootX = clampedX,
+                            rootY = clampedY,
+                            eventX = clampedX - absX,
+                            eventY = clampedY - absY,
+                            state = stateMask
+                        ),
+                        xi2Event = buildXi2DeviceEvent(
+                            evtype = if (pressed) 4 else 5,
+                            deviceId = 2,
+                            timestamp = ts,
+                            detail = x11Button,
+                            root = ROOT_WINDOW_ID,
+                            eventWin = target.id,
+                            child = 0,
+                            rootX = clampedX,
+                            rootY = clampedY,
+                            eventX = clampedX - absX,
+                            eventY = clampedY - absY,
+                            state = stateMask,
+                            buttonMask = pointerButtonMask
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** Releases all held mouse buttons (1/2/3/8/9) so uncapture or focus loss never leaves stuck presses. */
+    fun releaseAllPointerButtons() {
+        enqueueInputEvent {
+            val clampedX = pointerX.coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
+            val clampedY = pointerY.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
+            val extras = heldExtraX11Buttons.toList()
+            heldExtraX11Buttons.clear()
+            for (btn in extras) {
+                val targetTriple = if (activePointerGrabWindowId != 0) {
+                    windows[activePointerGrabWindowId]?.takeIf { isWindowViewable(it) }?.let {
+                        val (gx, gy) = computeWindowAbsoluteOrigin(it.id)
+                        Triple(it, gx, gy)
+                    }
+                } else {
+                    null
+                } ?: findDeepestWindowAt(clampedX, clampedY)
+                    ?: windows[ROOT_WINDOW_ID]?.let { Triple(it, 0, 0) }
+                if (targetTriple != null) {
+                    val (target, absX, absY) = targetTriple
+                    val ts = nextX11Timestamp()
+                    val stateMask = vncMaskToX11State(pointerButtonMask)
+                    sendPointerEventToWindow(
+                        target,
+                        X11_BUTTON_RELEASE_MASK,
+                        buildPointerEvent(
+                            code = 5, detail = btn, timestamp = ts,
+                            root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
+                            rootX = clampedX, rootY = clampedY,
+                            eventX = clampedX - absX, eventY = clampedY - absY,
+                            state = stateMask
+                        ),
+                        xi2Event = buildXi2DeviceEvent(
+                            evtype = 5, deviceId = 2, timestamp = ts, detail = btn,
+                            root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
+                            rootX = clampedX, rootY = clampedY,
+                            eventX = clampedX - absX, eventY = clampedY - absY,
+                            state = stateMask, buttonMask = pointerButtonMask
+                        )
+                    )
+                }
+            }
+            if ((pointerButtonMask and 0x7) != 0) {
+                dispatchPointerEventOnInputThread(clampedX, clampedY, 0)
+            }
         }
     }
 
@@ -1075,8 +1308,8 @@ class WinlatorXServer(
         holdMs: Long = 24L
     ) {
         SnapVmAdaptiveGovernor.notifyUserInput()
-        val clampedX = x.coerceIn(0, (framebuffer.width - 1).coerceAtLeast(0))
-        val clampedY = y.coerceIn(0, (framebuffer.height - 1).coerceAtLeast(0))
+        val clampedX = x.coerceIn(0, (screenWidth - 1).coerceAtLeast(0))
+        val clampedY = y.coerceIn(0, (screenHeight - 1).coerceAtLeast(0))
         pointerX = clampedX
         pointerY = clampedY
 
@@ -1349,6 +1582,21 @@ class WinlatorXServer(
                     eventX = clampedX - motionAbsX,
                     eventY = clampedY - motionAbsY,
                     state = xState
+                ),
+                xi2Event = buildXi2DeviceEvent(
+                    evtype = 6, // XI_Motion
+                    deviceId = 2,
+                    timestamp = ts,
+                    detail = 0,
+                    root = ROOT_WINDOW_ID,
+                    eventWin = motionWin.id,
+                    child = motionChild,
+                    rootX = clampedX,
+                    rootY = clampedY,
+                    eventX = clampedX - motionAbsX,
+                    eventY = clampedY - motionAbsY,
+                    state = xState,
+                    buttonMask = buttonMask
                 )
             )
 
@@ -1383,15 +1631,17 @@ class WinlatorXServer(
                         }
                         focusedWindowId = topFocusCandidate.id
                         updateRootActiveWindowProperty(topFocusCandidate.id)
+                        sendEventToWindow(topFocusCandidate, buildFocusInEvent(topFocusCandidate.id))
                         publishMappedWindowsSnapshot()
                     }
+                    val btnTs = nextX11Timestamp()
                     sendPointerEventToWindow(
                         btnWin,
                         buttonEventMask,
                         buildPointerEvent(
                             code = if (isDown) 4 else 5, // ButtonPress = 4, ButtonRelease = 5
                             detail = xButton,
-                            timestamp = nextX11Timestamp(),
+                            timestamp = btnTs,
                             root = ROOT_WINDOW_ID,
                             eventWin = btnWin.id,
                             child = btnChild,
@@ -1400,6 +1650,21 @@ class WinlatorXServer(
                             eventX = clampedX - btnAbsX,
                             eventY = clampedY - btnAbsY,
                             state = priorState
+                        ),
+                        xi2Event = buildXi2DeviceEvent(
+                            evtype = if (isDown) 4 else 5, // XI_ButtonPress / XI_ButtonRelease
+                            deviceId = 2,
+                            timestamp = btnTs,
+                            detail = xButton,
+                            root = ROOT_WINDOW_ID,
+                            eventWin = btnWin.id,
+                            child = btnChild,
+                            rootX = clampedX,
+                            rootY = clampedY,
+                            eventX = clampedX - btnAbsX,
+                            eventY = clampedY - btnAbsY,
+                            state = priorState,
+                            buttonMask = runningMask
                         )
                     )
                     runningMask = if (isDown) (runningMask or bitFlag) else (runningMask and bitFlag.inv())
@@ -1546,12 +1811,14 @@ class WinlatorXServer(
                 return@enqueueInputEvent
             }
             val target = windows[focusedWindowId] ?: windows[ROOT_WINDOW_ID] ?: return@enqueueInputEvent
-            val ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+            val (absX, absY) = computeWindowAbsoluteOrigin(target.id)
+            val ts = nextX11Timestamp()
             // X11 semantics: KeyPress/KeyRelease state reflects modifiers BEFORE the transition.
             val stateBefore = vncMaskToX11State(pointerButtonMask)
             updateKeyModifierMask(keySym, down)
-            sendEventToWindow(target, buildPointerEvent(
-                code = if (down) 2 else 3,
+            val coreCode = if (down) 2 else 3
+            val coreEv = buildPointerEvent(
+                code = coreCode,
                 detail = keycode,
                 timestamp = ts,
                 root = ROOT_WINDOW_ID,
@@ -1559,10 +1826,46 @@ class WinlatorXServer(
                 child = 0,
                 rootX = pointerX,
                 rootY = pointerY,
-                eventX = pointerX - target.x,
-                eventY = pointerY - target.y,
+                eventX = pointerX - absX,
+                eventY = pointerY - absY,
                 state = stateBefore
-            ))
+            )
+            val xi2KeyEv = buildXi2DeviceEvent(
+                evtype = coreCode, // XI_KeyPress = 2, XI_KeyRelease = 3
+                deviceId = 3,
+                timestamp = ts,
+                detail = keycode,
+                root = ROOT_WINDOW_ID,
+                eventWin = target.id,
+                child = 0,
+                rootX = pointerX,
+                rootY = pointerY,
+                eventX = pointerX - absX,
+                eventY = pointerY - absY,
+                state = stateBefore,
+                buttonMask = pointerButtonMask
+            )
+            val xi2Bit = 1 shl coreCode
+            var xi2Delivered = 0
+            val xi2Clients = HashSet<X11ClientSession>()
+            for ((subClient, mask) in target.xi2EventMasks) {
+                if (!subClient.closed.get() && (mask and xi2Bit) != 0) {
+                    subClient.sendGenericEvent(xi2KeyEv)
+                    xi2Clients.add(subClient)
+                    xi2Delivered++
+                }
+            }
+            val coreMaskBit = if (down) 0x00000001 else 0x00000002 // KeyPressMask / KeyReleaseMask
+            var coreDelivered = 0
+            for ((subClient, mask) in target.clientEventMasks) {
+                if (subClient !in xi2Clients && !subClient.closed.get() && (mask and coreMaskBit) != 0) {
+                    subClient.sendEvent(coreEv)
+                    coreDelivered++
+                }
+            }
+            if (xi2Delivered == 0 && coreDelivered == 0) {
+                sendEventToWindow(target, coreEv)
+            }
         }
     }
 
@@ -1600,29 +1903,46 @@ class WinlatorXServer(
                 ?: return@enqueueInputEvent
             val (target, absX, absY) = targetTriple
             val stateMask = vncMaskToX11State(pointerButtonMask)
-            var ts = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
 
             fun emitScrollButton(btn: Int, steps: Int) {
                 val count = kotlin.math.abs(steps).coerceAtMost(8)
                 repeat(count) {
-                    sendEventToWindow(
+                    val pressTs = nextX11Timestamp()
+                    sendPointerEventToWindow(
                         target,
+                        X11_BUTTON_PRESS_MASK,
                         buildPointerEvent(
-                            code = 4, detail = btn, timestamp = ts++,
+                            code = 4, detail = btn, timestamp = pressTs,
                             root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
                             rootX = clampedX, rootY = clampedY,
                             eventX = clampedX - absX, eventY = clampedY - absY,
                             state = stateMask
+                        ),
+                        xi2Event = buildXi2DeviceEvent(
+                            evtype = 4, deviceId = 2, timestamp = pressTs, detail = btn,
+                            root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
+                            rootX = clampedX, rootY = clampedY,
+                            eventX = clampedX - absX, eventY = clampedY - absY,
+                            state = stateMask, buttonMask = pointerButtonMask
                         )
                     )
-                    sendEventToWindow(
+                    val relTs = nextX11Timestamp()
+                    sendPointerEventToWindow(
                         target,
+                        X11_BUTTON_RELEASE_MASK,
                         buildPointerEvent(
-                            code = 5, detail = btn, timestamp = ts++,
+                            code = 5, detail = btn, timestamp = relTs,
                             root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
                             rootX = clampedX, rootY = clampedY,
                             eventX = clampedX - absX, eventY = clampedY - absY,
                             state = stateMask
+                        ),
+                        xi2Event = buildXi2DeviceEvent(
+                            evtype = 5, deviceId = 2, timestamp = relTs, detail = btn,
+                            root = ROOT_WINDOW_ID, eventWin = target.id, child = 0,
+                            rootX = clampedX, rootY = clampedY,
+                            eventX = clampedX - absX, eventY = clampedY - absY,
+                            state = stateMask, buttonMask = pointerButtonMask
                         )
                     )
                 }
@@ -3231,6 +3551,17 @@ class WinlatorXServer(
                     val absX = parentAbsX + child.x
                     val absY = parentAbsY + child.y
                     if (x >= absX && x < absX + child.width && y >= absY && y < absY + child.height) {
+                        val localX = x - absX
+                        val localY = y - absY
+                        // Honor XShape input/bounding regions so transparent full-screen overlays do not trap touches
+                        val shapedInput = child.inputRects
+                        if (child.inputShaped && shapedInput != null && shapedInput.none { it.contains(localX, localY) }) {
+                            continue
+                        }
+                        val shapedBound = child.boundingRects
+                        if (child.boundingShaped && shapedBound != null && shapedBound.none { it.contains(localX, localY) }) {
+                            continue
+                        }
                         return walk(child, absX, absY, depth + 1)
                     }
                 }
@@ -3254,8 +3585,16 @@ class WinlatorXServer(
         var depth = 0
         var anyMaskSelected = false
         while (depth < 16) {
-            if (cur.eventMask != 0) anyMaskSelected = true
-            if ((cur.eventMask and eventMaskBit) != 0) {
+            if (cur.eventMask != 0 || cur.xi2EventMasks.isNotEmpty()) anyMaskSelected = true
+            val xi2EvBit = when (eventMaskBit) {
+                X11_BUTTON_PRESS_MASK -> (1 shl 4)
+                X11_BUTTON_RELEASE_MASK -> (1 shl 5)
+                X11_ENTER_WINDOW_MASK -> (1 shl 7)
+                X11_LEAVE_WINDOW_MASK -> (1 shl 8)
+                else -> (1 shl 6)
+            }
+            val matchesXi2 = cur.xi2EventMasks.any { (c, m) -> !c.closed.get() && (m and xi2EvBit) != 0 }
+            if ((cur.eventMask and eventMaskBit) != 0 || matchesXi2) {
                 val (absX, absY) = computeWindowAbsoluteOrigin(cur.id)
                 return Triple(cur, absX, absY) to childId
             }
@@ -3301,9 +3640,33 @@ class WinlatorXServer(
         return null
     }
 
-    private fun sendPointerEventToWindow(win: XWindow, eventMaskBit: Int, event32: ByteArray) {
-        val delivered = sendEventToSubscribers(win, eventMaskBit, event32)
-        if (delivered == 0) {
+    private fun sendPointerEventToWindow(
+        win: XWindow,
+        eventMaskBit: Int,
+        event32: ByteArray,
+        xi2Event: ByteArray? = null
+    ) {
+        val coreEventCode = event32[0].toInt() and 0xFF
+        val xi2Bit = 1 shl coreEventCode
+        var xi2Delivered = 0
+        val xi2Clients = HashSet<X11ClientSession>()
+        if (xi2Event != null && win.xi2EventMasks.isNotEmpty()) {
+            for ((subClient, mask) in win.xi2EventMasks) {
+                if (!subClient.closed.get() && (mask and xi2Bit) != 0) {
+                    subClient.sendGenericEvent(xi2Event)
+                    xi2Clients.add(subClient)
+                    xi2Delivered++
+                }
+            }
+        }
+        var coreDelivered = 0
+        for ((subClient, mask) in win.clientEventMasks) {
+            if (subClient !in xi2Clients && !subClient.closed.get() && (mask and eventMaskBit) != 0) {
+                subClient.sendEvent(event32)
+                coreDelivered++
+            }
+        }
+        if (xi2Delivered == 0 && coreDelivered == 0) {
             sendEventToWindow(win, event32)
         }
     }
@@ -3504,6 +3867,7 @@ class WinlatorXServer(
                 if (w.clientEventMasks.remove(client) != null) {
                     w.eventMask = w.clientEventMasks.values.fold(0) { acc, m -> acc or m }
                 }
+                w.xi2EventMasks.remove(client)
                 w.shapeSelectClients.remove(client)
             }
             if (running.get()) {
@@ -5577,7 +5941,39 @@ class WinlatorXServer(
                         reply.putShort(10, 2) // deviceid = Virtual Core Pointer
                         sendReply(client, opcode, seq, reply.array())
                     }
-                    46 -> { // XISelectEvents -> void (accepted silently)
+                    46 -> { // XISelectEvents -> record per-window XI2 GenericEvent mask
+                        val req = ByteBuffer.wrap(body).order(client.byteOrder)
+                        if (body.size >= 8) {
+                            val wid = req.int
+                            val numMasks = req.short.toInt() and 0xFFFF
+                            req.short // pad
+                            val win = windows[wid]
+                            if (win != null) {
+                                var combinedMask = 0
+                                var parsedAny = false
+                                repeat(numMasks) {
+                                    if (req.remaining() < 4) return@repeat
+                                    val deviceId = req.short.toInt() and 0xFFFF
+                                    val maskLenWords = req.short.toInt() and 0xFFFF
+                                    val maskBytes = maskLenWords * 4
+                                    if (req.remaining() < maskBytes) return@repeat
+                                    val rawMask = if (maskBytes >= 4) req.int else 0
+                                    if (maskBytes > 4) req.position(req.position() + (maskBytes - 4))
+                                    // XIAllDevices(0), XIAllMasterDevices(1), Virtual Core Pointer(2), Virtual Core Keyboard(3)
+                                    if (deviceId in 0..3) {
+                                        combinedMask = combinedMask or rawMask
+                                        parsedAny = true
+                                    }
+                                }
+                                if (parsedAny) {
+                                    if (combinedMask == 0) {
+                                        win.xi2EventMasks.remove(client)
+                                    } else {
+                                        win.xi2EventMasks[client] = combinedMask
+                                    }
+                                }
+                            }
+                        }
                     }
                     47 -> { // XIQueryVersion -> 2.2 (capped to client requested major/minor)
                         val reqMajor = if (body.size >= 2) ByteBuffer.wrap(body).order(client.byteOrder).getShort(0).toInt() and 0xFFFF else 2
@@ -6866,6 +7262,60 @@ class WinlatorXServer(
         return bb.array()
     }
 
+    /**
+     * Builds an XInput 2.x GenericEvent (`type=35`, `extension=XI_OPCODE`, 84 bytes, `length=13` words)
+     * for `XI_KeyPress(2)`, `XI_KeyRelease(3)`, `XI_ButtonPress(4)`, `XI_ButtonRelease(5)`, and `XI_Motion(6)`.
+     */
+    private fun buildXi2DeviceEvent(
+        evtype: Int,
+        deviceId: Int,
+        timestamp: Int,
+        detail: Int,
+        root: Int,
+        eventWin: Int,
+        child: Int,
+        rootX: Int,
+        rootY: Int,
+        eventX: Int,
+        eventY: Int,
+        state: Int,
+        buttonMask: Int
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(84).order(ByteOrder.LITTLE_ENDIAN)
+        bb.put(35.toByte())           // type = GenericEvent (XGE)
+        bb.put(XI_OPCODE.toByte())    // extension = XInputExtension opcode
+        bb.putShort(0)                // sequence (stamped by sendGenericEvent)
+        bb.putInt(13)                 // length = (84 - 32) / 4 words
+        bb.putShort(evtype.toShort()) // evtype (2..6)
+        bb.putShort(deviceId.toShort())
+        bb.putInt(timestamp)
+        bb.putInt(detail)
+        bb.putInt(root)
+        bb.putInt(eventWin)
+        bb.putInt(child)
+        bb.putInt(rootX shl 16)       // root_x FP1616
+        bb.putInt(rootY shl 16)       // root_y FP1616
+        bb.putInt(eventX shl 16)      // event_x FP1616
+        bb.putInt(eventY shl 16)      // event_y FP1616
+        bb.putShort(1)                // buttons_len = 1 (4 bytes)
+        bb.putShort(0)                // valuators_len = 0
+        bb.putShort(deviceId.toShort()) // sourceid
+        bb.putShort(0)                // pad0
+        bb.putInt(0)                  // flags
+        val effectiveMods = state and 0xFF
+        bb.putInt(effectiveMods)      // mods.base
+        bb.putInt(0)                  // mods.latched
+        bb.putInt(0)                  // mods.locked
+        bb.putInt(effectiveMods)      // mods.effective
+        bb.putInt(0)                  // group (4x int8)
+        var xiBtns = 0
+        if ((buttonMask and 1) != 0) xiBtns = xiBtns or (1 shl 1)
+        if ((buttonMask and 2) != 0) xiBtns = xiBtns or (1 shl 2)
+        if ((buttonMask and 4) != 0) xiBtns = xiBtns or (1 shl 3)
+        bb.putInt(xiBtns)
+        return bb.array()
+    }
+
     private fun buildCrossingEvent(
         code: Int,
         detail: Int,
@@ -7845,6 +8295,20 @@ class WinlatorXServer(
         fun sendEvent(event32: ByteArray) {
             if (closed.get() || event32.size < 32) return
             val copy = event32.copyOf(32)
+            val seq = lastSequence().toShort()
+            if (byteOrder == ByteOrder.LITTLE_ENDIAN) {
+                copy[2] = (seq.toInt() and 0xFF).toByte()
+                copy[3] = ((seq.toInt() ushr 8) and 0xFF).toByte()
+            } else {
+                copy[2] = ((seq.toInt() ushr 8) and 0xFF).toByte()
+                copy[3] = (seq.toInt() and 0xFF).toByte()
+            }
+            send(copy)
+        }
+
+        fun sendGenericEvent(eventBytes: ByteArray) {
+            if (closed.get() || eventBytes.size < 32) return
+            val copy = eventBytes.copyOf()
             val seq = lastSequence().toShort()
             if (byteOrder == ByteOrder.LITTLE_ENDIAN) {
                 copy[2] = (seq.toInt() and 0xFF).toByte()
