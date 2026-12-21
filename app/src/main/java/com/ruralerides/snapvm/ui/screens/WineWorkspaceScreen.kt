@@ -2293,38 +2293,38 @@ private fun WineBinariesTab(
             onImportFile = { onImportTranslatorBinary(VirtualizationEngineType.BOX64_FEX) }
         )
 
-        // 4. Optional Custom FEX-Emu ARM64 Binary (Local Import Only — no broken WoW64 DLL downloads)
+        // 4. Optional FEX-Emu / FEXCore ARM64 Package (One-Tap Download + Local Import)
         WineTranslatorDownloadCard(
-            title = "Optional Custom FEX-Emu ARM64 Binary (libFEXInterpreter.so)",
+            title = "Optional FEX-Emu / FEXCore ARM64 Pack (libFEXInterpreter.so / FEXCore DLLs)",
             subtitle = when {
                 fexOk -> "Verified runnable Android Bionic ELF at ${fexFile.name} (${fexFile.length() / 1024} KB)"
                 fexFile.exists() && !fexDiag.isNullOrBlank() -> "Incompatible file (${fexFile.length() / 1024} KB): $fexDiag. Tap Remove to clean up."
-                else -> "Import a standalone Android Bionic FEXInterpreter ARM64 executable (non-executable .so DLL packs are automatically rejected)"
+                else -> "Download FEXCore ARM64EC/WoW64 pack directly or import a local Android Bionic FEXInterpreter ELF"
             },
-            state = null,
+            state = managedAssets[VmAssetId.FEX_EMU_ARM64_BINARY],
             isVerifiedInstalled = fexOk,
             canDelete = File(context.filesDir, "engines/libFEXInterpreter.so").exists() ||
                 File(context.filesDir, "engines/libfex_emu.so").exists(),
             testTagPrefix = "wine_bin_fex",
-            onDownload = null,
+            onDownload = { onDownloadAsset(VmAssetId.FEX_EMU_ARM64_BINARY) },
             onCancel = { onCancelAssetDownload(VmAssetId.FEX_EMU_ARM64_BINARY) },
             onDelete = { onDeleteAsset(VmAssetId.FEX_EMU_ARM64_BINARY) },
             onImportFile = { onImportTranslatorBinary(VirtualizationEngineType.FEX_WINE_DXVK) }
         )
 
-        // 5. Optional Box86 ARM32 Translator (Local Import Only — Proton WoW64 + Box64 already runs 32-bit apps)
+        // 5. Optional Box86 ARM32 Translator (One-Tap Download + Local Import)
         WineTranslatorDownloadCard(
             title = "Optional Box86 ARM32 Translator (libbox86.so)",
             subtitle = when {
                 box86Ok -> "Verified runnable Box86 translator installed (${box86File.name}, ${box86File.length() / 1024} KB)."
-                else -> "32-bit Windows apps run automatically via Proton WoW64 + Box64. Import a local ARM32 Bionic box86 binary only if needed."
+                else -> "32-bit Windows apps run automatically via Proton WoW64 + Box64. Download or import Box86 ARM32 only if needed."
             },
-            state = null,
+            state = box86State,
             isVerifiedInstalled = box86Ok,
             canDelete = File(context.filesDir, "engines/libbox86.so").exists() ||
                 File(context.filesDir, "bin/libbox86.so").exists(),
             testTagPrefix = "wine_bin_box86",
-            onDownload = null,
+            onDownload = { onDownloadAsset(VmAssetId.BOX86_ARM32_WOW64_BINARY) },
             onCancel = { onCancelAssetDownload(VmAssetId.BOX86_ARM32_WOW64_BINARY) },
             onDelete = { onDeleteAsset(VmAssetId.BOX86_ARM32_WOW64_BINARY) },
             onImportFile = { onImportTranslatorBinary(VirtualizationEngineType.BOX64_FEX) }

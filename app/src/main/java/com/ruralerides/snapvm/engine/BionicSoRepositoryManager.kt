@@ -526,7 +526,8 @@ data class TermuxAptPackageEntry(
     val sizeBytes: Long,
     val depends: List<String>,
     val description: String,
-    val repoBaseUrl: String
+    val repoBaseUrl: String,
+    val provides: List<String> = emptyList()
 ) {
     val downloadUrl: String
         get() = repoBaseUrl.trimEnd('/') + "/" + filename.trimStart('/')
@@ -795,9 +796,12 @@ object BionicSoRepositoryManager {
         "libsdl3.so.0" to "sdl3",
         "libz.so.1" to "zlib",
         "libz.so" to "zlib",
+        "libzstd.so" to "zstd",
         "libzstd.so.1" to "zstd",
         "liblz4.so.1" to "liblz4",
+        "liblzma.so" to "xz-utils",
         "liblzma.so.5" to "xz-utils",
+        "libbz2.so" to "libbz2",
         "libbz2.so.1.0" to "libbz2",
         "libbrotlidec.so.1" to "brotli",
         "libbrotlicommon.so.1" to "brotli",
@@ -857,6 +861,8 @@ object BionicSoRepositoryManager {
         "libffi.so.8" to "libffi",
         "libiconv.so" to "libiconv",
         "libiconv.so.2" to "libiconv",
+        "libintl.so" to "gettext",
+        "libintl.so.8" to "gettext",
         "libdbus-1.so.3" to "dbus",
         "libcurl.so.4" to "libcurl",
         "libnghttp2.so.14" to "libnghttp2",
@@ -870,6 +876,9 @@ object BionicSoRepositoryManager {
         "libdb-18.1.so" to "libdb",
         "libslirp.so.0" to "libslirp",
         "libspice-server.so.1" to "libspice-server",
+        "libandroid-glob.so" to "libandroid-glob",
+        "libandroid-posix-semaphore.so" to "libandroid-posix-semaphore",
+        "libandroid-execinfo.so" to "libandroid-execinfo",
         "libandroid-shmem.so" to "libandroid-shmem",
         "libandroid-sysvshm.so" to "libandroid-shmem",
         "libandroid-support.so" to "libandroid-support",
@@ -942,7 +951,12 @@ object BionicSoRepositoryManager {
         "libopenjp2.so.7" to "openjpeg",
         "liblcms2.so.2" to "lcms2",
         "libgif.so.7" to "giflib",
-        "libheif.so.1" to "libheif"
+        "libheif.so.1" to "libheif",
+        "libllvm.so" to "libllvm",
+        "libspirv-tools-shared.so" to "spirv-tools",
+        "libspirv-tools.so" to "spirv-tools",
+        "libspirv.so" to "glslang",
+        "libglslang.so" to "glslang"
     )
 
     private val ANDROID_SYSTEM_PROVIDED_SONAMES = setOf(
@@ -997,7 +1011,17 @@ object BionicSoRepositoryManager {
             low.startsWith("libqt6") -> "qt6-qtbase"
             low.startsWith("libqt5") -> "qt5-qtbase"
             low.startsWith("libpython3") -> "python"
-            low.startsWith("libllvm") -> "llvm"
+            low.startsWith("libllvm") -> "libllvm"
+            low.startsWith("libspirv-tools") -> "spirv-tools"
+            low.startsWith("libspirv") || low.startsWith("libglslang") -> "glslang"
+            low.startsWith("libandroid-glob") -> "libandroid-glob"
+            low.startsWith("libandroid-posix-semaphore") -> "libandroid-posix-semaphore"
+            low.startsWith("libandroid-execinfo") -> "libandroid-execinfo"
+            low.startsWith("libandroid-shmem") || low.startsWith("libandroid-sysvshm") -> "libandroid-shmem"
+            low.startsWith("libandroid-support") -> "libandroid-support"
+            low.startsWith("libiconv") -> "libiconv"
+            low.startsWith("libintl") -> "gettext"
+            low.startsWith("libbz2") -> "libbz2"
             low.startsWith("libicu") -> "icu"
             low.startsWith("libunistring") -> "libunistring"
             low.startsWith("libidn2") -> "libidn2"
@@ -1070,6 +1094,101 @@ object BionicSoRepositoryManager {
         }
     }
 
+    private val TERMUX_SYSTEM_BASE_SKIP_PACKAGES = setOf(
+        "libc", "libm", "libdl", "liblog", "libandroid", "libc++",
+        "termux-tools", "termux-exec", "termux-keyring", "termux-licenses", "termux-am",
+        "bash", "dash", "sh", "coreutils", "findutils", "grep", "sed", "gawk",
+        "dpkg", "apt", "busybox", "util-linux", "procps", "diffutils", "patch",
+        "tar", "gzip", "unzip", "zip", "debianutils", "resolv-conf", "ca-certificates",
+        "command-not-found", "dos2unix", "ed", "inetutils", "less", "net-tools",
+        "psmisc", "readline"
+    )
+
+    fun resolveTermuxPackageWithCatalogFallback(
+        soname: String,
+        catalog: List<TermuxAptPackageEntry>
+    ): String? {
+        mapSonameToTermuxPackage(soname)?.let { return it }
+        if (catalog.isEmpty()) return null
+        val low = soname.trim().lowercase(Locale.ROOT)
+        val baseWithoutSo = low.substringBefore(".so")
+        if (baseWithoutSo.length < 4) return null
+        val strippedVersion = baseWithoutSo.replace(Regex("""[-_]\d+(\.\d+)*$"""), "")
+        val bareStem = strippedVersion.removePrefix("lib")
+        val candidates = linkedSetOf(
+            baseWithoutSo,
+            strippedVersion,
+            if (bareStem.length >= 2) "lib$bareStem" else "",
+            if (bareStem.length >= 2) bareStem else ""
+        ).filter { it.length >= 2 }
+
+        val byPkg = catalog.associateBy { it.packageName.lowercase(Locale.ROOT) }
+        for (c in candidates) {
+            if (c in byPkg) return byPkg[c]?.packageName
+        }
+        for (c in candidates) {
+            val provMatch = catalog.firstOrNull { entry ->
+                entry.provides.any { it.equals(c, ignoreCase = true) }
+            }
+            if (provMatch != null) return provMatch.packageName
+        }
+        return null
+    }
+
+    fun resolveTransitiveTermuxDependencies(
+        requestedPackages: List<String>,
+        catalog: List<TermuxAptPackageEntry>,
+        maxPackages: Int = 64
+    ): List<TermuxAptPackageEntry> {
+        if (requestedPackages.isEmpty() || catalog.isEmpty()) return emptyList()
+        val byName = catalog.associateBy { it.packageName.lowercase(Locale.ROOT) }
+        val byProvides = LinkedHashMap<String, TermuxAptPackageEntry>()
+        for (entry in catalog) {
+            for (prov in entry.provides) {
+                byProvides.putIfAbsent(prov.lowercase(Locale.ROOT), entry)
+            }
+        }
+
+        fun lookup(name: String): TermuxAptPackageEntry? {
+            val key = name.trim().lowercase(Locale.ROOT)
+            return byName[key] ?: byProvides[key]
+        }
+
+        val ordered = LinkedHashMap<String, TermuxAptPackageEntry>()
+        val visiting = HashSet<String>()
+
+        fun visit(pkgName: String, isRootRequest: Boolean) {
+            val key = pkgName.trim().lowercase(Locale.ROOT)
+            if (key.isBlank() || ordered.size >= maxPackages) return
+            if (!isRootRequest && key in TERMUX_SYSTEM_BASE_SKIP_PACKAGES) return
+            if (key in ordered || !visiting.add(key)) return
+            val entry = lookup(key) ?: run {
+                visiting.remove(key)
+                return
+            }
+            val canonicalKey = entry.packageName.lowercase(Locale.ROOT)
+            if (canonicalKey in ordered) {
+                visiting.remove(key)
+                return
+            }
+            for (dep in entry.depends) {
+                val depKey = dep.trim().lowercase(Locale.ROOT)
+                if (depKey.isNotBlank() && depKey !in TERMUX_SYSTEM_BASE_SKIP_PACKAGES) {
+                    visit(depKey, isRootRequest = false)
+                }
+            }
+            visiting.remove(key)
+            if (ordered.size < maxPackages) {
+                ordered[canonicalKey] = entry
+            }
+        }
+
+        for (req in requestedPackages) {
+            visit(req, isRootRequest = true)
+        }
+        return ordered.values.toList()
+    }
+
     fun parseTermuxPackagesText(
         text: String,
         repoBaseUrl: String
@@ -1081,7 +1200,14 @@ object BionicSoRepositoryManager {
         var filename = ""
         var sizeBytes = 0L
         var depends = emptyList<String>()
+        var provides = emptyList<String>()
         var desc = ""
+
+        fun parsePkgList(raw: String): List<String> = raw
+            .split(',')
+            .flatMap { it.split('|') }
+            .map { it.trim().substringBefore(' ').substringBefore('(').trim() }
+            .filter { it.isNotBlank() }
 
         fun flush() {
             if (pkg.isNotBlank() && filename.isNotBlank()) {
@@ -1092,7 +1218,8 @@ object BionicSoRepositoryManager {
                     sizeBytes = sizeBytes,
                     depends = depends,
                     description = desc,
-                    repoBaseUrl = repoBaseUrl
+                    repoBaseUrl = repoBaseUrl,
+                    provides = provides
                 )
             }
             pkg = ""
@@ -1100,6 +1227,7 @@ object BionicSoRepositoryManager {
             filename = ""
             sizeBytes = 0L
             depends = emptyList()
+            provides = emptyList()
             desc = ""
         }
 
@@ -1110,12 +1238,8 @@ object BionicSoRepositoryManager {
                 line.startsWith("Version: ") -> ver = line.substring(9).trim()
                 line.startsWith("Filename: ") -> filename = line.substring(10).trim()
                 line.startsWith("Size: ") -> sizeBytes = line.substring(6).trim().toLongOrNull() ?: 0L
-                line.startsWith("Depends: ") -> {
-                    depends = line.substring(9)
-                        .split(',')
-                        .map { it.trim().substringBefore(' ').substringBefore('(').trim() }
-                        .filter { it.isNotBlank() }
-                }
+                line.startsWith("Depends: ") -> depends = parsePkgList(line.substring(9))
+                line.startsWith("Provides: ") -> provides = parsePkgList(line.substring(10))
                 line.startsWith("Description: ") -> if (desc.isBlank()) desc = line.substring(13).trim()
             }
         }
@@ -1273,19 +1397,41 @@ object BionicSoRepositoryManager {
     private fun repairSonameLinksInFlatDir(dir: File): Int {
         if (!dir.isDirectory) return 0
         var healed = 0
+        val rawEntries = dir.listFiles { f -> f.isFile || Files.isSymbolicLink(f.toPath()) }.orEmpty()
+
+        // 1. Clean dangling / broken symbolic links first so they can be recreated cleanly
+        for (f in rawEntries) {
+            val p = f.toPath()
+            if (Files.isSymbolicLink(p) && !Files.exists(p)) {
+                if (runCatching { Files.deleteIfExists(p) }.getOrDefault(false)) {
+                    healed++
+                }
+            }
+        }
+
         val files = dir.listFiles { f -> f.isFile || Files.isSymbolicLink(f.toPath()) }.orEmpty()
-        // Pick the highest-specificity real library file for each base SONAME (e.g. libfoo.so.1.2.3)
-        val groups = mutableMapOf<String, MutableList<File>>()
+        // 2. Group dot-versioned SONAMEs (e.g. libfoo.so.1.2.3 -> libfoo.so, libfoo.so.1, libfoo.so.1.2)
+        val dotGroups = mutableMapOf<String, MutableList<File>>()
+        // 3. Group hyphen-versioned SONAMEs (e.g. libLLVM-19.so / libLLVM-19.1.so -> libLLVM.so)
+        val hyphenRegex = Regex("""^(lib[A-Za-z0-9_+]+)-(\d+(?:\.\d+)*)\.so$""")
+        val hyphenGroups = mutableMapOf<String, MutableList<File>>()
+
         for (f in files) {
             val name = f.name
             val soIdx = name.indexOf(".so.")
             if (soIdx > 0) {
                 val baseSo = name.substring(0, soIdx + 3) // e.g. libfoo.so
-                groups.getOrPut(baseSo) { mutableListOf() }.add(f)
+                dotGroups.getOrPut(baseSo) { mutableListOf() }.add(f)
+            } else {
+                val m = hyphenRegex.matchEntire(name)
+                if (m != null) {
+                    val baseSo = "${m.groupValues[1]}.so" // e.g. libLLVM.so
+                    hyphenGroups.getOrPut(baseSo) { mutableListOf() }.add(f)
+                }
             }
         }
 
-        for ((baseSo, versions) in groups) {
+        for ((baseSo, versions) in dotGroups) {
             val realTarget = versions
                 .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.length() > 0L }
                 .maxByOrNull { it.name.length }
@@ -1307,6 +1453,19 @@ object BionicSoRepositoryManager {
                     if (createRelativeAliasVerified(linkFile, realTarget.name, dir)) {
                         healed++
                     }
+                }
+            }
+        }
+
+        for ((baseSo, versions) in hyphenGroups) {
+            val realTarget = versions
+                .filter { !Files.isSymbolicLink(it.toPath()) && it.isFile && it.length() > 0L }
+                .maxByOrNull { it.name.length }
+                ?: continue
+            val linkFile = File(dir, baseSo)
+            if (baseSo != realTarget.name && !linkFile.exists() && !Files.isSymbolicLink(linkFile.toPath())) {
+                if (createRelativeAliasVerified(linkFile, realTarget.name, dir)) {
+                    healed++
                 }
             }
         }
@@ -1449,9 +1608,18 @@ object BionicSoRepositoryManager {
                 }
             }
 
+            val totalInstalled = arm64Count + x8664Count + x8632Count
+            if (totalInstalled == 0 && quarantinedCount == 0) {
+                val detail = if (warnings.isNotEmpty()) " (${warnings.joinToString("; ")})" else ""
+                throw IllegalStateException(
+                    "Downloaded package '$displayName' extracted 0 installable .so libraries$detail. " +
+                        "If installing LLVM, use package 'libllvm' instead of 'llvm'."
+                )
+            }
+
             val healed = healSoSymlinks(filesDir)
             SoInstallResult(
-                installedCount = arm64Count + x8664Count + x8632Count,
+                installedCount = totalInstalled,
                 arm64BionicCount = arm64Count,
                 x86_64Count = x8664Count,
                 x86_32Count = x8632Count,
@@ -1533,11 +1701,14 @@ object BionicSoRepositoryManager {
         onProgress("Loading Termux aarch64 catalog...", 0.05f)
         val catalog = existingCatalog?.takeIf { it.isNotEmpty() }
             ?: fetchTermuxCatalog(context.cacheDir, forceRefresh = false).getOrThrow().entries
-        val byName = catalog.associateBy { it.packageName.lowercase(Locale.ROOT) }
-
-        val resolved = uniquePkgs.mapNotNull { pkg -> byName[pkg.lowercase(Locale.ROOT)] }
+        val requestedSet = uniquePkgs.map { it.lowercase(Locale.ROOT) }.toSet()
+        val resolved = resolveTransitiveTermuxDependencies(uniquePkgs, catalog, maxPackages = 64)
         if (resolved.isEmpty()) {
             throw IllegalStateException("None of the requested packages (${uniquePkgs.joinToString()}) were found in Termux aarch64 index.")
+        }
+        val extraDepsCount = (resolved.size - requestedSet.size).coerceAtLeast(0)
+        if (extraDepsCount > 0) {
+            onProgress("Resolved $extraDepsCount required runtime dependency package(s)...", 0.08f)
         }
 
         val dlDir = File(context.cacheDir, "termux_deb_dl").apply { mkdirs() }
@@ -1554,7 +1725,11 @@ object BionicSoRepositoryManager {
             val stepFracBase = idx.toFloat() / resolved.size.toFloat()
             val stepFracSpan = 1f / resolved.size.toFloat()
             val debFile = File(dlDir, "${entry.packageName}.deb")
-            onProgress("Downloading ${entry.packageName} (${idx + 1}/${resolved.size})...", stepFracBase + stepFracSpan * 0.1f)
+            val isRoot = entry.packageName.lowercase(Locale.ROOT) in requestedSet
+            onProgress(
+                "Downloading ${entry.packageName}${if (!isRoot) " (dep)" else ""} (${idx + 1}/${resolved.size})...",
+                stepFracBase + stepFracSpan * 0.1f
+            )
             val dl = ResumableHttpDownloader.download(
                 url = entry.downloadUrl,
                 targetFile = debFile,
@@ -1573,21 +1748,36 @@ object BionicSoRepositoryManager {
             dl.getOrThrow()
 
             onProgress("Extracting & verifying ${entry.packageName}...", stepFracBase + stepFracSpan * 0.85f)
-            val res = installLibrariesFromArchiveOrFile(filesDir, debFile, debFile.name).getOrThrow()
-            totalArm64 += res.arm64BionicCount
-            totalX64 += res.x86_64Count
-            totalX32 += res.x86_32Count
-            totalQuar += res.quarantinedCount
-            allInstalled += res.installedFiles
-            allQuarantined += res.quarantinedFiles
-            allWarnings += res.warnings
+            val installRes = installLibrariesFromArchiveOrFile(filesDir, debFile, debFile.name)
             runCatching { debFile.delete() }
+            installRes.onSuccess { res ->
+                totalArm64 += res.arm64BionicCount
+                totalX64 += res.x86_64Count
+                totalX32 += res.x86_32Count
+                totalQuar += res.quarantinedCount
+                allInstalled += res.installedFiles
+                allQuarantined += res.quarantinedFiles
+                allWarnings += res.warnings
+            }.onFailure { err ->
+                val warnMsg = "${entry.packageName}: ${err.message ?: "0 installable .so files"}"
+                allWarnings += warnMsg
+                if (isRoot && resolved.size == 1) {
+                    throw IllegalStateException(warnMsg, err)
+                }
+            }
         }
 
         val healed = healSoSymlinks(filesDir)
-        onProgress("Completed (${allInstalled.size} .so files installed)", 1f)
+        val totalCount = totalArm64 + totalX64 + totalX32
+        if (totalCount == 0 && totalQuar == 0) {
+            throw IllegalStateException(
+                "Installed 0 .so libraries from ${resolved.joinToString { it.packageName }}." +
+                    if (allWarnings.isNotEmpty()) " ${allWarnings.joinToString("; ")}" else ""
+            )
+        }
+        onProgress("Completed ($totalCount .so files installed)", 1f)
         SoInstallResult(
-            installedCount = totalArm64 + totalX64 + totalX32,
+            installedCount = totalCount,
             arm64BionicCount = totalArm64,
             x86_64Count = totalX64,
             x86_32Count = totalX32,
@@ -1602,7 +1792,8 @@ object BionicSoRepositoryManager {
     fun scanSoDependencies(
         filesDir: File,
         nativeLibraryDir: String,
-        wineRootfs: File? = null
+        wineRootfs: File? = null,
+        cachedCatalog: List<TermuxAptPackageEntry>? = null
     ): SoDependencyScanReport {
         val providedNames = HashSet<String>(ANDROID_SYSTEM_PROVIDED_SONAMES)
         val searchDirs = buildList {
@@ -1671,11 +1862,12 @@ object BionicSoRepositoryManager {
             }
         }
 
+        val catalogList = cachedCatalog.orEmpty()
         val findings = missingMap.entries.map { (soname, callers) ->
             MissingSonameFinding(
                 soname = soname,
                 requiredBy = callers.toList().sorted(),
-                suggestedTermuxPackage = mapSonameToTermuxPackage(soname)
+                suggestedTermuxPackage = resolveTermuxPackageWithCatalogFallback(soname, catalogList)
             )
         }.sortedBy { it.soname }
 

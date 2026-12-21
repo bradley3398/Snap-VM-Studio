@@ -293,7 +293,27 @@ object WineEngineFutureGuard {
         }.getOrDefault(false)
     }
 
-    private fun fexCandidateSearchDirs(wineRoot: File?, prefixDir: File?): List<File> = buildList {
+    internal fun inferFilesDirFromWinePaths(wineRoot: File?, prefixDir: File?): File? {
+        fun walkForFilesDir(start: File?): File? {
+            var cur = start
+            repeat(4) {
+                if (cur == null) return null
+                val name = cur.name
+                if (name == "wine_rootfs" || name == "wine_prefixes" || name == "wine_fexcore_dlls") {
+                    return cur.parentFile
+                }
+                cur = cur.parentFile
+            }
+            return null
+        }
+        return walkForFilesDir(wineRoot) ?: walkForFilesDir(prefixDir)
+    }
+
+    private fun fexCandidateSearchDirs(
+        wineRoot: File?,
+        prefixDir: File?,
+        filesDir: File? = null
+    ): List<File> = buildList {
         if (prefixDir != null) {
             add(File(prefixDir, "drive_c/windows/system32"))
         }
@@ -306,15 +326,22 @@ object WineEngineFutureGuard {
             add(File(wineRoot, "lib64/wine/x86_64-windows"))
             add(File(wineRoot, "lib/wine/i386-windows"))
         }
+        val resolvedFilesDir = filesDir ?: inferFilesDirFromWinePaths(wineRoot, prefixDir)
+        if (resolvedFilesDir != null) {
+            add(File(resolvedFilesDir, "wine_fexcore_dlls/system32"))
+            add(File(resolvedFilesDir, "wine_fexcore_dlls"))
+            add(File(resolvedFilesDir, "engines/fexcore_dlls"))
+        }
     }
 
     fun detectTranslatorModules(
         wineRoot: File?,
         prefixDir: File?,
         selection: HodllSelection = HodllSelection.AUTO,
-        preferArm64Ec: Boolean = false
+        preferArm64Ec: Boolean = false,
+        filesDir: File? = null
     ): HodllProbeResult {
-        val searchDirs = fexCandidateSearchDirs(wineRoot, prefixDir)
+        val searchDirs = fexCandidateSearchDirs(wineRoot, prefixDir, filesDir)
         fun present(dll: String): Boolean = searchDirs.any { d ->
             val f = File(d, dll)
             f.isFile && f.length() > 0L
@@ -342,7 +369,7 @@ object WineEngineFutureGuard {
         val label = when (resolved) {
             "libwow64fex.dll", "libarm64ecfex.dll" -> "FEXCore ($resolved)"
             "box64cpu.dll" -> "Box64 WoW64 (box64cpu.dll)"
-            else -> "Box64 Dynarec"
+            else -> if (preferArm64Ec) "ARM64EC Native (FEXCore DLL missing)" else "Box64 Dynarec"
         }
         return HodllProbeResult(
             hasArm64EcFex = hasArm64Ec,
@@ -358,7 +385,8 @@ object WineEngineFutureGuard {
         prefixDir: File?,
         env: MutableMap<String, String>,
         preferArm64Ec: Boolean = true,
-        enableAvx: Boolean = true
+        enableAvx: Boolean = true,
+        filesDir: File? = null
     ): HodllProbeResult {
         val wineBin = wineRoot?.let { resolveWineBinary(it) }
         val wineMachine = wineBin?.let { getElfMachine(it) } ?: 0
@@ -367,7 +395,8 @@ object WineEngineFutureGuard {
             wineRoot = wineRoot,
             prefixDir = prefixDir,
             selection = if (effectiveArm64Ec) HodllSelection.AUTO else HodllSelection.BOX64,
-            preferArm64Ec = effectiveArm64Ec
+            preferArm64Ec = effectiveArm64Ec,
+            filesDir = filesDir
         )
         if (probe.resolvedHodllEnv != null) {
             env["HODLL"] = probe.resolvedHodllEnv
@@ -692,28 +721,34 @@ object WineEngineFutureGuard {
     suspend fun syncFexCoreWow64RegistryAndDllsLocked(
         containerId: Int,
         wineRoot: File?,
-        prefixDir: File
+        prefixDir: File,
+        filesDir: File? = null
     ): FexWow64SyncResult = withContext(Dispatchers.IO) {
         ContainerLockManager.withContainerLock(containerId) {
-            syncFexCoreWow64RegistryAndDlls(wineRoot, prefixDir)
+            syncFexCoreWow64RegistryAndDlls(wineRoot, prefixDir, filesDir)
         }
     }
 
     fun syncFexCoreWow64RegistryAndDlls(
         wineRoot: File?,
-        prefixDir: File
+        prefixDir: File,
+        filesDir: File? = null
     ): FexWow64SyncResult {
-        val runtimeSourceDirs = if (wineRoot != null) {
-            listOf(
-                File(wineRoot, "aarch64-windows"),
-                File(wineRoot, "lib/wine/aarch64-windows"),
-                File(wineRoot, "lib64/wine/aarch64-windows"),
-                File(wineRoot, "lib/wine/arm64ec-windows"),
-                File(wineRoot, "lib/wine/x86_64-windows"),
-                File(wineRoot, "lib64/wine/x86_64-windows")
-            )
-        } else {
-            emptyList()
+        val resolvedFilesDir = filesDir ?: inferFilesDirFromWinePaths(wineRoot, prefixDir)
+        val runtimeSourceDirs = buildList {
+            if (wineRoot != null) {
+                add(File(wineRoot, "aarch64-windows"))
+                add(File(wineRoot, "lib/wine/aarch64-windows"))
+                add(File(wineRoot, "lib64/wine/aarch64-windows"))
+                add(File(wineRoot, "lib/wine/arm64ec-windows"))
+                add(File(wineRoot, "lib/wine/x86_64-windows"))
+                add(File(wineRoot, "lib64/wine/x86_64-windows"))
+            }
+            if (resolvedFilesDir != null) {
+                add(File(resolvedFilesDir, "wine_fexcore_dlls/system32"))
+                add(File(resolvedFilesDir, "wine_fexcore_dlls"))
+                add(File(resolvedFilesDir, "engines/fexcore_dlls"))
+            }
         }
         val sys32Dir = File(prefixDir, "drive_c/windows/system32")
 

@@ -3595,9 +3595,25 @@ class SnapVmProductionAuditTest {
             assertTrue(healthBefore.badges.contains("Safe Mode"))
             assertTrue(healthBefore.badges.contains("Template"))
 
-            // Install core binary + warm-boot marker + steam marker
-            File(rootfs, "usr/bin/startxfce4").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
-            File(rootfs, "usr/bin/steam").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
+            // Install core DE binaries + universal GUI infra + warm-boot marker + steam marker
+            listOf("startxfce4", "xfwm4", "xfce4-panel", "dbus-launch", "xdg-open", "steam").forEach { bin ->
+                File(rootfs, "usr/bin/$bin").apply {
+                    parentFile?.mkdirs()
+                    writeText("#!/bin/sh\n")
+                    setExecutable(true, false)
+                }
+            }
+            File(rootfs, "usr/share/mime/mime.cache").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            File(rootfs, "usr/share/X11/xkb/rules").mkdirs()
+            File(rootfs, "usr/share/icons/hicolor").mkdirs()
+            File(rootfs, "usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache").apply {
+                parentFile?.mkdirs()
+                writeText("# loaders\n")
+            }
+            File(rootfs, "var/cache/fontconfig/test.cache-9").apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
             SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(rootfs, "debian_13", SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20)
             assertTrue(SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(rootfs, SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20))
 

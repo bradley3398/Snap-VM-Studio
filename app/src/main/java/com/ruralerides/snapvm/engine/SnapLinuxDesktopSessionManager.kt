@@ -626,11 +626,14 @@ object SnapLinuxDesktopSessionManager {
             append("export USER=\"root\"\n")
             append("export LANG=\"C.UTF-8\"\n")
             append("export LC_ALL=\"C.UTF-8\"\n")
+            append("export TMPDIR=\"/tmp\"\n")
             append("export TZ=\"$safeTz\"\n")
             append("export XDG_RUNTIME_DIR=\"/tmp/runtime-root\"\n")
             append("export DBUS_FATAL_WARNINGS=\"0\"\n")
             append("export DBUS_VERBOSE=\"0\"\n")
             append("export GTK_USE_PORTAL=\"0\"\n")
+            append("export GSETTINGS_BACKEND=\"keyfile\"\n")
+            append("export GDK_DISABLE_SHM=\"1\"\n")
             append("export GIO_USE_PORTAL=\"0\"\n")
             append("export GVFS_DISABLE_FUSE=\"1\"\n")
             append("export GIO_USE_VOLUME_MONITOR=\"unix\"\n")
@@ -999,8 +1002,17 @@ object SnapLinuxDesktopSessionManager {
                 )
             )
 
-            // 1b. Clean stale X11 locks/sockets/PIDs & guarantee /etc/hosts, /root, /tmp, /dev/shm (1777)
+            // 1b. Clean stale X11 locks/sockets/PIDs & guarantee /etc/hosts, /root, /tmp, /dev/shm (1777), and /root/.config/glib-2.0/settings (0755)
             SnapLinuxContainerEngine.prepareGuestRuntimeBasics(effectiveInstance.rootDir, cleanStaleSessionLocks = true)
+            val glibSettingsDir = RootfsSafeIo.resolveInsideRootfs(effectiveInstance.rootDir, "root/.config/glib-2.0/settings/.keep").parentFile
+                ?: File(effectiveInstance.rootDir, "root/.config/glib-2.0/settings")
+            glibSettingsDir.mkdirs()
+            runCatching { android.system.Os.chmod(glibSettingsDir.absolutePath, 0x1ED /* 0755 */) }
+                .onFailure {
+                    glibSettingsDir.setReadable(true, false)
+                    glibSettingsDir.setWritable(true, true)
+                    glibSettingsDir.setExecutable(true, false)
+                }
 
             // 2. Start embedded SNAPVM-X11 server from SnapLinux disjoint pool (:10..:19, TCP 6010..6019)
             val guestTmpDir = File(effectiveInstance.rootDir, "tmp").apply { mkdirs() }
@@ -1151,18 +1163,22 @@ object SnapLinuxDesktopSessionManager {
             appendLog("[SnapOS-Theme] Applied ${effectiveConfig.themeId.displayName} + ${effectiveConfig.desktopLayout.label} borderless layout (DNS=${liveDns.joinToString(",")}).")
 
             // 5. Instant 2-Second Warm Boot vs. Resilient 3-Tier First-Time Installer!
+            val preBootAudit = if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
+                SnapLinuxHardeningAndProvisionEngine.auditContainerIntegrity(effectiveInstance)
+            } else null
             val needsDesktopInstall = desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY &&
                 !SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(effectiveInstance.rootDir, desktopProfile)
 
             if (needsDesktopInstall) {
                 val pm = SnapLinuxContainerEngine.detectPackageManager(effectiveInstance.rootDir, effectiveInstance.distro.pkgManager)
+                val failSummary = preBootAudit?.checks?.filter { !it.passed }?.take(5)?.joinToString(", ") { it.label }.orEmpty()
                 _state.value = _state.value.copy(
                     phase = DesktopPhase.INSTALLING_DESKTOP,
                     bootStageIndex = 3,
                     bootStageLabel = "Preparing Core Desktop (${pm.binary})",
                     statusMessage = "Running resilient 3-tier ${desktopProfile.label} installer (${pm.binary})..."
                 )
-                appendLog("[SnapLinux] Warm-boot marker absent — running hardened 3-tier installer (${pm.binary}) with wake-lock...")
+                appendLog("[SnapLinux] Warm-boot integrity gate triggered install/repair (${pm.binary})${if (failSummary.isNotEmpty()) " — checks: $failSummary" else ""} with wake-lock...")
 
                 // Hold Foreground Service + Partial CPU Wake-Lock during long APT/DPKG job
                 com.ruralerides.snapvm.service.SnapVmSessionService.startProvisioningJob(
@@ -1211,13 +1227,29 @@ object SnapLinuxDesktopSessionManager {
                         return@launch
                     }
 
-                    // Mark container warm-boot ready (/etc/snapos-desktop-ready) so all future launches boot in ~2 seconds!
-                    SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(
+                    // Verify full post-install integrity BEFORE stamping /etc/snapos-desktop-ready!
+                    val postAudit = SnapLinuxHardeningAndProvisionEngine.auditRootfsIntegrity(
                         distroRoot = effectiveInstance.rootDir,
                         distroId = effectiveInstance.distro.id,
-                        desktopProfile = desktopProfile
+                        desktopProfile = desktopProfile,
+                        pm = pm,
+                        containerTitle = effectiveInstance.displayTitle
                     )
-                    appendLog("[SnapLinux] Wrote /etc/snapos-desktop-ready — future launches will use 2-second Warm Boot.")
+                    val postGuiOk = postAudit.missingDeBinaries.isEmpty() &&
+                        postAudit.unconfiguredDpkgPackages.isEmpty() &&
+                        postAudit.checks.filter { it.category == "GUI Infra" }.all { it.passed }
+                    if (postGuiOk) {
+                        SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(
+                            distroRoot = effectiveInstance.rootDir,
+                            distroId = effectiveInstance.distro.id,
+                            desktopProfile = desktopProfile
+                        )
+                        appendLog("[SnapLinux] Verified integrity (PASS=${postAudit.passCount}) and wrote versioned /etc/snapos-desktop-ready v${SnapLinuxHardeningAndProvisionEngine.WARM_BOOT_SCHEMA_VERSION}.")
+                    } else {
+                        SnapLinuxHardeningAndProvisionEngine.clearWarmBootMarker(effectiveInstance.rootDir)
+                        val missingLabels = postAudit.checks.filter { !it.passed }.take(6).joinToString(", ") { it.label }
+                        appendLog("[SnapLinux WARN] Post-install audit incomplete ($missingLabels) — withheld /etc/snapos-desktop-ready so next boot self-heals.")
+                    }
 
                     // Re-inject theme & borderless XFCE4 XMLs after DE install so custom theme/panel/wallpaper win over defaults
                     _state.value = _state.value.copy(
@@ -1353,6 +1385,9 @@ object SnapLinuxDesktopSessionManager {
                 "DBUS_FATAL_WARNINGS" to "0",
                 "DBUS_VERBOSE" to "0",
                 "GTK_USE_PORTAL" to "0",
+                "GSETTINGS_BACKEND" to "keyfile",
+                "GDK_DISABLE_SHM" to "1",
+                "TMPDIR" to "/tmp",
                 "GIO_USE_PORTAL" to "0",
                 "GVFS_DISABLE_FUSE" to "1",
                 "GIO_USE_VOLUME_MONITOR" to "unix",
@@ -1946,6 +1981,17 @@ object SnapLinuxDesktopSessionManager {
         activeDisplayLease?.let { lease ->
             activeDisplayLease = null
             SnapDisplayPortPool.releaseLinuxDisplay(lease.ownerId)
+            // Clean stale X11 lock, socket, and D-Bus sockets so warm reboots never collide
+            activeInstance?.rootDir?.let { root ->
+                runCatching {
+                    val tmp = File(root, "tmp")
+                    File(tmp, ".X${lease.displayNumber}-lock").delete()
+                    File(tmp, ".X11-unix/X${lease.displayNumber}").delete()
+                    tmp.listFiles()?.forEach { child ->
+                        if (child.name.startsWith("dbus-")) RootfsSafeIo.unlinkQuietly(child.toPath())
+                    }
+                }
+            }
         }
         if (clearLogs) {
             _state.value = DesktopSessionState()

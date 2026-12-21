@@ -33,11 +33,20 @@ import java.util.concurrent.TimeUnit
 object SnapLinuxHardeningAndProvisionEngine {
 
     const val WARM_BOOT_MARKER_GUEST_PATH = "/etc/snapos-desktop-ready"
-    const val WARM_BOOT_SCHEMA_VERSION = 2
+    const val WARM_BOOT_SCHEMA_VERSION = 3
     const val TIER_INSTALL_SCRIPT_GUEST_PATH = "/usr/local/bin/snap-tier-install.sh"
     const val APT_PROOT_CONF_REL = "etc/apt/apt.conf.d/99snap-proot"
     const val POLICY_RC_D_REL = "usr/sbin/policy-rc.d"
     const val DPKG_NODOC_REL = "etc/dpkg/dpkg.cfg.d/99snap-nodoc"
+
+    val PROOT_HOSTILE_POSTINST_SCRIPTS: List<String> = listOf(
+        "udisks2.postinst",
+        "udev.postinst",
+        "systemd.postinst",
+        "initramfs-tools.postinst",
+        "man-db.postinst",
+        "fuse.postinst"
+    )
 
     const val DEBIAN_PRIMARY_MIRROR = "http://deb.debian.org/debian"
     val DEBIAN_FALLBACK_MIRRORS: List<String> = listOf(
@@ -115,6 +124,51 @@ object SnapLinuxHardeningAndProvisionEngine {
         val removedZeroByteFiles: Int,
         val removedExpiredLocks: Int,
         val freedBytes: Long
+    )
+
+    data class HealthAuditCheckItem(
+        val id: String,
+        val label: String,
+        val passed: Boolean,
+        val detail: String,
+        val category: String
+    )
+
+    data class ContainerHealthAuditReport(
+        val containerTitle: String,
+        val distroId: String,
+        val desktopProfileId: String,
+        val checks: List<HealthAuditCheckItem>,
+        val unconfiguredDpkgPackages: List<String>,
+        val missingDeBinaries: List<String>,
+        val checkedAtMs: Long = System.currentTimeMillis()
+    ) {
+        val passCount: Int get() = checks.count { it.passed }
+        val failCount: Int get() = checks.count { !it.passed }
+        val allPassed: Boolean get() = failCount == 0 && unconfiguredDpkgPackages.isEmpty()
+
+        fun formatShareableReport(): String = buildString {
+            appendLine("=== SnapVM Studio On-Phone Health Audit ===")
+            appendLine("Container: $containerTitle ($distroId • $desktopProfileId)")
+            appendLine("Summary: PASS=$passCount FAIL=$failCount")
+            if (unconfiguredDpkgPackages.isNotEmpty()) {
+                appendLine("Unconfigured dpkg packages: ${unconfiguredDpkgPackages.joinToString(", ")}")
+            }
+            if (missingDeBinaries.isNotEmpty()) {
+                appendLine("Missing DE binaries: ${missingDeBinaries.joinToString(", ")}")
+            }
+            appendLine("------------------------------------------------------------")
+            checks.forEach { item ->
+                val tag = if (item.passed) "PASS" else "FAIL"
+                appendLine("[$tag] ${item.category} / ${item.label}: ${item.detail}")
+            }
+        }
+    }
+
+    data class OrphanContainerEntry(
+        val dirName: String,
+        val directory: File,
+        val reason: String
     )
 
     /**
@@ -386,6 +440,15 @@ object SnapLinuxHardeningAndProvisionEngine {
                 runtimeRoot.setWritable(true, true)
                 runtimeRoot.setExecutable(true, true)
             }
+        val glibSettingsDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/glib-2.0/settings/.keep").parentFile
+            ?: File(distroRoot, "root/.config/glib-2.0/settings")
+        glibSettingsDir.mkdirs()
+        runCatching { Os.chmod(glibSettingsDir.absolutePath, 0x1ED /* 0755 */) }
+            .onFailure {
+                glibSettingsDir.setReadable(true, false)
+                glibSettingsDir.setWritable(true, true)
+                glibSettingsDir.setExecutable(true, false)
+            }
 
         // 1b. Guarantee valid /etc/hosts (prevents X11/D-Bus/XFCE loopback lookup stalls)
         val etcDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/.keep").parentFile
@@ -518,11 +581,57 @@ object SnapLinuxHardeningAndProvisionEngine {
             }
         }
 
+        // 4b. Arch Linux Pacman 7+ PRoot hardening (DisableSandbox + comment out CheckSpace)
+        hardenPacmanConfig(distroRoot)
+
         // 5. Mask FUSE/systemd-dependent xdg-desktop-portal / xdg-document-portal services & autostart
         applyProotPortalSuppression(distroRoot)
 
         // 6. Write PRoot-safe PulseAudio client.conf (autospawn=no, enable-shm=no) so libpulse never loops
         WineAudioBridgeServer.writeGuestPulseClientConf(distroRoot)
+    }
+
+    /**
+     * Hardens `/etc/pacman.conf` for PRoot (Pacman 7+ Landlock `DisableSandbox` and comments out
+     * `CheckSpace` to avoid bogus `statvfs` failures on Android filesystems).
+     * Returns `true` if `/etc/pacman.conf` existed and was modified.
+     */
+    fun hardenPacmanConfig(distroRoot: File): Boolean {
+        val conf = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/pacman.conf")
+        if (!conf.isFile || Files.isSymbolicLink(conf.toPath())) return false
+        val raw = runCatching { conf.readText(Charsets.UTF_8) }.getOrNull() ?: return false
+        val lines = raw.replace("\r\n", "\n").split("\n").toMutableList()
+        var changed = false
+        var hasDisableSandbox = false
+        var optionsIdx = -1
+        for (i in lines.indices) {
+            val trimmed = lines[i].trim()
+            if (trimmed.equals("[options]", ignoreCase = true)) {
+                optionsIdx = i
+            } else if (trimmed.equals("DisableSandbox", ignoreCase = true)) {
+                hasDisableSandbox = true
+            } else if (trimmed.equals("#DisableSandbox", ignoreCase = true)) {
+                lines[i] = "DisableSandbox"
+                hasDisableSandbox = true
+                changed = true
+            } else if (trimmed.equals("CheckSpace", ignoreCase = true)) {
+                lines[i] = "#CheckSpace"
+                changed = true
+            }
+        }
+        if (!hasDisableSandbox) {
+            if (optionsIdx >= 0) {
+                lines.add(optionsIdx + 1, "DisableSandbox")
+            } else {
+                lines.add(0, "[options]")
+                lines.add(1, "DisableSandbox")
+            }
+            changed = true
+        }
+        if (changed) {
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "etc/pacman.conf", lines.joinToString("\n").trimEnd() + "\n")
+        }
+        return changed
     }
 
     /**
@@ -590,97 +699,142 @@ object SnapLinuxHardeningAndProvisionEngine {
     }
 
     /**
-     * Tier 1: Minimal, verified required core desktop packages for fast, bulletproof first boot.
+     * Tier 1: Minimal, verified required core desktop packages + universal GUI glue for fast,
+     * bulletproof first boot across every supported distro and desktop profile.
      */
     fun tier1CoreDesktopPackages(
         desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile,
         pm: SnapLinuxContainerEngine.PackageManagerKind
     ): List<String> = when (pm) {
-        SnapLinuxContainerEngine.PackageManagerKind.APT -> when (desktopProfile) {
-            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> listOf(
-                "xfce4", "xfwm4", "xfce4-panel", "xfdesktop4", "xfce4-terminal", "xfce4-settings",
-                "exo-utils", "thunar", "dbus-x11", "librsvg2-common", "fonts-dejavu", "xclip", "ca-certificates"
+        SnapLinuxContainerEngine.PackageManagerKind.APT -> {
+            val universalGui = listOf(
+                "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkb-data",
+                "hicolor-icon-theme", "adwaita-icon-theme", "librsvg2-common", "libgdk-pixbuf2.0-bin",
+                "fontconfig", "fonts-dejavu-core", "fonts-liberation", "ca-certificates",
+                "x11-xserver-utils", "procps", "psmisc", "xclip"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt-core", "openbox", "qterminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates", "xkb-data",
-                "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
-                "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0"
+            val qtXcbGlue = listOf(
+                "breeze-icon-theme", "libxcb-cursor0", "libxcb-icccm4", "libxcb-image0",
+                "libxcb-keysyms1", "libxcb-render-util0", "libxcb-xinerama0", "libxcb-xkb1",
+                "libxkbcommon-x11-0"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
-                "mate-desktop-environment-core", "mate-terminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "kde-plasma-desktop", "konsole", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates", "xkb-data",
-                "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
-                "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
-                "openbox", "i3", "xfce4-terminal", "dbus-x11", "fonts-dejavu", "xclip", "ca-certificates"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
-                "bash", "curl", "git", "nano", "ca-certificates"
-            )
+            when (desktopProfile) {
+                SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
+                    "xfce4", "xfwm4", "xfce4-panel", "xfdesktop4", "xfce4-terminal", "xfce4-settings",
+                    "exo-utils", "thunar", "mousepad"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
+                    "lxqt-core", "openbox", "qterminal", "pcmanfm-qt", "featherpad"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
+                    "mate-desktop-environment-core", "mate-terminal", "caja", "pluma"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
+                    "kde-plasma-desktop", "konsole", "dolphin", "kate"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
+                    "openbox", "i3", "xfce4-terminal", "thunar", "mousepad"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
+                    "bash", "curl", "git", "nano", "ca-certificates", "procps", "psmisc"
+                )
+            }
         }
-        SnapLinuxContainerEngine.PackageManagerKind.APK -> when (desktopProfile) {
-            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> listOf(
-                "xfce4", "xfwm4", "xfce4-panel", "xfdesktop", "xfce4-terminal",
-                "thunar", "dbus-x11", "librsvg", "font-dejavu", "xclip", "ca-certificates", "bash"
+        SnapLinuxContainerEngine.PackageManagerKind.APK -> {
+            val universalGui = listOf(
+                "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
+                "hicolor-icon-theme", "adwaita-icon-theme", "librsvg", "gdk-pixbuf",
+                "fontconfig", "font-dejavu", "font-liberation", "ca-certificates",
+                "xrdb", "xrandr", "procps", "psmisc", "xclip", "bash"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt-session", "openbox", "qterminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash", "xkeyboard-config",
-                "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
-                "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11"
+            val qtXcbGlue = listOf(
+                "breeze-icons", "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms",
+                "xcb-util-wm", "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
-                "mate-desktop-environment", "mate-terminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "plasma-desktop", "konsole", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash", "xkeyboard-config",
-                "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
-                "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
-                "openbox", "i3wm", "xfce4-terminal", "dbus-x11", "font-dejavu", "xclip", "ca-certificates", "bash"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
-                "bash", "curl", "git", "nano", "ca-certificates"
-            )
+            when (desktopProfile) {
+                SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
+                    "xfce4", "xfwm4", "xfce4-panel", "xfdesktop", "xfce4-terminal", "thunar", "mousepad"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
+                    "lxqt-session", "openbox", "qterminal", "pcmanfm-qt", "featherpad"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
+                    "mate-desktop-environment", "mate-terminal", "caja", "pluma"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
+                    "plasma-desktop", "konsole", "dolphin"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
+                    "openbox", "i3wm", "xfce4-terminal", "thunar"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
+                    "bash", "curl", "git", "nano", "ca-certificates", "procps", "psmisc"
+                )
+            }
         }
-        SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> when (desktopProfile) {
-            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> listOf(
-                "xfce4", "xfce4-terminal", "thunar", "dbus", "librsvg", "ttf-dejavu", "xclip"
+        SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> {
+            val universalGui = listOf(
+                "dbus", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
+                "hicolor-icon-theme", "adwaita-icon-theme", "librsvg", "gdk-pixbuf2",
+                "fontconfig", "ttf-dejavu", "ttf-liberation", "ca-certificates",
+                "xorg-xrdb", "xorg-xrandr", "procps-ng", "psmisc", "xclip"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "lxqt", "openbox", "qterminal", "dbus", "ttf-dejavu", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
+            val qtXcbGlue = listOf(
+                "breeze-icons", "xcb-util-cursor", "xcb-util-wm", "xcb-util-image",
+                "xcb-util-keysyms", "xcb-util-renderutil", "libxkbcommon-x11"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
-                "mate", "mate-terminal", "dbus", "ttf-dejavu", "xclip"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "plasma-desktop", "konsole", "dbus", "ttf-dejavu", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
-                "openbox", "i3-wm", "xfce4-terminal", "dbus", "ttf-dejavu", "xclip"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf("bash", "curl", "git", "nano")
+            when (desktopProfile) {
+                SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
+                    "xfce4", "xfce4-terminal", "thunar", "mousepad"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
+                    "lxqt", "openbox", "qterminal", "pcmanfm-qt"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
+                    "mate", "mate-terminal", "caja", "pluma"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
+                    "plasma-desktop", "konsole", "dolphin"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
+                    "openbox", "i3-wm", "xfce4-terminal", "thunar"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
+                    "bash", "curl", "git", "nano", "ca-certificates", "procps-ng", "psmisc"
+                )
+            }
         }
-        SnapLinuxContainerEngine.PackageManagerKind.DNF -> when (desktopProfile) {
-            SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> listOf(
-                "@xfce-desktop-environment", "xfce4-terminal", "thunar", "dbus-x11", "librsvg2", "dejavu-sans-fonts", "xclip"
+        SnapLinuxContainerEngine.PackageManagerKind.DNF -> {
+            val universalGui = listOf(
+                "dbus-x11", "shared-mime-info", "desktop-file-utils", "xdg-utils", "xkeyboard-config",
+                "hicolor-icon-theme", "adwaita-icon-theme", "librsvg2", "gdk-pixbuf2",
+                "fontconfig", "dejavu-sans-fonts", "liberation-fonts", "ca-certificates",
+                "xrdb", "xrandr", "procps-ng", "psmisc", "xclip"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf(
-                "@lxqt-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
+            val qtXcbGlue = listOf(
+                "breeze-icon-theme", "xcb-util-cursor", "xcb-util-wm", "xcb-util-image",
+                "xcb-util-keysyms", "xcb-util-renderutil", "libxkbcommon-x11"
             )
-            SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf(
-                "@mate-desktop-environment", "dbus-x11", "dejavu-sans-fonts", "xclip"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf(
-                "@kde-desktop-environment", "konsole", "dbus-x11", "xclip", "xkeyboard-config", "xcb-util-cursor", "libxkbcommon-x11"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf(
-                "openbox", "i3", "xfce4-terminal", "dbus-x11", "dejavu-sans-fonts", "xclip"
-            )
-            SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf("bash", "curl", "git", "nano")
+            when (desktopProfile) {
+                SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> (listOf(
+                    "@xfce-desktop-environment", "xfce4-terminal", "thunar", "mousepad"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> (listOf(
+                    "@lxqt-desktop-environment", "openbox", "qterminal"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> (listOf(
+                    "@mate-desktop-environment", "mate-terminal", "caja"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> (listOf(
+                    "@kde-desktop-environment", "konsole", "dolphin"
+                ) + universalGui + qtXcbGlue).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> (listOf(
+                    "openbox", "i3", "xfce4-terminal", "thunar"
+                ) + universalGui).distinct()
+                SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf(
+                    "bash", "curl", "git", "nano", "ca-certificates", "procps-ng", "psmisc"
+                )
+            }
         }
     }
 
@@ -690,9 +844,12 @@ object SnapLinuxHardeningAndProvisionEngine {
      */
     fun tier2OptionalPlumbingPackages(pm: SnapLinuxContainerEngine.PackageManagerKind): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> listOf(
-            "x11-xserver-utils", "xkb-data", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "gvfs-backends",
+            "x11-xserver-utils", "xkb-data", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "fonts-dejavu-core", "fonts-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
+            "breeze-icon-theme", "librsvg2-common", "libgdk-pixbuf2.0-bin", "procps", "psmisc",
+            "gvfs", "gvfs-backends",
             "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
-            "libxcb-keysyms1", "libxcb-render-util0", "libxkbcommon-x11-0",
+            "libxcb-keysyms1", "libxcb-render-util0", "libxcb-xkb1", "libxkbcommon-x11-0",
             "tumbler", "ffmpegthumbnailer", "poppler-utils", "webp-pixbuf-loader",
             "gnome-keyring", "libsecret-1-0",
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
@@ -702,7 +859,9 @@ object SnapLinuxHardeningAndProvisionEngine {
             "python3", "zenity", "wmctrl", "xdotool", "sct"
         )
         SnapLinuxContainerEngine.PackageManagerKind.APK -> listOf(
-            "xrdb", "xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "tumbler", "ffmpegthumbnailer",
+            "xrdb", "xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "font-dejavu", "font-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
+            "breeze-icons", "librsvg", "gdk-pixbuf", "procps", "psmisc", "gvfs", "tumbler", "ffmpegthumbnailer",
             "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
             "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
             "poppler-utils", "xfce4-notifyd", "libnotify",
@@ -712,8 +871,11 @@ object SnapLinuxHardeningAndProvisionEngine {
             "python3", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> listOf(
-            "xorg-xrdb", "xorg-xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "tumbler",
-            "xcb-util-cursor", "libxkbcommon-x11",
+            "xorg-xrdb", "xorg-xrandr", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "ttf-dejavu", "ttf-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
+            "breeze-icons", "librsvg", "gdk-pixbuf2", "procps-ng", "psmisc", "gvfs", "tumbler",
+            "xcb-util-cursor", "xcb-util-wm", "xcb-util-image", "xcb-util-keysyms", "xcb-util-renderutil",
+            "libxkbcommon-x11",
             "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
             "flameshot", "mousepad", "galculator", "geany", "mesa-utils", "vulkan-tools",
@@ -721,14 +883,35 @@ object SnapLinuxHardeningAndProvisionEngine {
             "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.DNF -> listOf(
-            "xrandr", "xrdb", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "fontconfig", "hicolor-icon-theme", "adwaita-icon-theme", "gvfs", "tumbler",
-            "xcb-util-cursor", "libxkbcommon-x11",
+            "xrandr", "xrdb", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "dejavu-sans-fonts", "liberation-fonts", "hicolor-icon-theme", "adwaita-icon-theme",
+            "breeze-icon-theme", "librsvg2", "gdk-pixbuf2", "procps-ng", "psmisc", "gvfs", "tumbler",
+            "xcb-util-cursor", "xcb-util-wm", "xcb-util-image", "xcb-util-keysyms", "xcb-util-renderutil",
+            "libxkbcommon-x11",
             "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
             "glx-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
             "ffmpeg", "htop", "btop", "fastfetch", "git", "curl", "wget",
             "python3", "zenity", "wmctrl", "xdotool"
         )
+    }
+
+    /**
+     * POSIX `/bin/sh` snippet running all mandatory desktop cache rebuilds after package installation.
+     */
+    fun buildPostInstallCacheRebuildSnippet(): String = buildString {
+        append("if command -v update-mime-database >/dev/null 2>&1; then update-mime-database /usr/share/mime >/dev/null 2>&1 || true; fi\n")
+        append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
+        append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
+        append("if command -v gdk-pixbuf-query-loaders >/dev/null 2>&1; then gdk-pixbuf-query-loaders --update-cache >/dev/null 2>&1 || true; fi\n")
+        append("for _pbl in /usr/lib/*/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders; do\n")
+        append("    if [ -x \"\$_pbl\" ]; then \"\$_pbl\" --update-cache >/dev/null 2>&1 || true; fi\n")
+        append("done\n")
+        append("if command -v gtk-update-icon-cache >/dev/null 2>&1; then\n")
+        append("    for _theme_dir in /usr/share/icons/hicolor /usr/share/icons/Adwaita /usr/share/icons/breeze /usr/share/icons/SnapOS-Icons; do\n")
+        append("        if [ -d \"\$_theme_dir\" ]; then gtk-update-icon-cache -f -t \"\$_theme_dir\" >/dev/null 2>&1 || true; fi\n")
+        append("    done\n")
+        append("fi\n")
     }
 
     /**
@@ -799,15 +982,36 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\n")
 
                 append("echo \"[SNAP-STAGE:1] Preparing APT, DNS & self-healing locks...\"\n")
-                append("mkdir -p /var/cache/apt/archives/partial /tmp /var/tmp /dev/shm\n")
-                append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n\n")
+                append("mkdir -p /var/cache/apt/archives/partial /tmp /var/tmp /dev/shm /usr/sbin /root/.config/glib-2.0/settings\n")
+                append("chmod 1777 /tmp /var/tmp /dev/shm 2>/dev/null || true\n")
+                append("chmod 0755 /root/.config/glib-2.0/settings 2>/dev/null || true\n")
+                append("printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d && chmod 0755 /usr/sbin/policy-rc.d 2>/dev/null || true\n\n")
+
+                append("snap_recover_dpkg() {\n")
+                append("    if dpkg --configure -a 2>&1; then return 0; fi\n")
+                append("    for _s in ${PROOT_HOSTILE_POSTINST_SCRIPTS.joinToString(" ")}; do\n")
+                append("        _p=\"/var/lib/dpkg/info/\$_s\"\n")
+                append("        if [ -f \"\$_p\" ]; then\n")
+                append("            echo \"[SnapLinux WARN] Neutralizing PRoot-hostile maintainer script: \$_s\"\n")
+                append("            printf '#!/bin/sh\\nexit 0\\n' > \"\$_p\" && chmod 0755 \"\$_p\" 2>/dev/null || true\n")
+                append("        fi\n")
+                append("    done\n")
+                append("    _attempt=1\n")
+                append("    while [ \"\$_attempt\" -le 3 ]; do\n")
+                append("        if dpkg --configure -a 2>&1 && apt-get install -f -y -o Acquire::Retries=3 -o Dpkg::Options::=\"--force-confdef\" -o Dpkg::Options::=\"--force-confold\" 2>&1; then\n")
+                append("            return 0\n")
+                append("        fi\n")
+                append("        sleep \$_attempt\n")
+                append("        _attempt=\$((_attempt + 1))\n")
+                append("    done\n")
+                append("    return 1\n")
+                append("}\n\n")
 
                 append("# Safely clear stale dpkg/apt locks ONLY when no active apt/dpkg process is running\n")
                 append("if ! pgrep -x apt-get >/dev/null 2>&1 && ! pgrep -x dpkg >/dev/null 2>&1 && ! pgrep -x apt >/dev/null 2>&1; then\n")
                 append("    rm -f /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock /var/cache/apt/archives/lock\n")
                 append("fi\n")
-                append("dpkg --configure -a 2>&1 || true\n")
-                append("apt-get install -f -y 2>&1 || true\n\n")
+                append("snap_recover_dpkg || true\n\n")
 
                 append("# Update APT indices with automatic mirror fallback for Debian\n")
                 append("APT_UPDATE_OK=0\n")
@@ -852,18 +1056,19 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("    '\n")
                 append("}\n\n")
 
+                append("APT_OPTS=\"-y --no-install-recommends -o Acquire::Retries=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold\"\n")
                 append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
                 append("TIER1_AVAIL=\$(apt_filter_avail ${tier1.joinToString(" ")} | tr '\\n' ' ')\n")
                 append("if [ -n \"\$TIER1_AVAIL\" ]; then\n")
-                append("    apt-get install -y --no-install-recommends \$TIER1_AVAIL 2>&1\n")
+                append("    apt-get install \$APT_OPTS \$TIER1_AVAIL 2>&1\n")
                 append("    T1_EXIT=\$?\n")
                 append("    if [ \"\$T1_EXIT\" != \"0\" ]; then\n")
                 append("        echo \"[SnapLinux WARN] Batch Tier 1 exited \$T1_EXIT; attempting self-heal + per-package install...\"\n")
-                append("        dpkg --configure -a 2>&1 || true\n")
-                append("        apt-get install -f -y 2>&1 || true\n")
+                append("        snap_recover_dpkg || true\n")
                 append("        for pkg in \$TIER1_AVAIL; do\n")
-                append("            apt-get install -y --no-install-recommends \"\$pkg\" 2>&1 || echo \"[SnapLinux WARN] Deferred package: \$pkg\"\n")
+                append("            apt-get install \$APT_OPTS \"\$pkg\" 2>&1 || echo \"[SnapLinux WARN] Deferred package: \$pkg\"\n")
                 append("        done\n")
+                append("        snap_recover_dpkg || true\n")
                 append("    fi\n")
                 append("fi\n\n")
 
@@ -881,7 +1086,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("for br in ${BROWSER_PRIORITY_APT.joinToString(" ")}; do\n")
                     append("    if printf '%s\\n' \"\$BROWSER_AVAIL\" | grep -qx \"\$br\"; then\n")
                     append("        echo \"[SnapLinux] Resolved browser candidate: \$br\"\n")
-                    append("        if apt-get install -y --no-install-recommends \"\$br\" 2>&1; then\n")
+                    append("        if apt-get install \$APT_OPTS \"\$br\" 2>&1; then\n")
                     append("            BROWSER_INSTALLED=\"\$br\"\n")
                     append("            break\n")
                     append("        else\n")
@@ -897,17 +1102,18 @@ object SnapLinuxHardeningAndProvisionEngine {
 
                     append("TIER2_AVAIL=\$(apt_filter_avail ${tier2.joinToString(" ")} | tr '\\n' ' ')\n")
                     append("if [ -n \"\$TIER2_AVAIL\" ]; then\n")
-                    append("    if ! apt-get install -y --no-install-recommends \$TIER2_AVAIL 2>&1; then\n")
+                    append("    if ! apt-get install \$APT_OPTS \$TIER2_AVAIL 2>&1; then\n")
                     append("        echo \"[SnapLinux WARN] Tier 2 batch partial failure; installing individually...\"\n")
+                    append("        snap_recover_dpkg || true\n")
                     append("        for pkg in \$TIER2_AVAIL; do\n")
-                    append("            apt-get install -y --no-install-recommends \"\$pkg\" 2>&1 || true\n")
+                    append("            apt-get install \$APT_OPTS \"\$pkg\" 2>&1 || true\n")
                     append("        done\n")
                     append("    fi\n")
                     append("fi\n")
                 }
 
-                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
-                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
+                append("snap_recover_dpkg || true\n")
+                append(buildPostInstallCacheRebuildSnippet())
                 append("echo \"[SnapLinux] 3-Tier provisioning completed cleanly.\"\n")
                 append("exit 0\n")
             }
@@ -924,8 +1130,13 @@ object SnapLinuxHardeningAndProvisionEngine {
                 append("        *) return 1 ;;\n")
                 append("    esac\n")
                 append("}\n")
-                append("echo \"[SNAP-STAGE:1] Updating Alpine APK indices (single fetch)...\"\n")
-                append("apk update 2>&1 || exit 10\n")
+                append("echo \"[SNAP-STAGE:1] Updating Alpine APK indices (with retry)...\"\n")
+                append("APK_OK=0\n")
+                append("for _try in 1 2 3; do\n")
+                append("    if apk update 2>&1; then APK_OK=1; break; fi\n")
+                append("    sleep \$_try\n")
+                append("done\n")
+                append("[ \"\$APK_OK\" = \"1\" ] || exit 10\n")
                 append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
                 append("apk add --no-interactive ${tier1.joinToString(" ")} 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
@@ -973,17 +1184,25 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("    fi\n")
                     append("fi\n")
                 }
-                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
-                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
+                append(buildPostInstallCacheRebuildSnippet())
                 append("exit 0\n")
             }
 
             SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> buildString {
                 append("#!/bin/sh\n")
                 append("set +e\n")
-                append("echo \"[SNAP-STAGE:1] Syncing Pacman databases...\"\n")
+                append("if [ -f /etc/pacman.conf ]; then\n")
+                append("    sed -i 's|^#DisableSandbox|DisableSandbox|; s|^CheckSpace|#CheckSpace|' /etc/pacman.conf 2>/dev/null || true\n")
+                append("    grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\\[options\\]/a DisableSandbox' /etc/pacman.conf 2>/dev/null || true\n")
+                append("fi\n")
+                append("echo \"[SNAP-STAGE:1] Syncing Pacman databases (with retry)...\"\n")
                 append("if ! pgrep -x pacman >/dev/null 2>&1; then rm -f /var/lib/pacman/db.lck; fi\n")
-                append("pacman -Sy --noconfirm 2>&1 || exit 10\n")
+                append("PAC_OK=0\n")
+                append("for _try in 1 2 3; do\n")
+                append("    if pacman -Sy --noconfirm 2>&1; then PAC_OK=1; break; fi\n")
+                append("    sleep \$_try\n")
+                append("done\n")
+                append("[ \"\$PAC_OK\" = \"1\" ] || exit 10\n")
                 append("PAC_INDEX=\"\n\$(pacman -Ssq 2>/dev/null)\n\"\n")
                 append("pac_has_pkg() { case \"\$1\" in *\"\n\$2\n\"*) return 0 ;; *) return 1 ;; esac; }\n")
                 append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
@@ -1014,16 +1233,20 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("    fi\n")
                     append("fi\n")
                 }
-                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
-                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
+                append(buildPostInstallCacheRebuildSnippet())
                 append("exit 0\n")
             }
 
             SnapLinuxContainerEngine.PackageManagerKind.DNF -> buildString {
                 append("#!/bin/sh\n")
                 append("set +e\n")
-                append("echo \"[SNAP-STAGE:1] Refreshing DNF metadata...\"\n")
-                append("dnf makecache -y 2>&1 || exit 10\n")
+                append("echo \"[SNAP-STAGE:1] Refreshing DNF metadata (with retry)...\"\n")
+                append("DNF_OK=0\n")
+                append("for _try in 1 2 3; do\n")
+                append("    if dnf makecache -y 2>&1; then DNF_OK=1; break; fi\n")
+                append("    sleep \$_try\n")
+                append("done\n")
+                append("[ \"\$DNF_OK\" = \"1\" ] || exit 10\n")
                 append("echo \"[SNAP-STAGE:2] Installing Tier 1 Core Desktop (${desktopProfile.label})...\"\n")
                 append("dnf install -y --setopt=strict=0 --skip-broken --setopt=install_weak_deps=False ${tier1.joinToString(" ")} 2>&1\n")
                 if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
@@ -1036,8 +1259,7 @@ object SnapLinuxHardeningAndProvisionEngine {
                     append("done\n")
                     append("dnf install -y --setopt=strict=0 --skip-broken --setopt=install_weak_deps=False ${tier2.joinToString(" ")} 2>&1 || true\n")
                 }
-                append("if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi\n")
-                append("if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database /usr/share/applications >/dev/null 2>&1 || true; fi\n")
+                append(buildPostInstallCacheRebuildSnippet())
                 append("exit 0\n")
             }
         }
@@ -1060,8 +1282,198 @@ object SnapLinuxHardeningAndProvisionEngine {
     }
 
     /**
-     * Marks `/etc/snapos-desktop-ready` once Tier 1 core desktop binaries are verified so subsequent
-     * launches skip APT completely and warm-boot into Pure Fullscreen in ~2 seconds.
+     * Parses `/var/lib/dpkg/status` and returns package names in `half-configured` or `unpacked` state.
+     */
+    fun parseDpkgUnconfiguredPackages(distroRoot: File): List<String> {
+        val statusFile = File(distroRoot, "var/lib/dpkg/status")
+        if (!statusFile.isFile || Files.isSymbolicLink(statusFile.toPath())) return emptyList()
+        val broken = mutableListOf<String>()
+        var currentPkg = ""
+        runCatching {
+            statusFile.forEachLine(Charsets.UTF_8) { rawLine ->
+                val line = rawLine.trimEnd()
+                when {
+                    line.isEmpty() -> currentPkg = ""
+                    line.startsWith("Package:") -> currentPkg = line.removePrefix("Package:").trim()
+                    line.startsWith("Status:") -> {
+                        val st = line.removePrefix("Status:").trim().lowercase(Locale.ROOT)
+                        if (currentPkg.isNotEmpty() && (st.contains("half-configured") || st.contains("unpacked"))) {
+                            broken.add(currentPkg)
+                        }
+                    }
+                }
+            }
+        }
+        return broken.distinct()
+    }
+
+    fun requiredCoreBinariesForProfile(
+        desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile
+    ): List<String> = when (desktopProfile) {
+        SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20 -> listOf("startxfce4", "xfwm4", "xfce4-panel")
+        SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4 -> listOf("startlxqt", "openbox", "lxqt-panel")
+        SnapLinuxContainerEngine.DesktopGuiProfile.MATE_1_28 -> listOf("mate-session", "marco", "mate-panel")
+        SnapLinuxContainerEngine.DesktopGuiProfile.KDE_PLASMA -> listOf("startplasma-x11", "kwin_x11", "plasmashell")
+        SnapLinuxContainerEngine.DesktopGuiProfile.TILING_WM -> listOf("openbox")
+        SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY -> listOf("sh")
+    }
+
+    fun findGdkPixbufLoadersCache(distroRoot: File): File? {
+        val candidates = listOf(
+            File(distroRoot, "usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0"),
+            File(distroRoot, "usr/lib/arm-linux-gnueabihf/gdk-pixbuf-2.0"),
+            File(distroRoot, "usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0"),
+            File(distroRoot, "usr/lib/gdk-pixbuf-2.0")
+        )
+        for (base in candidates) {
+            if (!base.isDirectory) continue
+            val hit = base.listFiles()?.firstOrNull { verDir ->
+                verDir.isDirectory && File(verDir, "loaders.cache").let { it.isFile && it.length() > 0L }
+            }
+            if (hit != null) return File(hit, "loaders.cache")
+        }
+        return null
+    }
+
+    fun hasAnyDesktopIconTheme(distroRoot: File): Boolean =
+        listOf("hicolor", "Adwaita", "breeze", "SnapOS-Icons").any { theme ->
+            File(distroRoot, "usr/share/icons/$theme").isDirectory
+        }
+
+    fun hasFontconfigCache(distroRoot: File): Boolean {
+        val fcDir = File(distroRoot, "var/cache/fontconfig")
+        if (!fcDir.isDirectory) return false
+        return fcDir.listFiles()?.any {
+            it.isFile && (it.name.endsWith(".cache-9") || it.name.endsWith(".cache-8") || it.name.endsWith(".cache-7") || it.length() > 0L)
+        } == true
+    }
+
+    /**
+     * Complete on-phone integrity audit replacing external PC/ADB scripts.
+     * Runs strictly on caller's background dispatcher (`Dispatchers.IO`).
+     */
+    fun auditRootfsIntegrity(
+        distroRoot: File,
+        distroId: String,
+        desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile,
+        pm: SnapLinuxContainerEngine.PackageManagerKind = SnapLinuxContainerEngine.detectPackageManager(distroRoot),
+        containerTitle: String = distroRoot.parentFile?.name ?: distroRoot.name
+    ): ContainerHealthAuditReport {
+        val checks = mutableListOf<HealthAuditCheckItem>()
+        fun addCheck(id: String, label: String, passed: Boolean, detail: String, category: String) {
+            checks += HealthAuditCheckItem(id, label, passed, detail, category)
+        }
+
+        // 1. Core rootfs & /etc system files
+        val etcDir = File(distroRoot, "etc")
+        addCheck("rootfs_etc", "rootfs/etc directory", etcDir.isDirectory, if (etcDir.isDirectory) "present" else "missing", "System")
+        listOf("resolv.conf", "hosts", "nsswitch.conf", "passwd", "group", "machine-id", "timezone").forEach { rel ->
+            val f = File(distroRoot, "etc/$rel")
+            val ok = f.isFile && f.length() > 0L
+            addCheck("etc_$rel", "/etc/$rel", ok, if (ok) "${f.length()} B" else "missing or empty", "System")
+        }
+
+        // 2. DE core binaries & session launcher
+        val missingBins = mutableListOf<String>()
+        if (desktopProfile != SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
+            requiredCoreBinariesForProfile(desktopProfile).forEach { bin ->
+                val present = SnapLinuxContainerEngine.hasGuestBinary(distroRoot, bin)
+                if (!present) missingBins += bin
+                addCheck("de_bin_$bin", bin, present, if (present) "installed" else "missing", "Desktop")
+            }
+            val hasDbus = SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "dbus-launch")
+            addCheck("infra_dbus", "dbus-launch", hasDbus, if (hasDbus) "installed" else "missing", "GUI Infra")
+            val hasXdgOpen = SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "xdg-open")
+            addCheck("infra_xdg_open", "xdg-open", hasXdgOpen, if (hasXdgOpen) "installed" else "missing", "GUI Infra")
+            val mimeCache = File(distroRoot, "usr/share/mime/mime.cache")
+            addCheck("infra_mime_cache", "/usr/share/mime/mime.cache", mimeCache.isFile && mimeCache.length() > 0L, if (mimeCache.isFile) "${mimeCache.length()} B" else "missing", "GUI Infra")
+            val xkbRules = File(distroRoot, "usr/share/X11/xkb/rules")
+            addCheck("infra_xkb_rules", "/usr/share/X11/xkb/rules", xkbRules.isDirectory, if (xkbRules.isDirectory) "present" else "missing", "GUI Infra")
+            val iconOk = hasAnyDesktopIconTheme(distroRoot)
+            addCheck("infra_icon_theme", "Icon theme (hicolor/Adwaita/breeze)", iconOk, if (iconOk) "present" else "missing", "GUI Infra")
+            val pixbufCache = findGdkPixbufLoadersCache(distroRoot)
+            addCheck("infra_pixbuf_cache", "gdk-pixbuf loaders.cache", pixbufCache != null, pixbufCache?.name ?: "missing", "GUI Infra")
+            val fcOk = hasFontconfigCache(distroRoot)
+            addCheck("infra_fontconfig_cache", "fontconfig cache", fcOk, if (fcOk) "present" else "missing", "GUI Infra")
+        }
+
+        // 3. Runtime config hygiene
+        val pulseConf = File(distroRoot, "etc/pulse/client.conf")
+        val pulseText = if (pulseConf.isFile) runCatching { pulseConf.readText() }.getOrDefault("") else ""
+        val pulseOk = pulseText.contains("autospawn = no") && pulseText.contains("enable-shm = no")
+        addCheck("cfg_pulse_client", "/etc/pulse/client.conf", pulseOk, if (pulseOk) "autospawn=no, enable-shm=no" else "missing or stale", "Runtime")
+
+        val glibDir = File(distroRoot, "root/.config/glib-2.0/settings")
+        addCheck("cfg_glib_settings", "/root/.config/glib-2.0/settings", glibDir.isDirectory, if (glibDir.isDirectory) "present" else "missing", "Runtime")
+
+        val mimeApps = File(distroRoot, "root/.config/mimeapps.list")
+        addCheck("cfg_mimeapps", "/root/.config/mimeapps.list", mimeApps.isFile && mimeApps.length() > 0L, if (mimeApps.isFile) "${mimeApps.length()} B" else "missing", "Runtime")
+
+        val marker = File(distroRoot, WARM_BOOT_MARKER_GUEST_PATH.trimStart('/'))
+        val props = readWarmBootProps(marker)
+        val manifestVer = (props["MANIFEST_VERSION"] ?: props["schema"])?.toIntOrNull() ?: 0
+        val manifestDe = props["DESKTOP_PROFILE_ID"] ?: props["de"] ?: ""
+        val manifestOk = manifestVer >= WARM_BOOT_SCHEMA_VERSION && manifestDe.equals(desktopProfile.id, ignoreCase = true)
+        addCheck(
+            "cfg_warm_manifest",
+            "/etc/snapos-desktop-ready",
+            manifestOk,
+            if (manifestOk) "v$manifestVer ($manifestDe)" else "stale/missing (v$manifestVer, de=$manifestDe)",
+            "Runtime"
+        )
+
+        // 4. APT/dpkg status check
+        val unconfigured = if (pm == SnapLinuxContainerEngine.PackageManagerKind.APT) {
+            parseDpkgUnconfiguredPackages(distroRoot)
+        } else {
+            emptyList()
+        }
+        if (pm == SnapLinuxContainerEngine.PackageManagerKind.APT) {
+            addCheck(
+                "dpkg_status",
+                "dpkg package state",
+                unconfigured.isEmpty(),
+                if (unconfigured.isEmpty()) "0 half-configured/unpacked" else "broken: ${unconfigured.take(8).joinToString(", ")}",
+                "Packages"
+            )
+        }
+
+        return ContainerHealthAuditReport(
+            containerTitle = containerTitle,
+            distroId = distroId,
+            desktopProfileId = desktopProfile.id,
+            checks = checks,
+            unconfiguredDpkgPackages = unconfigured,
+            missingDeBinaries = missingBins
+        )
+    }
+
+    fun auditContainerIntegrity(
+        instance: SnapLinuxContainerEngine.InstalledSnapLinuxInstance
+    ): ContainerHealthAuditReport {
+        val pm = SnapLinuxContainerEngine.detectPackageManager(instance.rootDir, instance.distro.pkgManager)
+        return auditRootfsIntegrity(
+            distroRoot = instance.rootDir,
+            distroId = instance.distro.id,
+            desktopProfile = instance.config.desktopProfile,
+            pm = pm,
+            containerTitle = instance.displayTitle
+        )
+    }
+
+    private fun readWarmBootProps(marker: File): Map<String, String> {
+        if (!marker.isFile) return emptyMap()
+        return runCatching {
+            marker.readLines().mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    /**
+     * Marks `/etc/snapos-desktop-ready` with a versioned, DE-aware manifest once post-install
+     * integrity checks pass so future launches can safely warm-boot in ~2 seconds.
      */
     fun markDesktopWarmBootReady(
         distroRoot: File,
@@ -1071,12 +1483,17 @@ object SnapLinuxHardeningAndProvisionEngine {
         val marker = File(distroRoot, WARM_BOOT_MARKER_GUEST_PATH.trimStart('/')).apply {
             parentFile?.mkdirs()
         }
+        val ts = System.currentTimeMillis()
         val body = buildString {
+            append("MANIFEST_VERSION=$WARM_BOOT_SCHEMA_VERSION\n")
+            append("DISTRO_ID=$distroId\n")
+            append("DESKTOP_PROFILE_ID=${desktopProfile.id}\n")
+            append("TIMESTAMP=$ts\n")
             append("schema=$WARM_BOOT_SCHEMA_VERSION\n")
             append("distro=$distroId\n")
             append("de=${desktopProfile.id}\n")
             append("binary=${desktopProfile.binaryCheckName}\n")
-            append("readyAtMs=${System.currentTimeMillis()}\n")
+            append("readyAtMs=$ts\n")
         }
         writeUnixFile(marker, body)
         return marker
@@ -1088,8 +1505,10 @@ object SnapLinuxHardeningAndProvisionEngine {
     }
 
     /**
-     * Returns `true` when `/etc/snapos-desktop-ready` matches [desktopProfile] AND the core DE binary
-     * is present in the rootfs, enabling instant 2-second warm boot with zero APT network calls.
+     * Returns `true` ONLY when:
+     * 1. `/etc/snapos-desktop-ready` matches `MANIFEST_VERSION` and [desktopProfile],
+     * 2. Required DE core binaries AND universal GUI infrastructure files exist, AND
+     * 3. `/var/lib/dpkg/status` has zero `half-configured` or `unpacked` packages.
      */
     fun isWarmBootReady(
         distroRoot: File,
@@ -1098,19 +1517,57 @@ object SnapLinuxHardeningAndProvisionEngine {
         if (desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY) {
             return SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "sh")
         }
-        val hasBin = SnapLinuxContainerEngine.hasGuestBinary(distroRoot, desktopProfile.binaryCheckName)
-        if (!hasBin) return false
         val marker = File(distroRoot, WARM_BOOT_MARKER_GUEST_PATH.trimStart('/'))
         if (!marker.isFile) return false
-        val props = runCatching {
-            marker.readLines().mapNotNull { line ->
-                val idx = line.indexOf('=')
-                if (idx > 0) line.substring(0, idx).trim() to line.substring(idx + 1).trim() else null
-            }.toMap()
-        }.getOrDefault(emptyMap())
-        val schemaOk = (props["schema"]?.toIntOrNull() ?: 0) >= WARM_BOOT_SCHEMA_VERSION
-        val deMatches = props["de"].equals(desktopProfile.id, ignoreCase = true)
-        return schemaOk && deMatches
+        val props = readWarmBootProps(marker)
+        val manifestVer = (props["MANIFEST_VERSION"] ?: props["schema"])?.toIntOrNull() ?: 0
+        val manifestDe = props["DESKTOP_PROFILE_ID"] ?: props["de"] ?: ""
+        if (manifestVer < WARM_BOOT_SCHEMA_VERSION || !manifestDe.equals(desktopProfile.id, ignoreCase = true)) {
+            return false
+        }
+        if (!SnapLinuxContainerEngine.hasGuestBinary(distroRoot, desktopProfile.binaryCheckName)) return false
+        if (requiredCoreBinariesForProfile(desktopProfile).any { !SnapLinuxContainerEngine.hasGuestBinary(distroRoot, it) }) return false
+        if (!SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "dbus-launch")) return false
+        if (!SnapLinuxContainerEngine.hasGuestBinary(distroRoot, "xdg-open")) return false
+        if (!File(distroRoot, "usr/share/mime/mime.cache").let { it.isFile && it.length() > 0L }) return false
+        if (!File(distroRoot, "usr/share/X11/xkb/rules").isDirectory) return false
+        if (!hasAnyDesktopIconTheme(distroRoot)) return false
+        if (findGdkPixbufLoadersCache(distroRoot) == null) return false
+        if (!hasFontconfigCache(distroRoot)) return false
+        if (parseDpkgUnconfiguredPackages(distroRoot).isNotEmpty()) return false
+        return true
+    }
+
+    /**
+     * Finds broken/empty leftover container directories missing `rootfs/etc` and `.snaplinux_meta`.
+     */
+    fun listOrphanContainers(filesDir: File): List<OrphanContainerEntry> {
+        val containersRoot = File(filesDir, SnapLinuxContainerEngine.CONTAINERS_DIR_NAME)
+        if (!containersRoot.isDirectory) return emptyList()
+        return containersRoot.listFiles()?.filter { it.isDirectory }?.mapNotNull { cDir ->
+            val rootfs = File(cDir, "rootfs")
+            val hasValid = File(rootfs, "etc").isDirectory || File(rootfs, ".snaplinux_meta").isFile
+            if (!hasValid) {
+                OrphanContainerEntry(
+                    dirName = cDir.name,
+                    directory = cDir,
+                    reason = "Missing rootfs/etc (interrupted install)"
+                )
+            } else null
+        }.orEmpty()
+    }
+
+    /**
+     * Safely deletes orphan container directories without following symlinks outside the container dir.
+     */
+    fun purgeOrphanContainers(filesDir: File): Int {
+        var removed = 0
+        listOrphanContainers(filesDir).forEach { entry ->
+            if (runCatching { RootfsSafeIo.deleteDirectoryNoFollow(entry.directory) }.getOrDefault(false)) {
+                removed++
+            }
+        }
+        return removed
     }
 
     /**
@@ -1262,15 +1719,35 @@ object SnapLinuxHardeningAndProvisionEngine {
                 scaleFactor = cfg.hidpiScale
             )
 
+            val postAudit = auditRootfsIntegrity(
+                distroRoot = root,
+                distroId = instance.distro.id,
+                desktopProfile = cfg.desktopProfile,
+                pm = pm,
+                containerTitle = instance.displayTitle
+            )
             val coreReady = cfg.desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY ||
-                SnapLinuxContainerEngine.hasGuestBinary(root, cfg.desktopProfile.binaryCheckName)
-            if (coreReady) {
+                (SnapLinuxContainerEngine.hasGuestBinary(root, cfg.desktopProfile.binaryCheckName) &&
+                    postAudit.missingDeBinaries.isEmpty() &&
+                    postAudit.unconfiguredDpkgPackages.isEmpty())
+            val guiInfraReady = cfg.desktopProfile == SnapLinuxContainerEngine.DesktopGuiProfile.TERMINAL_ONLY ||
+                postAudit.checks.filter { it.category == "GUI Infra" }.all { it.passed }
+            if (coreReady && guiInfraReady) {
                 markDesktopWarmBootReady(root, instance.distro.id, cfg.desktopProfile)
-                onLogLine("[SnapRepair] Container '${instance.displayTitle}' repaired & marked Ready • Warm Boot (user data untouched).")
+                onLogLine("[SnapRepair] Container '${instance.displayTitle}' repaired & verified (PASS=${postAudit.passCount}) — marked Ready • Warm Boot (user data untouched).")
+                Result.success(res)
+            } else if (coreReady) {
+                clearWarmBootMarker(root)
+                onLogLine("[SnapRepair WARN] Core DE binary ready, but ${postAudit.failCount} audit check(s) still need attention — warm-boot marker withheld until green.")
                 Result.success(res)
             } else {
-                onLogLine("[SnapRepair ERROR] Repair finished (exit=${res.exitCode}), but '${cfg.desktopProfile.binaryCheckName}' is still missing.")
-                Result.failure(IllegalStateException("Repair completed (exit=${res.exitCode}), core binary missing."))
+                clearWarmBootMarker(root)
+                val why = buildList {
+                    if (postAudit.missingDeBinaries.isNotEmpty()) add("missing=${postAudit.missingDeBinaries.joinToString(",")}")
+                    if (postAudit.unconfiguredDpkgPackages.isNotEmpty()) add("unconfigured=${postAudit.unconfiguredDpkgPackages.take(5).joinToString(",")}")
+                }.joinToString("; ")
+                onLogLine("[SnapRepair ERROR] Repair finished (exit=${res.exitCode}), post-check failed ($why).")
+                Result.failure(IllegalStateException("Repair completed (exit=${res.exitCode}), post-check failed ($why)."))
             }
         } catch (ce: CancellationException) {
             throw ce

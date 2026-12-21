@@ -150,7 +150,7 @@ object SnappyAutoDownloader {
         // --- DirectX, DXVK, VKD3D & GPU Wrappers (22) ---
         "dx_jun2010" to VerifiedPackageSpec("dx_jun2010", "DirectX End-User Runtime (June 2010)", "Official Microsoft D3DX9/10/11, XInput & XAudio2 libraries", "https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe", "directx_Jun2010_redist.exe", approxSizeMb = 96, registerNativeBuiltinDlls = listOf("d3dx9_43", "d3dcompiler_43", "d3dcompiler_47", "xinput1_3", "xaudio2_7"), category = ExtensionCategory.GRAPHICS_DX),
         "dxvk_modern" to VerifiedPackageSpec("dxvk_modern", "DXVK 2.x/3.x (Vulkan 1.3 D3D8–11)", "Official DXVK release for Adreno 7xx/8xx & Vulkan 1.3+", "https://github.com/doitsujin/dxvk/releases/latest", "dxvk_modern.tar.gz", approxSizeMb = 12, registerNativeBuiltinDlls = listOf("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"), category = ExtensionCategory.GRAPHICS_DX, mirrorUrls = listOf("https://github.com/doitsujin/dxvk/releases/download/v2.5.3/dxvk-2.5.3.tar.gz")),
-        "dxvk_gplasync" to VerifiedPackageSpec("dxvk_gplasync", "DXVK-GPLAsync (Zero-Stutter Shaders)", "Async pipeline compilation fork of DXVK for smooth mobile gaming", "https://gitlab.com/Ph42oN/dxvk-gplasync/-/releases", "dxvk_gplasync.tar.gz", approxSizeMb = 12, registerNativeBuiltinDlls = listOf("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"), category = ExtensionCategory.GRAPHICS_DX, mirrorUrls = listOf("https://github.com/doitsujin/dxvk/releases/latest")),
+        "dxvk_gplasync" to VerifiedPackageSpec("dxvk_gplasync", "DXVK-GPLAsync (Zero-Stutter Shaders)", "Async pipeline compilation fork of DXVK for smooth mobile gaming", "https://gitlab.com/Ph42oN/dxvk-gplasync/-/raw/main/releases/dxvk-gplasync-v2.5.3-1.tar.gz", "dxvk_gplasync.tar.gz", approxSizeMb = 12, registerNativeBuiltinDlls = listOf("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"), category = ExtensionCategory.GRAPHICS_DX, mirrorUrls = listOf("https://gitlab.com/Ph42oN/dxvk-gplasync/-/releases", "https://github.com/doitsujin/dxvk/releases/latest")),
         "dxvk_sarek" to VerifiedPackageSpec("dxvk_sarek", "DXVK-Sarek (Vulkan 1.1–1.2 Safe)", "Optimized DXVK fork for Vulkan 1.1 / older Adreno & Mali GPUs", "https://github.com/pythonlover02/DXVK-Sarek/releases/latest", "dxvk_sarek.tar.gz", approxSizeMb = 10, registerNativeBuiltinDlls = listOf("d3d9", "d3d10core", "d3d11", "dxgi"), category = ExtensionCategory.GRAPHICS_DX),
         "dxvk_nvapi" to VerifiedPackageSpec("dxvk_nvapi", "DXVK-NVAPI (NVIDIA Reflex/DLSS Stub)", "Open-source NVAPI implementation for DXVK/Proton", "https://github.com/jp7677/dxvk-nvapi/releases/latest", "dxvk_nvapi.tar.gz", approxSizeMb = 4, registerNativeBuiltinDlls = listOf("nvapi", "nvapi64"), category = ExtensionCategory.GRAPHICS_DX, mirrorUrls = listOf("https://github.com/jp7677/dxvk-nvapi/releases/download/v0.9.0/dxvk-nvapi-v0.9.0.tar.gz")),
         "d7vk" to VerifiedPackageSpec("d7vk", "D7VK (Direct3D 5–7 -> Vulkan)", "Official D7VK wrapper for classic DirectDraw / D3D7 titles", "https://github.com/WinterSnowfall/d7vk/releases/download/v2.5/d7vk-v2.5.zip", "d7vk-v2.5.zip", approxSizeMb = 6, registerNativeBuiltinDlls = listOf("ddraw"), category = ExtensionCategory.GRAPHICS_DX, mirrorUrls = listOf("https://github.com/WinterSnowfall/d7vk/releases/latest")),
@@ -166,7 +166,7 @@ object SnappyAutoDownloader {
         "mesa_turnip_gen8" to VerifiedPackageSpec("mesa_turnip_gen8", "Mesa Turnip Gen8 / AdrenoTools ICD", "Vulkan 1.3 Turnip driver pack for Snapdragon Adreno 7xx/830", "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/latest", "turnip_adrenotools.zip", approxSizeMb = 8, category = ExtensionCategory.GRAPHICS_DX),
         "mesa_zink_gl46" to VerifiedPackageSpec("mesa_zink_gl46", "Mesa Zink (Desktop OpenGL 4.6 -> Vulkan)", "Runs Blender, CAD & OpenGL 4.6 apps over host Vulkan", "https://github.com/pal1000/mesa-dist-win/releases/latest", "mesa_zink.zip", approxSizeMb = 14, category = ExtensionCategory.GRAPHICS_DX),
         "virgl_gallium" to VerifiedPackageSpec("virgl_gallium", "VirGL Gallium OpenGL ES Bridge", "Universal OpenGL 3.x–4.5 bridge for non-Vulkan hosts", "https://github.com/pal1000/mesa-dist-win/releases/latest", "virgl_gallium.zip", approxSizeMb = 10, category = ExtensionCategory.GRAPHICS_DX),
-        "vulkan_loader_rt" to VerifiedPackageSpec("vulkan_loader_rt", "Khronos Vulkan Loader Runtime", "Official Vulkan ICD loader verification package", "https://github.com/KhronosGroup/Vulkan-Loader/tags", "vulkan_loader.zip", approxSizeMb = 4, category = ExtensionCategory.GRAPHICS_DX),
+        "vulkan_loader_rt" to VerifiedPackageSpec("vulkan_loader_rt", "Khronos Vulkan Loader Runtime", "Official Vulkan ICD loader verification package", "https://github.com/KhronosGroup/Vulkan-Loader/releases", "vulkan_loader.zip", approxSizeMb = 4, category = ExtensionCategory.GRAPHICS_DX),
         "opengl_mesa_sw" to VerifiedPackageSpec("opengl_mesa_sw", "Mesa3D Software OpenGL32 (LLVMpipe)", "CPU fallback opengl32.dll for installers & zero-GPU debug mode", "https://github.com/pal1000/mesa-dist-win/releases/latest", "mesa_opengl32_sw.zip", approxSizeMb = 22, registerNativeBuiltinDlls = listOf("opengl32"), category = ExtensionCategory.GRAPHICS_DX),
         "glfw3_win64" to VerifiedPackageSpec("glfw3_win64", "GLFW 3.5 Win64 OpenGL/Vulkan DLL", "Official glfw3.dll windowing & Vulkan context runtime", "https://github.com/glfw/glfw/releases/download/3.5.1/glfw-3.5.1.bin.WIN64.zip", "glfw-3.5.1.bin.WIN64.zip", approxSizeMb = 2, registerNativeBuiltinDlls = listOf("glfw3"), category = ExtensionCategory.GRAPHICS_DX, mirrorUrls = listOf("https://github.com/glfw/glfw/releases/latest")),
         "glew_win64" to VerifiedPackageSpec("glew_win64", "GLEW 2.3 OpenGL Extension Wrangler DLLs", "Official glew32.dll OpenGL extension loader (x64 & x86)", "https://github.com/nigels-com/glew/releases/download/glew-2.3.1/glew-2.3.1-win32.zip", "glew-2.3.1-win32.zip", approxSizeMb = 2, registerNativeBuiltinDlls = listOf("glew32"), category = ExtensionCategory.GRAPHICS_DX, mirrorUrls = listOf("https://github.com/nigels-com/glew/releases/latest")),
@@ -207,17 +207,17 @@ object SnappyAutoDownloader {
         "tls_ca_bundle" to VerifiedPackageSpec("tls_ca_bundle", "Mozilla Root TLS CA Bundle", "Curl/Mozilla cacert.pem for HTTPS downloads & Windows browsers", "https://curl.se/ca/cacert.pem", "cacert.pem", approxSizeMb = 1, category = ExtensionCategory.FONTS_BROWSER_TLS, mirrorUrls = listOf("https://raw.githubusercontent.com/bagder/ca-bundle/master/ca-bundle.crt")),
 
         // --- Proton & Steam Ecosystem (6) ---
-        "proton_9_0_wcp" to VerifiedPackageSpec("proton_9_0_wcp", "Proton 9.0 Bionic ARM64EC Pack", "Valve/WineHQ Proton 9.0 compatibility runtime bundle", "https://github.com/ValveSoftware/Proton/releases", "proton_9_0.wcp", approxSizeMb = 180, category = ExtensionCategory.PROTON_STEAM),
-        "proton_10_bionic_wcp" to VerifiedPackageSpec("proton_10_bionic_wcp", "Proton 10 Bionic ARM64EC Pack", "Next-gen Proton 10 Bionic runtime with NTSync & WineDMO", "https://github.com/ValveSoftware/Proton/releases", "proton_10_bionic.wcp", approxSizeMb = 195, category = ExtensionCategory.PROTON_STEAM),
+        "proton_9_0_wcp" to VerifiedPackageSpec("proton_9_0_wcp", "Proton 9.0 Bionic x86_64 Pack", "Android Bionic Proton 9.0 compatibility runtime (.wcp)", "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp", "proton_9_0.wcp", approxSizeMb = 180, category = ExtensionCategory.PROTON_STEAM, mirrorUrls = listOf("https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz")),
+        "proton_10_bionic_wcp" to VerifiedPackageSpec("proton_10_bionic_wcp", "Proton 11/10 Bionic x86_64 Pack", "Android Bionic Proton runtime with NTSync & WineDMO (.wcp.xz)", "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz", "proton_10_bionic.wcp.xz", approxSizeMb = 195, category = ExtensionCategory.PROTON_STEAM, mirrorUrls = listOf("https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp")),
         "proton_ge_custom" to VerifiedPackageSpec("proton_ge_custom", "GE-Proton Custom Compatibility Pack", "GloriousEggroll Proton media & game fix builds", "https://github.com/GloriousEggroll/proton-ge-custom/releases/latest", "proton_ge_custom.wcp", approxSizeMb = 210, category = ExtensionCategory.PROTON_STEAM),
-        "lsteamclient_shim" to VerifiedPackageSpec("lsteamclient_shim", "Proton lsteamclient Bridge", "Linux-to-Windows Steam API bridge DLL for Proton prefixes", "https://github.com/ValveSoftware/Proton/releases", "lsteamclient_shim.zip", approxSizeMb = 4, registerNativeBuiltinDlls = listOf("lsteamclient"), category = ExtensionCategory.PROTON_STEAM),
+        "lsteamclient_shim" to VerifiedPackageSpec("lsteamclient_shim", "Proton lsteamclient Bridge", "Linux-to-Windows Steam API bridge DLL bundled in Proton (.wcp.xz)", "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz", "lsteamclient_shim.wcp.xz", approxSizeMb = 95, registerNativeBuiltinDlls = listOf("lsteamclient"), category = ExtensionCategory.PROTON_STEAM, mirrorUrls = listOf("https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp")),
         "steam_input_hidapi" to VerifiedPackageSpec("steam_input_hidapi", "SDL3 / Steam Input HIDAPI DLL", "Modern Xbox/DualSense/Switch controller & SDL3 mapping layer", "https://github.com/libsdl-org/SDL/releases/latest", "sdl3_win64.zip", approxSizeMb = 5, registerNativeBuiltinDlls = listOf("sdl2", "sdl3"), category = ExtensionCategory.PROTON_STEAM),
-        "winedmo_proton_media" to VerifiedPackageSpec("winedmo_proton_media", "Proton WineDMO Media Decoder", "DirectX Media Objects bridge for Proton video cutscenes", "https://github.com/ValveSoftware/Proton/releases", "winedmo_media.zip", approxSizeMb = 6, registerNativeBuiltinDlls = listOf("winedmo"), category = ExtensionCategory.PROTON_STEAM),
+        "winedmo_proton_media" to VerifiedPackageSpec("winedmo_proton_media", "Proton WineDMO Media Decoder", "DirectX Media Objects bridge bundled in Proton (.wcp.xz)", "https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz", "winedmo_media.wcp.xz", approxSizeMb = 95, registerNativeBuiltinDlls = listOf("winedmo"), category = ExtensionCategory.PROTON_STEAM, mirrorUrls = listOf("https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/Proton.9.0-x86_64.wcp")),
 
         // --- Translators & Core Wine Engines (3) ---
-        "box64_dynarec_arm64" to VerifiedPackageSpec("box64_dynarec_arm64", "Box64 ARM64 Dynarec Translator", "ptitSeb x86_64 -> ARM64 dynamic recompiler", "https://github.com/ptitSeb/box64/releases/latest", "box64_arm64.tar.gz", approxSizeMb = 6, category = ExtensionCategory.TRANSLATOR_CORE),
-        "fexcore_arm64ec" to VerifiedPackageSpec("fexcore_arm64ec", "FEXCore ARM64EC / WoW64 DLLs", "Native 48->39-bit FEXCore JIT DLLs (libarm64ecfex / libwow64fex)", "https://github.com/FEX-Emu/FEX/releases/latest", "fexcore_arm64ec.zip", approxSizeMb = 10, category = ExtensionCategory.TRANSLATOR_CORE),
-        "wine_wow64_bionic" to VerifiedPackageSpec("wine_wow64_bionic", "Vanilla Wine 10 WoW64 Runtime", "Upstream WineHQ WoW64 runtime pack", "https://dl.winehq.org/wine/source/", "wine_wow64.wcp", approxSizeMb = 165, category = ExtensionCategory.TRANSLATOR_CORE)
+        "box64_dynarec_arm64" to VerifiedPackageSpec("box64_dynarec_arm64", "Box64 ARM64 Dynarec Translator", "Android Bionic x86_64 -> ARM64 dynamic recompiler (.wcp)", "https://github.com/StevenMXZ/Winlator-Contents/raw/main/Box64/box64-0.4.4.wcp", "box64_arm64.wcp", approxSizeMb = 3, category = ExtensionCategory.TRANSLATOR_CORE, mirrorUrls = listOf("https://github.com/StevenMXZ/Winlator-Contents/raw/main/Box64/box64-0.3.5.wcp", "https://github.com/ptitSeb/box64/releases/latest")),
+        "fexcore_arm64ec" to VerifiedPackageSpec("fexcore_arm64ec", "FEXCore ARM64EC / WoW64 DLLs", "Native 48->39-bit FEXCore JIT DLLs (libarm64ecfex / libwow64fex .wcp)", "https://github.com/StevenMXZ/Winlator-Contents/raw/main/FEXCore/2609.wcp", "fexcore_arm64ec.wcp", approxSizeMb = 8, category = ExtensionCategory.TRANSLATOR_CORE, mirrorUrls = listOf("https://github.com/StevenMXZ/Winlator-Contents/raw/main/FEXCore/2508.1.wcp", "https://github.com/StevenMXZ/Winlator-Contents/releases")),
+        "wine_wow64_bionic" to VerifiedPackageSpec("wine_wow64_bionic", "Vanilla Wine Bionic WoW64 Runtime", "Android Bionic Vanilla Wine (.wcp)", "https://github.com/StevenMXZ/Winlator-Contents/releases/download/1.0/wine-9.20.wcp", "wine_wow64.wcp", approxSizeMb = 65, category = ExtensionCategory.TRANSLATOR_CORE, mirrorUrls = listOf("https://github.com/GameNative/proton-wine/releases/latest/download/proton-wine-11.0-3-x86_64.wcp.xz"))
     )
 
     val VERIFIED_PACKAGE_IDS: Set<String> = OFFICIAL_FALLBACK_SPECS.keys
@@ -752,6 +752,56 @@ object SnappyAutoDownloader {
         return candidateUrl
     }
 
+    internal fun resolveGitlabApiUrlForReleasePage(candidateUrl: String): String? {
+        val glMatch = Regex("""^https://gitlab\.com/(.+?)/-/releases/?$""", RegexOption.IGNORE_CASE)
+            .find(candidateUrl.trim())
+            ?: return null
+        val encodedProject = java.net.URLEncoder.encode(glMatch.groupValues[1], "UTF-8")
+        return "https://gitlab.com/api/v4/projects/$encodedProject/releases"
+    }
+
+    internal fun pickBestGitlabReleaseAssetUrl(
+        releasesArray: JSONArray?,
+        preferredFileName: String
+    ): String? {
+        if (releasesArray == null || releasesArray.length() == 0) return null
+        val synth = JSONArray()
+        for (i in 0 until minOf(releasesArray.length(), 3)) {
+            val rel = releasesArray.optJSONObject(i) ?: continue
+            val links = rel.optJSONObject("assets")?.optJSONArray("links") ?: continue
+            for (j in 0 until links.length()) {
+                val link = links.optJSONObject(j) ?: continue
+                val url = link.optString("direct_asset_url", "").ifBlank { link.optString("url", "") }
+                val name = link.optString("name", "").ifBlank { url.substringAfterLast('/') }
+                if (url.startsWith("https://")) {
+                    synth.put(JSONObject().put("name", name).put("browser_download_url", url))
+                }
+            }
+        }
+        return pickBestGithubReleaseAssetUrl(synth, preferredFileName)
+    }
+
+    private fun resolveDirectBinaryUrlIfGitlabReleasePage(
+        candidateUrl: String,
+        preferredFileName: String
+    ): String {
+        val apiUrl = resolveGitlabApiUrlForReleasePage(candidateUrl) ?: return candidateUrl
+        val resolved = runCatching {
+            val req = Request.Builder()
+                .url(apiUrl)
+                .header("Accept", "application/json")
+                .header("User-Agent", UpstreamRepoCacheManager.userAgent())
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string().orEmpty().trim()
+                if (!body.startsWith("[")) return@runCatching null
+                pickBestGitlabReleaseAssetUrl(JSONArray(body), preferredFileName)
+            }
+        }.getOrNull()
+        return resolved?.takeIf { it.startsWith("https://") } ?: candidateUrl
+    }
+
     private suspend fun downloadWithResumeAndRetry(
         cacheDir: File,
         spec: VerifiedPackageSpec,
@@ -762,7 +812,8 @@ object SnappyAutoDownloader {
 
         val candidateUrls = spec.allCandidateUrls
         for ((urlIdx, rawCandidateUrl) in candidateUrls.withIndex()) {
-            val candidateUrl = resolveDirectBinaryUrlIfGithubReleasePage(rawCandidateUrl, spec.fileName)
+            val ghResolved = resolveDirectBinaryUrlIfGithubReleasePage(rawCandidateUrl, spec.fileName)
+            val candidateUrl = resolveDirectBinaryUrlIfGitlabReleasePage(ghResolved, spec.fileName)
             if (urlIdx > 0 && partFile.exists()) {
                 runCatching { partFile.delete() }
             }

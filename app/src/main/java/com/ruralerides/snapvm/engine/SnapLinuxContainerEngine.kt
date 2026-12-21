@@ -1395,11 +1395,15 @@ object SnapLinuxContainerEngine {
             "TERM" to "xterm-256color",
             "COLORTERM" to "truecolor",
             "LANG" to "C.UTF-8",
+            "LC_ALL" to "C.UTF-8",
+            "TMPDIR" to "/tmp",
             "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "DISPLAY" to "127.0.0.1:$displayNumber",
             "XDG_RUNTIME_DIR" to "/tmp/runtime-root",
             "XDG_DATA_DIRS" to "/root/.local/share:/usr/local/share:/usr/share",
             "DBUS_SESSION_BUS_ADDRESS" to "",
+            "GSETTINGS_BACKEND" to "keyfile",
+            "GDK_DISABLE_SHM" to "1",
             "QT_XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
             "XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
             "QT_X11_NO_MITSHM" to "1",
@@ -1511,6 +1515,17 @@ object SnapLinuxContainerEngine {
                 add("-b")
                 add("${fakeHostFile.absolutePath}:$guestProcPath")
             }
+            // Ubuntu 26.04 / Debian 14+ glycin/bwrap fix: bind 65534 for overflowuid/overflowgid
+            val overflowIdFile = File(prootTmp, "snapvm_overflow_id").apply {
+                runCatching {
+                    parentFile?.mkdirs()
+                    if (!isFile || readText().trim() != "65534") writeText("65534\n")
+                }
+            }
+            add("-b")
+            add("${overflowIdFile.absolutePath}:/proc/sys/kernel/overflowuid")
+            add("-b")
+            add("${overflowIdFile.absolutePath}:/proc/sys/kernel/overflowgid")
             add("-b")
             add("/sys")
             if (mountSnapShared) {
@@ -1629,6 +1644,15 @@ object SnapLinuxContainerEngine {
                     dir.setExecutable(true, false)
                 }
         }
+        val glibSettingsDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/glib-2.0/settings/.keep").parentFile
+            ?: File(distroRoot, "root/.config/glib-2.0/settings")
+        glibSettingsDir.mkdirs()
+        runCatching { Os.chmod(glibSettingsDir.absolutePath, 0x1ED /* 0755 */) }
+            .onFailure {
+                glibSettingsDir.setReadable(true, false)
+                glibSettingsDir.setWritable(true, true)
+                glibSettingsDir.setExecutable(true, false)
+            }
         val hostsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/hosts")
         val existingHosts = runCatching {
             if (hostsFile.isFile && !Files.isSymbolicLink(hostsFile.toPath())) hostsFile.readText() else ""
@@ -2220,6 +2244,13 @@ object SnapLinuxContainerEngine {
                 appendLine("export DISPLAY=\"\${DISPLAY:-127.0.0.1:${SnapDisplayPortPool.LINUX_DISPLAY_MIN}}\"")
                 appendLine("export PULSE_SERVER=\"tcp:127.0.0.1:4713\"")
                 appendLine("export TZ=\"\${TZ:-$deviceTz}\"")
+                appendLine("export LANG=\"C.UTF-8\"")
+                appendLine("export LC_ALL=\"C.UTF-8\"")
+                appendLine("export TMPDIR=\"/tmp\"")
+                appendLine("export GSETTINGS_BACKEND=\"keyfile\"")
+                appendLine("export GDK_DISABLE_SHM=\"1\"")
+                appendLine("export QT_X11_NO_MITSHM=\"1\"")
+                appendLine("export QT_XCB_NO_XI2=\"1\"")
                 appendLine("export GDK_SCALE=\"$intGdkScale\"")
                 appendLine("export GDK_DPI_SCALE=\"$compensatedGdkDpiScale\"")
                 appendLine("export XFT_DPI=\"$clampedDpi\"")

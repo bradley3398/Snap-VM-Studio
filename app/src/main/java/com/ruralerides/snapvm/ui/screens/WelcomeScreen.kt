@@ -502,7 +502,7 @@ fun WelcomeScreen(
                                 granted = readiness.signal9Safe && readiness.arm64ProotAvailable,
                                 actionLabel = null,
                                 actionTestTag = "welcome_system_readiness_row",
-                                onActionClick = {}
+                                onActionClick = null
                             )
                         }
                     }
@@ -673,7 +673,7 @@ private fun WelcomePermissionRow(
     granted: Boolean,
     actionLabel: String?,
     actionTestTag: String = "welcome_grant_notif_button",
-    onActionClick: () -> Unit
+    onActionClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -714,7 +714,7 @@ private fun WelcomePermissionRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        if (actionLabel != null) {
+        if (actionLabel != null && onActionClick != null) {
             Button(
                 onClick = onActionClick,
                 shape = RoundedCornerShape(10.dp),

@@ -518,6 +518,13 @@ class WineContainerProcessManager(
         _wineRuntimeState.value = QemuProcessState.STARTING
 
         val nativeLibDir = context.applicationInfo.nativeLibraryDir ?: ""
+        // Refresh nativeLibraryDir-backed SONAME aliases FIRST so APK updates (new /data/app/~~<hash>/ path)
+        // relink cleanly in place instead of appearing as 138 dangling symlinks to purgeBrokenBionicSysrootLibraries.
+        if (File(context.filesDir, "bionic_arm64_sysroot/usr/lib").isDirectory || nativeLibDir.isNotBlank()) {
+            runCatching {
+                WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, nativeLibDir)
+            }
+        }
         val purgedBrokenSos = purgeBrokenBionicSysrootLibraries(context.filesDir)
         if (purgedBrokenSos.isNotEmpty()) {
             appendLog(
@@ -550,10 +557,6 @@ class WineContainerProcessManager(
                 runCatching {
                     WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, nativeLibDir)
                 }
-            }
-        } else if (File(context.filesDir, "bionic_arm64_sysroot/usr/lib").isDirectory) {
-            runCatching {
-                WinlatorSysrootProvisioner.repairBionicExpatAndFontconfigLinks(context.filesDir, nativeLibDir)
             }
         }
 
@@ -1026,7 +1029,7 @@ class WineContainerProcessManager(
         if (rtX11Aliases.isNotEmpty()) {
             appendLog("SYSTEM", "[WINE-X11-ALIASES] Created ${rtX11Aliases.size} runtime-local X11 SONAME alias(es): ${rtX11Aliases.joinToString(", ")}")
         } else if (!runtimeHasBundledLibX11) {
-            appendLog("SYSTEM", "[WINE-X11-ALIASES] ${readyWineRootfs.name} does not bundle libX11.so.6 in lib/ — delegating X11 client libs to bionic_arm64_sysroot/usr/lib (TCP 127.0.0.1:0 preferred)")
+            appendLog("SYSTEM", "[WINE-X11-ALIASES] ${readyWineRootfs.name} does not bundle libX11.so.6 in lib/ — delegating X11 client libs to bionic_arm64_sysroot/usr/lib (TCP 127.0.0.1:${wineLease.displayNumber} preferred)")
         }
         val abstractUnixListening = xServer.isAbstractUnixListening()
         val tcpListening = xServer.isTcpListening()
@@ -1206,6 +1209,12 @@ class WineContainerProcessManager(
             "SYSTEM",
             "[WINE-FEX] translator=${hodllProbe.activeTranslatorLabel} hodll=${env["HODLL"] ?: "none"} regUpdated=${fexSync.registryUpdated} amd64=${fexSync.amd64Registered} x86=${fexSync.x86Registered}"
         )
+        if (useFexArm64Ec && env["HODLL"].isNullOrBlank()) {
+            appendLog(
+                "STDERR",
+                "[WINE-FEX-MISSING] ARM64EC/WoW64 runtime '${readyWineRootfs.name}' has no libarm64ecfex.dll / libwow64fex.dll / box64cpu.dll — x86_64 Windows apps (e.g. vc_redist.x64.exe) will fail with c0000135 until the FEXCore ARM64EC / WoW64 DLL Pack is installed."
+            )
+        }
         val rcFile = WineEngineFutureGuard.writeBox64Rc(
             prefixDir = prefixDir,
             appName = "*",
@@ -1452,7 +1461,7 @@ class WineContainerProcessManager(
         val activeXRes = activeXServer?.let { "${it.screenWidth}x${it.screenHeight}" } ?: vm.displayResolution
         appendLog(
             "SYSTEM",
-            "[WINE-RUNTIME] ${vm.name} spawned (PID=${pid ?: "unknown"}, Translator=$translatorSummary, Display=SnapVM X11 :0, Resolution=$activeXRes) — waiting for X11 client #0..."
+            "[WINE-RUNTIME] ${vm.name} spawned (PID=${pid ?: "unknown"}, Translator=$translatorSummary, Display=SnapVM X11 :${wineLease.displayNumber}, Resolution=$activeXRes) — waiting for X11 client #0..."
         )
 
         val stderrBuffer = java.util.Collections.synchronizedList(mutableListOf<String>())

@@ -167,8 +167,14 @@ fun WineSoLibrariesLinkerSheet(
     fun runScanAndReload() {
         scope.launch {
             val wineRoot = File(filesDir, "wine_rootfs").takeIf { it.isDirectory }
+            val catalogSnapshot = catalogEntries
             val report = withContext(Dispatchers.IO) {
-                BionicSoRepositoryManager.scanSoDependencies(filesDir, nativeLibraryDir, wineRoot)
+                BionicSoRepositoryManager.scanSoDependencies(
+                    filesDir = filesDir,
+                    nativeLibraryDir = nativeLibraryDir,
+                    wineRootfs = wineRoot,
+                    cachedCatalog = catalogSnapshot
+                )
             }
             val files = withContext(Dispatchers.IO) {
                 BionicSoRepositoryManager.listInstalledCustomSoFiles(filesDir, inspectElfs = false)
@@ -202,6 +208,7 @@ fun WineSoLibrariesLinkerSheet(
                 } else if (forceRefresh) {
                     catalogCooldownSec = 30
                 }
+                runScanAndReload()
             }.onFailure { err ->
                 catalogNotice = "Could not load online catalog: ${err.message ?: "network error"}"
             }
@@ -233,10 +240,17 @@ fun WineSoLibrariesLinkerSheet(
         val base = "Installed ${res.installedCount} library file(s) " +
             "(ARM64: ${res.arm64BionicCount}, x86_64: ${res.x86_64Count}, x86_32: ${res.x86_32Count})" +
             if (res.symlinksHealed > 0) " • ${res.symlinksHealed} symlink(s) repaired" else ""
-        return if (res.quarantinedCount > 0) {
+        val withQuar = if (res.quarantinedCount > 0) {
             "$base • ${res.quarantinedCount} GNU glibc file(s) safely quarantined."
         } else {
             base
+        }
+        return if (res.warnings.isNotEmpty()) {
+            val preview = res.warnings.take(2).joinToString(" | ")
+            val more = if (res.warnings.size > 2) " (+${res.warnings.size - 2} more)" else ""
+            "$withQuar • Note: $preview$more"
+        } else {
+            withQuar
         }
     }
 
@@ -782,9 +796,13 @@ fun WineSoLibrariesLinkerSheet(
                             onClick = {
                                 scope.launch {
                                     val healed = withContext(Dispatchers.IO) {
-                                        BionicSoRepositoryManager.healSoSymlinks(filesDir)
+                                        val extraRuntimes = File(filesDir, "wine_rootfs")
+                                            .listFiles { f -> f.isDirectory }
+                                            ?.toList()
+                                            .orEmpty()
+                                        BionicSoRepositoryManager.healSoSymlinks(filesDir, extraRuntimes)
                                     }
-                                    statusMessage = "Repaired $healed library symlink(s)."
+                                    statusMessage = "Repaired $healed library symlink(s) & cleaned broken links."
                                     refreshTick++
                                 }
                             },

@@ -2586,20 +2586,68 @@ class VmAssetDownloadManager(
                 val fexDir = File(context.filesDir, "wine_fexcore_dlls").apply { mkdirs() }
                 unpackArchiveToDirectory(targetFile, fexDir)
                 val sys32Out = File(fexDir, "system32").apply { mkdirs() }
+                val enginesFexOut = File(context.filesDir, "engines/fexcore_dlls").apply { mkdirs() }
                 val bionicLibOut = File(context.filesDir, "bionic_arm64_sysroot/usr/lib").apply { mkdirs() }
+                val wiredDlls = mutableListOf<File>()
                 fexDir.walkTopDown().filter { it.isFile }.forEach { f ->
                     val low = f.name.lowercase()
                     when {
                         low.endsWith(".dll") && (low.contains("fex") || low.contains("arm64ec") || low.contains("wow64")) -> {
                             if (f.parentFile != sys32Out) {
-                                runCatching { f.copyTo(File(sys32Out, f.name), overwrite = true) }
+                                runCatching {
+                                    val staged = File(sys32Out, f.name)
+                                    f.copyTo(staged, overwrite = true)
+                                    wiredDlls += staged
+                                }
+                            } else {
+                                wiredDlls += f
                             }
+                            runCatching { f.copyTo(File(enginesFexOut, f.name), overwrite = true) }
                         }
                         low.endsWith(".so") && WineEngineFutureGuard.getElfMachine(f) == WineEngineFutureGuard.ELF_MACHINE_AARCH64 -> {
                             runCatching {
                                 val destSo = File(bionicLibOut, f.name)
                                 f.copyTo(destSo, overwrite = true)
                                 destSo.setExecutable(true)
+                            }
+                        }
+                    }
+                }
+                if (wiredDlls.isNotEmpty()) {
+                    val distinctDlls = wiredDlls.distinctBy { it.name.lowercase() }
+                    val wineBase = File(context.filesDir, "wine_rootfs")
+                    if (wineBase.isDirectory) {
+                        wineBase.listFiles { d -> d.isDirectory }?.forEach { rtDir ->
+                            val wineBin = WineEngineFutureGuard.resolveWineBinary(rtDir)
+                            val isArm64Rt = rtDir.name.contains("arm64ec", ignoreCase = true) ||
+                                (wineBin != null && WineEngineFutureGuard.getElfMachine(wineBin) == WineEngineFutureGuard.ELF_MACHINE_AARCH64)
+                            if (isArm64Rt) {
+                                listOf(
+                                    File(rtDir, "lib/wine/aarch64-windows"),
+                                    File(rtDir, "lib/wine/arm64ec-windows")
+                                ).forEach { archOut ->
+                                    archOut.mkdirs()
+                                    distinctDlls.forEach { dll ->
+                                        runCatching {
+                                            val dst = File(archOut, dll.name)
+                                            ContainerLockManager.unlinkBeforeWrite(dst)
+                                            ContainerLockManager.atomicCopy(dll, dst)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val arm64EcRoot = File(wineBase, "bionic_proton_11_arm64ec").takeIf { it.isDirectory }
+                    val prefixesDir = File(context.filesDir, "wine_prefixes")
+                    if (prefixesDir.isDirectory) {
+                        prefixesDir.listFiles { d -> d.isDirectory }?.forEach { prefixDir ->
+                            runCatching {
+                                WineEngineFutureGuard.syncFexCoreWow64RegistryAndDlls(
+                                    wineRoot = arm64EcRoot,
+                                    prefixDir = prefixDir,
+                                    filesDir = context.filesDir
+                                )
                             }
                         }
                     }
@@ -2646,6 +2694,23 @@ class VmAssetDownloadManager(
                     runCatching { font.copyTo(File(sysFonts, font.name), overwrite = true) }
                     if (font.parentFile != fontsDir) {
                         runCatching { font.copyTo(File(fontsDir, font.name), overwrite = true) }
+                    }
+                }
+                val prefixesDir = File(context.filesDir, "wine_prefixes")
+                if (prefixesDir.isDirectory) {
+                    prefixesDir.listFiles { d -> d.isDirectory }?.forEach { prefixDir ->
+                        val winFonts = File(prefixDir, "drive_c/windows/Fonts")
+                        if (winFonts.isDirectory || File(prefixDir, "drive_c/windows").isDirectory) {
+                            winFonts.mkdirs()
+                            extractedFonts.forEach { font ->
+                                runCatching {
+                                    val dst = File(winFonts, font.name)
+                                    if (!dst.exists() || dst.length() != font.length()) {
+                                        font.copyTo(dst, overwrite = true)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

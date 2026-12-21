@@ -3298,7 +3298,7 @@ object QemuCommandBuilder {
                 }
                 "secondary-vga" -> {
                     args.add("-device")
-                    args.add("secondary-vga,edid=on,xres=$xres,yres=$xres".replace("xres=$xres,yres=$xres", "xres=$xres,yres=$yres"))
+                    args.add("secondary-vga,edid=on,xres=$xres,yres=$yres")
                 }
                 "intel-hd-graphics" -> {
                     args.add("-device")
@@ -3834,7 +3834,90 @@ object QemuCommandBuilder {
             sanitizedArgs.add(vncPos, "-display")
         }
 
-        return sanitizedArgs
+        return enforceSinglePrimaryGpuAndSanitizeFlags(sanitizedArgs)
+    }
+
+    /**
+     * Prevents dual primary VGA devices (e.g. `qxl-vga` + `virtio-gpu-pci` or default `-vga std`
+     * alongside `-device qxl-vga`) and strips broken/deprecated options such as malformed
+     * `playbackcompression` or unsupported AVX flags under TCG software emulation.
+     */
+    fun enforceSinglePrimaryGpuAndSanitizeFlags(rawArgs: List<String>): List<String> {
+        val primaryGpuPrefixes = listOf(
+            "virtio-gpu-pci", "virtio-gpu-gl-pci", "virtio-gpu-gl-venus", "virtio-gpu-rutabaga",
+            "virtio-vga", "virtio-vga-gl", "virtio-vga-venus",
+            "qxl-vga", "vmware-svga", "cirrus-vga", "ati-vga", "bochs-display", "ramfb", "VGA"
+        )
+        val hasDevicePrimaryGpu = rawArgs.indices.any { i ->
+            rawArgs[i] == "-device" && i + 1 < rawArgs.size && primaryGpuPrefixes.any { p ->
+                val v = rawArgs[i + 1]
+                v == p || v.startsWith("$p,")
+            }
+        }
+        val usingTcg = rawArgs.indices.none { i ->
+            (rawArgs[i] == "-accel" && i + 1 < rawArgs.size && rawArgs[i + 1].startsWith("kvm")) ||
+                rawArgs[i] == "-enable-kvm"
+        }
+
+        val out = ArrayList<String>(rawArgs.size)
+        var keptPrimaryGpu = false
+        var idx = 0
+        while (idx < rawArgs.size) {
+            val tok = rawArgs[idx]
+            if (tok == "-device" && idx + 1 < rawArgs.size) {
+                val dev = rawArgs[idx + 1]
+                val isPrimary = primaryGpuPrefixes.any { p -> dev == p || dev.startsWith("$p,") }
+                if (isPrimary) {
+                    if (keptPrimaryGpu) {
+                        idx += 2
+                        continue
+                    }
+                    keptPrimaryGpu = true
+                }
+                out.add(tok)
+                out.add(dev)
+                idx += 2
+                continue
+            }
+            if (tok == "-vga" && idx + 1 < rawArgs.size) {
+                val vgaVal = rawArgs[idx + 1]
+                if (hasDevicePrimaryGpu && !vgaVal.equals("none", ignoreCase = true)) {
+                    out.add("-vga")
+                    out.add("none")
+                } else {
+                    out.add(tok)
+                    out.add(vgaVal)
+                }
+                idx += 2
+                continue
+            }
+            if (tok == "-spice" && idx + 1 < rawArgs.size) {
+                val cleanedSpice = rawArgs[idx + 1]
+                    .split(',')
+                    .filterNot { it.trim().lowercase().startsWith("playbackcompression=") }
+                    .joinToString(",")
+                out.add(tok)
+                out.add(cleanedSpice)
+                idx += 2
+                continue
+            }
+            if (usingTcg && tok == "-cpu" && idx + 1 < rawArgs.size) {
+                val cleanedCpu = rawArgs[idx + 1]
+                    .split(',')
+                    .filterNot { part ->
+                        val low = part.trim().lowercase()
+                        low == "+avx" || low == "+avx2" || low.startsWith("+avx512") || low == "avx=on" || low == "avx2=on"
+                    }
+                    .joinToString(",")
+                out.add(tok)
+                out.add(cleanedCpu)
+                idx += 2
+                continue
+            }
+            out.add(tok)
+            idx++
+        }
+        return out
     }
 
     /**

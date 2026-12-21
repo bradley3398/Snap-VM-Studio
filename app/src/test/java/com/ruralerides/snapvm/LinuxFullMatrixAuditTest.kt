@@ -120,6 +120,7 @@ class LinuxFullMatrixAuditTest {
                 assertTrue(script.contains("export QT_XCB_NO_XI2=\"1\""))
                 assertTrue(script.contains("export GDK_BACKEND=\"x11\""))
                 assertTrue(script.contains("export GDK_CORE_DEVICE_EVENTS=\"1\""))
+                assertTrue(script.contains("export GSETTINGS_BACKEND=\"keyfile\""))
                 assertTrue(script.contains("export SDL_VIDEODRIVER=\"x11\""))
                 assertTrue(script.contains("export MOZ_ENABLE_WAYLAND=\"0\""))
                 assertTrue(script.contains("export MOZ_DISABLE_CONTENT_SANDBOX=\"1\""))
@@ -247,6 +248,7 @@ class LinuxFullMatrixAuditTest {
         assertTrue(ffCmd.contains("XDG_RUNTIME_DIR='/tmp/runtime-root'"))
         assertTrue(ffCmd.contains("MOZ_ENABLE_WAYLAND='0'"))
         assertTrue(ffCmd.contains("MOZ_DISABLE_CONTENT_SANDBOX='1'"))
+        assertTrue(ffCmd.contains("GSETTINGS_BACKEND='keyfile'"))
 
         val chromEntry = SnapLinuxWorkstationToolsEngine.DesktopAppEntry(
             id = "chromium",
@@ -653,6 +655,333 @@ class LinuxFullMatrixAuditTest {
         } finally {
             filesDir.deleteRecursively()
             cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Monolith matrix enforces universal GUI glue, 5 POSIX cache rebuilds, APT recovery, and Pacman hardening`() {
+        val distros = SnapLinuxContainerEngine.DISTRO_CATALOG
+        val profiles = SnapLinuxContainerEngine.DesktopGuiProfile.entries
+
+        for (distro in distros) {
+            for (profile in profiles) {
+                val script = SnapLinuxHardeningAndProvisionEngine.generateResilientDesktopInstallScript(
+                    distroId = distro.id,
+                    pm = distro.pkgManager,
+                    desktopProfile = profile,
+                    includeTier2 = true
+                )
+                assertTrue("${distro.id}x${profile.id} must run update-mime-database", script.contains("update-mime-database"))
+                assertTrue("${distro.id}x${profile.id} must run update-desktop-database", script.contains("update-desktop-database"))
+                assertTrue("${distro.id}x${profile.id} must run fc-cache -f", script.contains("fc-cache -f"))
+                assertTrue("${distro.id}x${profile.id} must run gdk-pixbuf-query-loaders", script.contains("gdk-pixbuf-query-loaders"))
+                assertTrue("${distro.id}x${profile.id} must run gtk-update-icon-cache", script.contains("gtk-update-icon-cache"))
+
+                if (distro.pkgManager == SnapLinuxContainerEngine.PackageManagerKind.APT) {
+                    assertTrue("APT script must install policy-rc.d exit 101", script.contains("policy-rc.d") && script.contains("exit 101"))
+                    assertTrue("APT script must define snap_recover_dpkg", script.contains("snap_recover_dpkg()"))
+                    assertTrue("APT script must neutralize udisks2.postinst", script.contains("udisks2.postinst"))
+                    assertTrue("APT script must pass Acquire::Retries=3", script.contains("Acquire::Retries=3"))
+                    assertTrue("APT script must pass --force-confdef", script.contains("--force-confdef"))
+                }
+                if (distro.pkgManager == SnapLinuxContainerEngine.PackageManagerKind.PACMAN) {
+                    assertTrue("Pacman script must enable DisableSandbox", script.contains("DisableSandbox"))
+                    assertTrue("Pacman script must comment out CheckSpace", script.contains("#CheckSpace"))
+                }
+            }
+        }
+
+        // Verify Qt/LXQt/KDE XCB glue packages are present
+        val lxqtApt = SnapLinuxHardeningAndProvisionEngine.tier1CoreDesktopPackages(
+            SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4,
+            SnapLinuxContainerEngine.PackageManagerKind.APT
+        )
+        assertTrue("LXQt APT must include libxcb-cursor0", lxqtApt.contains("libxcb-cursor0"))
+        assertTrue("LXQt APT must include libxcb-xkb1", lxqtApt.contains("libxcb-xkb1"))
+        assertTrue("LXQt APT must include libxkbcommon-x11-0", lxqtApt.contains("libxkbcommon-x11-0"))
+        assertTrue("LXQt APT must include breeze-icon-theme", lxqtApt.contains("breeze-icon-theme"))
+
+        // Verify hardenPacmanConfig helper rewrites /etc/pacman.conf cleanly
+        val root = Files.createTempDirectory("snap_pacman_harden_").toFile()
+        try {
+            val conf = File(root, "etc/pacman.conf").apply {
+                parentFile?.mkdirs()
+                writeText("[options]\nCheckSpace\n#DisableSandbox\n")
+            }
+            assertTrue(SnapLinuxHardeningAndProvisionEngine.hardenPacmanConfig(root))
+            val updated = conf.readText()
+            assertTrue("DisableSandbox must be uncommented", updated.lines().any { it.trim() == "DisableSandbox" })
+            assertTrue("CheckSpace must be commented out", updated.lines().any { it.trim() == "#CheckSpace" })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Strict v3 warm-boot integrity gate rejects missing GUI infra, broken dpkg, and DE mismatch`() {
+        val root = Files.createTempDirectory("snap_v3_gate_").toFile()
+        try {
+            fun seedValidXfce() {
+                listOf("startxfce4", "xfwm4", "xfce4-panel", "dbus-launch", "xdg-open").forEach { bin ->
+                    File(root, "usr/bin/$bin").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n"); setExecutable(true, false) }
+                }
+                File(root, "usr/share/mime/mime.cache").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3, 4)) }
+                File(root, "usr/share/X11/xkb/rules").mkdirs()
+                File(root, "usr/share/icons/hicolor").mkdirs()
+                File(root, "usr/lib/aarch64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache").apply {
+                    parentFile?.mkdirs()
+                    writeText("# loaders\n")
+                }
+                File(root, "var/cache/fontconfig/abc.cache-9").apply {
+                    parentFile?.mkdirs()
+                    writeBytes(byteArrayOf(1, 2, 3, 4))
+                }
+                File(root, "etc/pulse/client.conf").apply {
+                    parentFile?.mkdirs()
+                    writeText("autospawn = no\nenable-shm = no\ndefault-server = tcp:127.0.0.1:4713\n")
+                }
+                File(root, "root/.config/glib-2.0/settings").mkdirs()
+                File(root, "root/.config/mimeapps.list").apply { parentFile?.mkdirs(); writeText("[Default Applications]\n") }
+                listOf("resolv.conf", "hosts", "nsswitch.conf", "passwd", "group", "machine-id", "timezone").forEach { rel ->
+                    File(root, "etc/$rel").apply { parentFile?.mkdirs(); writeText("ok\n") }
+                }
+                SnapLinuxHardeningAndProvisionEngine.markDesktopWarmBootReady(
+                    root,
+                    "debian_13",
+                    SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20
+                )
+            }
+
+            seedValidXfce()
+            assertTrue(
+                "Fully seeded v3 rootfs must pass warm-boot gate",
+                SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(root, SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20)
+            )
+            assertFalse(
+                "Mismatched DE profile must fail warm-boot gate",
+                SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(root, SnapLinuxContainerEngine.DesktopGuiProfile.LXQT_2_4)
+            )
+
+            // Missing fontconfig cache
+            val fcFile = File(root, "var/cache/fontconfig/abc.cache-9")
+            fcFile.delete()
+            assertFalse(
+                "Missing fontconfig cache must fail warm-boot gate",
+                SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(root, SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20)
+            )
+            fcFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+            // Directory inside fontconfig must NOT fool hasFontconfigCache (precedence regression)
+            fcFile.delete()
+            File(root, "var/cache/fontconfig/subdir.cache-9").mkdirs()
+            assertFalse(
+                "Subdirectory named *.cache-9 must not satisfy hasFontconfigCache",
+                SnapLinuxHardeningAndProvisionEngine.hasFontconfigCache(root)
+            )
+            fcFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+
+            // Broken half-configured dpkg package
+            File(root, "var/lib/dpkg/status").apply {
+                parentFile?.mkdirs()
+                writeText("Package: udisks2\nStatus: install ok half-configured\n\nPackage: bash\nStatus: install ok installed\n")
+            }
+            assertEquals(listOf("udisks2"), SnapLinuxHardeningAndProvisionEngine.parseDpkgUnconfiguredPackages(root))
+            assertFalse(
+                "half-configured dpkg package must fail warm-boot gate",
+                SnapLinuxHardeningAndProvisionEngine.isWarmBootReady(root, SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20)
+            )
+
+            val report = SnapLinuxHardeningAndProvisionEngine.auditRootfsIntegrity(
+                distroRoot = root,
+                distroId = "debian_13",
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                pm = SnapLinuxContainerEngine.PackageManagerKind.APT,
+                containerTitle = "Debian 13 Audit"
+            )
+            assertFalse(report.allPassed)
+            assertTrue(report.formatShareableReport().contains("udisks2"))
+            assertTrue(report.formatShareableReport().contains("FAIL="))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `listOrphanContainers and purgeOrphanContainers clean only invalid directories`() {
+        val filesDir = Files.createTempDirectory("snap_orphan_ui_").toFile()
+        try {
+            val containersRoot = File(filesDir, SnapLinuxContainerEngine.CONTAINERS_DIR_NAME)
+            val orphan = File(containersRoot, "broken_debian").apply { mkdirs() }
+            val valid = File(containersRoot, "healthy_debian")
+            File(valid, "rootfs/etc").mkdirs()
+
+            val listed = SnapLinuxHardeningAndProvisionEngine.listOrphanContainers(filesDir)
+            assertEquals(listOf("broken_debian"), listed.map { it.dirName })
+
+            val purged = SnapLinuxHardeningAndProvisionEngine.purgeOrphanContainers(filesDir)
+            assertEquals(1, purged)
+            assertFalse(orphan.exists())
+            assertTrue(valid.isDirectory)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `PRoot command, session scripts, and Single-App mode export hardened PRoot environment and overflowuid binds`() {
+        val filesDir = Files.createTempDirectory("snap_env_files_").toFile()
+        val cacheDir = Files.createTempDirectory("snap_env_cache_").toFile()
+        val rootfs = File(filesDir, "containers/deb/rootfs").apply { mkdirs() }
+        val prootBin = File(filesDir, "proot").apply { writeText("#!/bin/sh\n"); setExecutable(true, false) }
+        try {
+            val (cmd, _) = SnapLinuxContainerEngine.buildProotCommand(
+                prootBinary = prootBin,
+                filesDir = filesDir,
+                cacheDir = cacheDir,
+                distroRoot = rootfs,
+                guestCommand = listOf("/bin/sh"),
+                displayNumber = 10
+            )
+            assertTrue("buildProotCommand must export GSETTINGS_BACKEND=keyfile", cmd.contains("GSETTINGS_BACKEND=keyfile"))
+            assertTrue("buildProotCommand must export GDK_DISABLE_SHM=1", cmd.contains("GDK_DISABLE_SHM=1"))
+            assertTrue("buildProotCommand must export LANG=C.UTF-8", cmd.contains("LANG=C.UTF-8"))
+            assertTrue("buildProotCommand must export LC_ALL=C.UTF-8", cmd.contains("LC_ALL=C.UTF-8"))
+            assertTrue("buildProotCommand must export TMPDIR=/tmp", cmd.contains("TMPDIR=/tmp"))
+            assertTrue("buildProotCommand must bind overflowuid", cmd.any { it.endsWith(":/proc/sys/kernel/overflowuid") })
+            assertTrue("buildProotCommand must bind overflowgid", cmd.any { it.endsWith(":/proc/sys/kernel/overflowgid") })
+
+            val entry = SnapLinuxWorkstationToolsEngine.DesktopAppEntry(
+                id = "test_app",
+                name = "Test App",
+                execRaw = "mousepad",
+                iconName = "text-editor",
+                categories = listOf("Utility"),
+                isTerminal = false,
+                desktopFileRelativePath = "usr/share/applications/test.desktop"
+            )
+            val launchCmd = entry.buildLaunchCommand(displayEnv = "127.0.0.1:10")
+            assertTrue("Single-App must export GSETTINGS_BACKEND='keyfile'", launchCmd.contains("GSETTINGS_BACKEND='keyfile'"))
+            assertTrue("Single-App must export GDK_DISABLE_SHM='1'", launchCmd.contains("GDK_DISABLE_SHM='1'"))
+            assertTrue("Single-App must export LC_ALL='C.UTF-8'", launchCmd.contains("LC_ALL='C.UTF-8'"))
+            assertTrue("Single-App must export TMPDIR='/tmp'", launchCmd.contains("TMPDIR='/tmp'"))
+
+            val sess = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                config = SnapLinuxContainerConfigStore.SnapLinuxContainerConfig(
+                    containerId = "env_audit",
+                    name = "Env Audit",
+                    distroId = "debian_13",
+                    desktopProfileId = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20.id
+                ),
+                displayNumber = 10
+            )
+            assertTrue("Session script must export GDK_DISABLE_SHM=\"1\"", sess.contains("export GDK_DISABLE_SHM=\"1\""))
+            assertTrue("Session script must export TMPDIR=\"/tmp\"", sess.contains("export TMPDIR=\"/tmp\""))
+        } finally {
+            filesDir.deleteRecursively()
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WinlatorXServer ConvertSelection emits immediate 32-byte SelectionNotify for unowned selection`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 25
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 640,
+            screenHeight = 480,
+            displayNumber = freeDisplay,
+            onLog = { _, _ -> }
+        )
+        assertTrue("Expected X11 server to start cleanly", srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 2000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+
+                // Standard LSB X11 setup handshake
+                val setup = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+                setup.put('l'.code.toByte()); setup.put(0)
+                setup.putShort(11); setup.putShort(0)
+                setup.putShort(0); setup.putShort(0); setup.putShort(0)
+                out.write(setup.array()); out.flush()
+
+                val hdr = ByteArray(8)
+                dis.readFully(hdr)
+                assertEquals(1, hdr[0].toInt() and 0xFF)
+                val addWords = ByteBuffer.wrap(hdr, 6, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                dis.readFully(ByteArray(addWords * 4))
+
+                // ConvertSelection (opcode 24, length 6 words = 24 bytes) for an unowned selection atom
+                val req = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+                req.put(24); req.put(0); req.putShort(6)
+                req.putInt(0x00200001) // requestor (non-existent -> property=None)
+                req.putInt(999)        // unowned selection atom
+                req.putInt(31)         // target STRING
+                req.putInt(1)          // property
+                req.putInt(0)          // CurrentTime
+                out.write(req.array()); out.flush()
+
+                val ev = ByteArray(32)
+                dis.readFully(ev)
+                assertEquals("Expected immediate SelectionNotify (event type 31)", 31, ev[0].toInt() and 0xFF)
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `QemuCommandBuilder sanitizes dual primary GPUs, malformed spice playbackcompression, and TCG AVX flags`() {
+        val cleaned = com.ruralerides.snapvm.engine.QemuCommandBuilder.enforceSinglePrimaryGpuAndSanitizeFlags(
+            listOf(
+                "-accel", "tcg,thread=multi",
+                "-cpu", "qemu64,+sse4.2,+avx,+avx2,+avx512f",
+                "-vga", "std",
+                "-device", "qxl-vga,vgamem_mb=64",
+                "-device", "virtio-gpu-pci,xres=1280,yres=720",
+                "-spice", "port=5900,playbackcompression=off,disable-ticketing=on"
+            )
+        )
+        assertTrue("Must force -vga none when primary -device GPU is present", cleaned.contains("none") && !cleaned.contains("std"))
+        assertTrue("Must keep first primary GPU qxl-vga", cleaned.any { it.startsWith("qxl-vga") })
+        assertFalse("Must drop second primary GPU virtio-gpu-pci", cleaned.any { it.startsWith("virtio-gpu-pci") })
+        val spiceArg = cleaned[cleaned.indexOf("-spice") + 1]
+        assertFalse("Must strip malformed playbackcompression=", spiceArg.contains("playbackcompression="))
+        assertTrue("Must keep valid spice options", spiceArg.contains("disable-ticketing=on"))
+        val cpuArg = cleaned[cleaned.indexOf("-cpu") + 1]
+        assertFalse("Must strip +avx under TCG", cpuArg.contains("+avx"))
+        assertFalse("Must strip +avx2 under TCG", cpuArg.contains("+avx2"))
+        assertTrue("Must keep safe CPU flags", cpuArg.contains("+sse4.2"))
+    }
+
+    @Test
+    fun `Wine ARM64EC missing FEXCore label and winebth override protect live Proton launches`() {
+        val emptyRoot = Files.createTempDirectory("snap_wine_no_fex_").toFile()
+        val emptyPrefix = Files.createTempDirectory("snap_wine_prefix_").toFile()
+        try {
+            val probe = com.ruralerides.snapvm.engine.WineEngineFutureGuard.detectTranslatorModules(
+                wineRoot = emptyRoot,
+                prefixDir = emptyPrefix,
+                selection = com.ruralerides.snapvm.engine.WineEngineFutureGuard.HodllSelection.AUTO,
+                preferArm64Ec = true
+            )
+            assertTrue(
+                "Missing FEXCore DLL under ARM64EC must be explicitly reported",
+                probe.activeTranslatorLabel.contains("FEXCore DLL missing")
+            )
+            val overrides = com.ruralerides.snapvm.engine.WineLaunchSpecBuilder.buildWineDllOverrides(
+                existingOverrides = "d3d11=n,b;dxgi=n,b",
+                isWinebootInit = false,
+                hasLibGl = true
+            )
+            assertTrue("Normal Wine launches must disable unsupported winebth driver", overrides.contains("winebth=d"))
+        } finally {
+            emptyRoot.deleteRecursively()
+            emptyPrefix.deleteRecursively()
         }
     }
 }

@@ -574,6 +574,13 @@ object WineLaunchSpecBuilder {
         if (tokens.none { it.substringBefore('=').trim().equals("winewayland.drv", ignoreCase = true) }) {
             tokens.add("winewayland.drv=d")
         }
+        if (tokens.none {
+                val k = it.substringBefore('=').trim().lowercase()
+                k == "winebth" || k == "winebth.sys"
+            }
+        ) {
+            tokens.add("winebth=d")
+        }
         if (tokens.none { it.substringBefore('=').trim().equals("winemac.drv", ignoreCase = true) }) {
             tokens.add("winemac.drv=d")
         }

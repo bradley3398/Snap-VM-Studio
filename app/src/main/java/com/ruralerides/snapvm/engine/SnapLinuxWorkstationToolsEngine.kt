@@ -131,6 +131,11 @@ object SnapLinuxWorkstationToolsEngine {
                 mergedEnv["XKB_CONFIG_ROOT"] = "/usr/share/X11/xkb"
                 mergedEnv["NO_AT_BRIDGE"] = "1"
                 mergedEnv["DBUS_FATAL_WARNINGS"] = "0"
+                mergedEnv["GSETTINGS_BACKEND"] = "keyfile"
+                mergedEnv["GDK_DISABLE_SHM"] = "1"
+                mergedEnv["LANG"] = "C.UTF-8"
+                mergedEnv["LC_ALL"] = "C.UTF-8"
+                mergedEnv["TMPDIR"] = "/tmp"
                 mergedEnv["SDL_VIDEODRIVER"] = "x11"
                 if (isFirefoxOrGecko()) {
                     mergedEnv["MOZ_FAKE_NO_SANDBOX"] = "1"

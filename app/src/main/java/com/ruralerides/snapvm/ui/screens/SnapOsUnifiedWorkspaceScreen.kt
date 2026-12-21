@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -234,6 +235,12 @@ fun SnapOsUnifiedWorkspaceScreen(
     }
     var toolsTargetInstance by remember {
         mutableStateOf<SnapLinuxContainerEngine.InstalledSnapLinuxInstance?>(null)
+    }
+    var healthAuditTargetInstance by remember {
+        mutableStateOf<SnapLinuxContainerEngine.InstalledSnapLinuxInstance?>(null)
+    }
+    var orphanContainers by remember {
+        mutableStateOf<List<SnapLinuxHardeningAndProvisionEngine.OrphanContainerEntry>>(emptyList())
     }
     var showSnapPlayConsole by remember { mutableStateOf(false) }
     var showSuiteSheet by remember { mutableStateOf(false) }
@@ -592,7 +599,7 @@ fun SnapOsUnifiedWorkspaceScreen(
 
     LaunchedEffect(installedLinux, snapshotRefreshTick, deviceProfile, isProvisioning) {
         val isAdreno = deviceProfile?.gpuVendorFamily?.supportsTurnip == true
-        val (healthMap, cleanIds, cachedIds) = withContext(Dispatchers.IO) {
+        val (healthMap, cleanIds, cachedIds, orphans) = withContext(Dispatchers.IO) {
             val hMap = installedLinux.associate { inst ->
                 inst.containerId to SnapLinuxHardeningAndProvisionEngine.computeContainerHealth(inst, isAdreno)
             }
@@ -603,11 +610,16 @@ fun SnapOsUnifiedWorkspaceScreen(
                 .filter { it.rootfsUrlArm64.isNotBlank() && SnapLinuxContainerEngine.findCachedRootfsTarball(context.filesDir, it.id) != null }
                 .map { it.id }
                 .toSet()
-            Triple(hMap, cIds, tarIds)
+            val foundOrphans = SnapLinuxHardeningAndProvisionEngine.listOrphanContainers(context.filesDir)
+            arrayOf(hMap, cIds, tarIds, foundOrphans)
         }
-        containerHealthMap = healthMap
-        cleanSnapshotIds = cleanIds
-        cachedRootfsIds = cachedIds
+        @Suppress("UNCHECKED_CAST")
+        run {
+            containerHealthMap = healthMap as Map<String, SnapLinuxHardeningAndProvisionEngine.ContainerHealthSummary>
+            cleanSnapshotIds = cleanIds as Set<String>
+            cachedRootfsIds = cachedIds as Set<String>
+            orphanContainers = orphans as List<SnapLinuxHardeningAndProvisionEngine.OrphanContainerEntry>
+        }
     }
 
     LaunchedEffect(downloadingIsoId) {
@@ -810,6 +822,31 @@ fun SnapOsUnifiedWorkspaceScreen(
                 statusNotice = "Loaded ${targetInst.displayTitle} error tail into SnapAI diagnostics."
                 SnapLinuxContainerLogStore.appendLinuxAuto(context.filesDir, targetInst.containerId, "[SnapAI] Queued diagnosis context (${errContext.length} chars)")
             }
+        )
+    }
+
+    // Modal: On-Phone Health Audit & One-Tap Repair (replaces PC/ADB audit scripts)
+    healthAuditTargetInstance?.let { targetInst ->
+        com.ruralerides.snapvm.ui.components.SnapContainerHealthAuditDialog(
+            instance = targetInst,
+            isAdrenoGpu = deviceProfile?.gpuVendorFamily?.supportsTurnip == true,
+            onDismiss = { healthAuditTargetInstance = null },
+            onContainersChanged = {
+                snapshotRefreshTick++
+                scope.launch {
+                    val (refreshedLinux, refreshedOrphans, refreshedStorage) = withContext(Dispatchers.IO) {
+                        Triple(
+                            SnapLinuxContainerEngine.listInstalledDistros(context.filesDir),
+                            SnapLinuxHardeningAndProvisionEngine.listOrphanContainers(context.filesDir),
+                            SnapStorageManager.auditAppStorage(context)
+                        )
+                    }
+                    installedLinux = refreshedLinux
+                    orphanContainers = refreshedOrphans
+                    storageSummary = refreshedStorage
+                }
+            },
+            onStatusMessage = { msg -> statusNotice = msg }
         )
     }
 
@@ -1502,6 +1539,80 @@ fun SnapOsUnifiedWorkspaceScreen(
                         }
                     }
 
+                    // Orphaned Container Cleanup Banner (interrupted installs missing rootfs/etc)
+                    if (orphanContainers.isNotEmpty()) {
+                        item(key = "orphan_containers_banner") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFFF59E0B).copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.65f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Warning,
+                                        contentDescription = "Orphaned Containers",
+                                        tint = Color(0xFFFBBF24),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${orphanContainers.size} Orphaned Container Folder(s) Found",
+                                            color = Color(0xFFFDE68A),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                        Text(
+                                            text = orphanContainers.joinToString(", ") { it.dirName },
+                                            color = Color(0xFFFECACA),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isProvisioning,
+                                        onClick = {
+                                            scope.launch {
+                                                val removed = withContext(Dispatchers.IO) {
+                                                    SnapLinuxHardeningAndProvisionEngine.purgeOrphanContainers(context.filesDir)
+                                                }
+                                                val (refreshedOrphans, refreshedStorage) = withContext(Dispatchers.IO) {
+                                                    SnapLinuxHardeningAndProvisionEngine.listOrphanContainers(context.filesDir) to
+                                                        SnapStorageManager.auditAppStorage(context)
+                                                }
+                                                orphanContainers = refreshedOrphans
+                                                storageSummary = refreshedStorage
+                                                snapshotRefreshTick++
+                                                statusNotice = "Cleaned up $removed orphaned container folder(s)."
+                                            }
+                                        },
+                                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.7f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("purge_orphan_containers_banner_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteSweep,
+                                            contentDescription = "Purge Orphans",
+                                            tint = Color(0xFFF87171),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Clean Up", color = Color(0xFFFCA5A5), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Saved Linux Containers (with Health Badges, Deploy Desktop, Configure, Repair, Clean Snapshot/Restore, Save Template, Clone, Steam 64-bit, Delete)
                     if (installedLinux.isNotEmpty()) {
                         items(installedLinux, key = { "saved_${it.containerId}_${it.rootDir.absolutePath}" }) { inst ->
@@ -1726,6 +1837,16 @@ fun SnapOsUnifiedWorkspaceScreen(
                                         Icon(Icons.Default.SportsEsports, contentDescription = "64-Bit Steam Setup", modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Steam 64-bit")
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isProvisioning,
+                                        onClick = { healthAuditTargetInstance = inst },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("health_check_${inst.containerId}"),
+                                        border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.7f))
+                                    ) {
+                                        Icon(Icons.Default.HealthAndSafety, contentDescription = "Health Check", tint = Color(0xFF4ADE80), modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Health Check", color = Color(0xFF86EFAC))
                                     }
                                     OutlinedButton(
                                         enabled = !isProvisioning,
