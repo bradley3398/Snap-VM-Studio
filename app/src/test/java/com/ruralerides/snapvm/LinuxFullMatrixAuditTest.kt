@@ -13,8 +13,10 @@ import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
 import com.ruralerides.snapvm.engine.SnapQemuHardeningEngine
 import com.ruralerides.snapvm.engine.VmAssetDownloadManager
 import com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineContainerProcessManager
 import com.ruralerides.snapvm.engine.WineEngineFutureGuard
+import com.ruralerides.snapvm.engine.WineLaunchSpecBuilder
 import com.ruralerides.snapvm.engine.WineOleShortcutShim
 import com.ruralerides.snapvm.engine.WineV2SharpnessAndStorageEngine
 import com.ruralerides.snapvm.engine.WinlatorXServer
@@ -2451,6 +2453,151 @@ class LinuxFullMatrixAuditTest {
                 requireProton = true
             )
         )
+    }
+
+    @Test
+    fun `appendCompatLayerToken merges RunAsInvoker cleanly and avoids duplicates`() {
+        assertEquals("RunAsInvoker", WineLaunchSpecBuilder.appendCompatLayerToken(null, "RunAsInvoker"))
+        assertEquals("RunAsInvoker", WineLaunchSpecBuilder.appendCompatLayerToken("   ", "RunAsInvoker"))
+        assertEquals(
+            "WIN7RTM RunAsInvoker",
+            WineLaunchSpecBuilder.appendCompatLayerToken("WIN7RTM", "RunAsInvoker")
+        )
+        assertEquals(
+            "WIN7RTM runasinvoker",
+            WineLaunchSpecBuilder.appendCompatLayerToken("WIN7RTM runasinvoker", "RunAsInvoker")
+        )
+    }
+
+    @Test
+    fun `ensureWineUacBypassPolicies writes 64-bit and Wow6432Node Policies System keys idempotently`() {
+        val prefixDir = Files.createTempDirectory("snap_uac_prefix_").toFile()
+        try {
+            val sysReg = File(prefixDir, "system.reg")
+            val filler = buildString {
+                appendLine("WINE REGISTRY Version 2")
+                appendLine(";; All keys relative to \\\\Machine")
+                appendLine("#arch=win64")
+                appendLine()
+                appendLine("[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion] 1700000000")
+                appendLine("\"CurrentVersion\"=\"10.0\"")
+                appendLine()
+                appendLine("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System] 1700000000")
+                appendLine("\"EnableLUA\"=dword:00000001")
+                appendLine("\"ConsentPromptBehaviorAdmin\"=dword:00000005")
+                appendLine()
+                repeat(1600) { idx ->
+                    appendLine("[System\\\\CurrentControlSet\\\\Control\\\\SnapPad$idx] 1700000000")
+                    appendLine("\"Value\"=\"padding_entry_for_healthy_system_reg_$idx\"")
+                }
+            }
+            sysReg.writeText(filler, Charsets.UTF_8)
+            assertTrue("Expected healthy synthetic system.reg (>50KB)", sysReg.length() > 50_000L)
+
+            assertTrue(
+                "First call should disable UAC policies in both 64-bit and Wow6432Node hives",
+                WineContainerConfigStore.ensureWineUacBypassPolicies(prefixDir)
+            )
+            val updated = sysReg.readText(Charsets.UTF_8)
+            assertTrue(updated.contains("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System]"))
+            assertTrue(updated.contains("[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System]"))
+            assertEquals(2, Regex(""""EnableLUA"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""ConsentPromptBehaviorAdmin"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""PromptOnSecureDesktop"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""FilterAdministratorToken"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""ValidateAdminCodeSignatures"=dword:00000000""").findAll(updated).count())
+
+            assertFalse(
+                "Second call should be idempotent",
+                WineContainerConfigStore.ensureWineUacBypassPolicies(prefixDir)
+            )
+        } finally {
+            prefixDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `X11 GetWindowAttributes reports IsUnviewable for mapped child of unmapped parent and IsViewable once parent maps`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 25
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = freeDisplay,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out: OutputStream = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+
+                fun createWindow(wid: Int, parent: Int, w: Int, h: Int) {
+                    val cw = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+                    cw.put(1); cw.put(24); cw.putShort(8)
+                    cw.putInt(wid); cw.putInt(parent)
+                    cw.putShort(0); cw.putShort(0)
+                    cw.putShort(w.toShort()); cw.putShort(h.toShort())
+                    cw.putShort(0); cw.putShort(1)
+                    cw.putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                    cw.putInt(0)
+                    out.write(cw.array())
+                }
+
+                fun mapWindow(wid: Int) {
+                    val mw = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    mw.put(8); mw.put(0); mw.putShort(2); mw.putInt(wid)
+                    out.write(mw.array())
+                }
+
+                fun getMapState(wid: Int): Int {
+                    val req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    req.put(3); req.put(0); req.putShort(2); req.putInt(wid)
+                    out.write(req.array())
+                    out.flush()
+                    val head = ByteArray(32)
+                    while (true) {
+                        dis.readFully(head)
+                        val code = head[0].toInt() and 0xFF
+                        if (code == 1) {
+                            val tail = ByteArray(12)
+                            dis.readFully(tail)
+                            return head[26].toInt() and 0xFF
+                        }
+                        if (code == 0) {
+                            throw AssertionError("Unexpected X11 error code=${head[1].toInt() and 0xFF}")
+                        }
+                        // Skip 32-byte X11 events (ConfigureNotify/MapNotify/FocusIn/Expose)
+                    }
+                }
+
+                val parentWid = 0x00200010
+                val childWid = 0x00200011
+                createWindow(parentWid, WinlatorXServer.ROOT_WINDOW_ID, 400, 300)
+                createWindow(childWid, parentWid, 400, 26)
+                out.flush()
+                assertEquals("Unmapped child must report IsUnmapped (0)", 0, getMapState(childWid))
+
+                mapWindow(childWid)
+                out.flush()
+                assertEquals("Mapped child under unmapped parent must report IsUnviewable (1)", 1, getMapState(childWid))
+
+                mapWindow(parentWid)
+                out.flush()
+                assertEquals("Mapped child under mapped parent must report IsViewable (2)", 2, getMapState(childWid))
+            }
+        } finally {
+            srv.stop()
+        }
     }
 }
 

@@ -899,6 +899,7 @@ object WineLaunchSpecBuilder {
         val resolvedLocale = locale.trim().ifBlank { "C.UTF-8" }
         env["LC_ALL"] = resolvedLocale
         env["LANG"] = resolvedLocale
+        env["__COMPAT_LAYER"] = appendCompatLayerToken(env["__COMPAT_LAYER"], "RunAsInvoker")
 
         val sysrootBase = bionicSysrootDir(filesDir)
         val fontsConf = File(sysrootBase, "etc/fonts/fonts.conf")
@@ -1112,6 +1113,23 @@ object WineLaunchSpecBuilder {
             add("128")
             add(winPath)
         }
+    }
+
+    /**
+     * Appends a Windows `__COMPAT_LAYER` token (e.g. `RunAsInvoker`) if not already present
+     * while preserving any existing space-separated tokens.
+     */
+    fun appendCompatLayerToken(existing: String?, token: String): String {
+        val cleanToken = token.trim()
+        val tokens = existing.orEmpty()
+            .split(Regex("\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        if (cleanToken.isNotEmpty() && tokens.none { it.equals(cleanToken, ignoreCase = true) }) {
+            tokens.add(cleanToken)
+        }
+        return tokens.joinToString(" ")
     }
 }
 

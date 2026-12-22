@@ -2814,6 +2814,10 @@ class WineContainerProcessManager(
             if (execX11Audit.repairedActions.isNotEmpty() || execX11Audit.missingCritical.isNotEmpty()) {
                 appendLog(if (execX11Audit.missingCritical.isEmpty()) "SYSTEM" else "STDERR", execX11Audit.logLine)
             }
+            builtEnv["__COMPAT_LAYER"] = WineLaunchSpecBuilder.appendCompatLayerToken(
+                builtEnv["__COMPAT_LAYER"],
+                "RunAsInvoker"
+            )
             if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
                 WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = execVulkanActive)
                 val preExecDisplayDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(

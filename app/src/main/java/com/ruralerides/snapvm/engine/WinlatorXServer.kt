@@ -4076,7 +4076,12 @@ class WinlatorXServer(
                 reply.putInt(20, 0) // backingPixel
                 reply.put(24, 0) // saveUnder
                 reply.put(25, 1) // mapIsInstalled
-                reply.put(26, if (win.mapped) 2 else 0) // IsViewable / IsUnmapped
+                val mapState = when {
+                    !win.mapped -> 0 // IsUnmapped
+                    isWindowTreeMapped(win) -> 2 // IsViewable
+                    else -> 1 // IsUnviewable (mapped, ancestor unmapped)
+                }
+                reply.put(26, mapState.toByte()) // IsUnmapped / IsUnviewable / IsViewable
                 reply.put(27, if (win.overrideRedirect) 1 else 0) // overrideRedirect
                 reply.putInt(28, DEFAULT_COLORMAP_ID)
                 reply.putInt(32, win.eventMask)
@@ -4130,6 +4135,9 @@ class WinlatorXServer(
                 newParent?.children?.addIfAbsent(wid)
                 // If an external WM reparented a desktop/dock client into a wrapper frame, keep frame layer aligned
                 newParent?.let { wrapper ->
+                    if (win.isDesktopWindow || win.isDockWindow) {
+                        enforceShellWindowGeometryAndStacking(wrapper)
+                    }
                     windows[wrapper.parentId]?.let { grandParent ->
                         reorderParentChildrenByLayer(grandParent)
                     }
@@ -4187,12 +4195,19 @@ class WinlatorXServer(
                     }
                     val mappedCount = windowsMappedLogged.incrementAndGet()
                     _mappedWindowCount.value = mappedCount
-                    if (mappedCount <= 5 || win.isDesktopWindow || win.isDockWindow) {
+                    val hasShellChild = win.children.any { cid ->
+                        windows[cid]?.let { it.isDesktopWindow || it.isDockWindow } == true
+                    }
+                    if (mappedCount <= 5 || win.isDesktopWindow || win.isDockWindow || hasShellChild) {
                         onLog("SYSTEM", "[SNAPVM-X11] Mapped window 0x${wid.toString(16)} (${win.width}x${win.height} @ ${win.x},${win.y}, d=${win.depth}, desktop=${win.isDesktopWindow}, dock=${win.isDockWindow}, parent=0x${win.parentId.toString(16)})")
                     }
                     if (diagSummaryScheduled.compareAndSet(false, true)) {
                         serverScope?.launch {
                             delay(5_000L)
+                            if (running.get()) {
+                                onLog("SYSTEM", buildWindowTreeDiagSummary())
+                            }
+                            delay(7_000L)
                             if (running.get()) {
                                 onLog("SYSTEM", buildWindowTreeDiagSummary())
                             }
@@ -7043,7 +7058,15 @@ class WinlatorXServer(
                 "0x${win.id.toString(16)}(p=0x${win.parentId.toString(16)},vis=$pMapped,${win.width}x${win.height}@${win.x},${win.y},d=${win.depth},desk=${win.isDesktopWindow},dock=${win.isDockWindow},bmp=$hasBmp,opPx=$opaqueSamples)"
             )
         }
-        return "[SNAPVM-X11-DIAG] fb=${framebuffer.width}x${framebuffer.height} extWm=$externalWmActive xRender=${xRenderEngine.totalRenderOps()} copyArea=${copyAreaCounter.get()} putImg=${putImageCounter.get()} polyFill=${polyFillCounter.get()} shm=${xShmEngine.totalShmBlits()} unhandled=${loggedUnhandledOpcodes.toList()} mapped=[${mapped.joinToString("; ")}]"
+        val rootChildren = windows[ROOT_WINDOW_ID]?.children?.toList().orEmpty()
+            .filter { cid -> windows[cid]?.inputOnly == false }
+            .take(12)
+            .mapNotNull { cid ->
+                val cw = windows[cid] ?: return@mapNotNull null
+                val cKids = cw.children.count()
+                "0x${cw.id.toString(16)}(m=${cw.mapped},${cw.width}x${cw.height}@${cw.x},${cw.y},d=${cw.depth},kids=$cKids,desk=${cw.isDesktopWindow},dock=${cw.isDockWindow})"
+            }
+        return "[SNAPVM-X11-DIAG] fb=${framebuffer.width}x${framebuffer.height} extWm=$externalWmActive xRender=${xRenderEngine.totalRenderOps()} copyArea=${copyAreaCounter.get()} putImg=${putImageCounter.get()} polyFill=${polyFillCounter.get()} shm=${xShmEngine.totalShmBlits()} unhandled=${loggedUnhandledOpcodes.toList()} rootKids=[${rootChildren.joinToString("; ")}] mapped=[${mapped.joinToString("; ")}]"
     }
 
     private fun blitZPixmapDirectToDrawable(

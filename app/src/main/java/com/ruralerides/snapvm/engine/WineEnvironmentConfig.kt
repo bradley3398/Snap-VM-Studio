@@ -2277,6 +2277,8 @@ object WineContainerConfigStore {
             sectionsToUpdate["Software\\\\Wine\\\\WineDbg"] = linkedMapOf("ShowCrashDialog" to "dword:00000000")
             sectionsToUpdate["Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\AeDebug"] = linkedMapOf("Auto" to "\"0\"")
         }
+        sectionsToUpdate["Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System"] = LinkedHashMap(UAC_BYPASS_POLICY_ENTRIES)
+        sectionsToUpdate["Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System"] = LinkedHashMap(UAC_BYPASS_POLICY_ENTRIES)
 
         val preservedLines = mutableListOf<String>()
         if (sysReg.isFile && sysReg.length() > 0L) {
@@ -3571,8 +3573,73 @@ object WineContainerConfigStore {
                 defaultHeaderComment = "SnapVM Studio System",
                 cleanDisabledVulkan = cleanDisabledVulkan
             )
+            ensureWineUacBypassPoliciesLocked(systemRegFile)
             userUpdated
         }
+
+    internal val UAC_BYPASS_POLICY_ENTRIES: Map<String, String> = linkedMapOf(
+        "EnableLUA" to "dword:00000000",
+        "ConsentPromptBehaviorAdmin" to "dword:00000000",
+        "PromptOnSecureDesktop" to "dword:00000000",
+        "FilterAdministratorToken" to "dword:00000000",
+        "ValidateAdminCodeSignatures" to "dword:00000000"
+    )
+
+    private val UAC_POLICY_SECTIONS: List<String> = listOf(
+        "Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System",
+        "Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System"
+    )
+
+    /**
+     * Ensures Windows UAC elevation prompts (`Run as` / `EnableLUA`) are disabled inside
+     * an existing healthy `system.reg` so installers execute immediately as the current user.
+     */
+    fun ensureWineUacBypassPolicies(prefixDir: File): Boolean =
+        ContainerLockManager.withSyncPrefixLock(prefixDir) {
+            if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+                return@withSyncPrefixLock false
+            }
+            ensureWineUacBypassPoliciesLocked(File(prefixDir, "system.reg"))
+        }
+
+    private fun ensureWineUacBypassPoliciesLocked(sysRegFile: File): Boolean {
+        if (!sysRegFile.isFile || sysRegFile.length() < 1024L) return false
+        val raw = runCatching { sysRegFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        if (raw.isBlank()) return false
+        val has64 = raw.contains("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System]", ignoreCase = true)
+        val hasWow = raw.contains("[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System]", ignoreCase = true)
+        val alreadyDisabled = has64 && hasWow &&
+            Regex(""""EnableLUA"\s*=\s*dword:0*0\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2 &&
+            Regex(""""ConsentPromptBehaviorAdmin"\s*=\s*dword:0*0\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2
+        if (alreadyDisabled) return false
+
+        val preservedLines = mutableListOf<String>()
+        var inSkippedSection = false
+        raw.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                val secName = trimmed.substringAfter("[").substringBefore("]").trim()
+                inSkippedSection = UAC_POLICY_SECTIONS.any { target -> secName.equals(target, ignoreCase = true) }
+                if (!inSkippedSection) preservedLines.add(line)
+            } else if (!inSkippedSection) {
+                preservedLines.add(line)
+            }
+        }
+        val epochSec = System.currentTimeMillis() / 1000L
+        val out = buildString {
+            preservedLines.forEach { appendLine(it) }
+            if (preservedLines.lastOrNull()?.isNotBlank() == true) appendLine()
+            UAC_POLICY_SECTIONS.forEach { sec ->
+                appendLine("[$sec] $epochSec")
+                UAC_BYPASS_POLICY_ENTRIES.forEach { (k, v) ->
+                    appendLine("\"$k\"=$v")
+                }
+                appendLine()
+            }
+        }
+        runCatching { sysRegFile.writeText(out, Charsets.UTF_8) }.onFailure { return false }
+        return true
+    }
 
     /**
      * Inspects `system.reg` and `user.reg` for Windows display device configuration keys
