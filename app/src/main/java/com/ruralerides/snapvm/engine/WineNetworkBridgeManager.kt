@@ -13,12 +13,17 @@ data class WineNetworkDiagnosticResult(
     val resolvConfFile: File,
     val dnsServers: List<String>,
     val gnutlsOk: Boolean,
-    val logLine: String
+    val logLine: String,
+    val certPemOk: Boolean = false,
+    val netprofmRegistered: Boolean = false
 )
 
 object WineNetworkBridgeManager {
 
     const val CLSID_SHELL_LINK = "{00021401-0000-0000-C000-000000000046}"
+    const val CLSID_NETWORK_LIST_MANAGER = "{dcb00c01-570f-4a9b-8d69-199fdba5723b}"
+    private const val SECURE_PROTOCOLS_TLS_1_0_TO_1_3 = "00002a80"
+    private val DEFAULT_FALLBACK_DNS = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9")
 
     private val ANDROID_CA_DIRS = listOf(
         File("/apex/com.android.conscrypt/cacerts"),
@@ -66,9 +71,11 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         filesDir: File,
         caDirsOverride: List<File>? = null
     ): Pair<File, Int> {
-        val certsDir = File(filesDir, "bionic_arm64_sysroot/etc/ssl/certs").apply { mkdirs() }
+        val sslDir = File(filesDir, "bionic_arm64_sysroot/etc/ssl").apply { mkdirs() }
+        val certsDir = File(sslDir, "certs").apply { mkdirs() }
         val caCertsFile = File(certsDir, "ca-certificates.crt")
         val caBundleAlias = File(certsDir, "ca-bundle.crt")
+        val certPemAlias = File(sslDir, "cert.pem")
 
         val sourceDirs = caDirsOverride ?: ANDROID_CA_DIRS
         val pemBlocks = ArrayList<String>()
@@ -104,43 +111,98 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
             runCatching {
                 caCertsFile.writeText(content, Charsets.UTF_8)
                 caBundleAlias.writeText(content, Charsets.UTF_8)
+                certPemAlias.writeText(content, Charsets.UTF_8)
             }
             return caCertsFile to pemBlocks.size
         }
 
         if (caCertsFile.isFile && caCertsFile.length() > 128L) {
-            val count = runCatching {
-                caCertsFile.readText().split("-----BEGIN CERTIFICATE-----").size - 1
-            }.getOrDefault(1).coerceAtLeast(1)
+            val existing = runCatching { caCertsFile.readText(Charsets.UTF_8) }.getOrDefault("")
+            runCatching {
+                if (!caBundleAlias.isFile || caBundleAlias.length() != caCertsFile.length()) {
+                    caBundleAlias.writeText(existing, Charsets.UTF_8)
+                }
+                if (!certPemAlias.isFile || certPemAlias.length() != caCertsFile.length()) {
+                    certPemAlias.writeText(existing, Charsets.UTF_8)
+                }
+            }
+            val count = (existing.split("-----BEGIN CERTIFICATE-----").size - 1).coerceAtLeast(1)
             return caCertsFile to count
         }
 
+        val fallback = FALLBACK_ROOT_PEM.trimIndent() + "\n"
         runCatching {
-            caCertsFile.writeText(FALLBACK_ROOT_PEM.trimIndent() + "\n", Charsets.UTF_8)
-            caBundleAlias.writeText(FALLBACK_ROOT_PEM.trimIndent() + "\n", Charsets.UTF_8)
+            caCertsFile.writeText(fallback, Charsets.UTF_8)
+            caBundleAlias.writeText(fallback, Charsets.UTF_8)
+            certPemAlias.writeText(fallback, Charsets.UTF_8)
         }
         return caCertsFile to 1
     }
 
+    fun readResolvConfIpv4Nameservers(resolvFile: File): List<String> {
+        if (!resolvFile.isFile || resolvFile.length() == 0L) return emptyList()
+        return runCatching {
+            resolvFile.readLines(Charsets.UTF_8)
+                .map { it.trim() }
+                .filter { it.startsWith("nameserver", ignoreCase = true) }
+                .mapNotNull { line ->
+                    val parts = line.split(Regex("\\s+"))
+                    val ip = parts.getOrNull(1)?.trim().orEmpty()
+                    val octets = ip.split('.')
+                    if (octets.size == 4 && octets.all { o -> o.toIntOrNull()?.let { it in 0..255 } == true }) {
+                        val first = octets[0].toInt()
+                        if (first != 0 && first != 127) ip else null
+                    } else {
+                        null
+                    }
+                }
+                .distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    fun resolveEffectiveDnsServers(
+        filesDir: File? = null,
+        context: Context? = null,
+        dnsOverride: List<String>? = null,
+        prefixDir: File? = null
+    ): List<String> {
+        val raw = when {
+            dnsOverride != null && dnsOverride.isNotEmpty() -> dnsOverride
+            context != null -> {
+                val fromCm = AndroidHostDnsSync.readLiveHostIpv4Dns(context)
+                if (fromCm.isNotEmpty()) fromCm
+                else if (filesDir != null) readResolvConfIpv4Nameservers(File(filesDir, AndroidHostDnsSync.RESOLV_CONF_FILENAME))
+                else emptyList()
+            }
+            filesDir != null -> {
+                val hostResolv = readResolvConfIpv4Nameservers(File(filesDir, AndroidHostDnsSync.RESOLV_CONF_FILENAME))
+                if (hostResolv.isNotEmpty()) hostResolv
+                else readResolvConfIpv4Nameservers(File(filesDir, "bionic_arm64_sysroot/etc/resolv.conf"))
+            }
+            prefixDir != null -> readResolvConfIpv4Nameservers(File(prefixDir, "drive_c/windows/system32/drivers/etc/resolv.conf"))
+            else -> emptyList()
+        }
+        val ordered = LinkedHashSet<String>()
+        raw.forEach { if (it.isNotBlank()) ordered.add(it.trim()) }
+        DEFAULT_FALLBACK_DNS.forEach { ordered.add(it) }
+        return ordered.toList()
+    }
+
     /**
-     * Generates `<bionicSysroot>/etc/resolv.conf` from active Android DNS (`ConnectivityManager`),
-     * always appending `1.1.1.1` and `8.8.8.8` fallbacks so Wine/Steam/browsers resolve hostnames cleanly.
+     * Generates `<bionicSysroot>/etc/resolv.conf` from active Android DNS (`ConnectivityManager`
+     * or live `<filesDir>/resolv.conf` written by `AndroidHostDnsSync`), always appending reliable
+     * fallbacks so Wine/Steam/browsers resolve hostnames cleanly.
      */
     fun syncSysrootResolvConf(
         filesDir: File,
         context: Context? = null,
         dnsOverride: List<String>? = null
     ): Pair<File, List<String>> {
-        val liveDns = dnsOverride ?: if (context != null) {
-            AndroidHostDnsSync.readLiveHostIpv4Dns(context)
-        } else {
-            emptyList()
-        }
-        val ordered = LinkedHashSet<String>()
-        liveDns.forEach { if (it.isNotBlank()) ordered.add(it.trim()) }
-        ordered.add("1.1.1.1")
-        ordered.add("8.8.8.8")
-        val finalDns = ordered.toList()
+        val finalDns = resolveEffectiveDnsServers(
+            filesDir = filesDir,
+            context = context,
+            dnsOverride = dnsOverride
+        )
 
         val etcDir = File(filesDir, "bionic_arm64_sysroot/etc").apply { mkdirs() }
         val resolvFile = File(etcDir, "resolv.conf")
@@ -274,6 +336,48 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
             modules["ws2_32.so"] == true
     }
 
+    fun hasNetworkListManagerClsid(prefixDir: File?): Boolean {
+        if (prefixDir == null) return false
+        val systemReg = File(prefixDir, "system.reg")
+        if (!systemReg.isFile || systemReg.length() < 1024L) return false
+        return runCatching {
+            systemReg.bufferedReader(Charsets.UTF_8).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    if (line?.contains(CLSID_NETWORK_LIST_MANAGER, ignoreCase = true) == true) {
+                        return@use true
+                    }
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Performs a real TCP connect check against Valve's Steam update endpoint on port 443.
+     * Used strictly for live launch diagnostics (never fakes online status).
+     */
+    fun probeSteamEndpointTcp(timeoutMs: Int = 1800): Pair<Boolean, String> {
+        val targets = listOf(
+            "client-update.steamstatic.com" to 443,
+            "steampowered.com" to 443
+        )
+        var lastError = "unreachable"
+        for ((host, port) in targets) {
+            val result = runCatching {
+                java.net.Socket().use { socket ->
+                    socket.connect(java.net.InetSocketAddress(host, port), timeoutMs)
+                }
+                true
+            }
+            if (result.getOrDefault(false)) {
+                return true to "tcp_ok($host:$port)"
+            }
+            lastError = "${result.exceptionOrNull()?.javaClass?.simpleName ?: "err"}:${result.exceptionOrNull()?.message ?: host}"
+        }
+        return false to lastError
+    }
+
     fun applyNetworkEnvironment(
         filesDir: File,
         envMap: MutableMap<String, String>,
@@ -291,6 +395,7 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         }
         val (caFile, caCount) = ensureCaBundle(filesDir, caDirsOverride)
         val certsDir = caFile.parentFile ?: File(filesDir, "bionic_arm64_sysroot/etc/ssl/certs")
+        val certPemFile = File(filesDir, "bionic_arm64_sysroot/etc/ssl/cert.pem")
         val (resolvFile, dnsServers) = syncSysrootResolvConf(filesDir, context, dnsOverride)
         val hostsFile = syncSysrootHostsAndResolverSupport(filesDir)
         if (prefixDir != null && prefixDir.isDirectory) {
@@ -299,6 +404,7 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         val bionicNetVerified = verifyBionicNetworkStack(wineRoot)
 
         envMap["SSL_CERT_FILE"] = caFile.absolutePath
+        envMap["X509_CERT_FILE"] = caFile.absolutePath
         envMap["SSL_CERT_DIR"] = certsDir.absolutePath
         envMap["CURL_CA_BUNDLE"] = caFile.absolutePath
         envMap["WINE_SSL_CERT_FILE"] = caFile.absolutePath
@@ -311,8 +417,10 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         envMap["WINE_NSIPROXY_BIONIC"] = if (bionicNetVerified) "1" else "0"
 
         val tlsCaOk = caFile.isFile && caFile.length() > 128L && caCount > 0
+        val certPemOk = certPemFile.isFile && certPemFile.length() > 128L
         val gnutlsOk = hasGnutlsLibrary(filesDir, nativeLibraryDir)
-        val logLine = "[WINE-NET] tls_ca=${if (tlsCaOk) "OK" else "MISSING"} (certs=$caCount) gnutls=${if (gnutlsOk) "OK" else "MISSING"} bionic_dns=${if (bionicNetVerified) "OK" else "UNVERIFIED"} dns=${dnsServers.joinToString(",")}"
+        val netprofmRegistered = hasNetworkListManagerClsid(prefixDir)
+        val logLine = "[WINE-NET] tls_ca=${if (tlsCaOk) "OK" else "MISSING"} (certs=$caCount) cert_pem=${if (certPemOk) "OK" else "MISSING"} gnutls=${if (gnutlsOk) "OK" else "MISSING"} bionic_dns=${if (bionicNetVerified) "OK" else "UNVERIFIED"} netprofm=${if (netprofmRegistered) "OK" else "UNREG"} dns=${dnsServers.joinToString(",")}"
         return WineNetworkDiagnosticResult(
             caBundleFile = caFile,
             tlsCaOk = tlsCaOk,
@@ -320,21 +428,89 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
             resolvConfFile = resolvFile,
             dnsServers = dnsServers,
             gnutlsOk = gnutlsOk,
-            logLine = logLine
+            logLine = logLine,
+            certPemOk = certPemOk,
+            netprofmRegistered = netprofmRegistered
         )
+    }
+
+    private fun upsertIniSectionValues(
+        content: String,
+        sectionHeader: String,
+        entries: Map<String, String>
+    ): Pair<String, Boolean> {
+        val headerNorm = sectionHeader.lowercase()
+        val lines = content.split("\n").toMutableList()
+        var sectionStart = -1
+        var sectionEnd = lines.size
+        for (i in lines.indices) {
+            val trimmed = lines[i].trim()
+            if (sectionStart < 0) {
+                if (trimmed.startsWith("[") && trimmed.substringBefore("]").trim().lowercase() == headerNorm.removePrefix("[").removeSuffix("]")) {
+                    sectionStart = i
+                }
+            } else if (trimmed.startsWith("[")) {
+                sectionEnd = i
+                break
+            }
+        }
+        if (sectionStart < 0) {
+            val sep = if (content.endsWith("\n") || content.isEmpty()) "\n" else "\n\n"
+            val block = buildString {
+                append(sep)
+                appendLine(sectionHeader)
+                entries.forEach { (k, v) -> appendLine("\"$k\"=$v") }
+            }
+            return (content + block) to true
+        }
+        var changed = false
+        val seenKeys = HashSet<String>()
+        for (i in (sectionStart + 1) until sectionEnd) {
+            val trimmed = lines[i].trim()
+            if (!trimmed.startsWith("\"")) continue
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx <= 1) continue
+            val rawKey = trimmed.substring(1, eqIdx - 1)
+            val matchKey = entries.keys.firstOrNull { it.equals(rawKey, ignoreCase = true) } ?: continue
+            seenKeys.add(matchKey)
+            val desiredLine = "\"$matchKey\"=${entries[matchKey]}"
+            if (trimmed != desiredLine) {
+                lines[i] = desiredLine
+                changed = true
+            }
+        }
+        val missing = entries.filterKeys { it !in seenKeys }
+        if (missing.isNotEmpty()) {
+            var insertAt = sectionEnd
+            while (insertAt > sectionStart + 1 && lines[insertAt - 1].isBlank()) {
+                insertAt--
+            }
+            missing.entries.toList().asReversed().forEach { (k, v) ->
+                lines.add(insertAt, "\"$k\"=$v")
+            }
+            changed = true
+        }
+        return if (changed) lines.joinToString("\n") to true else content to false
     }
 
     fun configureInternetSettingsRegistry(
         prefixDir: File,
-        dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8")
+        dnsServers: List<String>? = null,
+        filesDir: File? = null
     ) {
         if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) return
-        seedWindowsNetworkEtcFiles(prefixDir, dnsServers)
+        val resolvedDns = resolveEffectiveDnsServers(
+            filesDir = filesDir,
+            dnsOverride = dnsServers,
+            prefixDir = prefixDir
+        )
+        seedWindowsNetworkEtcFiles(prefixDir, resolvedDns)
 
         val userReg = File(prefixDir, "user.reg")
         if (userReg.isFile && userReg.length() > 0L) {
             runCatching {
-                var content = userReg.readText(Charsets.UTF_8)
+                val original = userReg.readText(Charsets.UTF_8)
+                var content = original
                 var changed = false
                 if (content.contains("\"GlobalUserOffline\"=dword:00000001")) {
                     content = content.replace("\"GlobalUserOffline\"=dword:00000001", "\"GlobalUserOffline\"=dword:00000000")
@@ -344,16 +520,20 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
                     content = content.replace("\"ProxyEnable\"=dword:00000001", "\"ProxyEnable\"=dword:00000000")
                     changed = true
                 }
-                if (!content.contains("GlobalUserOffline") || !content.contains("ProxyEnable")) {
-                    val patch = "\n[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings]\n" +
-                        "\"GlobalUserOffline\"=dword:00000000\n" +
-                        "\"ProxyEnable\"=dword:00000000\n" +
-                        "\"EnableHttp1_1\"=dword:00000001\n" +
-                        "\"SecureProtocols\"=dword:00000a80\n"
-                    content += patch
-                    changed = true
-                }
-                if (changed) {
+                val (updated, sectionChanged) = upsertIniSectionValues(
+                    content = content,
+                    sectionHeader = "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings]",
+                    entries = linkedMapOf(
+                        "GlobalUserOffline" to "dword:00000000",
+                        "ProxyEnable" to "dword:00000000",
+                        "AutoDetect" to "dword:00000000",
+                        "EnableHttp1_1" to "dword:00000001",
+                        "SecureProtocols" to "dword:$SECURE_PROTOCOLS_TLS_1_0_TO_1_3"
+                    )
+                )
+                content = updated
+                changed = changed || sectionChanged
+                if (changed && content != original) {
                     ContainerLockManager.unlinkBeforeWrite(userReg)
                     ContainerLockManager.atomicWriteText(userReg, content, Charsets.UTF_8)
                 }
@@ -363,15 +543,46 @@ xy0Sy6scTHAHoT0KMM0VjU/43dSMUBUc71DuxC73/OlS8pF94G3VNTCO8Lg8kL1w
         val systemReg = File(prefixDir, "system.reg")
         if (systemReg.isFile && systemReg.length() > 0L) {
             runCatching {
-                val sysContent = systemReg.readText(Charsets.UTF_8)
-                if (!sysContent.contains("Services\\\\Tcpip\\\\Parameters", ignoreCase = true)) {
-                    val dnsValue = dnsServers.joinToString(" ")
-                    val tcpipPatch = "\n[System\\\\CurrentControlSet\\\\Services\\\\Tcpip\\\\Parameters]\n" +
-                        "\"EnableDNS\"=dword:00000001\n" +
-                        "\"NameServer\"=\"$dnsValue\"\n" +
-                        "\"DhcpNameServer\"=\"$dnsValue\"\n"
+                val original = systemReg.readText(Charsets.UTF_8)
+                var content = original
+                var changed = false
+                val dnsValue = resolvedDns.joinToString(" ")
+                val sections = listOf(
+                    "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings\\\\WinHttp]" to linkedMapOf(
+                        "DefaultSecureProtocols" to "dword:$SECURE_PROTOCOLS_TLS_1_0_TO_1_3"
+                    ),
+                    "[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings\\\\WinHttp]" to linkedMapOf(
+                        "DefaultSecureProtocols" to "dword:$SECURE_PROTOCOLS_TLS_1_0_TO_1_3"
+                    ),
+                    "[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings]" to linkedMapOf(
+                        "GlobalUserOffline" to "dword:00000000",
+                        "ProxyEnable" to "dword:00000000",
+                        "AutoDetect" to "dword:00000000",
+                        "EnableHttp1_1" to "dword:00000001",
+                        "SecureProtocols" to "dword:$SECURE_PROTOCOLS_TLS_1_0_TO_1_3"
+                    ),
+                    "[System\\\\CurrentControlSet\\\\Control\\\\SecurityProviders\\\\SCHANNEL\\\\Protocols\\\\TLS 1.2\\\\Client]" to linkedMapOf(
+                        "Enabled" to "dword:00000001",
+                        "DisabledByDefault" to "dword:00000000"
+                    ),
+                    "[System\\\\CurrentControlSet\\\\Control\\\\SecurityProviders\\\\SCHANNEL\\\\Protocols\\\\TLS 1.3\\\\Client]" to linkedMapOf(
+                        "Enabled" to "dword:00000001",
+                        "DisabledByDefault" to "dword:00000000"
+                    ),
+                    "[System\\\\CurrentControlSet\\\\Services\\\\Tcpip\\\\Parameters]" to linkedMapOf(
+                        "EnableDNS" to "dword:00000001",
+                        "NameServer" to "\"$dnsValue\"",
+                        "DhcpNameServer" to "\"$dnsValue\""
+                    )
+                )
+                for ((header, entries) in sections) {
+                    val (updated, secChanged) = upsertIniSectionValues(content, header, entries)
+                    content = updated
+                    changed = changed || secChanged
+                }
+                if (changed && content != original) {
                     ContainerLockManager.unlinkBeforeWrite(systemReg)
-                    ContainerLockManager.atomicWriteText(systemReg, sysContent + tcpipPatch, Charsets.UTF_8)
+                    ContainerLockManager.atomicWriteText(systemReg, content, Charsets.UTF_8)
                 }
             }
         }

@@ -478,7 +478,9 @@ fun SnapLinuxX11DesktopViewer(
             (session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING ||
                 session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION)
         ) {
-            delay(220L)
+            delay(
+                if (session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION) 420L else 200L
+            )
             SnapLinuxDesktopSessionManager.applyAutoFitResolution(
                 viewportWidthPx = viewportHostSize.width,
                 viewportHeightPx = viewportHostSize.height

@@ -1117,6 +1117,26 @@ class WineContainerProcessManager(
                 appendLog(stream, line)
             }
         }
+        val bootNetDiag = WineNetworkBridgeManager.applyNetworkEnvironment(
+            filesDir = context.filesDir,
+            envMap = env,
+            context = context,
+            nativeLibraryDir = nativeLibDir,
+            prefixDir = prefixDir,
+            wineRoot = readyWineRootfs
+        )
+        WineNetworkBridgeManager.configureInternetSettingsRegistry(
+            prefixDir = prefixDir,
+            dnsServers = bootNetDiag.dnsServers,
+            filesDir = context.filesDir
+        )
+        appendLog(if (bootNetDiag.gnutlsOk && bootNetDiag.tlsCaOk) "SYSTEM" else "STDERR", bootNetDiag.logLine)
+        if (!bootNetDiag.gnutlsOk) {
+            appendLog(
+                "STDERR",
+                "[WINE-NET-WARN] libgnutls.so.30 missing — WinHTTP/WinINet HTTPS apps (Steam, installers) may report offline even while Firefox works."
+            )
+        }
         val bionicNetOk = WineNetworkBridgeManager.verifyBionicNetworkStack(readyWineRootfs)
         val hidOk = listOf(
             "lib/wine/aarch64-unix",
@@ -1281,6 +1301,13 @@ class WineContainerProcessManager(
         WineEngineFutureGuard.ensureWindowsShellFoldersAndDrives(
             prefixDir = prefixDir,
             androidDownloadsDir = downloadsDir
+        )
+
+        val bootAccount = WineUserAccountManager.resolveAccount(wineCfg)
+        WineUserAccountManager.applyAccountEnv(env, bootAccount, prefixDir)
+        appendLog(
+            "SYSTEM",
+            "[WINE-ACCOUNT] Active user=${bootAccount.domain}\\${bootAccount.username} passwordless=${bootAccount.passwordless} autoFill=${bootAccount.autoFillUsername}"
         )
 
         env.putIfAbsent("TZ", java.util.TimeZone.getDefault().id)
@@ -1479,9 +1506,15 @@ class WineContainerProcessManager(
                 )
             }
             uacLiveRegSyncedPrefixes.remove(prefixDir.absolutePath)
+            val postBootAccount = WineUserAccountManager.resolveAccount(wineCfg)
+            WineUserAccountManager.upsertWinlogonInSystemReg(prefixDir, postBootAccount)
+            WineUserAccountManager.writeLiveUacAndAccountRegFile(prefixDir, postBootAccount)
             if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = vulkanTierActive)) {
                 appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg/system.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
-                appendLog("SYSTEM", "[WINE-UAC-BYPASS] Verified UAC/installer-detection bypass policies (EnableLUA=0, EnableInstallerDetection=0, RunAsInvoker)")
+                appendLog(
+                    "SYSTEM",
+                    "[WINE-UAC-BYPASS] Verified UAC/Winlogon policies (user=${postBootAccount.domain}\\${postBootAccount.username}, passwordless=${postBootAccount.passwordless}, EnableLUA=0, RunAsInvoker=${postBootAccount.passwordless})"
+                )
             }
             val displayConfigDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
                 prefixDir = prefixDir,
@@ -2659,7 +2692,7 @@ class WineContainerProcessManager(
                 ProtonRuntimeAuditor.RuntimeKind.PROTON_10,
                 ProtonRuntimeAuditor.RuntimeKind.PROTON_11
             )
-            WineNetworkBridgeManager.applyNetworkEnvironment(
+            val execNetDiag = WineNetworkBridgeManager.applyNetworkEnvironment(
                 filesDir = context.filesDir,
                 envMap = builtEnv,
                 context = context,
@@ -2667,7 +2700,20 @@ class WineContainerProcessManager(
                 prefixDir = prefixDir,
                 wineRoot = readyWineRootfs
             )
-            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
+            WineNetworkBridgeManager.configureInternetSettingsRegistry(
+                prefixDir = prefixDir,
+                dnsServers = execNetDiag.dnsServers,
+                filesDir = context.filesDir
+            )
+            appendLog(if (execNetDiag.gnutlsOk && execNetDiag.tlsCaOk) "SYSTEM" else "STDERR", execNetDiag.logLine)
+            val execBaseName = guestExecutable.replace('\\', '/').substringAfterLast('/').lowercase()
+            if (execBaseName == "steam.exe" || execBaseName.startsWith("steamsetup")) {
+                val (tcpOk, tcpDetail) = WineNetworkBridgeManager.probeSteamEndpointTcp()
+                appendLog(
+                    if (tcpOk) "SYSTEM" else "STDERR",
+                    "[WINE-STEAM-NET] host_cdn=$tcpOk ($tcpDetail) cert_pem=${execNetDiag.certPemOk} gnutls=${execNetDiag.gnutlsOk} netprofm=${execNetDiag.netprofmRegistered}"
+                )
+            }
             WineAudioBridgeServer.start { line -> appendLog("SYSTEM", line) }
             val execAudioCfg = WineAudioBridgeServer.configureAudioEnvironmentAndRegistry(
                 filesDir = context.filesDir,
@@ -2817,12 +2863,12 @@ class WineContainerProcessManager(
             if (execX11Audit.repairedActions.isNotEmpty() || execX11Audit.missingCritical.isNotEmpty()) {
                 appendLog(if (execX11Audit.missingCritical.isEmpty()) "SYSTEM" else "STDERR", execX11Audit.logLine)
             }
-            builtEnv["__COMPAT_LAYER"] = WineLaunchSpecBuilder.appendCompatLayerToken(
-                builtEnv["__COMPAT_LAYER"],
-                "RunAsInvoker"
-            )
+            val execAccount = WineUserAccountManager.resolveAccount(wineCfg)
+            WineUserAccountManager.applyAccountEnv(builtEnv, execAccount, prefixDir)
             if (WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
                 WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = execVulkanActive)
+                WineUserAccountManager.upsertWinlogonInSystemReg(prefixDir, execAccount)
+                WineUserAccountManager.writeLiveUacAndAccountRegFile(prefixDir, execAccount)
                 val preExecDisplayDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
                     prefixDir = prefixDir,
                     screenSize = wineCfg.screenSize,
@@ -2845,7 +2891,8 @@ class WineContainerProcessManager(
                                 prefixDir = prefixDir,
                                 translatorBinaryForCmd = translatorBinaryForCmd,
                                 wineBin = wineBin,
-                                baseEnv = envSnapshot
+                                baseEnv = envSnapshot,
+                                account = execAccount
                             )
                         }
                     } else {
@@ -2853,7 +2900,8 @@ class WineContainerProcessManager(
                             prefixDir = prefixDir,
                             translatorBinaryForCmd = translatorBinaryForCmd,
                             wineBin = wineBin,
-                            baseEnv = builtEnv
+                            baseEnv = builtEnv,
+                            account = execAccount
                         )
                     }
                 }
@@ -3068,56 +3116,104 @@ class WineContainerProcessManager(
         cleanupAfterExit()
     }
 
-    private fun syncLiveWineUacBypassViaRegExe(
+    private fun runWineRegCommand(
         prefixDir: File,
         translatorBinaryForCmd: File,
         wineBin: File,
-        baseEnv: Map<String, String>
-    ) {
-        if (!uacLiveRegSyncedPrefixes.add(prefixDir.absolutePath)) return
-        val startMs = System.currentTimeMillis()
-        val regBatch = buildList {
-            val regKeys = listOf(
-                """HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System""",
-                """HKLM\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Policies\System"""
-            )
-            regKeys.forEach { regKey ->
-                WineContainerConfigStore.UAC_BYPASS_POLICY_ENTRIES.forEach { (name, rawVal) ->
-                    val dwordVal = rawVal.substringAfter("dword:", "0").toIntOrNull(16) ?: 0
-                    add("""reg.exe add "$regKey" /v $name /t REG_DWORD /d $dwordVal /f >nul 2>&1""")
-                }
-            }
-            add("""reg.exe add "HKCU\Environment" /v __COMPAT_LAYER /t REG_SZ /d RunAsInvoker /f >nul 2>&1""")
-        }.joinToString(" & ")
-        val cmd = buildArchRoutedWineCommand(translatorBinaryForCmd, wineBin, listOf("cmd.exe", "/c", regBatch))
-        runCatching {
-            val pb = ProcessBuilder(cmd)
-            pb.directory(prefixDir)
-            pb.environment().apply {
-                clear()
-                putAll(baseEnv)
-                put("WINEDEBUG", "-all")
+        baseEnv: Map<String, String>,
+        account: WineUserAccount,
+        regArgs: List<String>,
+        timeoutSec: Long = 10L
+    ): Pair<Int, String> {
+        val cmd = buildArchRoutedWineCommand(translatorBinaryForCmd, wineBin, regArgs)
+        val pb = ProcessBuilder(cmd)
+        pb.directory(prefixDir)
+        pb.environment().apply {
+            clear()
+            putAll(baseEnv)
+            put("WINEDEBUG", "-all")
+            if (account.passwordless) {
                 put(
                     "__COMPAT_LAYER",
                     WineLaunchSpecBuilder.appendCompatLayerToken(baseEnv["__COMPAT_LAYER"], "RunAsInvoker")
                 )
             }
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            val drainer = Thread {
-                runCatching { proc.inputStream.bufferedReader().use { it.readText() } }
-            }.apply {
-                isDaemon = true
-                start()
+        }
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        val outputRef = java.util.concurrent.atomic.AtomicReference("")
+        val drainer = Thread {
+            runCatching {
+                outputRef.set(proc.inputStream.bufferedReader().use { it.readText() })
             }
-            val finished = proc.waitFor(8L, java.util.concurrent.TimeUnit.SECONDS)
-            if (!finished) {
-                runCatching { proc.destroyForcibly() }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        val finished = proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) {
+            runCatching { proc.destroyForcibly() }
+        }
+        runCatching { drainer.join(250L) }
+        val rc = if (finished) proc.exitValue() else -1
+        val snippet = stripAnsiControlSequences(outputRef.get())
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isBox64DynarecNoise(it) }
+            .take(2)
+            .joinToString(" | ")
+            .take(180)
+        return rc to snippet
+    }
+
+    private fun syncLiveWineUacBypassViaRegExe(
+        prefixDir: File,
+        translatorBinaryForCmd: File,
+        wineBin: File,
+        baseEnv: Map<String, String>,
+        account: WineUserAccount = WineUserAccount()
+    ) {
+        if (!uacLiveRegSyncedPrefixes.add(prefixDir.absolutePath)) return
+        val startMs = System.currentTimeMillis()
+        runCatching {
+            val regFile = WineUserAccountManager.writeLiveUacAndAccountRegFile(prefixDir, account)
+            val (importRc, importDetail) = runWineRegCommand(
+                prefixDir = prefixDir,
+                translatorBinaryForCmd = translatorBinaryForCmd,
+                wineBin = wineBin,
+                baseEnv = baseEnv,
+                account = account,
+                regArgs = WineUserAccountManager.buildRegImportArgs(regFile),
+                timeoutSec = 10L
+            )
+            var effectiveRc = importRc
+            var detail = importDetail
+            if (importRc != 0 && account.passwordless) {
+                // Fallback: write HKCU\Environment directly without cmd.exe chaining so RunAsInvoker is live
+                val (hkcuRc, hkcuDetail) = runWineRegCommand(
+                    prefixDir = prefixDir,
+                    translatorBinaryForCmd = translatorBinaryForCmd,
+                    wineBin = wineBin,
+                    baseEnv = baseEnv,
+                    account = account,
+                    regArgs = listOf(
+                        "reg.exe", "add", """HKCU\Environment""",
+                        "/v", "__COMPAT_LAYER", "/t", "REG_SZ", "/d", "RunAsInvoker", "/f"
+                    ),
+                    timeoutSec = 6L
+                )
+                effectiveRc = hkcuRc
+                detail = listOfNotNull(
+                    importDetail.takeIf { it.isNotBlank() }?.let { "import=$importRc:$it" },
+                    hkcuDetail.takeIf { it.isNotBlank() }?.let { "hkcu=$hkcuRc:$it" }
+                ).joinToString(" ; ")
             }
-            runCatching { drainer.join(250L) }
-            val rc = if (finished) proc.exitValue() else -1
             val elapsed = System.currentTimeMillis() - startMs
-            appendLog("SYSTEM", "[WINE-UAC-BYPASS] Synced live wineserver UAC bypass policies (exit=$rc, ${elapsed}ms)")
+            val suffix = if (detail.isNotBlank() && effectiveRc != 0) " [$detail]" else ""
+            appendLog(
+                "SYSTEM",
+                "[WINE-UAC-BYPASS] Synced live wineserver UAC/account policies via reg.exe import (user=${account.domain}\\${account.username}, passwordless=${account.passwordless}, exit=$effectiveRc, ${elapsed}ms)$suffix"
+            )
         }.onFailure { err ->
             uacLiveRegSyncedPrefixes.remove(prefixDir.absolutePath)
             appendLog("SYSTEM", "[WINE-UAC-BYPASS] Live wineserver UAC policy sync skipped (${err.message})")

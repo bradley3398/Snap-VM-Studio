@@ -921,7 +921,11 @@ data class WineContainerConfig(
     val autoHighDpiScaling: Boolean = true,
     // Per-container Wine/Proton runtime pinning (empty = follow global selected slot)
     val preferredBionicRuntime: String = "",
-    val preferredRuntimeVersionLabel: String = ""
+    val preferredRuntimeVersionLabel: String = "",
+    // Windows User Account & Passwordless Execution (replaces synthetic LOCALHOST\xuser fallback)
+    val windowsUsername: String = "",
+    val passwordlessAccount: Boolean = true,
+    val autoFillUsername: Boolean = true
 ) {
     fun resolvedPinnedRuntimeOption(): BionicWineRuntimeOption? =
         preferredBionicRuntime.trim().takeIf { it.isNotEmpty() }?.let { BionicWineRuntimeOption.fromId(it) }
@@ -1673,6 +1677,14 @@ data class WineContainerConfig(
         }
         env["WINEDLLOVERRIDES"] = overrideParts.joinToString(";")
 
+        // 5b. Windows User Account identity & passwordless UAC bypass (replaces LOCALHOST\xuser)
+        val account = WineUserAccountManager.resolveAccount(this)
+        WineUserAccountManager.applyAccountEnv(
+            env = env,
+            account = account,
+            prefixDir = prefixDir.takeIf { prefixDir.path.isNotBlank() && prefixDir.isDirectory }
+        )
+
         // DXVK / VKD3D / WineD3D-Vulkan cache & async tuning (isolated per driver + wrapper)
         val isDxvkFamily = dxWrapper == WineDxWrapperOption.DXVK_GPLASYNC ||
             dxWrapper == WineDxWrapperOption.DXVK_SAREK ||
@@ -1944,6 +1956,9 @@ data class WineContainerConfig(
         put("autoHighDpiScaling", autoHighDpiScaling)
         put("preferredBionicRuntime", preferredBionicRuntime)
         put("preferredRuntimeVersionLabel", preferredRuntimeVersionLabel)
+        put("windowsUsername", windowsUsername)
+        put("passwordlessAccount", passwordlessAccount)
+        put("autoFillUsername", autoFillUsername)
     }
 }
 
@@ -2629,6 +2644,8 @@ object WineContainerConfigStore {
         val softwareHubDir = File(driveCDir, "SnapVM_Software").apply { mkdirs() }
         File(driveCDir, "SnapVM_Apps").mkdirs()
         File(driveCDir, "users/Public/Downloads").mkdirs()
+        val resolvedAccount = WineUserAccountManager.resolveAccount(config)
+        WineUserAccountManager.ensureUserProfileDirectories(prefixDir, resolvedAccount)
         if (config.virtualPdfPrinterEnabled) {
             File(driveCDir, "users/Public/Documents/Printed_PDFs").mkdirs()
             File(driveCDir, "users/root/Documents/Printed_PDFs").mkdirs()
@@ -2868,9 +2885,12 @@ object WineContainerConfigStore {
         // 3b. Automatically write/merge Branded Wallpaper, Theme, Dark Mode, Controller & Workstation keys
         //     directly into Wine's live native `user.reg` when allowed (skipped prior to first-boot wineboot --init).
         if (writeUserReg && WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
+            val resolvedAccount = WineUserAccountManager.resolveAccount(config)
             upsertWineUserReg(prefixDir, config, virtualDesktopEnabled = virtualDesktopEnabled, context = context)
+            WineUserAccountManager.upsertWinlogonInSystemReg(prefixDir, resolvedAccount)
+            WineUserAccountManager.writeLiveUacAndAccountRegFile(prefixDir, resolvedAccount)
             WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
-            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
+            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir, filesDir = filesDir)
             WineOleShortcutShim.suppressOleErrorsInRegistry(prefixDir)
             WineAudioBridgeServer.syncWineAudioDriverRegistry(prefixDir, config)
         }
@@ -3029,6 +3049,9 @@ object WineContainerConfigStore {
                 "Courier New" to "\"Liberation Mono\"",
                 "Segoe UI" to "\"Liberation Sans\"",
                 "Times New Roman" to "\"Liberation Serif\""
+            ),
+            "Environment" to WineUserAccountManager.buildUserRegEnvironmentEntries(
+                WineUserAccountManager.resolveAccount(config)
             )
         )
 
@@ -4198,7 +4221,10 @@ object WineContainerConfigStore {
             mediaBackend = obj.optString("mediaBackend", "AUTO"),
             autoHighDpiScaling = obj.optBoolean("autoHighDpiScaling", true),
             preferredBionicRuntime = obj.optString("preferredBionicRuntime", ""),
-            preferredRuntimeVersionLabel = obj.optString("preferredRuntimeVersionLabel", "")
+            preferredRuntimeVersionLabel = obj.optString("preferredRuntimeVersionLabel", ""),
+            windowsUsername = obj.optString("windowsUsername", ""),
+            passwordlessAccount = obj.optBoolean("passwordlessAccount", true),
+            autoFillUsername = obj.optBoolean("autoFillUsername", true)
         )
     }
 

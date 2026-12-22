@@ -118,8 +118,9 @@ object WineAppCompatShims {
             }
 
             lowName == "steam.exe" || lowName == "steamwebhelper.exe" ||
-                lowName == "steamservice.exe" || lowName == "steamerrorreporter.exe" -> {
-                profileName = "Steam CEF Client"
+                lowName == "steamservice.exe" || lowName == "steamerrorreporter.exe" ||
+                lowName == "steamsetup.exe" || (lowName.startsWith("steamsetup") && lowName.endsWith(".exe")) -> {
+                profileName = if (lowName.startsWith("steamsetup")) "Steam Online Installer" else "Steam CEF Client"
                 extraEnv["BOX64_DYNAREC_STRONGMEM"] = "1"
                 extraEnv["BOX64_DYNAREC_SAFEFLAGS"] = "2"
                 extraEnv["P11_KIT_NO_USER_CONFIG"] = "1"
@@ -127,12 +128,13 @@ object WineAppCompatShims {
                 extraEnv["WINHTTP_ONLINE"] = "1"
                 if (!caBundlePath.isNullOrBlank()) {
                     extraEnv["SSL_CERT_FILE"] = caBundlePath
+                    extraEnv["X509_CERT_FILE"] = caBundlePath
                     extraEnv["CURL_CA_BUNDLE"] = caBundlePath
                     extraEnv["WINE_SSL_CERT_FILE"] = caBundlePath
                 }
                 extraEnv["WINEDLLOVERRIDES"] = WineEngineFutureGuard.appendOverrideEntries(
                     extraEnv["WINEDLLOVERRIDES"],
-                    "winhttp,wininet,dnsapi,secur32,crypt32,schannel,ws2_32,iphlpapi=b;lsteamclient=b,n"
+                    "winhttp,wininet,dnsapi,secur32,crypt32,schannel,ws2_32,iphlpapi,netprofm=b;lsteamclient=b,n"
                 )
                 val steamFlags = if (lowName == "steam.exe") {
                     listOf(

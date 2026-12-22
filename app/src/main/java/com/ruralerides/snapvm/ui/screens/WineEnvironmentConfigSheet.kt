@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -93,6 +94,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -123,6 +125,7 @@ import com.ruralerides.snapvm.engine.WineGameControllerProfile
 import com.ruralerides.snapvm.engine.WineGpuDriverSource
 import com.ruralerides.snapvm.engine.WineGraphicsDriverOption
 import com.ruralerides.snapvm.engine.WineStartupSelectionOption
+import com.ruralerides.snapvm.engine.WineUserAccountManager
 import com.ruralerides.snapvm.engine.WineSyncPrimitiveOption
 import com.ruralerides.snapvm.engine.WineTranslatorOption
 import com.ruralerides.snapvm.engine.WineWindowManagerMode
@@ -930,6 +933,89 @@ internal fun WineGeneralTab(
             text = config.environmentType.cardSubtitle,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    // 2b. Windows User Account, Passwordless Mode & Auto-Fill Username (replaces LOCALHOST\xuser)
+    val localCtx = LocalContext.current
+    val resolvedWinAccount = remember(config.windowsUsername, config.wallpaperOwnerName, config.passwordlessAccount, config.autoFillUsername) {
+        WineUserAccountManager.resolveAccount(config)
+    }
+    var accountPasswordDraft by remember(config.containerId) {
+        mutableStateOf(
+            if (config.passwordlessAccount) "" else WineUserAccountManager.loadStoredPassword(localCtx, config.containerId)
+        )
+    }
+    WineSectionCard(title = "Windows User Account & Auto-Fill") {
+        OutlinedTextField(
+            value = config.windowsUsername,
+            onValueChange = { raw ->
+                val cleaned = raw.take(20)
+                val updated = config.copy(windowsUsername = cleaned)
+                onChange(updated)
+                WineUserAccountManager.saveDefaultAccount(
+                    localCtx,
+                    WineUserAccountManager.resolveAccount(updated)
+                )
+            },
+            label = { Text("Windows User Name") },
+            placeholder = { Text(WineUserAccountManager.suggestDefaultUsername(config.wallpaperOwnerName)) },
+            supportingText = {
+                Text("Active account: ${resolvedWinAccount.domain}\\${resolvedWinAccount.username}")
+            },
+            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("wine_account_username_input")
+        )
+        WineSwitchRow(
+            title = "Passwordless Account (Recommended)",
+            subtitle = "Enables AutoAdminLogon, RunAsInvoker & UAC bypass so app installers run without Run as prompts",
+            checked = config.passwordlessAccount,
+            testTag = "wine_toggle_passwordless_account",
+            onCheckedChange = { enabled ->
+                val updated = config.copy(passwordlessAccount = enabled)
+                if (enabled) {
+                    accountPasswordDraft = ""
+                    WineUserAccountManager.saveAccountPassword(localCtx, config.containerId, null, true)
+                }
+                onChange(updated)
+                WineUserAccountManager.saveDefaultAccount(
+                    localCtx,
+                    WineUserAccountManager.resolveAccount(updated)
+                )
+            }
+        )
+        if (!config.passwordlessAccount) {
+            OutlinedTextField(
+                value = accountPasswordDraft,
+                onValueChange = { pw ->
+                    accountPasswordDraft = pw
+                    WineUserAccountManager.saveAccountPassword(localCtx, config.containerId, pw, false)
+                },
+                label = { Text("Optional Account Password") },
+                supportingText = { Text("Stored privately on-device only; never written to logs or container.json.") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("wine_account_password_input")
+            )
+        }
+        WineSwitchRow(
+            title = "Auto-Fill Username in Viewer",
+            subtitle = "Shows a one-tap Fill User button in the Wine keyboard bar & menu for legacy Run as dialogs",
+            checked = config.autoFillUsername,
+            testTag = "wine_toggle_autofill_username",
+            onCheckedChange = { enabled ->
+                val updated = config.copy(autoFillUsername = enabled)
+                onChange(updated)
+                WineUserAccountManager.saveDefaultAccount(
+                    localCtx,
+                    WineUserAccountManager.resolveAccount(updated)
+                )
+            }
         )
     }
 

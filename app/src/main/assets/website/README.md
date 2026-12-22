@@ -2,7 +2,7 @@
 
 <img src="docs/assets/logo.png" alt="SnapVM Studio Logo" width="116" height="116" />
 
-# SnapVM Studio v73.0 (Build 73)
+# SnapVM Studio v79.0.0 (Build 79)
 
 ### Native ARM64, x86_64 & i386 QEMU 11.1.4, SnapCore/SnapUEFI & Non-QEMU Wine X11 Suite for Android
 
@@ -14,19 +14,19 @@
 [![License: GPL v2](https://img.shields.io/badge/License-GPL--2.0--only-34d399?style=for-the-badge&logo=gnu&logoColor=white)](LICENSE)
 [![Android 15–17 16KB](https://img.shields.io/badge/Android%2015--17-16%20KB%20Page%20Aligned-38bdf8?style=for-the-badge&logo=android&logoColor=white)](#16-kb-page-size-compliance-verification)
 
-[Official Desktop Website](https://bradley3398.github.io/Snap-VM-Studio/) • [Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v73.0 Features](#key-capabilities-in-v730) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source)
+[Official Desktop Website](https://bradley3398.github.io/Snap-VM-Studio/) • [Mobile App Site](https://bradley3398.github.io/Snap-VM-Studio/mobile.html) • [12 Real Device Screenshots](#real-device-screenshots-samsung-galaxy-s25) • [v79.0.0 Features](#key-capabilities-in-v7900) • [Hardware Matrix](#hardware-gpu-audio--bootloader-matrix) • [Build & Verify](#build-from-source)
 
 </div>
 
 ---
 
-**SnapVM Studio v73.0** runs desktop-class **Windows 7 (Aero Glass 3D)**, **Windows 10/11 ARM64 (with Virtual TPM 2.0 & Secure Boot)**, **Linux**, and **non-QEMU Box64/FEX-Emu Wine X11 containers** natively on Android 15–17 with **zero root** and **zero `proot`**. It bundles **134 16 KB page-aligned ARM64 native ELF shared libraries** plus `libbox64.so` and **87 authentic BIOS, EDK2/SnapUEFI (AAVMF/OVMF), iPXE, and VGA VBIOS firmware ROMs**.
+**SnapVM Studio v79.0.0** runs desktop-class **Windows 7 (Aero Glass 3D)**, **Windows 10/11 ARM64 (with Virtual TPM 2.0 & Secure Boot)**, **Linux**, and **non-QEMU Box64/FEX-Emu Wine X11 containers** natively on Android 15–17 with **zero root** and **zero `proot`**. It bundles **134 16 KB page-aligned ARM64 native ELF shared libraries** plus `libbox64.so` and **87 authentic BIOS, EDK2/SnapUEFI (AAVMF/OVMF), iPXE, and VGA VBIOS firmware ROMs**.
 
 ## Architecture At A Glance
 
 | Metric | Specification |
 | :--- | :--- |
-| **Release Version** | **v73.0** (`versionCode = 73`, Android `compileSdk 36.1`, `targetSdk 28`, `minSdk 24`) |
+| **Release Version** | **v79.0.0** (`versionCode = 79`, Android `compileSdk 36.1`, `targetSdk 28`, `minSdk 24`) |
 | **Virtualization Core** | **QEMU 11.1.4** (`aarch64`, `x86_64`, `i386`, `qemu-img`) + **SnapCore / SnapAccel** (1–16 vCPU SMP, Virtual TPM 2.0, Secure Boot) + **AVF Microdroid EL2** |
 | **Wine Containers (Zero QEMU)** | **SnapVM X11 Server (`127.0.0.1:0`)** + **Box64 / WoWBox64 / FEX-Emu** + **Adreno Turnip / Mesa Zink / DXVK** (never routes through QEMU) |
 | **Custom Firmware & Drivers** | **SnapUEFI Studio** (persistent NVRAM, legacy `0x7C00` BIOS/MBR, debugger, COM1 serial) + **SnapDrivers Studio** (ARM64 & x64) |
@@ -39,7 +39,7 @@
 
 ---
 
-## Key Capabilities in v73.0
+## Key Capabilities in v79.0.0
 
 ### Non-QEMU Wine X11 Engine (Box64 / WoWBox64 / FEX-Emu)
 - **True Zero-QEMU Execution**: Wine containers execute directly through native `libbox64.so` Dynarec / FEX-Emu + Android Bionic Vanilla Wine (`x86_64` `.wcp` container packages + local `.wcp` importer) & Proton 9.0, streaming into the built-in loopback **`SnapVM X11`** server (`DISPLAY=127.0.0.1:0`) with 3-layer Installed Apps Start Menu discovery, Browser/Electron compatibility shims, TLS CA & DNS network bridge, and Wine Software Hub — zero `proot`, zero QEMU dependency.

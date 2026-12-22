@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -191,6 +192,7 @@ import com.ruralerides.snapvm.engine.WineLivePerfMetrics
 import com.ruralerides.snapvm.engine.WineShortcutPin
 import com.ruralerides.snapvm.engine.WineShortcutStore
 import com.ruralerides.snapvm.engine.WineToolsLauncher
+import com.ruralerides.snapvm.engine.WineUserAccountManager
 import com.ruralerides.snapvm.engine.WineWindowSummary
 import com.ruralerides.snapvm.engine.WinlatorSysrootProvisioner
 import com.ruralerides.snapvm.engine.WinlatorXServer
@@ -464,6 +466,11 @@ fun WineContainerViewerScreen(
                 }
             }
         }
+    }
+
+    val activeWineAccount = remember(activeVm.id, configRefreshTick, showSoftKeyboardBar, showMoreControlsMenu, showFullscreenMoreMenu) {
+        val cfg = runCatching { WineContainerConfigStore.loadOrCreate(context, activeVm) }.getOrNull()
+        if (cfg != null) WineUserAccountManager.resolveAccount(cfg) else WineUserAccountManager.loadDefaultAccount(context)
     }
 
     // Probe live Wine readiness using the exact same resolver as the launch pipeline
@@ -812,7 +819,9 @@ fun WineContainerViewerScreen(
                             onCaptureScreenshot = {
                                 val bmp = runCatching { wineX11Frame?.asAndroidBitmap() }.getOrNull()
                                 onCaptureScreenshotPng(bmp)
-                            }
+                            },
+                            autoFillUsername = activeWineAccount.username.takeIf { activeWineAccount.autoFillUsername },
+                            onAutoFillUsername = { onTypeTextToWine(activeWineAccount.username) }
                         )
                     }
 
@@ -1426,7 +1435,9 @@ fun WineContainerViewerScreen(
                                                     onCaptureScreenshot = {
                                                         val bmp = runCatching { wineX11Frame.asAndroidBitmap() }.getOrNull()
                                                         onCaptureScreenshotPng(bmp)
-                                                    }
+                                                    },
+                                                    autoFillUsername = activeWineAccount.username.takeIf { activeWineAccount.autoFillUsername },
+                                                    onAutoFillUsername = { onTypeTextToWine(activeWineAccount.username) }
                                                 )
                                             }
                                             IconButton(
@@ -2158,7 +2169,9 @@ fun WineContainerViewerScreen(
                 DesktopQuickKeysRow(
                     onSendKey = onSendKey,
                     onSendKeyWithModifiers = onSendKeyWithModifiers,
-                    scope = scope
+                    scope = scope,
+                    autoFillUsername = activeWineAccount.username.takeIf { activeWineAccount.autoFillUsername },
+                    onAutoFillUsername = { onTypeTextToWine(activeWineAccount.username) }
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2717,7 +2730,9 @@ private fun WineQuickControlsDropdown(
     onOpenSoftwareCatalog: () -> Unit,
     onEnterPipMode: () -> Unit,
     onOpenPowerInspector: () -> Unit = {},
-    onCaptureScreenshot: () -> Unit = {}
+    onCaptureScreenshot: () -> Unit = {},
+    autoFillUsername: String? = null,
+    onAutoFillUsername: () -> Unit = {}
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -2743,6 +2758,14 @@ private fun WineQuickControlsDropdown(
             leadingIcon = { Icon(Icons.Default.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp)) },
             onClick = { onDismiss(); onToggleSoftKeyboardBar() }
         )
+        if (!autoFillUsername.isNullOrBlank()) {
+            DropdownMenuItem(
+                text = { Text("Fill User ($autoFillUsername)") },
+                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); onAutoFillUsername() },
+                modifier = Modifier.testTag("wine_viewer_autofill_user_menu_item")
+            )
+        }
         DropdownMenuItem(
             text = {
                 Text(
@@ -4263,7 +4286,9 @@ private fun WindowsAppsQuickLaunchSheet(
 private fun DesktopQuickKeysRow(
     onSendKey: (keysym: Int, down: Boolean) -> Unit,
     onSendKeyWithModifiers: (keysym: Int, ctrl: Boolean, alt: Boolean, shift: Boolean, superWin: Boolean) -> Unit,
-    scope: kotlinx.coroutines.CoroutineScope
+    scope: kotlinx.coroutines.CoroutineScope,
+    autoFillUsername: String? = null,
+    onAutoFillUsername: () -> Unit = {}
 ) {
     fun pulse(keysym: Int) {
         scope.launch {
@@ -4280,6 +4305,13 @@ private fun DesktopQuickKeysRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (!autoFillUsername.isNullOrBlank()) {
+            DesktopKeyChip(
+                label = "Fill: $autoFillUsername",
+                onClick = onAutoFillUsername,
+                testTag = "wine_viewer_autofill_user_chip"
+            )
+        }
         DesktopKeyChip("ESC", { pulse(0xFF1B) })
         DesktopKeyChip("TAB", { pulse(0xFF09) })
         DesktopKeyChip("WIN", { onSendKeyWithModifiers(0xFFEB, false, false, false, true) })
@@ -4307,12 +4339,18 @@ private fun DesktopQuickKeysRow(
 }
 
 @Composable
-private fun DesktopKeyChip(label: String, onClick: () -> Unit) {
+private fun DesktopKeyChip(
+    label: String,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
     Surface(
         shape = RoundedCornerShape(6.dp),
         color = Color(0xFF1E293B),
         border = BorderStroke(1.dp, Color(0xFF334155)),
         modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clickable(onClick = onClick)
             .heightIn(min = 36.dp)
     ) {

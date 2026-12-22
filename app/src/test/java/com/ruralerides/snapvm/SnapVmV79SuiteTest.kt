@@ -10,7 +10,13 @@ import com.ruralerides.snapvm.engine.SnapResourceFocusEngine
 import com.ruralerides.snapvm.engine.SnapVmWindowDecorator
 import com.ruralerides.snapvm.engine.UniversalDeviceProfileEngine
 import com.ruralerides.snapvm.engine.UniversalDeviceProfiler
+import com.ruralerides.snapvm.engine.WineAppCompatShims
+import com.ruralerides.snapvm.engine.WineContainerConfig
+import com.ruralerides.snapvm.engine.WineContainerConfigStore
+import com.ruralerides.snapvm.engine.WineNetworkBridgeManager
 import com.ruralerides.snapvm.engine.WineThemeRegistrySync
+import com.ruralerides.snapvm.engine.WineUserAccount
+import com.ruralerides.snapvm.engine.WineUserAccountManager
 import com.ruralerides.snapvm.ui.components.SnapLegalNotices
 import com.ruralerides.snapvm.ui.theme.OsVisualTheme
 import com.ruralerides.snapvm.ui.theme.themeTokensFor
@@ -237,6 +243,181 @@ class SnapVmV79SuiteTest {
             assertTrue("GPLv2_SOURCE_OFFER.md missing", File(repoRoot, "GPLv2_SOURCE_OFFER.md").isFile)
             assertTrue("QEMU 11.2.0 workflow missing", File(repoRoot, ".github/workflows/build-qemu-11-2-android.yml").isFile)
             assertTrue("QEMU 11.2.0 patches missing", File(repoRoot, "qemu-patches/11.2.0/0001-android-16kb-page-align.patch").isFile)
+        }
+    }
+
+    @Test
+    fun `WineUserAccountManager sanitizes usernames, enforces passwordless UAC bypass, and builds reg import cleanly`() {
+        assertEquals("SnapUser", WineUserAccountManager.sanitizeUsername("xuser"))
+        assertEquals("SnapUser", WineUserAccountManager.sanitizeUsername("CON"))
+        assertEquals("SnapUser", WineUserAccountManager.sanitizeUsername("   "))
+        assertEquals("Bradley", WineUserAccountManager.suggestDefaultUsername("Lord Bradley Callison"))
+        assertEquals("Alice_01", WineUserAccountManager.sanitizeUsername("Alice_01\\/?:"))
+
+        val cfg = WineContainerConfig(
+            containerId = 7,
+            windowsUsername = "GamerAlex",
+            passwordlessAccount = true,
+            autoFillUsername = true
+        )
+        assertEquals("GamerAlex", cfg.windowsUsername)
+        assertTrue(cfg.passwordlessAccount)
+        assertTrue(cfg.autoFillUsername)
+        val env = linkedMapOf<String, String>()
+        val tmpPrefix = Files.createTempDirectory("snapvm_wine_acct").toFile()
+        try {
+            val account = WineUserAccountManager.resolveAccount(cfg)
+            WineUserAccountManager.applyAccountEnv(env, account, tmpPrefix)
+            assertEquals("GamerAlex", env["USERNAME"])
+            assertEquals("GamerAlex", env["USER"])
+            assertEquals("LOCALHOST", env["USERDOMAIN"])
+            assertEquals("C:\\users\\GamerAlex", env["USERPROFILE"])
+            assertEquals("\\users\\GamerAlex", env["HOMEPATH"])
+            assertTrue(env["__COMPAT_LAYER"].orEmpty().contains("RunAsInvoker"))
+            assertTrue(File(tmpPrefix, "drive_c/users/GamerAlex/Desktop").isDirectory)
+
+            val regFile = WineUserAccountManager.writeLiveUacAndAccountRegFile(tmpPrefix, account)
+            val regText = regFile.readText(Charsets.UTF_8)
+            assertTrue(regText.contains("Windows Registry Editor Version 5.00"))
+            assertTrue(regText.contains("\"EnableLUA\"=dword:00000000"))
+            assertTrue(regText.contains("\"AutoAdminLogon\"=\"1\""))
+            assertTrue(regText.contains("\"DefaultUserName\"=\"GamerAlex\""))
+            assertTrue(regText.contains("\"__COMPAT_LAYER\"=\"RunAsInvoker\""))
+            assertTrue(regText.contains("\r\n"))
+
+            val importArgs = WineUserAccountManager.buildRegImportArgs(regFile)
+            assertEquals("reg.exe", importArgs[0])
+            assertEquals("import", importArgs[1])
+            assertTrue(importArgs[2].startsWith("Z:\\"))
+
+            // Password-protected account must not force AutoAdminLogon=1 or DefaultPassword=""
+            val lockedReg = WineUserAccountManager.buildLiveUacAndAccountRegFileContent(
+                WineUserAccount(username = "AdminBob", passwordless = false, autoFillUsername = true)
+            )
+            assertTrue(lockedReg.contains("\"AutoAdminLogon\"=\"0\""))
+            assertFalse(lockedReg.contains("\"DefaultPassword\"=\"\""))
+            assertFalse(lockedReg.contains("\"__COMPAT_LAYER\"=\"RunAsInvoker\""))
+
+            // Healthy system.reg Winlogon upsert
+            val sysReg = File(tmpPrefix, "system.reg")
+            sysReg.writeText(
+                "WINE REGISTRY Version 2\n#arch=win64\n\n" +
+                    "[Software\\\\Classes] 12345\n" +
+                    "\"Pad\"=\"" + "A".repeat(52000) + "\"\n\n" +
+                    "[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\Winlogon] 111\n" +
+                    "\"DefaultUserName\"=\"xuser\"\n"
+            )
+            assertTrue(WineUserAccountManager.upsertWinlogonInSystemReg(tmpPrefix, account))
+            val updatedSysReg = sysReg.readText(Charsets.UTF_8)
+            assertTrue(updatedSysReg.contains("\"DefaultUserName\"=\"GamerAlex\""))
+            assertTrue(updatedSysReg.contains("\"AutoAdminLogon\"=\"1\""))
+            assertFalse(updatedSysReg.contains("\"DefaultUserName\"=\"xuser\""))
+        } finally {
+            tmpPrefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Linux provisioning script recovers corrupted dpkg padding files and masks Thumbnailer1`() {
+        val repoRoot = listOf(File(".."), File(".")).firstOrNull { File(it, "settings.gradle.kts").isFile }
+        if (repoRoot != null) {
+            val provSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxHardeningAndProvisionEngine.kt").readText()
+            assertTrue("snap_recover_dpkg must detect #padding corruption", provSrc.contains("#padding|newline in field name"))
+            assertTrue("snap_recover_dpkg must clear /var/lib/dpkg/updates/*", provSrc.contains("rm -f /var/lib/dpkg/updates/*"))
+
+            val sessSrc = File(repoRoot, "app/src/main/java/com/ruralerides/snapvm/engine/SnapLinuxDesktopSessionManager.kt").readText()
+            assertTrue("Session script must mask system Thumbnailer1.service", sessSrc.contains("/usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service"))
+            assertTrue("Session script must disable thunar thumbnailing", sessSrc.contains("THUMBNAIL_MODE_NEVER"))
+        }
+    }
+
+    @Test
+    fun `WineNetworkBridgeManager fixes Steam online TLS, cert_pem, live DNS, and Wow6432Node WinHttp`() {
+        val tmpRoot = Files.createTempDirectory("snapvm_steam_net").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val prefixDir = File(tmpRoot, "prefix").apply { mkdirs() }
+            File(filesDir, "resolv.conf").writeText(
+                "# live android host dns\nnameserver 192.168.0.1\nnameserver 127.0.0.1\n",
+                Charsets.UTF_8
+            )
+            val userReg = File(prefixDir, "user.reg")
+            userReg.writeText(
+                "WINE REGISTRY Version 2\n\n" +
+                    "[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings]\n" +
+                    "\"GlobalUserOffline\"=dword:00000001\n" +
+                    "\"ProxyEnable\"=dword:00000001\n" +
+                    "\"AutoDetect\"=dword:00000001\n" +
+                    "\"SecureProtocols\"=dword:00000a80\n",
+                Charsets.UTF_8
+            )
+            val sysReg = File(prefixDir, "system.reg")
+            sysReg.writeText(
+                "WINE REGISTRY Version 2\n#arch=win64\n\n" +
+                    "[Software\\\\Classes] 12345\n" +
+                    "\"Pad\"=\"" + "B".repeat(52000) + "\"\n",
+                Charsets.UTF_8
+            )
+
+            val env = linkedMapOf<String, String>()
+            val diag = WineNetworkBridgeManager.applyNetworkEnvironment(
+                filesDir = filesDir,
+                envMap = env,
+                context = null,
+                prefixDir = prefixDir
+            )
+            assertTrue(diag.tlsCaOk)
+            assertTrue(diag.certPemOk)
+            assertTrue(File(filesDir, "bionic_arm64_sysroot/etc/ssl/cert.pem").isFile)
+            assertEquals(diag.caBundleFile.absolutePath, env["X509_CERT_FILE"])
+            assertEquals(diag.caBundleFile.absolutePath, env["SSL_CERT_FILE"])
+            assertEquals("1", env["WININET_ONLINE"])
+            assertEquals("1", env["WINHTTP_ONLINE"])
+            assertTrue("Expected live router DNS 192.168.0.1 to be preserved", diag.dnsServers.contains("192.168.0.1"))
+            assertFalse("Loopback DNS must be filtered out", diag.dnsServers.contains("127.0.0.1"))
+            assertTrue(diag.logLine.contains("cert_pem=OK"))
+            assertTrue(diag.logLine.contains("netprofm=UNREG"))
+
+            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir, filesDir = filesDir)
+            val updatedUser = userReg.readText(Charsets.UTF_8)
+            assertTrue(updatedUser.contains("\"GlobalUserOffline\"=dword:00000000"))
+            assertTrue(updatedUser.contains("\"ProxyEnable\"=dword:00000000"))
+            assertTrue(updatedUser.contains("\"AutoDetect\"=dword:00000000"))
+            assertTrue(updatedUser.contains("\"EnableHttp1_1\"=dword:00000001"))
+            assertTrue(updatedUser.contains("\"SecureProtocols\"=dword:00002a80"))
+
+            val updatedSys = sysReg.readText(Charsets.UTF_8)
+            assertTrue(updatedSys.contains("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings\\\\WinHttp]"))
+            assertTrue(updatedSys.contains("[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Internet Settings\\\\WinHttp]"))
+            assertTrue(updatedSys.contains("\"DefaultSecureProtocols\"=dword:00002a80"))
+            assertTrue(updatedSys.contains("SCHANNEL\\\\Protocols\\\\TLS 1.2\\\\Client"))
+            assertTrue(updatedSys.contains("SCHANNEL\\\\Protocols\\\\TLS 1.3\\\\Client"))
+            assertTrue(updatedSys.contains("\"NameServer\"=\"192.168.0.1 1.1.1.1 8.8.8.8 9.9.9.9\""))
+
+            val setupShim = WineAppCompatShims.applyShims(
+                exeName = "E:\\SteamSetup.exe",
+                prefixDir = prefixDir,
+                existingArgs = emptyList(),
+                caBundlePath = diag.caBundleFile.absolutePath
+            )
+            assertEquals("Steam Online Installer", setupShim.profileName)
+            assertEquals("1", setupShim.extraEnv["WINHTTP_ONLINE"])
+            assertEquals("1", setupShim.extraEnv["WININET_ONLINE"])
+            assertEquals(diag.caBundleFile.absolutePath, setupShim.extraEnv["X509_CERT_FILE"])
+            assertTrue(setupShim.extraEnv["WINEDLLOVERRIDES"].orEmpty().contains("netprofm"))
+            assertTrue("NSIS SteamSetup must not receive CEF flags", setupShim.extraArgs.isEmpty())
+
+            val clientShim = WineAppCompatShims.applyShims(
+                exeName = "C:\\Program Files (x86)\\Steam\\steam.exe",
+                prefixDir = prefixDir,
+                existingArgs = emptyList(),
+                caBundlePath = diag.caBundleFile.absolutePath
+            )
+            assertEquals("Steam CEF Client", clientShim.profileName)
+            assertTrue(clientShim.extraArgs.contains("-tcp"))
+            assertTrue(clientShim.extraArgs.contains("-no-cef-sandbox"))
+        } finally {
+            tmpRoot.deleteRecursively()
         }
     }
 }

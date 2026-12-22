@@ -499,6 +499,7 @@ object SnapLinuxDesktopSessionManager {
                 append("export MANGOHUD=\"1\"\n")
                 append("export MANGOHUD_CONFIGFILE=\"/root/.config/MangoHud/MangoHud.conf\"\n")
             }
+            append("echo \"[SNAPVM-GPU-GUEST] kgsl_r=\$([ -r /dev/kgsl-3d0 ] && echo yes || echo no) GALLIUM_DRIVER=\${GALLIUM_DRIVER:-unset} MESA_OVERRIDE=\${MESA_LOADER_DRIVER_OVERRIDE:-unset} VK_ICD=\${VK_ICD_FILENAMES:-unset} LIBGL_SW=\${LIBGL_ALWAYS_SOFTWARE:-0}\"\n")
         }
 
         val deLaunchBlock = when (desktopProfile) {
@@ -530,7 +531,16 @@ object SnapLinuxDesktopSessionManager {
                 append("    fi\n")
                 append("}\n")
                 append("XFCONFD_PID=\"\"\n")
-                append("_ensure_xfconfd\n\n")
+                append("_ensure_xfconfd\n")
+                append("# Prevent 120s D-Bus timeout activating tumblerd (org.freedesktop.thumbnails.Thumbnailer1) under PRoot\n")
+                append("mkdir -p /root/.local/share/dbus-1/services 2>/dev/null || true\n")
+                append("printf '[D-BUS Service]\\nName=org.freedesktop.thumbnails.Thumbnailer1\\nExec=/bin/true\\n' > /root/.local/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service 2>/dev/null || true\n")
+                append("if [ -f /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service ]; then\n")
+                append("    [ -f /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service.snapvm-orig ] || cp -f /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service.snapvm-orig 2>/dev/null || true\n")
+                append("    printf '[D-BUS Service]\\nName=org.freedesktop.thumbnails.Thumbnailer1\\nExec=/bin/true\\n' > /usr/share/dbus-1/services/org.freedesktop.thumbnails.Thumbnailer1.service 2>/dev/null || true\n")
+                append("fi\n")
+                append("command -v xfconf-query >/dev/null 2>&1 && xfconf-query -c xfce4-desktop -p /desktop-icons/show-thumbnails -n -t bool -s false >/dev/null 2>&1 || true\n")
+                append("command -v xfconf-query >/dev/null 2>&1 && xfconf-query -c thunar -p /misc-thumbnail-mode -n -t string -s THUMBNAIL_MODE_NEVER >/dev/null 2>&1 || true\n\n")
                 append("if command -v xfwm4 >/dev/null 2>&1; then\n")
                 append("    echo \"[SnapLinux] Starting XFCE4 components foreground-attached on DISPLAY=\$DISPLAY\"\n")
                 append("    env -u MESA_LOADER_DRIVER_OVERRIDE -u GALLIUM_DRIVER -u TU_DEBUG LIBGL_ALWAYS_SOFTWARE=1 GDK_GL=disable xfwm4 --compositor=off --replace >/tmp/xfwm4.log 2>&1 &\n")
@@ -1712,7 +1722,8 @@ object SnapLinuxDesktopSessionManager {
                 SnapLinuxContainerEngine.summarizeGuestGpuEnv(
                     env = hostEnv,
                     distroRoot = effectiveInstance.rootDir,
-                    isAdrenoGpu = isAdreno
+                    isAdrenoGpu = isAdreno,
+                    prootCmd = cmd
                 )
             )
             appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, DISPLAY=$boundDisplayEnv, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")

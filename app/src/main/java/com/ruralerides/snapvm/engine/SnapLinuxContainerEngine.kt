@@ -3305,13 +3305,29 @@ object SnapLinuxContainerEngine {
     fun summarizeGuestGpuEnv(
         env: Map<String, String>,
         distroRoot: File,
-        isAdrenoGpu: Boolean
+        isAdrenoGpu: Boolean,
+        prootCmd: List<String> = emptyList()
     ): String {
-        val gallium = env["GALLIUM_DRIVER"]?.ifBlank { "unset" } ?: "unset"
-        val override = env["MESA_LOADER_DRIVER_OVERRIDE"]?.ifBlank { "unset" } ?: "unset"
-        val vkIcd = env["VK_ICD_FILENAMES"]?.ifBlank { "unset" } ?: "unset"
-        val sw = env["LIBGL_ALWAYS_SOFTWARE"] == "1"
-        val kgsl = File("/dev/kgsl-3d0").exists()
+        val cmdEnv = linkedMapOf<String, String>()
+        prootCmd.forEach { token ->
+            val eq = token.indexOf('=')
+            if (eq > 0 && !token.startsWith("-")) {
+                val k = token.substring(0, eq)
+                if (k.all { it.isUpperCase() || it.isDigit() || it == '_' }) {
+                    cmdEnv[k] = token.substring(eq + 1)
+                }
+            }
+        }
+        fun lookup(key: String): String =
+            cmdEnv[key]?.ifBlank { null } ?: env[key]?.ifBlank { null } ?: "unset"
+
+        val gallium = lookup("GALLIUM_DRIVER")
+        val override = lookup("MESA_LOADER_DRIVER_OVERRIDE")
+        val vkIcd = lookup("VK_ICD_FILENAMES")
+        val sw = lookup("LIBGL_ALWAYS_SOFTWARE") == "1"
+        val kgslFile = File("/dev/kgsl-3d0")
+        val kgsl = kgslFile.exists()
+        val kgslReadable = kgsl && kgslFile.canRead()
         val hasVirgl = File(distroRoot, "tmp/.virgl_test").exists()
         val resolved = resolveGuestVulkanIcd(distroRoot = distroRoot, preferTurnip = isAdrenoGpu)
         val tier = when {
@@ -3324,11 +3340,13 @@ object SnapLinuxContainerEngine {
         val reason = when {
             sw && isAdrenoGpu && resolved.turnipIcdGuestPath == null ->
                 " (guest Turnip ICD missing — install mesa-vulkan-drivers inside container)"
+            isAdrenoGpu && kgsl && !kgslReadable ->
+                " (/dev/kgsl-3d0 exists but host process cannot read it — SELinux may force llvmpipe)"
             sw && !isAdrenoGpu && !hasVirgl ->
                 " (non-Adreno GPU & no VirGL socket)"
             else -> ""
         }
-        return "[SNAPVM-GPU] tier=$tier isAdreno=$isAdrenoGpu kgsl=$kgsl virgl=$hasVirgl " +
+        return "[SNAPVM-GPU] tier=$tier isAdreno=$isAdrenoGpu kgsl=$kgsl(r=$kgslReadable) virgl=$hasVirgl " +
             "GALLIUM_DRIVER=$gallium MESA_OVERRIDE=$override VK_ICD=$vkIcd " +
             "turnipIcd=${resolved.turnipIcdGuestPath ?: "none"} lvpIcd=${resolved.lavapipeIcdGuestPath ?: "none"}$reason"
     }

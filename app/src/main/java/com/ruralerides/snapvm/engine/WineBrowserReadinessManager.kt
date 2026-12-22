@@ -625,7 +625,7 @@ $prefixFontsXml    <dir>${File(sysrootBase, "usr/share/fonts").absolutePath}</di
                 }
             }
             writeBrowserFontSubstitutesIfReady(prefixDir)
-            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir)
+            WineNetworkBridgeManager.configureInternetSettingsRegistry(prefixDir, filesDir = filesDir)
             WineSoftwareHubCatalog.applyCoreFontSubstitutes(prefixDir)
             actions += "Win10+FontSubstitutes"
         } else {
