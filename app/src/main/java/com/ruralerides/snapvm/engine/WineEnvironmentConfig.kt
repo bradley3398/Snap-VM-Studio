@@ -3574,15 +3574,22 @@ object WineContainerConfigStore {
                 cleanDisabledVulkan = cleanDisabledVulkan
             )
             ensureWineUacBypassPoliciesLocked(systemRegFile)
+            ensureUserRegCompatLayerLocked(userRegFile)
             userUpdated
         }
 
     internal val UAC_BYPASS_POLICY_ENTRIES: Map<String, String> = linkedMapOf(
         "EnableLUA" to "dword:00000000",
         "ConsentPromptBehaviorAdmin" to "dword:00000000",
+        "ConsentPromptBehaviorUser" to "dword:00000000",
         "PromptOnSecureDesktop" to "dword:00000000",
+        "EnableInstallerDetection" to "dword:00000000",
+        "EnableVirtualization" to "dword:00000000",
+        "LocalAccountTokenFilterPolicy" to "dword:00000001",
         "FilterAdministratorToken" to "dword:00000000",
-        "ValidateAdminCodeSignatures" to "dword:00000000"
+        "ValidateAdminCodeSignatures" to "dword:00000000",
+        "EnableSecureUIAPaths" to "dword:00000000",
+        "EnableUIADesktopToggle" to "dword:00000001"
     )
 
     private val UAC_POLICY_SECTIONS: List<String> = listOf(
@@ -3591,15 +3598,19 @@ object WineContainerConfigStore {
     )
 
     /**
-     * Ensures Windows UAC elevation prompts (`Run as` / `EnableLUA`) are disabled inside
-     * an existing healthy `system.reg` so installers execute immediately as the current user.
+     * Ensures Windows UAC elevation prompts (`Run as` / `EnableLUA` / installer detection)
+     * are disabled inside an existing healthy `system.reg` and persists
+     * `__COMPAT_LAYER=RunAsInvoker` in `user.reg` `[Environment]` so installers execute
+     * immediately as the current user.
      */
     fun ensureWineUacBypassPolicies(prefixDir: File): Boolean =
         ContainerLockManager.withSyncPrefixLock(prefixDir) {
             if (!WineEngineFutureGuard.hasHealthyWin64SystemReg(prefixDir)) {
                 return@withSyncPrefixLock false
             }
-            ensureWineUacBypassPoliciesLocked(File(prefixDir, "system.reg"))
+            val sysUpdated = ensureWineUacBypassPoliciesLocked(File(prefixDir, "system.reg"))
+            val userUpdated = ensureUserRegCompatLayerLocked(File(prefixDir, "user.reg"))
+            sysUpdated || userUpdated
         }
 
     private fun ensureWineUacBypassPoliciesLocked(sysRegFile: File): Boolean {
@@ -3610,7 +3621,10 @@ object WineContainerConfigStore {
         val hasWow = raw.contains("[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System]", ignoreCase = true)
         val alreadyDisabled = has64 && hasWow &&
             Regex(""""EnableLUA"\s*=\s*dword:0*0\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2 &&
-            Regex(""""ConsentPromptBehaviorAdmin"\s*=\s*dword:0*0\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2
+            Regex(""""ConsentPromptBehaviorAdmin"\s*=\s*dword:0*0\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2 &&
+            Regex(""""ConsentPromptBehaviorUser"\s*=\s*dword:0*0\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2 &&
+            Regex(""""EnableInstallerDetection"\s*=\s*dword:0*0\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2 &&
+            Regex(""""LocalAccountTokenFilterPolicy"\s*=\s*dword:0*1\b""", RegexOption.IGNORE_CASE).findAll(raw).count() >= 2
         if (alreadyDisabled) return false
 
         val preservedLines = mutableListOf<String>()
@@ -3637,8 +3651,81 @@ object WineContainerConfigStore {
                 appendLine()
             }
         }
-        runCatching { sysRegFile.writeText(out, Charsets.UTF_8) }.onFailure { return false }
-        return true
+        return runCatching {
+            ContainerLockManager.unlinkBeforeWrite(sysRegFile)
+            ContainerLockManager.atomicWriteText(sysRegFile, out, Charsets.UTF_8)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun ensureUserRegCompatLayerLocked(userRegFile: File): Boolean {
+        if (!userRegFile.isFile) return false
+        val raw = runCatching { userRegFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        if (raw.isBlank()) return false
+
+        val lines = raw.replace("\r\n", "\n").split("\n").toMutableList()
+        var inEnvSection = false
+        var foundEnvSection = false
+        var envInsertIdx = -1
+        var compatLineIdx = -1
+        var existingCompatValue: String? = null
+
+        for (idx in lines.indices) {
+            val trimmed = lines[idx].trim()
+            if (trimmed.startsWith("[") && trimmed.contains("]")) {
+                if (inEnvSection && envInsertIdx < 0) {
+                    envInsertIdx = idx
+                }
+                val secName = trimmed.substringAfter("[").substringBefore("]").trim()
+                inEnvSection = secName.equals("Environment", ignoreCase = true)
+                if (inEnvSection) {
+                    foundEnvSection = true
+                    envInsertIdx = idx + 1
+                }
+            } else if (inEnvSection) {
+                if (trimmed.startsWith("#time=", ignoreCase = true) && envInsertIdx == idx) {
+                    envInsertIdx = idx + 1
+                } else if (trimmed.startsWith("\"__COMPAT_LAYER\"=", ignoreCase = true)) {
+                    compatLineIdx = idx
+                    existingCompatValue = trimmed.substringAfter("=").trim().removeSurrounding("\"")
+                }
+            }
+        }
+
+        val desiredValue = WineLaunchSpecBuilder.appendCompatLayerToken(existingCompatValue, "RunAsInvoker")
+        val desiredLine = "\"__COMPAT_LAYER\"=\"$desiredValue\""
+        var modified = false
+
+        when {
+            compatLineIdx >= 0 -> {
+                if (lines[compatLineIdx].trim() != desiredLine) {
+                    lines[compatLineIdx] = desiredLine
+                    modified = true
+                }
+            }
+            foundEnvSection -> {
+                val insertAt = envInsertIdx.coerceIn(0, lines.size)
+                lines.add(insertAt, desiredLine)
+                modified = true
+            }
+            else -> {
+                if (lines.lastOrNull()?.isNotBlank() == true) {
+                    lines.add("")
+                }
+                val epochSec = System.currentTimeMillis() / 1000L
+                lines.add("[Environment] $epochSec")
+                lines.add(desiredLine)
+                modified = true
+            }
+        }
+
+        if (!modified) return false
+        val updatedText = lines.joinToString("\n").trimEnd() + "\n"
+        return runCatching {
+            ContainerLockManager.unlinkBeforeWrite(userRegFile)
+            ContainerLockManager.atomicWriteText(userRegFile, updatedText, Charsets.UTF_8)
+            true
+        }.getOrDefault(false)
     }
 
     /**

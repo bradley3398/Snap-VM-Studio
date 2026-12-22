@@ -12,6 +12,7 @@ import com.ruralerides.snapvm.engine.SnapLinuxWorkstationToolsEngine
 import com.ruralerides.snapvm.engine.SnapOciAndPackageEngine
 import com.ruralerides.snapvm.engine.SnapQemuHardeningEngine
 import com.ruralerides.snapvm.engine.VmAssetDownloadManager
+import com.ruralerides.snapvm.engine.WineAppCompatShims
 import com.ruralerides.snapvm.engine.WineBinaryWiringAndStabilityEngine
 import com.ruralerides.snapvm.engine.WineContainerConfigStore
 import com.ruralerides.snapvm.engine.WineContainerProcessManager
@@ -2492,10 +2493,22 @@ class LinuxFullMatrixAuditTest {
                 }
             }
             sysReg.writeText(filler, Charsets.UTF_8)
+            val userReg = File(prefixDir, "user.reg")
+            userReg.writeText(
+                """
+                WINE REGISTRY Version 2
+                ;; All keys relative to \User\S-1-5-21-0-0-0-1000
+                #arch=win64
+
+                [Environment] 1700000000
+                "TEMP"="C:\\users\\steamuser\\Temp"
+                """.trimIndent() + "\n",
+                Charsets.UTF_8
+            )
             assertTrue("Expected healthy synthetic system.reg (>50KB)", sysReg.length() > 50_000L)
 
             assertTrue(
-                "First call should disable UAC policies in both 64-bit and Wow6432Node hives",
+                "First call should disable UAC policies in both 64-bit and Wow6432Node hives and persist user __COMPAT_LAYER",
                 WineContainerConfigStore.ensureWineUacBypassPolicies(prefixDir)
             )
             val updated = sysReg.readText(Charsets.UTF_8)
@@ -2503,9 +2516,23 @@ class LinuxFullMatrixAuditTest {
             assertTrue(updated.contains("[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\System]"))
             assertEquals(2, Regex(""""EnableLUA"=dword:00000000""").findAll(updated).count())
             assertEquals(2, Regex(""""ConsentPromptBehaviorAdmin"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""ConsentPromptBehaviorUser"=dword:00000000""").findAll(updated).count())
             assertEquals(2, Regex(""""PromptOnSecureDesktop"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""EnableInstallerDetection"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""EnableVirtualization"=dword:00000000""").findAll(updated).count())
+            assertEquals(2, Regex(""""LocalAccountTokenFilterPolicy"=dword:00000001""").findAll(updated).count())
             assertEquals(2, Regex(""""FilterAdministratorToken"=dword:00000000""").findAll(updated).count())
             assertEquals(2, Regex(""""ValidateAdminCodeSignatures"=dword:00000000""").findAll(updated).count())
+
+            val updatedUserReg = userReg.readText(Charsets.UTF_8)
+            assertTrue(
+                "user.reg [Environment] must preserve existing TEMP key",
+                updatedUserReg.contains("\"TEMP\"=\"C:\\\\users\\\\steamuser\\\\Temp\"")
+            )
+            assertTrue(
+                "user.reg [Environment] must persist __COMPAT_LAYER=RunAsInvoker",
+                updatedUserReg.contains("\"__COMPAT_LAYER\"=\"RunAsInvoker\"")
+            )
 
             assertFalse(
                 "Second call should be idempotent",
@@ -2513,6 +2540,130 @@ class LinuxFullMatrixAuditTest {
             )
         } finally {
             prefixDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WineAppCompatShims applies Mozilla NSIS silent UAC bypass for installers without affecting firefox exe`() {
+        val prefixDir = Files.createTempDirectory("snap_nsis_shim_").toFile()
+        try {
+            assertTrue(WineAppCompatShims.isMozillaNsisInstaller("E:\\Firefox_115_ESR_Win32.exe"))
+            assertTrue(WineAppCompatShims.isMozillaNsisInstaller("firefox_esr_installer.exe"))
+            assertTrue(WineAppCompatShims.isMozillaNsisInstaller("Thunderbird Setup 115.exe"))
+            assertFalse(WineAppCompatShims.isMozillaNsisInstaller("firefox.exe"))
+            assertFalse(WineAppCompatShims.isMozillaNsisInstaller("C:\\Program Files\\Mozilla Firefox\\firefox.exe"))
+
+            val installerShim = WineAppCompatShims.applyShims(
+                exeName = "E:\\Firefox_115_ESR_Win32.exe",
+                prefixDir = prefixDir,
+                existingArgs = listOf("E:\\Firefox_115_ESR_Win32.exe")
+            )
+            assertEquals("Mozilla NSIS Installer (UAC Bypass)", installerShim.profileName)
+            assertTrue("Installer shim must append -ms", installerShim.extraArgs.contains("-ms"))
+            assertEquals("RunAsInvoker", installerShim.extraEnv["__COMPAT_LAYER"])
+
+            val alreadySilent = WineAppCompatShims.applyShims(
+                exeName = "E:\\Firefox_115_ESR_Win32.exe",
+                prefixDir = prefixDir,
+                existingArgs = listOf("E:\\Firefox_115_ESR_Win32.exe", "-ms")
+            )
+            assertFalse("Should not duplicate -ms when already supplied", alreadySilent.extraArgs.contains("-ms"))
+
+            val browserShim = WineAppCompatShims.applyShims(
+                exeName = "firefox.exe",
+                prefixDir = prefixDir,
+                existingArgs = emptyList()
+            )
+            assertEquals("Mozilla Gecko Browser", browserShim.profileName)
+            assertFalse("Browser executable must never receive installer -ms flag", browserShim.extraArgs.contains("-ms"))
+        } finally {
+            prefixDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `X11 server auto-bypasses Wine Run as dialog with Return key and ignores normal windows`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 26
+        }
+        val logs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val srv = WinlatorXServer(
+            screenWidth = 800,
+            screenHeight = 600,
+            displayNumber = freeDisplay,
+            onLog = { _, msg -> logs.add(msg) }
+        )
+        assertTrue(srv.isWineUacDialogTitle("Run as"))
+        assertTrue(srv.isWineUacDialogTitle("User Account Control"))
+        assertFalse(srv.isWineUacDialogTitle("Mozilla Firefox"))
+        assertTrue(srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 2000
+                val out: OutputStream = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+
+                val dialogWid = 0x00200020
+                // CreateWindow with CWEventMask = KeyPressMask (1) | KeyReleaseMask (2)
+                val cw = ByteBuffer.allocate(36).order(ByteOrder.LITTLE_ENDIAN)
+                cw.put(1); cw.put(24); cw.putShort(9)
+                cw.putInt(dialogWid); cw.putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                cw.putShort(100); cw.putShort(100)
+                cw.putShort(380); cw.putShort(240)
+                cw.putShort(0); cw.putShort(1)
+                cw.putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                cw.putInt(0x00000800) // CWEventMask
+                cw.putInt(0x00000003) // KeyPressMask | KeyReleaseMask
+                out.write(cw.array())
+
+                // ChangeProperty (opcode 18): WM_NAME (atom 39), STRING (atom 31), format 8, "Run as"
+                val titleBytes = "Run as".toByteArray(Charsets.ISO_8859_1)
+                val pad = (4 - (titleBytes.size % 4)) % 4
+                val reqWords = (24 + titleBytes.size + pad) / 4
+                val cp = ByteBuffer.allocate(reqWords * 4).order(ByteOrder.LITTLE_ENDIAN)
+                cp.put(18); cp.put(0); cp.putShort(reqWords.toShort())
+                cp.putInt(dialogWid)
+                cp.putInt(39) // WM_NAME
+                cp.putInt(31) // STRING
+                cp.put(8); cp.put(0); cp.put(0); cp.put(0)
+                cp.putInt(titleBytes.size)
+                cp.put(titleBytes)
+                repeat(pad) { cp.put(0) }
+                out.write(cp.array())
+
+                // MapWindow (opcode 8)
+                val mw = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                mw.put(8); mw.put(0); mw.putShort(2); mw.putInt(dialogWid)
+                out.write(mw.array())
+                out.flush()
+
+                var sawKeyPress = false
+                var sawKeyRelease = false
+                val ev = ByteArray(32)
+                val deadline = System.currentTimeMillis() + 2000L
+                while (System.currentTimeMillis() < deadline && (!sawKeyPress || !sawKeyRelease)) {
+                    dis.readFully(ev)
+                    val code = ev[0].toInt() and 0x7F
+                    val evWin = ByteBuffer.wrap(ev, 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                    if (evWin == dialogWid && code == 2) sawKeyPress = true
+                    if (evWin == dialogWid && code == 3) sawKeyRelease = true
+                }
+                assertTrue("Expected Return KeyPress event delivered to Wine 'Run as' dialog", sawKeyPress)
+                assertTrue("Expected Return KeyRelease event delivered to Wine 'Run as' dialog", sawKeyRelease)
+                assertTrue(
+                    "Expected [SNAPVM-X11-UAC] auto-bypass log entry",
+                    logs.any { it.contains("[SNAPVM-X11-UAC]") && it.contains("Run as") }
+                )
+            }
+        } finally {
+            srv.stop()
         }
     }
 
@@ -2599,7 +2750,297 @@ class LinuxFullMatrixAuditTest {
             srv.stop()
         }
     }
+
+    @Test
+    fun `X11 MapWindow on WM wrapper frame delivers VisibilityNotify and Expose to panel child and WM disconnect rescues child to root`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 26
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 930,
+            screenHeight = 1600,
+            displayNumber = freeDisplay,
+            enableHostWindowDecorations = false,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            fun openX11(): Triple<Socket, OutputStream, DataInputStream> {
+                val sock = Socket("127.0.0.1", srv.tcpPort).apply { soTimeout = 3000 }
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+                return Triple(sock, out, dis)
+            }
+
+            fun createWindow(out: OutputStream, wid: Int, parent: Int, x: Int, y: Int, w: Int, h: Int, eventMask: Int = 0) {
+                val hasMask = eventMask != 0
+                val lenBytes = if (hasMask) 36 else 32
+                val cw = ByteBuffer.allocate(lenBytes).order(ByteOrder.LITTLE_ENDIAN)
+                cw.put(1); cw.put(24); cw.putShort((lenBytes / 4).toShort())
+                cw.putInt(wid); cw.putInt(parent)
+                cw.putShort(x.toShort()); cw.putShort(y.toShort())
+                cw.putShort(w.toShort()); cw.putShort(h.toShort())
+                cw.putShort(0); cw.putShort(1)
+                cw.putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                cw.putInt(if (hasMask) (1 shl 11) else 0) // CWEventMask
+                if (hasMask) cw.putInt(eventMask)
+                out.write(cw.array())
+            }
+
+            fun reparentWindow(out: OutputStream, wid: Int, newParent: Int, x: Int, y: Int) {
+                val rp = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                rp.put(7); rp.put(0); rp.putShort(4)
+                rp.putInt(wid); rp.putInt(newParent)
+                rp.putShort(x.toShort()); rp.putShort(y.toShort())
+                out.write(rp.array())
+            }
+
+            fun mapWindow(out: OutputStream, wid: Int) {
+                val mw = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                mw.put(8); mw.put(0); mw.putShort(2); mw.putInt(wid)
+                out.write(mw.array())
+            }
+
+            fun queryParent(out: OutputStream, dis: DataInputStream, wid: Int): Int {
+                val qt = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                qt.put(15); qt.put(0); qt.putShort(2); qt.putInt(wid)
+                out.write(qt.array())
+                out.flush()
+                val head = ByteArray(32)
+                while (true) {
+                    dis.readFully(head)
+                    val code = head[0].toInt() and 0xFF
+                    if (code == 1) {
+                        val bb = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+                        val extraWords = bb.getInt(4)
+                        if (extraWords > 0) dis.skipBytes(extraWords * 4)
+                        return bb.getInt(12)
+                    }
+                }
+            }
+
+            // Client 1 = panel client (xfce4-panel), Client 2 = WM client (xfwm4)
+            val (panelSock, panelOut, panelDis) = openX11()
+            val (wmSock, wmOut, _) = openX11()
+            try {
+                val panelWid = 0x00200020
+                val frameWid = 0x00400010
+                val panelMask = WinlatorXServer.EXPOSURE_MASK or
+                    WinlatorXServer.VISIBILITY_CHANGE_MASK or
+                    WinlatorXServer.STRUCTURE_NOTIFY_MASK
+                createWindow(panelOut, panelWid, WinlatorXServer.ROOT_WINDOW_ID, 0, 1558, 930, 42, panelMask)
+                panelOut.flush()
+                Thread.sleep(60L)
+
+                // WM creates unmapped frame, reparents panel into frame, maps panel (still IsUnviewable), then maps frame!
+                createWindow(wmOut, frameWid, WinlatorXServer.ROOT_WINDOW_ID, 0, 1558, 930, 42)
+                reparentWindow(wmOut, panelWid, frameWid, 0, 0)
+                mapWindow(wmOut, panelWid)
+                wmOut.flush()
+                Thread.sleep(80L)
+
+                // Drain pre-frame-map events from panel socket before mapping wrapper frame
+                while (panelSock.getInputStream().available() >= 32) {
+                    val skip = ByteArray(32)
+                    panelDis.readFully(skip)
+                }
+
+                // Now WM maps the wrapper frame -> panel child transitions IsUnviewable -> IsViewable and MUST receive VisibilityNotify + Expose!
+                mapWindow(wmOut, frameWid)
+                wmOut.flush()
+
+                var gotVisibilityForPanel = false
+                var gotExposeForPanel = false
+                val deadline = System.currentTimeMillis() + 2000L
+                val ev = ByteArray(32)
+                while (System.currentTimeMillis() < deadline && (!gotVisibilityForPanel || !gotExposeForPanel)) {
+                    panelDis.readFully(ev)
+                    val evType = ev[0].toInt() and 0x7F
+                    val evWin = ByteBuffer.wrap(ev).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
+                    if (evType == 15 && evWin == panelWid && (ev[8].toInt() and 0xFF) == 0) {
+                        gotVisibilityForPanel = true
+                    }
+                    if (evType == 12 && evWin == panelWid) {
+                        gotExposeForPanel = true
+                    }
+                }
+                assertTrue("Panel child must receive VisibilityNotify(Unobscured) when WM frame maps", gotVisibilityForPanel)
+                assertTrue("Panel child must receive Expose when WM frame maps", gotExposeForPanel)
+
+                // Simulate WM exiting -> ICCCM save-set rescue must reparent panel back to ROOT instead of orphaning it!
+                wmSock.close()
+                Thread.sleep(150L)
+                val rescuedParent = queryParent(panelOut, panelDis, panelWid)
+                assertEquals(
+                    "Panel window must be rescued back to ROOT_WINDOW_ID when WM client disconnects",
+                    WinlatorXServer.ROOT_WINDOW_ID,
+                    rescuedParent
+                )
+            } finally {
+                runCatching { wmSock.close() }
+                runCatching { panelSock.close() }
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `X11 ConfigureWindow decodes signed INT16 coordinates and honors CWSibling Above and Below restacking`() {
+        val freeDisplay = java.net.ServerSocket(0).use { sock ->
+            val p = sock.localPort
+            if (p >= 6000) p - 6000 else 27
+        }
+        val srv = WinlatorXServer(
+            screenWidth = 1280,
+            screenHeight = 720,
+            displayNumber = freeDisplay,
+            enableHostWindowDecorations = false,
+            onLog = { _, _ -> }
+        )
+        assertTrue(srv.start())
+        try {
+            Socket("127.0.0.1", srv.tcpPort).use { sock ->
+                sock.soTimeout = 3000
+                val out = sock.getOutputStream()
+                val dis = DataInputStream(sock.getInputStream())
+                out.write(byteArrayOf(0x6C, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+                out.flush()
+                assertEquals(1, dis.readUnsignedByte())
+                dis.skipBytes(5)
+                val addLenWords = dis.readUnsignedByte() or (dis.readUnsignedByte() shl 8)
+                dis.skipBytes(addLenWords * 4)
+
+                fun createWin(wid: Int) {
+                    val cw = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+                    cw.put(1); cw.put(24); cw.putShort(8)
+                    cw.putInt(wid); cw.putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    cw.putShort(10); cw.putShort(20)
+                    cw.putShort(200); cw.putShort(100)
+                    cw.putShort(0); cw.putShort(1)
+                    cw.putInt(WinlatorXServer.TRUE_COLOR_VISUAL_ID)
+                    cw.putInt(0)
+                    out.write(cw.array())
+                }
+
+                fun queryGeom(wid: Int): Pair<Int, Int> {
+                    val req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    req.put(14); req.put(0); req.putShort(2); req.putInt(wid)
+                    out.write(req.array())
+                    out.flush()
+                    val head = ByteArray(32)
+                    while (true) {
+                        dis.readFully(head)
+                        if ((head[0].toInt() and 0xFF) == 1) {
+                            val bb = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+                            return bb.getShort(12).toInt() to bb.getShort(14).toInt()
+                        }
+                    }
+                }
+
+                fun queryRootChildren(): List<Int> {
+                    val req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                    req.put(15); req.put(0); req.putShort(2); req.putInt(WinlatorXServer.ROOT_WINDOW_ID)
+                    out.write(req.array())
+                    out.flush()
+                    val head = ByteArray(32)
+                    while (true) {
+                        dis.readFully(head)
+                        if ((head[0].toInt() and 0xFF) == 1) {
+                            val bb = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+                            val n = bb.getShort(16).toInt() and 0xFFFF
+                            val extra = ByteArray(n * 4)
+                            if (extra.isNotEmpty()) dis.readFully(extra)
+                            val ebb = ByteBuffer.wrap(extra).order(ByteOrder.LITTLE_ENDIAN)
+                            return List(n) { ebb.int }
+                        }
+                    }
+                }
+
+                val wA = 0x00200031
+                val wB = 0x00200032
+                val wC = 0x00200033
+                createWin(wA); createWin(wB); createWin(wC)
+
+                // Send ConfigureWindow with zero-extended negative INT16 x=-100 (0x0000FF9C), y=-24 (0x0000FFE8)
+                val cfgNeg = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                cfgNeg.put(12); cfgNeg.put(0); cfgNeg.putShort(5)
+                cfgNeg.putInt(wA)
+                cfgNeg.putShort(0x03) // CWX | CWY
+                cfgNeg.putShort(0)
+                cfgNeg.putInt(0x0000FF9C) // -100 with zero upper 16 bits
+                cfgNeg.putInt(0x0000FFE8) // -24 with zero upper 16 bits
+                out.write(cfgNeg.array())
+                out.flush()
+
+                val (rx, ry) = queryGeom(wA)
+                assertEquals("ConfigureWindow must decode INT16 x=-100 cleanly", -100, rx)
+                assertEquals("ConfigureWindow must decode INT16 y=-24 cleanly", -24, ry)
+
+                // Restack wC Below wB using CWSibling (0x20) | CWStackMode (0x40), stackMode = Below (1)
+                val cfgBelow = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                cfgBelow.put(12); cfgBelow.put(0); cfgBelow.putShort(5)
+                cfgBelow.putInt(wC)
+                cfgBelow.putShort(0x60) // CWSibling | CWStackMode
+                cfgBelow.putShort(0)
+                cfgBelow.putInt(wB)
+                cfgBelow.putInt(1) // Below
+                out.write(cfgBelow.array())
+                out.flush()
+
+                val orderAfterBelow = queryRootChildren().filter { it in setOf(wA, wB, wC) }
+                assertEquals(
+                    "CWSibling Below must place wC immediately before wB ([wA, wC, wB])",
+                    listOf(wA, wC, wB),
+                    orderAfterBelow
+                )
+
+                // Restack wA Above wC using CWSibling | CWStackMode, stackMode = Above (0)
+                val cfgAbove = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                cfgAbove.put(12); cfgAbove.put(0); cfgAbove.putShort(5)
+                cfgAbove.putInt(wA)
+                cfgAbove.putShort(0x60)
+                cfgAbove.putShort(0)
+                cfgAbove.putInt(wC)
+                cfgAbove.putInt(0) // Above
+                out.write(cfgAbove.array())
+                out.flush()
+
+                val orderAfterAbove = queryRootChildren().filter { it in setOf(wA, wB, wC) }
+                assertEquals(
+                    "CWSibling Above must place wA immediately after wC ([wC, wA, wB])",
+                    listOf(wC, wA, wB),
+                    orderAfterAbove
+                )
+            }
+        } finally {
+            srv.stop()
+        }
+    }
+
+    @Test
+    fun `SnapLinux XFCE4 session script awaits xfconfd readiness, logs panel and desktop output, and auto-recovers exited shell components`() {
+        val script = SnapLinuxDesktopSessionManager.generateDesktopSessionScript(
+            desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+            isAdrenoGpu = true,
+            displayNumber = 10
+        )
+        assertTrue("Script must poll xfconfd readiness before launching XFCE components", script.contains("_ensure_xfconfd") && script.contains("xfconf-query -l"))
+        assertTrue("Script must capture xfce4-panel logs to /tmp/xfce4-panel.log", script.contains("xfce4-panel --disable-wm-check --sm-client-disable >/tmp/xfce4-panel.log 2>&1 &"))
+        assertTrue("Script must capture xfdesktop logs to /tmp/xfdesktop.log", script.contains("xfdesktop --disable-wm-check --sm-client-disable >/tmp/xfdesktop.log 2>&1 &"))
+        assertTrue("Script must auto-retry exited xfce4-panel with software GTK2D", script.contains("xfce4-panel exited early; retrying with software GTK2D"))
+        assertTrue("Script must auto-retry exited xfdesktop with software GTK2D", script.contains("xfdesktop exited early; retrying with software GTK2D"))
+        assertTrue("Script watchdog must respawn stopped panel/desktop components", script.contains("xfce4-panel stopped — respawning") && script.contains("xfdesktop stopped — respawning"))
+    }
 }
+
 
 
 

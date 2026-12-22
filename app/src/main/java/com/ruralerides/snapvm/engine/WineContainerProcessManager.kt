@@ -149,6 +149,7 @@ class WineContainerProcessManager(
 
     private val launchInFlight = AtomicBoolean(false)
     private val inFlightContainerIds = ConcurrentHashMap.newKeySet<Int>()
+    private val uacLiveRegSyncedPrefixes = ConcurrentHashMap.newKeySet<String>()
     private val containerLaunchMutex = Mutex()
 
     init {
@@ -1477,8 +1478,10 @@ class WineContainerProcessManager(
                     "[WINE-FEX-POSTINIT] Post-wineboot Wow64 sync: regUpdated=${postInitFexSync.registryUpdated} amd64=${postInitFexSync.amd64Registered} x86=${postInitFexSync.x86Registered} copied=${postInitFexSync.copiedDlls.size}"
                 )
             }
+            uacLiveRegSyncedPrefixes.remove(prefixDir.absolutePath)
             if (WineContainerConfigStore.ensureWineDriversAndCleanX11Reg(prefixDir, cleanDisabledVulkan = vulkanTierActive)) {
                 appendLog("SYSTEM", "[WINE-X11-DRV-AUDIT] Verified user.reg/system.reg [Software\\\\Wine\\\\Drivers] Graphics=x11")
+                appendLog("SYSTEM", "[WINE-UAC-BYPASS] Verified UAC/installer-detection bypass policies (EnableLUA=0, EnableInstallerDetection=0, RunAsInvoker)")
             }
             val displayConfigDiag = WineContainerConfigStore.auditAndRepairSystemDisplayConfig(
                 prefixDir = prefixDir,
@@ -2826,6 +2829,34 @@ class WineContainerProcessManager(
                     cleanDisabledVulkan = execVulkanActive
                 )
                 appendLog("SYSTEM", preExecDisplayDiag.logLine)
+                val firstExecLow = execTokens.firstOrNull()
+                    ?.replace('\\', '/')
+                    ?.substringAfterLast('/')
+                    ?.lowercase(Locale.ROOT)
+                    .orEmpty()
+                val skipLiveUacSync = firstExecLow == "reg.exe" ||
+                    firstExecLow == "regedit.exe" ||
+                    firstExecLow == "wineboot.exe"
+                if (!skipLiveUacSync) {
+                    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                        val envSnapshot = HashMap(builtEnv)
+                        scope.launch(Dispatchers.IO) {
+                            syncLiveWineUacBypassViaRegExe(
+                                prefixDir = prefixDir,
+                                translatorBinaryForCmd = translatorBinaryForCmd,
+                                wineBin = wineBin,
+                                baseEnv = envSnapshot
+                            )
+                        }
+                    } else {
+                        syncLiveWineUacBypassViaRegExe(
+                            prefixDir = prefixDir,
+                            translatorBinaryForCmd = translatorBinaryForCmd,
+                            wineBin = wineBin,
+                            baseEnv = builtEnv
+                        )
+                    }
+                }
             }
             builtEnv["WINEDEBUG"] = WineLaunchSpecBuilder.resolveEffectiveWineDebug(
                 rawDebug = builtEnv["WINEDEBUG"],
@@ -3037,6 +3068,62 @@ class WineContainerProcessManager(
         cleanupAfterExit()
     }
 
+    private fun syncLiveWineUacBypassViaRegExe(
+        prefixDir: File,
+        translatorBinaryForCmd: File,
+        wineBin: File,
+        baseEnv: Map<String, String>
+    ) {
+        if (!uacLiveRegSyncedPrefixes.add(prefixDir.absolutePath)) return
+        val startMs = System.currentTimeMillis()
+        val regBatch = buildList {
+            val regKeys = listOf(
+                """HKLM\Software\Microsoft\Windows\CurrentVersion\Policies\System""",
+                """HKLM\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Policies\System"""
+            )
+            regKeys.forEach { regKey ->
+                WineContainerConfigStore.UAC_BYPASS_POLICY_ENTRIES.forEach { (name, rawVal) ->
+                    val dwordVal = rawVal.substringAfter("dword:", "0").toIntOrNull(16) ?: 0
+                    add("""reg.exe add "$regKey" /v $name /t REG_DWORD /d $dwordVal /f >nul 2>&1""")
+                }
+            }
+            add("""reg.exe add "HKCU\Environment" /v __COMPAT_LAYER /t REG_SZ /d RunAsInvoker /f >nul 2>&1""")
+        }.joinToString(" & ")
+        val cmd = buildArchRoutedWineCommand(translatorBinaryForCmd, wineBin, listOf("cmd.exe", "/c", regBatch))
+        runCatching {
+            val pb = ProcessBuilder(cmd)
+            pb.directory(prefixDir)
+            pb.environment().apply {
+                clear()
+                putAll(baseEnv)
+                put("WINEDEBUG", "-all")
+                put(
+                    "__COMPAT_LAYER",
+                    WineLaunchSpecBuilder.appendCompatLayerToken(baseEnv["__COMPAT_LAYER"], "RunAsInvoker")
+                )
+            }
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            val drainer = Thread {
+                runCatching { proc.inputStream.bufferedReader().use { it.readText() } }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val finished = proc.waitFor(8L, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                runCatching { proc.destroyForcibly() }
+            }
+            runCatching { drainer.join(250L) }
+            val rc = if (finished) proc.exitValue() else -1
+            val elapsed = System.currentTimeMillis() - startMs
+            appendLog("SYSTEM", "[WINE-UAC-BYPASS] Synced live wineserver UAC bypass policies (exit=$rc, ${elapsed}ms)")
+        }.onFailure { err ->
+            uacLiveRegSyncedPrefixes.remove(prefixDir.absolutePath)
+            appendLog("SYSTEM", "[WINE-UAC-BYPASS] Live wineserver UAC policy sync skipped (${err.message})")
+        }
+    }
+
     private fun cleanupAfterExit() {
         releaseCpuWakeLock()
         hostDnsSync.stopLiveMonitoring()
@@ -3049,6 +3136,7 @@ class WineContainerProcessManager(
         activeWineRootfsDir = null
         activeWinePrefixDir = null
         activeWineEnvSnapshot = emptyMap()
+        uacLiveRegSyncedPrefixes.clear()
 
         activeWineServerProcess?.let { wsProc ->
             activeWineServerProcess = null

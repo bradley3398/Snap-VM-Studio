@@ -11,6 +11,25 @@ object WineAppCompatShims {
         val logLine: String? = null
     )
 
+    fun isMozillaNsisInstaller(exeName: String): Boolean {
+        val cleanExe = exeName.replace('\\', '/').substringAfterLast('/').trim().removeSurrounding("\"")
+        val low = cleanExe.lowercase()
+        if (!low.endsWith(".exe")) return false
+        val isMozillaFamily = low.startsWith("firefox") ||
+            low.startsWith("thunderbird") ||
+            low.startsWith("librewolf") ||
+            low.startsWith("waterfox")
+        if (!isMozillaFamily) return false
+        if (low == "firefox.exe" || low == "thunderbird.exe" || low == "librewolf.exe" || low == "waterfox.exe") {
+            return false
+        }
+        return low.contains("setup") ||
+            low.contains("install") ||
+            low.contains("esr") ||
+            low.contains("win32") ||
+            low.contains("win64")
+    }
+
     fun applyShims(
         exeName: String,
         prefixDir: File,
@@ -22,13 +41,31 @@ object WineAppCompatShims {
         if (!enabled) {
             return ShimResult(emptyList(), emptyMap(), null, null)
         }
-        val cleanExeName = exeName.replace('\\', '/').substringAfterLast('/').trim().removeSurrounding("\"")
+        val targetToken = existingArgs.firstOrNull()?.trim()?.removeSurrounding("\"")
+            ?.takeIf { it.endsWith(".exe", ignoreCase = true) }
+            ?: exeName.trim().removeSurrounding("\"")
+        val cleanExeName = targetToken.replace('\\', '/').substringAfterLast('/').trim().removeSurrounding("\"")
         val lowName = cleanExeName.lowercase()
         val extraArgs = mutableListOf<String>()
         val extraEnv = mutableMapOf<String, String>()
         var profileName: String? = null
 
         when {
+            isMozillaNsisInstaller(cleanExeName) -> {
+                profileName = "Mozilla NSIS Installer (UAC Bypass)"
+                extraEnv["__COMPAT_LAYER"] = WineLaunchSpecBuilder.appendCompatLayerToken(
+                    extraEnv["__COMPAT_LAYER"],
+                    "RunAsInvoker"
+                )
+                val hasExplicitInstallerFlag = existingArgs.any { arg ->
+                    val a = arg.trim().lowercase()
+                    a == "-ms" || a == "/s" || a.startsWith("/ini=") || a == "-h" || a == "/?" || a == "--help"
+                }
+                if (!hasExplicitInstallerFlag) {
+                    extraArgs.add("-ms")
+                }
+            }
+
             lowName == "chrome.exe" || lowName == "chromium.exe" ||
                 lowName == "chrome_pwa_launcher.exe" || lowName == "notification_helper.exe" ||
                 lowName == "elevation_service.exe" || lowName == "ungoogled_chromium.exe" ||

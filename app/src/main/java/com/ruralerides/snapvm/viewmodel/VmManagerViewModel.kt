@@ -5200,6 +5200,8 @@ class VmManagerViewModel(application: Application) : AndroidViewModel(applicatio
                         return@launch
                     }
                 }
+                com.ruralerides.snapvm.engine.WineAppCompatShims.isMozillaNsisInstaller(cleanName) ->
+                    "\"$winTarget\" -ms"
                 else -> winTarget
             }
             val isRunning = (wineProcessManager.wineRuntimeState.value == QemuProcessState.RUNNING ||
