@@ -1083,7 +1083,8 @@ object SnapOsThemeAndBrandingEngine {
               <property name="Net" type="empty">
                 <property name="ThemeName" type="string" value="$LINUX_THEME_NAME"/>
                 <property name="IconThemeName" type="string" value="$LINUX_ICON_THEME_NAME"/>
-                <property name="DoubleClickTime" type="int" value="400"/>
+                <property name="DoubleClickTime" type="int" value="450"/>
+                <property name="DoubleClickDistance" type="int" value="16"/>
               </property>
               <property name="Xft" type="empty">
                 <property name="DPI" type="int" value="$dpi"/>

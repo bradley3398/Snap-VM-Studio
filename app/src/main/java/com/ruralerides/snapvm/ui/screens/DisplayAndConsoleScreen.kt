@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -2321,6 +2322,9 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
             .pointerInput(Unit) {
                 // Single stable pointerInput(Unit) prevents VNC frame arrivals from
                 // canceling/restarting active drags mid-glide!
+                var lastDirectTapMs = 0L
+                var lastDirectTapScreenPos = Offset.Zero
+                var lastDirectTapFbCoords = 0 to 0
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!curSoftKeyboardActive) {
@@ -2434,18 +2438,28 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                             calibrationOffsetX = cal.directTouchOffsetX,
                             calibrationOffsetY = cal.directTouchOffsetY
                         )
+                        val isQuickDoubleTapDown = (downTimeMs - lastDirectTapMs) in 1L..420L &&
+                            hypot(down.position.x - lastDirectTapScreenPos.x, down.position.y - lastDirectTapScreenPos.y) <= 32f * curDensity
+                        if (isQuickDoubleTapDown) {
+                            lastVx = lastDirectTapFbCoords.first
+                            lastVy = lastDirectTapFbCoords.second
+                        }
+                        var lastScreenPos = down.position
                         trackpadXState.value = lastVx.toFloat()
                         trackpadYState.value = lastVy.toFloat()
                         var sentLeftDown = !cal.directTouchLongPressRightClick
                         var longPressTriggered = false
                         var longPressJob: Job? = null
                         if (sentLeftDown) {
+                            lastDirectTapMs = downTimeMs
+                            lastDirectTapScreenPos = down.position
+                            lastDirectTapFbCoords = lastVx to lastVy
                             curSendPointer(1, lastVx, lastVy)
                         } else {
                             curSendPointer(0, lastVx, lastVy)
                             longPressJob = pointerCoroutineScope.launch {
                                 delay(420L)
-                                if (!longPressTriggered && !isMultiTouch && totalTravelPx < 6f * curDensity) {
+                                if (!longPressTriggered && !isMultiTouch && totalTravelPx < 9.5f * curDensity) {
                                     longPressTriggered = true
                                     if (curHapticsEnabled) curTriggerHaptic()
                                     val px = trackpadXState.value.toInt()
@@ -2478,11 +2492,12 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                     applyPinchOrScroll(pressedChanges)
                                 } else if (pressedChanges.size == 1 && !isMultiTouch) {
                                     val activeChange = pressedChanges.first()
+                                    lastScreenPos = activeChange.position
                                     val delta = activeChange.positionChange()
                                     if (delta != Offset.Zero) {
                                         totalTravelPx += hypot(delta.x, delta.y)
                                         if (!longPressTriggered) {
-                                            if (!sentLeftDown && totalTravelPx >= 4.5f * curDensity) {
+                                            if (!sentLeftDown && totalTravelPx >= 9.5f * curDensity) {
                                                 longPressJob?.cancel()
                                                 sentLeftDown = true
                                                 curSendPointer(1, lastVx, lastVy)
@@ -2536,11 +2551,26 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                                         if (sentLeftDown) {
                                             curSendPointer(0, lastVx, lastVy)
                                         } else {
+                                            val tapDistFromPrev = hypot(
+                                                lastScreenPos.x - lastDirectTapScreenPos.x,
+                                                lastScreenPos.y - lastDirectTapScreenPos.y
+                                            )
+                                            val isQuickTapSnap = (nowMs - lastDirectTapMs) in 1L..420L &&
+                                                tapDistFromPrev <= 32f * curDensity
+                                            val tapX = if (isQuickTapSnap) lastDirectTapFbCoords.first else lastVx
+                                            val tapY = if (isQuickTapSnap) lastDirectTapFbCoords.second else lastVy
+                                            lastDirectTapMs = nowMs
+                                            lastDirectTapScreenPos = lastScreenPos
+                                            lastDirectTapFbCoords = tapX to tapY
+                                            trackpadXState.value = tapX.toFloat()
+                                            trackpadYState.value = tapY.toFloat()
                                             if (curHapticsEnabled) curTriggerHaptic()
                                             pointerCoroutineScope.launch {
-                                                curSendPointer(1, lastVx, lastVy)
-                                                delay(28L)
-                                                curSendPointer(0, lastVx, lastVy)
+                                                curSendPointer(0, tapX, tapY)
+                                                delay(8L)
+                                                curSendPointer(1, tapX, tapY)
+                                                delay(30L)
+                                                curSendPointer(0, tapX, tapY)
                                             }
                                         }
                                     }
@@ -2786,151 +2816,353 @@ private fun DisplayConsoleSurfaceAndBootOverlay(
                 arrSyncEnabled = arrSyncEnabled
             )
         } else {
-            // Rich Live Bootloader & QEMU Diagnostic Overlay (Scrollable, never clips STDERR or actions!)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 16.dp, end = 16.dp, top = 58.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.DesktopWindows,
-                    contentDescription = null,
-                    tint = if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp)
-                )
-                val isWineOverlayVm = activeVm?.let {
-                    com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
-                        it.engineType == com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK
-                } == true
-                Text(
-                    text = when {
-                        activeVm != null && isWineOverlayVm -> "${activeVm.name} • Wine WoW64 X11 :0 (Zero QEMU)"
-                        activeVm != null -> "${activeVm.name} • ${activeVm.bootloaderMode}"
-                        else -> "$displayBackend Display ($displayPort)"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
-                val vncDiagText = if (isWineOverlayVm) {
-                    "Wine X11 :0 • Process: ${processState.name} • Driver: ${activeVm?.adrenoDriverMode?.ifBlank { "TURNIP_ADRENO" } ?: "TURNIP_ADRENO"}"
-                } else {
-                    when (vncConnectionState) {
-                        is VncConnectionState.Connecting -> "Waiting for QEMU framebuffer on 127.0.0.1:$displayPort..."
-                        is VncConnectionState.Connected -> "Connected (${vncConnectionState.width}x${vncConnectionState.height}), awaiting first frame..."
-                        is VncConnectionState.Error -> vncConnectionState.message
-                        is VncConnectionState.Disconnected -> "Process: ${processState.name} • GPU: ${activeVm?.gpuAccelMode ?: "VIRTIO_2D"}"
-                    }
-                }
-                Text(
-                    text = vncDiagText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if ((!isWineOverlayVm && vncConnectionState is VncConnectionState.Error) || processState == QemuProcessState.ERROR) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.secondary
-                    }
-                )
-                if (activeAccelStatus.isNotBlank()) {
-                    val isHardwareEl2 = activeAccelStatus.contains("Hardware", ignoreCase = true)
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (isHardwareEl2) Color(0x3300E676) else Color(0x33FFAB00)
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (isHardwareEl2) Color(0xFF00E676) else Color(0xFFFFAB00),
-                                shape = RoundedCornerShape(999.dp)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .testTag("live_accel_status_badge"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isHardwareEl2) Icons.Default.Bolt else Icons.Default.Memory,
-                            contentDescription = "Active Virtualization Engine Mode",
-                            tint = if (isHardwareEl2) Color(0xFF00E676) else Color(0xFFFFCA28),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = activeAccelStatus,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2
-                        )
-                    }
-                }
+            val isWineOverlayVm = activeVm?.let {
+                com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
+                    it.engineType == com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK
+            } == true
 
-                // Scrollable live tail of QEMU stdout/stderr directly in the display viewport
-                val recentLogs = consoleLogs.takeLast(14)
-                if (recentLogs.isNotEmpty()) {
-                    val diagScroll = rememberScrollState()
-                    LaunchedEffect(recentLogs.size) {
-                        diagScroll.animateScrollTo(diagScroll.maxValue)
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xCC0D131F))
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                            .verticalScroll(diagScroll)
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "LIVE BOOT / STDERR OUTPUT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        recentLogs.forEach { log ->
-                            val displayLine = if (log.stream == "CMD" && log.text.length > 220) {
-                                log.text.take(220) + " ... [see Full Logcat]"
-                            } else {
-                                log.text
-                            }
-                            val liveLogColor = when (log.stream) {
-                                "STDERR", "EGL_ERR" -> MaterialTheme.colorScheme.error
-                                "VIRGL" -> Color(0xFF00E5FF)
-                                else -> Color(0xFFE2E8F0)
-                            }
-                            Text(
-                                text = "[${log.stream}] $displayLine",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = liveLogColor
-                            )
-                        }
-                    }
-                }
-
-                val isWineActionVm = activeVm?.let {
-                    com.ruralerides.snapvm.engine.WineContainerConfigStore.isWineEnvironment(it) ||
-                        it.engineType == com.ruralerides.snapvm.engine.VirtualizationEngineType.FEX_WINE_DXVK
-                } == true
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!isWineActionVm) {
-                        OutlinedButton(
-                            onClick = { onConnectVnc(displayPort) },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("reconnect_vnc_button")
+            if (isWineOverlayVm) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 16.dp, end = 16.dp, top = 58.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DesktopWindows,
+                        contentDescription = null,
+                        tint = if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        text = "${activeVm?.name ?: "Wine"} • Wine WoW64 X11 :0",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Wine X11 :0 • Process: ${processState.name} • Driver: ${activeVm?.adrenoDriverMode?.ifBlank { "TURNIP_ADRENO" } ?: "TURNIP_ADRENO"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                    )
+                    val recentLogs = consoleLogs.takeLast(14)
+                    if (recentLogs.isNotEmpty()) {
+                        val diagScroll = rememberScrollState()
+                        LaunchedEffect(recentLogs.size) { diagScroll.animateScrollTo(diagScroll.maxValue) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xCC0D131F))
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                .verticalScroll(diagScroll)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("Reconnect VNC", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            recentLogs.forEach { log ->
+                                Text(
+                                    text = "[${log.stream}] ${log.text.take(220)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (log.stream in setOf("STDERR", "EGL_ERR")) MaterialTheme.colorScheme.error else Color(0xFFE2E8F0)
+                                )
+                            }
                         }
                     }
                     OutlinedButton(
                         onClick = onOpenFullLogcat,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("open_full_logcat_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("open_full_logcat_button")
                     ) {
                         Text("Full Logcat", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                    }
+                }
+            } else {
+                // Authentic PC BIOS / UEFI Power-On Self-Test (POST) Boot Screen
+                var showPostLogs by remember { mutableStateOf(processState == QemuProcessState.ERROR) }
+                LaunchedEffect(processState) {
+                    if (processState == QemuProcessState.ERROR) showPostLogs = true
+                }
+                val isUefi = activeVm == null ||
+                    com.ruralerides.snapvm.engine.SnapRealFirmwareEngine.isUefiMode(
+                        activeVm.bootloaderMode,
+                        activeVm.architecture
+                    )
+                val firmwareTitle = if (isUefi) {
+                    "SnapUEFI v1.0 • Firmware Vendor: Bradley Callison"
+                } else {
+                    "SnapBIOS v1.0 • PC/AT ACPI Compatible Firmware"
+                }
+                val postStatusText = when (vncConnectionState) {
+                    is VncConnectionState.Connecting -> "POST: Initializing PCIe & Display Framebuffer (127.0.0.1:$displayPort)..."
+                    is VncConnectionState.Connected -> "VGA Sync (${vncConnectionState.width}x${vncConnectionState.height}) — Handing off to Bootloader..."
+                    is VncConnectionState.Error -> vncConnectionState.message
+                    is VncConnectionState.Disconnected -> "Power State: ${processState.name} • Standby"
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF04070D))
+                        .padding(start = 16.dp, end = 16.dp, top = 56.dp, bottom = 14.dp)
+                        .testTag("pc_bios_post_boot_screen"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // PC POST Branding Banner
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 640.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A1220))
+                            .border(1.dp, Color(0xFF1E3A5F), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Memory,
+                                contentDescription = "PC Firmware POST",
+                                tint = if (processState == QemuProcessState.ERROR) MaterialTheme.colorScheme.error else Color(0xFF38BDF8),
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeVm?.name ?: "SnapVM PC Workstation",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFF8FAFC),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = firmwareTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF38BDF8)
+                                )
+                            }
+                        }
+                        Text(
+                            text = postStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (vncConnectionState is VncConnectionState.Error || processState == QemuProcessState.ERROR) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                Color(0xFFA7F3D0)
+                            }
+                        )
+                        if (activeAccelStatus.isNotBlank()) {
+                            val isHardwareEl2 = activeAccelStatus.contains("Hardware", ignoreCase = true)
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isHardwareEl2) Color(0x2800E676) else Color(0x2838BDF8))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .testTag("live_accel_status_badge"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isHardwareEl2) Icons.Default.Bolt else Icons.Default.Speed,
+                                    contentDescription = "Virtualization Accelerator",
+                                    tint = if (isHardwareEl2) Color(0xFF00E676) else Color(0xFF38BDF8),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = activeAccelStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Hardware Configuration POST Summary Table
+                    if (activeVm != null && !showPostLogs) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 640.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF070D17))
+                                .border(1.dp, Color(0xFF17253B), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            val hwRows = listOf(
+                                "CPU" to "${activeVm.cpuModel.ifBlank { "AUTO_FAST" }} • ${activeVm.cpuCores} Cores (${activeVm.architecture})",
+                                "MEMORY" to "${activeVm.ramLimitMb} MB System RAM • Boot: ${activeVm.bootloaderMode}",
+                                "GRAPHICS" to "${activeVm.vgaCard} (${activeVm.gpuAccelMode}) • ${activeVm.displayResolution}",
+                                "STORAGE" to "${activeVm.storageController} • ${activeVm.primaryImageName.ifBlank { "Boot Media / ISO" }}",
+                                "NETWORK" to "${activeVm.nicModel} • User NAT (${activeVm.networkProfile})"
+                            )
+                            hwRows.forEach { (k, v) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = k.padEnd(9, ' '),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF60A5FA)
+                                    )
+                                    Text(
+                                        text = v,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color(0xFFE2E8F0),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Expandable live POST / QEMU console stream when toggled or on error
+                    val recentLogs = consoleLogs.takeLast(16)
+                    if (showPostLogs && recentLogs.isNotEmpty()) {
+                        val diagScroll = rememberScrollState()
+                        LaunchedEffect(recentLogs.size) {
+                            diagScroll.animateScrollTo(diagScroll.maxValue)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 640.dp)
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0A0F1A))
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                .verticalScroll(diagScroll)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "POST / QEMU HARDWARE STREAM",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF38BDF8),
+                                fontWeight = FontWeight.Bold
+                            )
+                            recentLogs.forEach { log ->
+                                val displayLine = if (log.stream == "CMD" && log.text.length > 220) {
+                                    log.text.take(220) + " ... [see Full Logcat]"
+                                } else {
+                                    log.text
+                                }
+                                val liveLogColor = when (log.stream) {
+                                    "STDERR", "EGL_ERR" -> MaterialTheme.colorScheme.error
+                                    "VIRGL" -> Color(0xFF00E5FF)
+                                    else -> Color(0xFFE2E8F0)
+                                }
+                                Text(
+                                    text = "[${log.stream}] $displayLine",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = liveLogColor
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f, fill = false))
+                    }
+
+                    // Live Firmware Boot Hotkey Strip + Reconnect / Diagnostics
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 640.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (hapticsEnabled) onTriggerKeyHaptic()
+                                pointerCoroutineScope.launch {
+                                    onSendVncKeyRaw(0xFFBF, true) // F2 down
+                                    delay(90L)
+                                    onSendVncKeyRaw(0xFFBF, false)
+                                    delay(40L)
+                                    onSendVncKeyRaw(0xFFFF, true) // Delete down
+                                    delay(90L)
+                                    onSendVncKeyRaw(0xFFFF, false)
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("pc_post_bios_setup_button")
+                        ) {
+                            Text(
+                                text = "[F2/DEL] Setup",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (hapticsEnabled) onTriggerKeyHaptic()
+                                pointerCoroutineScope.launch {
+                                    onSendVncKeyRaw(0xFFC9, true) // F12 Boot Menu
+                                    delay(90L)
+                                    onSendVncKeyRaw(0xFFC9, false)
+                                    delay(40L)
+                                    onSendVncKeyRaw(0xFF1B, true) // ESC SeaBIOS Boot Menu
+                                    delay(90L)
+                                    onSendVncKeyRaw(0xFF1B, false)
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("pc_post_boot_menu_button")
+                        ) {
+                            Text(
+                                text = "[F12] Boot Menu",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { showPostLogs = !showPostLogs },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("pc_post_toggle_logs_button")
+                        ) {
+                            Text(
+                                text = if (showPostLogs) "Hide Stream" else "[ESC] POST Log",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onConnectVnc(displayPort) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("reconnect_vnc_button")
+                        ) {
+                            Text("Reconnect VNC", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenFullLogcat,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("open_full_logcat_button")
+                        ) {
+                            Text("Full Logcat", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

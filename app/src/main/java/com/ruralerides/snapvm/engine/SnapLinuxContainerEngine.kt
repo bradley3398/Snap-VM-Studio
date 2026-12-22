@@ -1484,9 +1484,16 @@ object SnapLinuxContainerEngine {
             "XDG_DATA_DIRS" to "/root/.local/share:/usr/local/share:/usr/share",
             "XDG_CONFIG_DIRS" to "/etc/xdg",
             "XDG_CACHE_HOME" to "$activeHome/.cache",
+            "MESA_SHADER_CACHE_DIR" to "$activeHome/.cache/mesa_shader_cache",
+            "FONTCONFIG_CACHE_DIR" to "$activeHome/.cache/fontconfig",
             "DBUS_SESSION_BUS_ADDRESS" to "",
             "GSETTINGS_BACKEND" to "keyfile",
             "GDK_DISABLE_SHM" to "1",
+            "GDK_CORE_DEVICE_EVENTS" to "1",
+            "GTK_OVERLAY_SCROLLING" to "1",
+            "NO_AT_BRIDGE" to "1",
+            "MESA_GLTHREAD" to "true",
+            "__GL_THREADED_OPTIMIZATIONS" to "1",
             "QT_XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
             "XKB_CONFIG_ROOT" to "/usr/share/X11/xkb",
             "QT_X11_NO_MITSHM" to "1",
@@ -1725,9 +1732,11 @@ object SnapLinuxContainerEngine {
             addAll(guestCommand)
         }
 
+        val prootL2sDir = File(prootTmp, "l2s_$shmKey").apply { mkdirs() }
         val useNoSeccomp = overrideForceNoSeccomp || config == null || config.forceNoSeccomp
         val hostEnv = linkedMapOf(
             "PROOT_TMP_DIR" to prootTmp.absolutePath,
+            "PROOT_L2S_DIR" to prootL2sDir.absolutePath,
             "TMPDIR" to prootTmp.absolutePath
         )
         if (useNoSeccomp) {
@@ -2360,7 +2369,17 @@ object SnapLinuxContainerEngine {
         dnsServers: List<String> = listOf("1.1.1.1", "8.8.8.8", "9.9.9.9"),
         onWarn: (String) -> Unit = {}
     ) {
-        val sharedHost = SnapShellEngine.sharedDir(filesDir)
+        val sharedHost = SnapShellEngine.sharedDir(filesDir).apply { mkdirs() }
+        listOf(
+            ROOTFS_DIR_NAME,
+            CONTAINERS_DIR_NAME,
+            ROOTFS_CACHE_DIR_NAME,
+            BIN_DIR_NAME,
+            PROOT_TMP_SUBDIR,
+            PROOT_SHM_SUBDIR,
+            "wine_drives_bridge",
+            "wine_prefixes_bridge"
+        ).forEach { File(filesDir, it).mkdirs() }
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "mnt/WineDrives/.keep").parentFile?.mkdirs()
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "mnt/WinePrefixes/.keep").parentFile?.mkdirs()
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "dev/shm/.keep").parentFile?.mkdirs()
@@ -2419,6 +2438,13 @@ object SnapLinuxContainerEngine {
                 appendLine("export TMPDIR=\"/tmp\"")
                 appendLine("export GSETTINGS_BACKEND=\"keyfile\"")
                 appendLine("export GDK_DISABLE_SHM=\"1\"")
+                appendLine("export GDK_CORE_DEVICE_EVENTS=\"1\"")
+                appendLine("export GTK_OVERLAY_SCROLLING=\"1\"")
+                appendLine("export NO_AT_BRIDGE=\"1\"")
+                appendLine("export MESA_GLTHREAD=\"true\"")
+                appendLine("export __GL_THREADED_OPTIMIZATIONS=\"1\"")
+                appendLine("export MESA_SHADER_CACHE_DIR=\"\${HOME:-/root}/.cache/mesa_shader_cache\"")
+                appendLine("export FONTCONFIG_CACHE_DIR=\"\${HOME:-/root}/.cache/fontconfig\"")
                 appendLine("export QT_X11_NO_MITSHM=\"1\"")
                 appendLine("export QT_XCB_NO_XI2=\"1\"")
                 appendLine("export GDK_SCALE=\"$intGdkScale\"")
@@ -2450,7 +2476,7 @@ object SnapLinuxContainerEngine {
             }
         )
 
-        // 4. FUSE-less snap-appimage runner (--appimage-extract-and-run)
+        // 4. FUSE-less snap-appimage runner (--appimage-extract-and-run) + SnapLinux Helper Suite
         RootfsSafeIo.safeWriteRootfsText(
             distroRoot,
             "usr/local/bin/snap-appimage",
@@ -2463,6 +2489,101 @@ object SnapLinuxContainerEngine {
                 appendLine("export APPIMAGE_EXTRACT_AND_RUN=1")
                 appendLine("exec \"\$APP\" --appimage-extract-and-run \"\$@\"")
             },
+            executable = true
+        )
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-info",
+            """
+            #!/bin/sh
+            echo "=== SnapLinux Container Info ==="
+            if [ -f /etc/os-release ]; then
+                . /etc/os-release
+                echo "Distro   : ${'$'}{PRETTY_NAME:-Unknown}"
+            fi
+            echo "Arch     : $(uname -m) | Kernel: $(uname -r)"
+            echo "CPU Cores: $(nproc 2>/dev/null || echo 1)"
+            echo "DISPLAY  : ${'$'}{DISPLAY:-unset} | PULSE: ${'$'}{PULSE_SERVER:-unset}"
+            echo "GPU Env  : backend=${'$'}{SNAPVM_GPU_BACKEND:-auto} gallium=${'$'}{GALLIUM_DRIVER:-default} vk=${'$'}{VK_ICD_FILENAMES:-none}"
+            echo "Mounts   : /root/SnapShared $([ -d /root/SnapShared ] && echo '[OK]' || echo '[MISSING]') | /mnt/WineDrives $([ -d /mnt/WineDrives ] && echo '[OK]' || echo '[MISSING]')"
+            free -h 2>/dev/null || true
+            """.trimIndent() + "\n",
+            executable = true
+        )
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-gpu-test",
+            """
+            #!/bin/sh
+            echo "=== SnapLinux GPU Probe ==="
+            echo "GALLIUM_DRIVER=${'$'}{GALLIUM_DRIVER:-auto} LIBGL_ALWAYS_SOFTWARE=${'$'}{LIBGL_ALWAYS_SOFTWARE:-0} MESA_GLTHREAD=${'$'}{MESA_GLTHREAD:-false}"
+            echo "VK_ICD_FILENAMES=${'$'}{VK_ICD_FILENAMES:-none}"
+            if [ -r /dev/kgsl-3d0 ]; then echo "/dev/kgsl-3d0: READABLE"; else echo "/dev/kgsl-3d0: unavailable"; fi
+            if command -v glxinfo >/dev/null 2>&1; then glxinfo -B 2>&1 | head -n 25; else echo "glxinfo not installed (install mesa-utils)"; fi
+            if command -v vulkaninfo >/dev/null 2>&1; then vulkaninfo --summary 2>&1 | head -n 25; fi
+            """.trimIndent() + "\n",
+            executable = true
+        )
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-fix-perms",
+            """
+            #!/bin/sh
+            mkdir -p /tmp/.X11-unix /tmp/.ICE-unix /tmp/runtime-root /dev/shm /run/dbus /run/user/0 /root/.cache/mesa_shader_cache /root/.cache/fontconfig
+            chmod 1777 /tmp /tmp/.X11-unix /tmp/.ICE-unix /var/tmp /dev/shm 2>/dev/null || true
+            chmod 0700 /tmp/runtime-root /run/user/0 2>/dev/null || true
+            chmod 0755 /run/dbus /usr/local/bin/snap-* 2>/dev/null || true
+            echo "[snap-fix-perms] PRoot permissions & sockets repaired."
+            """.trimIndent() + "\n",
+            executable = true
+        )
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-clean",
+            """
+            #!/bin/sh
+            if command -v apt-get >/dev/null 2>&1; then apt-get clean >/dev/null 2>&1 || true; fi
+            if command -v apk >/dev/null 2>&1; then apk cache clean >/dev/null 2>&1 || true; fi
+            if command -v pacman >/dev/null 2>&1; then pacman -Scc --noconfirm >/dev/null 2>&1 || true; fi
+            if command -v dnf >/dev/null 2>&1; then dnf clean all >/dev/null 2>&1 || true; fi
+            rm -rf /tmp/*.log /root/.cache/thumbnails/* 2>/dev/null || true
+            echo "[snap-clean] Package & thumbnail caches cleaned."
+            """.trimIndent() + "\n",
+            executable = true
+        )
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-pkg-search",
+            """
+            #!/bin/sh
+            if [ -z "${'$'}1" ]; then echo "Usage: snap-pkg-search <query>"; exit 1; fi
+            if command -v apt-cache >/dev/null 2>&1; then exec apt-cache search "${'$'}@"
+            elif command -v apk >/dev/null 2>&1; then exec apk search "${'$'}@"
+            elif command -v pacman >/dev/null 2>&1; then exec pacman -Ss "${'$'}@"
+            elif command -v dnf >/dev/null 2>&1; then exec dnf search "${'$'}@"
+            else echo "No supported package manager found."; exit 1; fi
+            """.trimIndent() + "\n",
+            executable = true
+        )
+        RootfsSafeIo.safeWriteRootfsText(
+            distroRoot,
+            "usr/local/bin/snap-pkg-install",
+            """
+            #!/bin/sh
+            if [ -z "${'$'}1" ]; then echo "Usage: snap-pkg-install <pkg1> [pkg2...]"; exit 1; fi
+            if command -v apt-get >/dev/null 2>&1; then
+                DEBIAN_FRONTEND=noninteractive apt-get update && exec apt-get install -y --no-install-recommends "${'$'}@"
+            elif command -v apk >/dev/null 2>&1; then
+                exec apk add --no-cache "${'$'}@"
+            elif command -v pacman >/dev/null 2>&1; then
+                exec pacman -Sy --noconfirm --needed "${'$'}@"
+            elif command -v dnf >/dev/null 2>&1; then
+                exec dnf install -y "${'$'}@"
+            else
+                echo "No supported package manager found."
+                exit 1
+            fi
+            """.trimIndent() + "\n",
             executable = true
         )
 

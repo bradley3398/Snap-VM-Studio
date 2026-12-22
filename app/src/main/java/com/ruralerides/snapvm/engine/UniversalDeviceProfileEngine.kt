@@ -287,9 +287,9 @@ object UniversalDeviceProfileEngine {
                     else -> UniversalDeviceProfiler.GpuVendorFamily.ADRENO_6XX
                 }
             }
-            "xclipse" in combined || "rdna" in combined || ("samsung" in combined && "amd" in combined) ->
+            "xclipse" in combined || "rdna" in combined || "angle (amd" in combined || ("samsung" in combined && "amd" in combined) ->
                 UniversalDeviceProfiler.GpuVendorFamily.SAMSUNG_XCLIPSE
-            "mali" in combined || "immortalis" in combined ->
+            "mali" in combined || "immortalis" in combined || "valhall" in combined || "panfrost" in combined ->
                 UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS
             "powervr" in combined || "imagination" in combined || "rogue" in combined ->
                 UniversalDeviceProfiler.GpuVendorFamily.POWERVR
@@ -405,7 +405,13 @@ object UniversalDeviceProfileEngine {
             append(Build.HARDWARE).append(' ')
             append(Build.BOARD)
         }
-        val rendererHint = when {
+        val (probedGlVendor, probedGlRenderer) = runCatching {
+            UniversalDeviceProfiler.probeGlStringsSafely()
+        }.getOrDefault("Unknown" to "Unknown")
+        val hasLiveGlRenderer = probedGlRenderer.isNotBlank() && !probedGlRenderer.equals("Unknown", ignoreCase = true)
+        val hasLiveGlVendor = probedGlVendor.isNotBlank() && !probedGlVendor.equals("Unknown", ignoreCase = true)
+        val resolvedRenderer = when {
+            hasLiveGlRenderer -> probedGlRenderer
             kgslFile.exists() && socHints.contains("SM8750", ignoreCase = true) -> "Adreno (TM) 830"
             kgslFile.exists() && socHints.contains("SM8650", ignoreCase = true) -> "Adreno (TM) 750"
             kgslFile.exists() && socHints.contains("SM8550", ignoreCase = true) -> "Adreno (TM) 740"
@@ -414,6 +420,7 @@ object UniversalDeviceProfileEngine {
             socHints.contains("mt", ignoreCase = true) || socHints.contains("tensor", ignoreCase = true) -> "Mali / Immortalis"
             else -> socHints
         }
+        val resolvedVendor = if (hasLiveGlVendor) probedGlVendor else Build.MANUFACTURER.orEmpty()
         val virglSocketActive = File(context.cacheDir, "virgl_socket").exists() ||
             File(context.filesDir, "virgl_socket").exists()
         val hasAvf = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
@@ -428,8 +435,8 @@ object UniversalDeviceProfileEngine {
             apiLevel = Build.VERSION.SDK_INT,
             totalRamMb = totalRamMb,
             availableRamMb = availRamMb,
-            gpuRendererRaw = rendererHint,
-            gpuVendorRaw = Build.MANUFACTURER.orEmpty(),
+            gpuRendererRaw = resolvedRenderer,
+            gpuVendorRaw = resolvedVendor,
             kgslReadable = kgslReadable,
             virglSocketActive = virglSocketActive,
             systemVulkanAvailable = hasVulkan,

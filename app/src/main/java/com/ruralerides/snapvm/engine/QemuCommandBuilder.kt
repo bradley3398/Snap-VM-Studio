@@ -2632,6 +2632,10 @@ object QemuCommandBuilder {
                 if (vm.nativeSpeedMode && !vm.customCliFlags.contains("ICH9-LPC.disable_s3")) {
                     args.add("-global")
                     args.add("ICH9-LPC.disable_s3=1")
+                    if (!vm.customCliFlags.contains("ICH9-LPC.disable_s4")) {
+                        args.add("-global")
+                        args.add("ICH9-LPC.disable_s4=1")
+                    }
                 }
             }
             useLegacyPcMachine -> {
@@ -2650,6 +2654,10 @@ object QemuCommandBuilder {
                 ) {
                     args.add("-global")
                     args.add("PIIX4_PM.disable_s3=1")
+                    if (!vm.customCliFlags.contains("PIIX4_PM.disable_s4")) {
+                        args.add("-global")
+                        args.add("PIIX4_PM.disable_s4=1")
+                    }
                 }
             }
             else -> {
@@ -3052,7 +3060,7 @@ object QemuCommandBuilder {
                         "VDI" -> "vdi"
                         else -> "raw"
                     }
-                    val trimSuffix = if (vm.fastTrimDiscard) ",discard=unmap,detect-zeroes=unmap" else ""
+                    val trimSuffix = if (vm.fastTrimDiscard || fmt == "qcow2") ",discard=unmap,detect-zeroes=unmap" else ""
                     val qcow2CacheSuffix = if (fmt == "qcow2") {
                         resolveQcow2CacheOpts(vm, availableHostRamMb)
                     } else {
@@ -3145,6 +3153,7 @@ object QemuCommandBuilder {
                             val blkBuilder = StringBuilder("virtio-blk-pci,drive=drive0,bootindex=$diskBootIdx")
                             if (vm.ioThreadEnabled) blkBuilder.append(",iothread=iothread0")
                             if (vm.virtioMultiQueue && cores > 1) blkBuilder.append(",num-queues=${cores.coerceAtMost(4)}")
+                            if (effectiveDriveCache == "writeback") blkBuilder.append(",write-cache=on")
                             args.add(blkBuilder.toString())
                         }
                     }

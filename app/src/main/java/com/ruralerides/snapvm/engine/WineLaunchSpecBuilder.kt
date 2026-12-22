@@ -857,6 +857,7 @@ object WineLaunchSpecBuilder {
         env["TEMP"] = resolvedTmp
         env["XDG_RUNTIME_DIR"] = resolvedTmp
 
+        runCatching { EngineModeRouter.ensureWorkspaceDirectories(filesDir) }
         if (prefixDir != null) {
             File(prefixDir, "tmp").apply {
                 mkdirs()
@@ -864,13 +865,24 @@ object WineLaunchSpecBuilder {
                 setWritable(true, false)
                 setExecutable(true, false)
             }
+            File(prefixDir, "drive_c/users/Public/Desktop").mkdirs()
+            File(prefixDir, "drive_c/SnapVM_Apps").mkdirs()
             val prefixHome = File(prefixDir, "home").apply { mkdirs() }
             val existingHome = env["HOME"]?.takeIf { !isLegacyGlibcPath(it) }
             val resolvedHome = existingHome ?: prefixHome.absolutePath
+            val mesaCacheDir = File(filesDir, "mesa_shader_cache").apply { mkdirs() }
+            val box64CacheDir = File(filesDir, "box64_jit_cache").apply { mkdirs() }
+            val fexCacheDir = File(filesDir, "fex_disk_cache").apply { mkdirs() }
             env["WINEPREFIX"] = prefixDir.absolutePath
             env["DXVK_CONFIG_FILE"] = File(prefixDir, "dxvk.conf").absolutePath
             env.putIfAbsent("DXVK_STATE_CACHE_PATH", File(prefixDir, "shader_cache/dxvk").apply { mkdirs() }.absolutePath)
             env.putIfAbsent("VKD3D_SHADER_CACHE_PATH", File(prefixDir, "shader_cache/vkd3d").apply { mkdirs() }.absolutePath)
+            env.putIfAbsent("MESA_SHADER_CACHE_DIR", mesaCacheDir.absolutePath)
+            env.putIfAbsent("MESA_SHADER_CACHE_MAX_SIZE", "512M")
+            env.putIfAbsent("MESA_GLTHREAD", "true")
+            env.putIfAbsent("DXVK_ASYNC", "1")
+            env.putIfAbsent("BOX64_DYNAREC_CACHE_DIR", box64CacheDir.absolutePath)
+            env.putIfAbsent("FEX_DISKCACHE_PATH", fexCacheDir.absolutePath)
             env.putIfAbsent("WINE_LARGE_ADDRESS_AWARE", "1")
             env.putIfAbsent("STAGING_SHARED_MEMORY", "0")
             env.putIfAbsent("VKD3D_CONFIG", "no_upload_hvv")
@@ -972,6 +984,11 @@ object WineLaunchSpecBuilder {
                         env.putIfAbsent("BOX64_BOX64", bundledBox64.absolutePath)
                     }
                 }
+                env.putIfAbsent("BOX64_DYNAREC", "1")
+                env.putIfAbsent("BOX64_DYNAREC_FASTROUND", "1")
+                env.putIfAbsent("BOX64_DYNAREC_FASTNAN", "1")
+                env.putIfAbsent("BOX64_DYNAREC_WAIT", "1")
+                env.putIfAbsent("BOX64_MMAP32", "1")
             }
         }
         val currentServer = env["WINESERVER"]

@@ -3,8 +3,12 @@ package com.ruralerides.snapvm
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import com.ruralerides.snapvm.data.VirtualMachineEntity
+import com.ruralerides.snapvm.engine.EngineModeRouter
 import com.ruralerides.snapvm.engine.Qemu112CapabilityEngine
+import com.ruralerides.snapvm.engine.QemuCommandBuilder
 import com.ruralerides.snapvm.engine.SnapLinuxContainerEngine
+import com.ruralerides.snapvm.engine.SnapLinuxHardeningAndProvisionEngine
 import com.ruralerides.snapvm.engine.SnapOsThemeAndBrandingEngine
 import com.ruralerides.snapvm.engine.SnapResourceFocusEngine
 import com.ruralerides.snapvm.engine.SnapVmWindowDecorator
@@ -419,5 +423,135 @@ class SnapVmV79SuiteTest {
         } finally {
             tmpRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `EngineModeRouter ensureWorkspaceDirectories provisions isolated QEMU Linux and Wine dirs`() {
+        val tmpFiles = Files.createTempDirectory("snapvm_ws_dirs").toFile()
+        try {
+            val created = EngineModeRouter.ensureWorkspaceDirectories(tmpFiles)
+            assertTrue(created.contains("vms"))
+            assertTrue(created.contains("disks"))
+            assertTrue(created.contains("firmware"))
+            assertTrue(created.contains("snaplinux_containers"))
+            assertTrue(created.contains("proot_tmp"))
+            assertTrue(created.contains("SnapShared/SnapVM_Apps"))
+            assertTrue(created.contains("wine_rootfs"))
+            assertTrue(created.contains("wine_prefixes"))
+            assertTrue(created.contains("mesa_shader_cache"))
+            assertTrue(created.contains("box64_jit_cache"))
+            assertTrue(created.contains("fex_disk_cache"))
+            assertTrue(created.contains("tmp/.X11-unix"))
+            created.forEach { rel ->
+                assertTrue("Expected directory to exist: $rel", File(tmpFiles, rel).isDirectory)
+            }
+        } finally {
+            tmpFiles.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `UniversalDeviceProfileEngine classifyGpuVendor covers Adreno Mali Valhall Xclipse and ANGLE AMD`() {
+        assertEquals(
+            UniversalDeviceProfiler.GpuVendorFamily.ADRENO_8XX,
+            UniversalDeviceProfileEngine.classifyGpuVendor("Adreno (TM) 830", "Qualcomm")
+        )
+        assertEquals(
+            UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS,
+            UniversalDeviceProfileEngine.classifyGpuVendor("Mali-G720", "ARM")
+        )
+        assertEquals(
+            UniversalDeviceProfiler.GpuVendorFamily.MALI_VALHALL_IMMORTALIS,
+            UniversalDeviceProfileEngine.classifyGpuVendor("Valhall MC12", "ARM")
+        )
+        assertEquals(
+            UniversalDeviceProfiler.GpuVendorFamily.SAMSUNG_XCLIPSE,
+            UniversalDeviceProfileEngine.classifyGpuVendor("Samsung Xclipse 940", "Samsung")
+        )
+        assertEquals(
+            UniversalDeviceProfiler.GpuVendorFamily.SAMSUNG_XCLIPSE,
+            UniversalDeviceProfileEngine.classifyGpuVendor("ANGLE (AMD, Xclipse 920)", "Google")
+        )
+    }
+
+    @Test
+    fun `Linux hardening and helpers provision required config files dirs and tier2 packages`() {
+        val tmpRoot = Files.createTempDirectory("snapvm_linux_opt").toFile()
+        try {
+            val filesDir = File(tmpRoot, "files").apply { mkdirs() }
+            val distroRoot = File(tmpRoot, "rootfs").apply { mkdirs() }
+            SnapLinuxContainerEngine.writeSharpnessAndIntegrationConfigs(
+                filesDir = filesDir,
+                distroRoot = distroRoot,
+                desktopProfile = SnapLinuxContainerEngine.DesktopGuiProfile.XFCE_4_20,
+                distroId = "ubuntu"
+            )
+
+            assertTrue(File(distroRoot, "tmp/.X11-unix").isDirectory)
+            assertTrue(File(distroRoot, "etc/environment").isFile)
+            assertTrue(File(distroRoot, "etc/protocols").isFile)
+            assertTrue(File(distroRoot, "etc/services").isFile)
+            assertTrue(File(distroRoot, "root/.config/user-dirs.dirs").isFile)
+            assertTrue(File(distroRoot, "root/.config/gtk-3.0/settings.ini").isFile)
+
+            val xsettingsFile = File(distroRoot, "root/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml")
+            if (xsettingsFile.isFile) {
+                assertTrue(xsettingsFile.readText().contains("DoubleClickDistance"))
+            }
+
+            listOf(
+                "snap-appimage",
+                "snap-info",
+                "snap-gpu-test",
+                "snap-fix-perms",
+                "snap-clean",
+                "snap-pkg-search",
+                "snap-pkg-install"
+            ).forEach { helper ->
+                val f = File(distroRoot, "usr/local/bin/$helper")
+                assertTrue("Expected helper script /usr/local/bin/$helper", f.isFile)
+                assertTrue("Expected executable permission on $helper", f.canExecute())
+            }
+
+            val aptTier2 = SnapLinuxHardeningAndProvisionEngine.tier2OptionalPlumbingPackages(
+                SnapLinuxContainerEngine.PackageManagerKind.APT
+            )
+            assertTrue(aptTier2.containsAll(listOf("xdg-user-dirs", "ripgrep", "jq", "pciutils", "mesa-vulkan-drivers")))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `QemuCommandBuilder emits discard write-cache disable_s4 and PC boot splash options`() {
+        val x86Vm = VirtualMachineEntity(
+            id = 79,
+            name = "Fast x86_64 PC",
+            architecture = "x86_64",
+            osFamily = "LINUX",
+            cpuCores = 4,
+            ramLimitMb = 4096,
+            primaryImageUri = "/tmp/fast_pc.qcow2",
+            primaryImageName = "fast_pc.qcow2",
+            primaryImageFormat = "QCOW2",
+            primaryImageSizeBytes = 32L * 1024L * 1024L * 1024L,
+            storageController = "virtio-blk",
+            diskCacheMode = "writeback",
+            nativeSpeedMode = true,
+            bootMenuEnabled = true,
+            bootSplashImagePath = "/tmp/snap_boot_splash.bmp"
+        )
+        val cmd = QemuCommandBuilder.buildCommand(
+            vm = x86Vm,
+            nativeLibraryDir = "/data/app/lib/arm64",
+            kvmAccessible = false,
+            primaryImagePath = "/tmp/fast_pc.qcow2"
+        )
+        val joined = cmd.joinToString(" ")
+        assertTrue("Expected ICH9-LPC.disable_s4=1: $joined", joined.contains("ICH9-LPC.disable_s4=1"))
+        assertTrue("Expected discard=unmap: $joined", joined.contains("discard=unmap"))
+        assertTrue("Expected detect-zeroes=unmap: $joined", joined.contains("detect-zeroes=unmap"))
+        assertTrue("Expected write-cache=on on virtio-blk: $joined", joined.contains("write-cache=on"))
+        assertTrue("Expected boot splash option: $joined", joined.contains("splash=/tmp/snap_boot_splash.bmp"))
     }
 }

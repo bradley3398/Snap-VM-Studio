@@ -883,7 +883,9 @@ fun SnapLinuxX11DesktopViewer(
                             // - 3-finger tap or Pure Fullscreen top-edge swipe down -> Pure Fullscreen Quick Menu
                             val densityPx = density.coerceAtLeast(1f)
                             val tapSlopPx = (18f * densityPx).coerceAtLeast(24f)
-                            val dragStartSlopPx = (7f * densityPx).coerceAtLeast(10f)
+                            val trackpadDragSlopPx = (7f * densityPx).coerceAtLeast(10f)
+                            val directDragSlopPx = (11.5f * densityPx).coerceAtLeast(18f)
+                            val doubleTapSnapRadiusPx = (36f * densityPx).coerceAtLeast(48f)
                             val twoFingerTapSlopPx = (22f * densityPx).coerceAtLeast(28f)
                             val topEdgeZonePx = (24f * densityPx).coerceAtLeast(36f)
                             val topEdgeSwipeTriggerPx = (48f * densityPx).coerceAtLeast(72f)
@@ -908,6 +910,11 @@ fun SnapLinuxX11DesktopViewer(
                                 var singleTotalTravelPx = 0f
                                 var singleDragging = false
                                 var singleLongPressFired = false
+                                var lastDirectTapMs = 0L
+                                var lastDirectTapScreenX = 0f
+                                var lastDirectTapScreenY = 0f
+                                var lastDirectTapX11X = 0
+                                var lastDirectTapX11Y = 0
                                 var lastMouseButtonsMask = 0
 
                                 while (true) {
@@ -1066,6 +1073,7 @@ fun SnapLinuxX11DesktopViewer(
                                                     ).toFloat()
 
                                                     // Top-edge swipe down in Pure Fullscreen opens Quick Menu
+                                                    val activeDragSlopPx = if (mode == ViewerPointerMode.DIRECT_TOUCH) directDragSlopPx else trackpadDragSlopPx
                                                     if (pureFs && edgeSwipeStartY >= 0f && (p.position.y - edgeSwipeStartY) > topEdgeSwipeTriggerPx) {
                                                         edgeSwipeStartY = -1f
                                                         singleDragging = true
@@ -1085,7 +1093,7 @@ fun SnapLinuxX11DesktopViewer(
                                                         }
                                                         SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(rx, ry, 4)
                                                         activeClickFlashMask = 4
-                                                    } else if (!singleLongPressFired && (singleDragging || distFromStart >= dragStartSlopPx)) {
+                                                    } else if (!singleLongPressFired && (singleDragging || distFromStart >= activeDragSlopPx)) {
                                                         if (!singleDragging) {
                                                             singleDragging = true
                                                             if (mode != ViewerPointerMode.TRACKPAD) {
@@ -1152,10 +1160,27 @@ fun SnapLinuxX11DesktopViewer(
                                                         trackpadCursorX.roundToInt().coerceIn(0, (screenW - 1).coerceAtLeast(0)) to
                                                             trackpadCursorY.roundToInt().coerceIn(0, (screenH - 1).coerceAtLeast(0))
                                                     } else {
-                                                        curMapOffsetToX11(releaseX, releaseY).also { (mx, my) ->
-                                                            trackpadCursorX = mx.toFloat()
-                                                            trackpadCursorY = my.toFloat()
+                                                        val rawMapped = curMapOffsetToX11(releaseX, releaseY)
+                                                        val tapDist = hypot(
+                                                            (releaseX - lastDirectTapScreenX).toDouble(),
+                                                            (releaseY - lastDirectTapScreenY).toDouble()
+                                                        ).toFloat()
+                                                        val isQuickDoubleTap = (now - lastDirectTapMs) in 1L..420L &&
+                                                            tapDist <= doubleTapSnapRadiusPx
+                                                        val snapped = if (isQuickDoubleTap) {
+                                                            lastDirectTapX11X.coerceIn(0, (screenW - 1).coerceAtLeast(0)) to
+                                                                lastDirectTapX11Y.coerceIn(0, (screenH - 1).coerceAtLeast(0))
+                                                        } else {
+                                                            rawMapped
                                                         }
+                                                        lastDirectTapMs = now
+                                                        lastDirectTapScreenX = releaseX
+                                                        lastDirectTapScreenY = releaseY
+                                                        lastDirectTapX11X = snapped.first
+                                                        lastDirectTapX11Y = snapped.second
+                                                        trackpadCursorX = snapped.first.toFloat()
+                                                        trackpadCursorY = snapped.second.toFloat()
+                                                        snapped
                                                     }
                                                     val mask = if (mode == ViewerPointerMode.RIGHT_CLICK) 4 else 1
                                                     SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(
@@ -1163,7 +1188,7 @@ fun SnapLinuxX11DesktopViewer(
                                                         ty,
                                                         mask,
                                                         settleMs = if (mode == ViewerPointerMode.DIRECT_TOUCH) 10L else 16L,
-                                                        holdMs = if (mode == ViewerPointerMode.DIRECT_TOUCH) 20L else 24L
+                                                        holdMs = if (mode == ViewerPointerMode.DIRECT_TOUCH) 22L else 24L
                                                     )
                                                     activeClickFlashMask = mask
                                                     lastSingleTapMs = now

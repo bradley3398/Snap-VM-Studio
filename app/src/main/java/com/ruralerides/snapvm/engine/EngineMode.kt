@@ -249,4 +249,46 @@ object EngineModeRouter {
         if (FORBIDDEN_QEMU_PATH_TOKENS.any { lowerVal.contains(it) }) return false
         return true
     }
+
+    /**
+     * Proactively creates & verifies all canonical QEMU, Linux PRoot, and Wine/Proton
+     * workspace directories under [filesDir] while keeping QEMU and Wine storage isolated.
+     */
+    fun ensureWorkspaceDirectories(filesDir: File): List<String> {
+        val requiredRelativeDirs = listOf(
+            // QEMU VM workspace
+            "vms",
+            "disks",
+            "isos",
+            "firmware",
+            "shared_folders",
+            // Linux PRoot workspace
+            "snaplinux_rootfs",
+            "snaplinux_containers",
+            "snaplinux_rootfs_cache",
+            "snaplinux_bin",
+            "proot_tmp",
+            "proot_shm",
+            "SnapShared",
+            "SnapShared/SnapVM_Apps",
+            // Wine/Proton Bionic sysroot, JIT/shader caches & bridges
+            "bionic_arm64_sysroot/usr/lib",
+            "bionic_arm64_sysroot/etc/ssl/certs",
+            "bionic_arm64_sysroot/etc/fonts",
+            "wine_rootfs",
+            "wine_prefixes",
+            "wine_drives_bridge",
+            "wine_prefixes_bridge",
+            "custom_gpu_drivers",
+            "mesa_shader_cache",
+            "box64_jit_cache",
+            "fex_disk_cache",
+            "tmp/.X11-unix"
+        )
+        return requiredRelativeDirs.mapNotNull { rel ->
+            val dir = File(filesDir, rel)
+            val ok = runCatching { dir.isDirectory || dir.mkdirs() }.getOrDefault(false)
+            if (ok) rel else null
+        }
+    }
 }

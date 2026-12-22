@@ -661,6 +661,7 @@ class WineContainerProcessManager(
             )
         }
 
+        EngineModeRouter.ensureWorkspaceDirectories(context.filesDir)
         val basePrefixDir = EngineModeRouter.winePrefixDir(context.filesDir, vm.id).apply { mkdirs() }
         val activeSandbox = SandboxContainerManager.getActiveSandboxForContainer(vm.id)
             ?: if (sandboxSnapshotMode) {

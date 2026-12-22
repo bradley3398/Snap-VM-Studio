@@ -934,15 +934,20 @@ fun WineContainerViewerScreen(
                                 .pointerInput(Unit) {
                                     // Unified low-latency touch handler:
                                     // - Zero 300ms double-tap delay on single taps
-                                    // - Always emits hover move (0, gx, gy) before left click (1, gx, gy)
-                                    //   so Win32 controls expecting WM_MOUSEMOVE never drop taps
+                                    // - Finger-friendly 13dp Direct Touch slop + drag-start press priming
+                                    // - Double-tap coordinate snapping so Wine desktop/Explorer icons open reliably
                                     // - Clean long-press right-click and guaranteed button release on cancel
                                     awaitPointerEventScope {
-                                        val touchSlop = viewConfiguration.touchSlop.coerceAtLeast(12f)
+                                        val densityPx = density.coerceAtLeast(1f)
+                                        val trackpadSlop = viewConfiguration.touchSlop.coerceAtLeast(14f)
+                                        val directSlop = (13f * densityPx).coerceAtLeast(24f)
+                                        val doubleTapSnapRadiusPx = (36f * densityPx).coerceAtLeast(48f)
                                         var activeId: Long? = null
                                         var downTimeMs = 0L
                                         var startX = 0f
                                         var startY = 0f
+                                        var startGx = 0
+                                        var startGy = 0
                                         var prevX = 0f
                                         var prevY = 0f
                                         var isDragging = false
@@ -950,6 +955,8 @@ fun WineContainerViewerScreen(
                                         var lastTapTimeMs = 0L
                                         var lastTapX = 0f
                                         var lastTapY = 0f
+                                        var lastTapGx = 0
+                                        var lastTapGy = 0
                                         while (true) {
                                             val event = awaitPointerEvent()
                                             val touchChanges = event.changes.filter { it.type != PointerType.Mouse }
@@ -958,6 +965,7 @@ fun WineContainerViewerScreen(
                                             val now = android.os.SystemClock.uptimeMillis()
                                             val fw = curFrameWidth.coerceAtLeast(1)
                                             val fh = curFrameHeight.coerceAtLeast(1)
+                                            val activeSlop = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) directSlop else trackpadSlop
 
                                             if (pressed.size >= 2) {
                                                 // Two-finger gesture is handled by the Initial pass scroller; release any held button
@@ -983,6 +991,8 @@ fun WineContainerViewerScreen(
                                                     longPressFired = false
                                                     if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
                                                         val (hx, hy) = mapTouchToWineCoords(p.position, curCanvasSize, fw, fh, curScalingMode)
+                                                        startGx = hx
+                                                        startGy = hy
                                                         cursorX = hx.toFloat()
                                                         cursorY = hy.toFloat()
                                                         curOnSendPointer(0, hx, hy)
@@ -994,7 +1004,7 @@ fun WineContainerViewerScreen(
                                                     prevY = p.position.y
                                                     val distFromStart = kotlin.math.hypot(p.position.x - startX, p.position.y - startY)
 
-                                                    if (!isDragging && !longPressFired && distFromStart < touchSlop && (now - downTimeMs) >= 460L) {
+                                                    if (!isDragging && !longPressFired && distFromStart < activeSlop && (now - downTimeMs) >= 460L) {
                                                         longPressFired = true
                                                         val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
                                                             mapTouchToWineCoords(p.position, curCanvasSize, fw, fh, curScalingMode)
@@ -1008,7 +1018,8 @@ fun WineContainerViewerScreen(
                                                             delay(50L)
                                                             curOnSendPointer(0, gx, gy)
                                                         }
-                                                    } else if (!longPressFired && (isDragging || distFromStart >= touchSlop)) {
+                                                    } else if (!longPressFired && (isDragging || distFromStart >= activeSlop)) {
+                                                        val justStartedDrag = !isDragging
                                                         isDragging = true
                                                         if (curCursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
                                                             val dist = kotlin.math.hypot(dx, dy)
@@ -1017,6 +1028,9 @@ fun WineContainerViewerScreen(
                                                             cursorY = (cursorY + dy * accel).coerceIn(0f, (fh - 1).toFloat())
                                                             curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
                                                         } else {
+                                                            if (justStartedDrag) {
+                                                                curOnSendPointer(1, startGx, startGy)
+                                                            }
                                                             val (gx, gy) = mapTouchToWineCoords(p.position, curCanvasSize, fw, fh, curScalingMode)
                                                             cursorX = gx.toFloat()
                                                             cursorY = gy.toFloat()
@@ -1033,25 +1047,31 @@ fun WineContainerViewerScreen(
                                                     if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
                                                         curOnSendPointer(0, cursorX.toInt().coerceIn(0, fw - 1), cursorY.toInt().coerceIn(0, fh - 1))
                                                     }
-                                                } else if (!longPressFired && totalDist < touchSlop && elapsed < 460L) {
-                                                    val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                        mapTouchToWineCoords(rel.position, curCanvasSize, fw, fh, curScalingMode).also {
-                                                            cursorX = it.first.toFloat()
-                                                            cursorY = it.second.toFloat()
-                                                        }
+                                                } else if (!longPressFired && totalDist < activeSlop && elapsed < 460L) {
+                                                    val rawMapped = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                        mapTouchToWineCoords(rel.position, curCanvasSize, fw, fh, curScalingMode)
                                                     } else {
                                                         cursorX.toInt().coerceIn(0, fw - 1) to cursorY.toInt().coerceIn(0, fh - 1)
                                                     }
                                                     val tapDist = kotlin.math.hypot(rel.position.x - lastTapX, rel.position.y - lastTapY)
-                                                    val isQuickSecondTap = (now - lastTapTimeMs) <= 320L && tapDist <= (touchSlop * 2.5f)
+                                                    val isQuickSecondTap = (now - lastTapTimeMs) <= 420L && tapDist <= doubleTapSnapRadiusPx
+                                                    val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH && isQuickSecondTap) {
+                                                        lastTapGx.coerceIn(0, fw - 1) to lastTapGy.coerceIn(0, fh - 1)
+                                                    } else {
+                                                        rawMapped
+                                                    }
+                                                    cursorX = gx.toFloat()
+                                                    cursorY = gy.toFloat()
                                                     lastTapTimeMs = now
                                                     lastTapX = rel.position.x
                                                     lastTapY = rel.position.y
+                                                    lastTapGx = gx
+                                                    lastTapGy = gy
                                                     scope.launch {
                                                         curOnSendPointer(0, gx, gy)
                                                         delay(10L)
                                                         curOnSendPointer(1, gx, gy)
-                                                        delay(if (isQuickSecondTap) 30L else 32L)
+                                                        delay(if (isQuickSecondTap) 32L else 34L)
                                                         curOnSendPointer(0, gx, gy)
                                                     }
                                                 }

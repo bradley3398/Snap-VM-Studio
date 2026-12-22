@@ -452,7 +452,7 @@ object SnapLinuxHardeningAndProvisionEngine {
     ) {
         // 1. Writable /root, /tmp, /var/tmp, /dev/shm (chmod 1777 on tmp/shm)
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.keep").parentFile?.mkdirs()
-        listOf("tmp", "var/tmp", "dev/shm").forEach { rel ->
+        listOf("tmp", "tmp/.X11-unix", "tmp/.ICE-unix", "var/tmp", "dev/shm").forEach { rel ->
             val dir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "$rel/.keep").parentFile
                 ?: File(distroRoot, rel).apply { mkdirs() }
             dir.mkdirs()
@@ -472,15 +472,33 @@ object SnapLinuxHardeningAndProvisionEngine {
                 runtimeRoot.setWritable(true, true)
                 runtimeRoot.setExecutable(true, true)
             }
-        val glibSettingsDir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/glib-2.0/settings/.keep").parentFile
-            ?: File(distroRoot, "root/.config/glib-2.0/settings")
-        glibSettingsDir.mkdirs()
-        runCatching { Os.chmod(glibSettingsDir.absolutePath, 0x1ED /* 0755 */) }
-            .onFailure {
-                glibSettingsDir.setReadable(true, false)
-                glibSettingsDir.setWritable(true, true)
-                glibSettingsDir.setExecutable(true, false)
-            }
+        listOf(
+            "root/.config/glib-2.0/settings",
+            "root/.config/gtk-3.0",
+            "root/.cache/mesa_shader_cache",
+            "root/.cache/fontconfig",
+            "root/.local/share/applications",
+            "root/.local/share/dbus-1/services",
+            "root/Desktop",
+            "root/Documents",
+            "root/Downloads",
+            "root/Music",
+            "root/Pictures",
+            "root/Videos",
+            "root/SnapShared",
+            "usr/share/fonts",
+            "usr/share/icons"
+        ).forEach { relDir ->
+            val dir = RootfsSafeIo.resolveInsideRootfs(distroRoot, "$relDir/.keep").parentFile
+                ?: File(distroRoot, relDir)
+            dir.mkdirs()
+            runCatching { Os.chmod(dir.absolutePath, 0x1ED /* 0755 */) }
+                .onFailure {
+                    dir.setReadable(true, false)
+                    dir.setWritable(true, true)
+                    dir.setExecutable(true, false)
+                }
+        }
 
         // 1a. Pre-create /run/dbus, /var/run/dbus (when not symlinked), /run/user/0 (0700),
         // and PRoot-safe /usr/local/bin/ischroot & systemd-detect-virt shims (debian-noroot / proot-distro)
@@ -556,7 +574,82 @@ object SnapLinuxHardeningAndProvisionEngine {
             runCatching { SnapLinuxContainerEngine.syncGuestTimezoneToDevice(distroRoot) }
         }
         RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/ssl/certs/.keep").parentFile?.mkdirs()
-        // 1e. Guarantee baseline MIME defaults so xdg-open / gio open / exo-open never stall or misfire
+
+        // 1d-bis. Guarantee /etc/environment, /etc/protocols, and /etc/services for curl/python/node/apt inside stripped tarballs
+        val etcEnvFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/environment")
+        if (!etcEnvFile.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/environment",
+                "PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\nLANG=\"C.UTF-8\"\nLC_ALL=\"C.UTF-8\"\nNO_AT_BRIDGE=\"1\"\n"
+            )
+        }
+        val protocolsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/protocols")
+        if (!protocolsFile.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/protocols",
+                "ip\t0\tIP\nicmp\t1\tICMP\ntcp\t6\tTCP\nudp\t17\tUDP\nipv6\t41\tIPv6\nipv6-icmp\t58\tIPv6-ICMP\n"
+            )
+        }
+        val servicesFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "etc/services")
+        if (!servicesFile.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "etc/services",
+                "ssh\t22/tcp\ndomain\t53/tcp\ndomain\t53/udp\nhttp\t80/tcp\nhttps\t443/tcp\nx11\t6000/tcp\npulse-native\t4713/tcp\n"
+            )
+        }
+
+        // 1e. Guarantee baseline XDG user-dirs, GTK3/GTK2 snappy/touch defaults, and MIME defaults
+        val userDirsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/user-dirs.dirs")
+        if (!userDirsFile.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.config/user-dirs.dirs",
+                """
+                XDG_DESKTOP_DIR="${'$'}HOME/Desktop"
+                XDG_DOWNLOAD_DIR="${'$'}HOME/Downloads"
+                XDG_TEMPLATES_DIR="${'$'}HOME/Documents"
+                XDG_PUBLICSHARE_DIR="${'$'}HOME/SnapShared"
+                XDG_DOCUMENTS_DIR="${'$'}HOME/Documents"
+                XDG_MUSIC_DIR="${'$'}HOME/Music"
+                XDG_PICTURES_DIR="${'$'}HOME/Pictures"
+                XDG_VIDEOS_DIR="${'$'}HOME/Videos"
+                """.trimIndent() + "\n"
+            )
+        }
+        val userDirsLocale = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/user-dirs.locale")
+        if (!userDirsLocale.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(distroRoot, "root/.config/user-dirs.locale", "en_US\n")
+        }
+        val gtk3Settings = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/gtk-3.0/settings.ini")
+        if (!gtk3Settings.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.config/gtk-3.0/settings.ini",
+                """
+                [Settings]
+                gtk-enable-animations=0
+                gtk-overlay-scrolling=1
+                gtk-double-click-time=450
+                gtk-double-click-distance=16
+                gtk-xft-antialias=1
+                gtk-xft-hinting=1
+                gtk-xft-hintstyle=hintslight
+                gtk-xft-rgba=rgb
+                """.trimIndent() + "\n"
+            )
+        }
+        val gtk2Rc = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.gtkrc-2.0")
+        if (!gtk2Rc.isFile) {
+            RootfsSafeIo.safeWriteRootfsText(
+                distroRoot,
+                "root/.gtkrc-2.0",
+                "gtk-enable-animations=0\ngtk-double-click-time=450\ngtk-double-click-distance=16\n"
+            )
+        }
+
         val mimeAppsFile = RootfsSafeIo.resolveInsideRootfs(distroRoot, "root/.config/mimeapps.list")
         if (!mimeAppsFile.isFile) {
             RootfsSafeIo.safeWriteRootfsText(
@@ -1117,8 +1210,10 @@ object SnapLinuxHardeningAndProvisionEngine {
         desktopProfile: SnapLinuxContainerEngine.DesktopGuiProfile? = null
     ): List<String> = when (pm) {
         SnapLinuxContainerEngine.PackageManagerKind.APT -> listOf(
-            "x11-xserver-utils", "x11-utils", "xkb-data", "xdg-utils", "desktop-file-utils", "shared-mime-info",
-            "fontconfig", "fonts-dejavu-core", "fonts-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
+            "x11-xserver-utils", "x11-utils", "xkb-data", "xdg-utils", "xdg-user-dirs", "locales",
+            "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "fonts-dejavu-core", "fonts-liberation", "fonts-noto-core", "fonts-noto-color-emoji",
+            "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icon-theme", "librsvg2-common", "libgdk-pixbuf2.0-bin", "procps", "psmisc",
             "gvfs", "gvfs-backends",
             "libxcb-cursor0", "libxcb-xinerama0", "libxcb-icccm4", "libxcb-image0",
@@ -1127,51 +1222,57 @@ object SnapLinuxHardeningAndProvisionEngine {
             "gnome-keyring", "libsecret-1-0",
             "xfce4-notifyd", "libnotify-bin", "libayatana-appindicator3-1", "xfce4-clipman",
             "rofi", "conky-std", "flameshot", "mousepad", "galculator", "geany",
-            "mesa-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
-            "ffmpeg", "unzip", "zip", "p7zip-full", "xz-utils", "zstd", "bzip2",
-            "tar", "file", "less", "vim", "tmux", "openssh-client", "iproute2",
-            "htop", "btop", "fastfetch", "git", "curl", "wget",
+            "mesa-utils", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "ffmpeg", "unzip", "zip", "p7zip-full", "xz-utils", "zstd", "bzip2", "rsync",
+            "tar", "file", "less", "nano", "vim", "tmux", "openssh-client", "iproute2", "pciutils", "usbutils",
+            "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",
             "python3", "zenity", "wmctrl", "xdotool", "sct"
         )
         SnapLinuxContainerEngine.PackageManagerKind.APK -> listOf(
-            "xrdb", "xrandr", "xprop", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
-            "fontconfig", "font-dejavu", "font-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
+            "xrdb", "xrandr", "xprop", "xkeyboard-config", "xdg-utils", "xdg-user-dirs",
+            "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "font-dejavu", "font-liberation", "font-noto", "font-noto-emoji",
+            "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icons", "librsvg", "gdk-pixbuf", "procps", "psmisc", "gvfs", "tumbler", "ffmpegthumbnailer",
             "xcb-util-cursor", "xcb-util-image", "xcb-util-keysyms", "xcb-util-wm",
             "xcb-util-renderutil", "libxkbcommon-x11", "qt6-qtbase-x11",
             "poppler-utils", "xfce4-notifyd", "libnotify",
             "xfce4-clipman-plugin", "rofi", "conky", "mousepad", "galculator", "geany",
-            "mesa-demos", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
-            "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2",
-            "tar", "file", "less", "vim", "tmux", "openssh", "iproute2",
-            "htop", "btop", "fastfetch", "git", "curl", "wget",
+            "mesa-demos", "mesa-vulkan-freedreno", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
+            "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
+            "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget",
             "python3", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.PACMAN -> listOf(
-            "xorg-xrdb", "xorg-xrandr", "xorg-xprop", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
-            "fontconfig", "ttf-dejavu", "ttf-liberation", "hicolor-icon-theme", "adwaita-icon-theme",
+            "xorg-xrdb", "xorg-xrandr", "xorg-xprop", "xkeyboard-config", "xdg-utils", "xdg-user-dirs",
+            "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "ttf-dejavu", "ttf-liberation", "noto-fonts", "noto-fonts-emoji",
+            "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icons", "librsvg", "gdk-pixbuf2", "procps-ng", "psmisc", "gvfs", "tumbler",
             "xcb-util-cursor", "xcb-util-wm", "xcb-util-image", "xcb-util-keysyms", "xcb-util-renderutil",
             "libxkbcommon-x11",
             "ffmpegthumbnailer", "poppler", "gnome-keyring",
             "xfce4-notifyd", "libnotify", "xfce4-clipman-plugin", "rofi", "conky",
-            "flameshot", "mousepad", "galculator", "geany", "mesa-utils", "vulkan-tools",
-            "libpulse", "pavucontrol", "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2",
-            "tar", "file", "less", "vim", "tmux", "openssh", "iproute2",
-            "htop", "btop", "fastfetch", "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
+            "flameshot", "mousepad", "galculator", "geany", "mesa-utils", "vulkan-freedreno", "vulkan-tools",
+            "libpulse", "pavucontrol", "ffmpeg", "unzip", "zip", "7zip", "xz", "zstd", "bzip2", "rsync",
+            "tar", "file", "less", "nano", "vim", "tmux", "openssh", "iproute2", "pciutils", "usbutils",
+            "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python", "zenity", "wmctrl", "xdotool"
         )
         SnapLinuxContainerEngine.PackageManagerKind.DNF -> listOf(
-            "xrandr", "xrdb", "xprop", "xkeyboard-config", "xdg-utils", "desktop-file-utils", "shared-mime-info",
-            "fontconfig", "dejavu-sans-fonts", "liberation-fonts", "hicolor-icon-theme", "adwaita-icon-theme",
+            "xrandr", "xrdb", "xprop", "xkeyboard-config", "xdg-utils", "xdg-user-dirs",
+            "desktop-file-utils", "shared-mime-info",
+            "fontconfig", "dejavu-sans-fonts", "liberation-fonts", "google-noto-sans-fonts", "google-noto-emoji-color-fonts",
+            "hicolor-icon-theme", "adwaita-icon-theme",
             "breeze-icon-theme", "librsvg2", "gdk-pixbuf2", "procps-ng", "psmisc", "gvfs", "tumbler",
             "xcb-util-cursor", "xcb-util-wm", "xcb-util-image", "xcb-util-keysyms", "xcb-util-renderutil",
             "libxkbcommon-x11",
             "poppler-utils", "gnome-keyring", "xfce4-notifyd",
             "libnotify", "rofi", "conky", "flameshot", "mousepad", "galculator", "geany",
-            "glx-utils", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
-            "ffmpeg", "unzip", "zip", "p7zip", "xz", "zstd", "bzip2",
-            "tar", "file", "less", "vim", "tmux", "openssh-clients", "iproute",
-            "htop", "btop", "fastfetch", "git", "curl", "wget", "python3", "zenity", "wmctrl", "xdotool"
+            "glx-utils", "mesa-vulkan-drivers", "vulkan-tools", "pulseaudio-utils", "pavucontrol",
+            "ffmpeg", "unzip", "zip", "p7zip", "xz", "zstd", "bzip2", "rsync",
+            "tar", "file", "less", "nano", "vim", "tmux", "openssh-clients", "iproute", "pciutils", "usbutils",
+            "htop", "btop", "ncdu", "ripgrep", "jq", "fastfetch", "git", "curl", "wget", "python3", "zenity", "wmctrl", "xdotool"
         )
     }
 

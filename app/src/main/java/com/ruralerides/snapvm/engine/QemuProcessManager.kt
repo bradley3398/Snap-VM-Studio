@@ -757,6 +757,7 @@ class QemuProcessManager(
             } else {
                 _activeAccelStatus.value = ""
             }
+            EngineModeRouter.ensureWorkspaceDirectories(context.filesDir)
 
             val supportsQemuSockets = engine.engineId in setOf(
                 VirtualizationEngineType.QEMU,
@@ -902,7 +903,18 @@ class QemuProcessManager(
                     noHpetOnX86 = if (isLegacyXp) true else baseAdjustedVm.noHpetOnX86
                 )
             } else {
-                baseAdjustedVm
+                val autoSplash = if (baseAdjustedVm.bootSplashImagePath.isNullOrBlank() &&
+                    !baseAdjustedVm.bootloaderMode.startsWith("SEABIOS_", ignoreCase = true)
+                ) {
+                    SnapRealFirmwareEngine.ensureBootSplashBmp(context)?.absolutePath
+                } else {
+                    baseAdjustedVm.bootSplashImagePath
+                }
+                if (autoSplash != baseAdjustedVm.bootSplashImagePath) {
+                    baseAdjustedVm.copy(bootSplashImagePath = autoSplash)
+                } else {
+                    baseAdjustedVm
+                }
             }
             val audioStreamWavPath = if (wantsLiveWavAudio) audioWavFile.absolutePath else null
             val parsedAudioMode = try {

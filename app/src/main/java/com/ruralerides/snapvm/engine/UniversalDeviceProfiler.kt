@@ -421,8 +421,12 @@ object UniversalDeviceProfiler {
         }.getOrDefault(8192L)
     }
 
-    private fun probeGlStringsSafely(): Pair<String, String> {
-        return runCatching {
+    @Volatile
+    private var cachedGlStrings: Pair<String, String>? = null
+
+    internal fun probeGlStringsSafely(): Pair<String, String> {
+        cachedGlStrings?.let { return it }
+        val result = runCatching {
             val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
             if (dpy == EGL14.EGL_NO_DISPLAY) return@runCatching "Unknown" to "Unknown"
             val version = IntArray(2)
@@ -459,5 +463,9 @@ object UniversalDeviceProfiler {
             EGL14.eglTerminate(dpy)
             vendor to renderer
         }.getOrDefault("Unknown" to "Unknown")
+        if (result.first != "Unknown" || result.second != "Unknown") {
+            cachedGlStrings = result
+        }
+        return result
     }
 }
