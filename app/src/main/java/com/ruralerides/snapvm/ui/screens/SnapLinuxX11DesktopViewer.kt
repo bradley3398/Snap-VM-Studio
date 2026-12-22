@@ -41,11 +41,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -475,7 +478,7 @@ fun SnapLinuxX11DesktopViewer(
             (session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.RUNNING ||
                 session.phase == SnapLinuxDesktopSessionManager.DesktopPhase.LAUNCHING_SESSION)
         ) {
-            delay(300L)
+            delay(220L)
             SnapLinuxDesktopSessionManager.applyAutoFitResolution(
                 viewportWidthPx = viewportHostSize.width,
                 viewportHeightPx = viewportHostSize.height
@@ -558,16 +561,29 @@ fun SnapLinuxX11DesktopViewer(
             SnapLinuxContainerConfigStore.DisplayScalingMode.ASPECT_FIT -> ResolutionScalingMode.FIT_ASPECT
         }
 
-    fun mapOffsetToX11(px: Float, py: Float): Pair<Int, Int> {
-        val w = canvasSize.width.coerceAtLeast(1).toFloat()
-        val h = canvasSize.height.coerceAtLeast(1).toFloat()
-        val activeScaling = if (session.autoFitOrientation ||
+    fun resolveActiveScalingMode(): ResolutionScalingMode {
+        val cw = canvasSize.width.toFloat()
+        val ch = canvasSize.height.toFloat()
+        val fw = session.screenWidth.toFloat()
+        val fh = session.screenHeight.toFloat()
+        val autoFit = session.autoFitOrientation ||
             session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
-        ) {
-            ResolutionScalingMode.STRETCH_FILL
+        return if (autoFit && cw > 1f && ch > 1f && fw > 1f && fh > 1f) {
+            val canvasAspect = cw / ch
+            val fbAspect = fw / fh
+            val relDiff = kotlin.math.abs(canvasAspect - fbAspect) / canvasAspect.coerceAtLeast(0.01f)
+            if (relDiff <= 0.04f) ResolutionScalingMode.STRETCH_FILL else ResolutionScalingMode.FIT_ASPECT
+        } else if (autoFit) {
+            ResolutionScalingMode.FIT_ASPECT
         } else {
             resolveNativeScaling(session.scalingMode)
         }
+    }
+
+    fun mapOffsetToX11(px: Float, py: Float): Pair<Int, Int> {
+        val w = canvasSize.width.coerceAtLeast(1).toFloat()
+        val h = canvasSize.height.coerceAtLeast(1).toFloat()
+        val activeScaling = resolveActiveScalingMode()
         return TouchInputCalibration.mapCanvasPointToFramebuffer(
             touchX = px,
             touchY = py,
@@ -1028,6 +1044,13 @@ fun SnapLinuxX11DesktopViewer(
                                                         )
                                                     } else {
                                                         isDoubleTapDragging = false
+                                                        if (mode == ViewerPointerMode.DIRECT_TOUCH) {
+                                                            // Emit hover motion immediately on finger down so GTK3/XFCE menus & buttons prime cleanly
+                                                            val (hx, hy) = curMapOffsetToX11(p.position.x, p.position.y)
+                                                            trackpadCursorX = hx.toFloat()
+                                                            trackpadCursorY = hy.toFloat()
+                                                            SnapLinuxDesktopSessionManager.activeXServer?.injectPointerEvent(hx, hy, 0)
+                                                        }
                                                     }
                                                 } else {
                                                     val dx = p.position.x - singlePrevX
@@ -1133,7 +1156,13 @@ fun SnapLinuxX11DesktopViewer(
                                                         }
                                                     }
                                                     val mask = if (mode == ViewerPointerMode.RIGHT_CLICK) 4 else 1
-                                                    SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(tx, ty, mask)
+                                                    SnapLinuxDesktopSessionManager.activeXServer?.injectPointerClick(
+                                                        tx,
+                                                        ty,
+                                                        mask,
+                                                        settleMs = if (mode == ViewerPointerMode.DIRECT_TOUCH) 10L else 16L,
+                                                        holdMs = if (mode == ViewerPointerMode.DIRECT_TOUCH) 20L else 24L
+                                                    )
                                                     activeClickFlashMask = mask
                                                     lastSingleTapMs = now
                                                     if (mode == ViewerPointerMode.RIGHT_CLICK) {
@@ -1156,13 +1185,7 @@ fun SnapLinuxX11DesktopViewer(
                         .testTag("snaplinux_x11_framebuffer_canvas")
                 ) {
                     if (xServer != null) {
-                        val nativeScaling = if (session.autoFitOrientation ||
-                            session.activeConfig?.resolutionPresetId == SnapLinuxContainerConfigStore.ResolutionPreset.MATCH_NATIVE.id
-                        ) {
-                            ResolutionScalingMode.STRETCH_FILL
-                        } else {
-                            resolveNativeScaling(session.scalingMode)
-                        }
+                        val nativeScaling = resolveActiveScalingMode()
                         val liveButtonMask = activeClickFlashMask or (if (isDoubleTapDragging || isDragLocked) 1 else 0)
                         SnapLinuxLiveFramebufferCanvas(
                             xServer = xServer!!,
@@ -1413,11 +1436,15 @@ fun SnapLinuxX11DesktopViewer(
                             shape = RoundedCornerShape(18.dp),
                             border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
                             modifier = Modifier
-                                .padding(20.dp)
+                                .padding(horizontal = 16.dp, vertical = 24.dp)
+                                .widthIn(max = 560.dp)
+                                .heightIn(max = 640.dp)
                                 .pointerInput(Unit) { detectTapGestures { } }
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
@@ -1425,17 +1452,21 @@ fun SnapLinuxX11DesktopViewer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text(
                                             text = "${session.activeDistroName} • Pure Fullscreen",
                                             color = Color(0xFFF8FAFC),
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = "${session.screenWidth}×${session.screenHeight} • Press Back or 3-finger tap anytime",
                                             color = Color(0xFF94A3B8),
-                                            fontSize = 11.sp
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     IconButton(
@@ -1542,6 +1573,27 @@ fun SnapLinuxX11DesktopViewer(
                                         Icon(Icons.Default.Tune, contentDescription = "Options & Configure", tint = secondary, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Options / Configure", fontSize = 12.sp)
+                                    }
+                                    val focusState by com.ruralerides.snapvm.engine.SnapResourceFocusEngine.state.collectAsState()
+                                    OutlinedButton(
+                                        onClick = {
+                                            val hostAct = context.findActivity()
+                                            if (focusState.isBoostActive) {
+                                                com.ruralerides.snapvm.engine.SnapResourceFocusEngine.releaseFocus(context, hostAct)
+                                                viewerToast = "Resource Focus released"
+                                            } else {
+                                                val updated = com.ruralerides.snapvm.engine.SnapResourceFocusEngine.engageFocus(context, hostAct)
+                                                viewerToast = updated.statusSummary
+                                            }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("pure_fs_resource_focus_btn")
+                                    ) {
+                                        Icon(Icons.Default.Shield, contentDescription = "Toggle Resource Focus", tint = if (focusState.isBoostActive) Color(0xFF22C55E) else accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (focusState.isBoostActive) "Focus: ON (${focusState.thermalLevel.label})" else "Resource Focus",
+                                            fontSize = 12.sp
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = {

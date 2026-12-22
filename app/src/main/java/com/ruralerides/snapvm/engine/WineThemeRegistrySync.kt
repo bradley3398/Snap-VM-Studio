@@ -44,17 +44,21 @@ object WineThemeRegistrySync {
                 era = era,
                 activeTitle = "0 0 128",
                 gradientActiveTitle = "16 132 208",
+                inactiveTitle = "128 128 128",
+                gradientInactiveTitle = "181 181 181",
                 titleText = "255 255 255",
-                buttonFace = "212 208 200",
+                inactiveTitleText = "192 192 192",
+                buttonFace = "192 192 192",
                 buttonText = "0 0 0",
                 windowBg = "255 255 255",
                 windowText = "0 0 0",
-                hilight = "10 36 106",
+                hilight = "0 0 128",
                 hilightText = "255 255 255",
-                menuBg = "212 208 200",
+                menuBg = "192 192 192",
                 menuText = "0 0 0",
-                desktopBackground = "58 110 165",
-                activeBorder = "212 208 200"
+                desktopBackground = "0 128 128",
+                activeBorder = "192 192 192",
+                buttonShadow = "128 128 128"
             )
             SnapVmWindowDecorator.WindowsEraTheme.XP_LUNA_BLUE -> InteriorPalette(
                 era = era,
@@ -170,35 +174,81 @@ object WineThemeRegistrySync {
                 desktopBackground = "230 162 26",
                 activeBorder = "223 172 76"
             )
-            SnapVmWindowDecorator.WindowsEraTheme.WIN10_DARK,
-            SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK -> InteriorPalette(
-                // High-contrast interior surfaces so classic Win32 dialogs & DirectX Setup remain crisp
+            SnapVmWindowDecorator.WindowsEraTheme.WIN10_DARK -> InteriorPalette(
                 era = era,
-                activeTitle = "31 36 42",
-                titleText = "248 250 252",
-                buttonFace = "238 242 247",
-                buttonText = "15 23 42",
+                activeTitle = "31 31 31",
+                gradientActiveTitle = "31 31 31",
+                inactiveTitle = "43 43 43",
+                gradientInactiveTitle = "43 43 43",
+                titleText = "255 255 255",
+                inactiveTitleText = "166 166 166",
+                buttonFace = "240 240 240",
+                buttonText = "0 0 0",
                 windowBg = "255 255 255",
-                windowText = "15 23 42",
-                hilight = "0 120 212",
+                windowText = "0 0 0",
+                hilight = "0 120 215",
                 hilightText = "255 255 255",
-                menuBg = "244 247 250",
-                menuText = "15 23 42"
+                menuBg = "242 242 242",
+                menuText = "0 0 0",
+                desktopBackground = "0 66 117",
+                activeBorder = "0 120 215",
+                buttonShadow = "160 160 160"
             )
-            SnapVmWindowDecorator.WindowsEraTheme.WIN10_LIGHT,
+            SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_DARK -> InteriorPalette(
+                era = era,
+                activeTitle = "32 32 32",
+                gradientActiveTitle = "32 32 32",
+                inactiveTitle = "44 44 44",
+                gradientInactiveTitle = "44 44 44",
+                titleText = "243 243 243",
+                inactiveTitleText = "161 161 170",
+                buttonFace = "243 243 243",
+                buttonText = "24 24 24",
+                windowBg = "255 255 255",
+                windowText = "24 24 24",
+                hilight = "0 103 192",
+                hilightText = "255 255 255",
+                menuBg = "249 249 249",
+                menuText = "24 24 24",
+                desktopBackground = "16 32 64",
+                activeBorder = "96 205 255",
+                buttonShadow = "180 180 180"
+            )
+            SnapVmWindowDecorator.WindowsEraTheme.WIN10_LIGHT -> InteriorPalette(
+                era = era,
+                activeTitle = "255 255 255",
+                gradientActiveTitle = "255 255 255",
+                inactiveTitle = "243 243 243",
+                titleText = "0 0 0",
+                inactiveTitleText = "118 118 118",
+                buttonFace = "240 240 240",
+                buttonText = "0 0 0",
+                windowBg = "255 255 255",
+                windowText = "0 0 0",
+                hilight = "0 120 215",
+                hilightText = "255 255 255",
+                menuBg = "242 242 242",
+                menuText = "0 0 0",
+                desktopBackground = "0 120 215",
+                activeBorder = "0 120 215"
+            )
             SnapVmWindowDecorator.WindowsEraTheme.WIN11_MICA_LIGHT -> InteriorPalette(
                 era = era,
-                activeTitle = "243 245 248",
-                titleText = "15 23 42",
-                buttonFace = "243 244 246",
-                buttonText = "15 23 42",
+                activeTitle = "243 243 243",
+                gradientActiveTitle = "243 243 243",
+                inactiveTitle = "235 235 235",
+                titleText = "24 24 24",
+                inactiveTitleText = "112 112 112",
+                buttonFace = "243 243 243",
+                buttonText = "24 24 24",
                 windowBg = "255 255 255",
-                windowText = "15 23 42",
-                hilight = "0 120 212",
+                windowText = "24 24 24",
+                hilight = "0 103 192",
                 hilightText = "255 255 255",
-                menuBg = "255 255 255",
-                menuText = "15 23 42",
-                desktopBackground = "225 234 245"
+                menuBg = "249 249 249",
+                menuText = "24 24 24",
+                desktopBackground = "198 220 245",
+                activeBorder = "0 103 192"
             )
         }
     }

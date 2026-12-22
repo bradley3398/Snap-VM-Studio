@@ -392,12 +392,12 @@ class EngineAndAssistantLogicTest {
             assertTrue(userRegTextWin10.contains("\"ThemeActive\"=\"1\""))
             assertTrue(userRegTextWin10.contains("light.msstyles"))
 
-            // Windows 95 Classic disables ThemeActive cleanly and writes #3A6EA5 Classic desktop background
+            // Windows 95 Classic disables ThemeActive cleanly and writes authentic #008080 teal desktop background
             val win95Sync = WineThemeRegistrySync.syncThemeToRegistry(prefix, SnapVmWindowDecorator.WindowsEraTheme.WIN95_CLASSIC.id)
             assertTrue(win95Sync)
             val userRegTextWin95 = File(prefix, "user.reg").readText()
             assertTrue(userRegTextWin95.contains("\"ThemeActive\"=\"0\""))
-            assertTrue(userRegTextWin95.contains("\"Background\"=\"58 110 165\""))
+            assertTrue(userRegTextWin95.contains("\"Background\"=\"0 128 128\""))
 
             // Windows 8.1 Amber Gold Metro writes exact warm amber-gold chrome & dark caption text
             val win81Sync = WineThemeRegistrySync.syncThemeToRegistry(prefix, SnapVmWindowDecorator.WindowsEraTheme.WIN81_METRO.id)

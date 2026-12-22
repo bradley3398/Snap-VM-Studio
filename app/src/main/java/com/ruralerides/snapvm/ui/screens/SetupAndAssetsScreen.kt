@@ -407,6 +407,10 @@ fun SetupAndAssetsScreen(
             }
 
             item {
+                com.ruralerides.snapvm.ui.components.SnapLegalComplianceSection()
+            }
+
+            item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()

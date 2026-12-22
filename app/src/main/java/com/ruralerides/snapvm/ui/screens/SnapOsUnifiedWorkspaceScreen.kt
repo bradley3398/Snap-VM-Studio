@@ -1105,12 +1105,12 @@ fun SnapOsUnifiedWorkspaceScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("snapos_open_spotlight"),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
                     ) {
                         Icon(Icons.Default.Search, contentDescription = "Open Spotlight", tint = accent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Spotlight", color = accent, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        Text("Search", color = accent, fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onToggleHudPill,
@@ -1664,7 +1664,7 @@ fun SnapOsUnifiedWorkspaceScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "GPU: ${health?.activeGpuLabel ?: cfg.gpuBackend.label} • Scale: ${cfg.scalingMode.label} • ${inst.fileCount} files" +
+                                    text = "GPU: ${health?.activeGpuLabel ?: cfg.gpuBackend.label} • Scale: ${cfg.scalingMode.label} • ${"%,d".format(java.util.Locale.US, inst.fileCount)} files" +
                                         if (cfg.autoFullscreenLandscape) " • Pure Fullscreen" else "",
                                     color = Color(0xFF94A3B8),
                                     fontSize = 11.sp

@@ -26,8 +26,8 @@ val TextPrimary = Color(0xFFF0F4F8)
 val TextSecondary = Color(0xFF94A3B8)
 val BorderOutline = Color(0xFF213447)
 
-// 2. Windows 95/Classic (#3A6EA5 classic blue desktop, #C0C0C0/#D4D0C8 3D bevel, #000080->#1084D0 header, black text)
-val Win95Background = Color(0xFF3A6EA5)
+// 2. Windows 95/Classic (#008080 authentic Win95 teal desktop, #C0C0C0/#D4D0C8 3D bevel, #000080->#1084D0 header, black text)
+val Win95Background = Color(0xFF008080)
 val Win95Surface = Color(0xFFC0C0C0)
 val Win95SurfaceVariant = Color(0xFFD4D0C8)
 val Win95NavyHeader = Color(0xFF000080)
@@ -76,7 +76,16 @@ val Win81CloseRed = Color(0xFFC75050)
 val Win81TextBlack = Color(0xFF14110B)
 val Win81TextMuted = Color(0xFF544B38)
 
-// 6. Windows 11 Fluent (Mica Dark: #202020 bg, #2C2C2C elevated cards, hairline border, #60CDFF accents)
+// 6. Windows 10 Fluent Dark (#1F1F1F frame, #2B2B2B surface, #0078D7 official Windows blue accent, sharp 2.dp corners)
+val Win10Background = Color(0xFF1F1F1F)
+val Win10Surface = Color(0xFF2B2B2B)
+val Win10SurfaceVariant = Color(0xFF383838)
+val Win10Primary = Color(0xFF0078D7)
+val Win10PrimaryLight = Color(0xFF429CE3)
+val Win10PrimaryContainer = Color(0xFF003B66)
+val Win10Outline = Color(0xFF3F3F3F)
+
+// 7. Windows 11 Fluent (Mica Dark: #202020 bg, #2C2C2C elevated cards, hairline border, #60CDFF accents)
 val Win11Background = Color(0xFF202020)
 val Win11Surface = Color(0xFF2C2C2C)
 val Win11SurfaceVariant = Color(0xFF363636)
@@ -131,6 +140,7 @@ enum class OsVisualTheme(
     WINDOWS_XP_LUNA("WINDOWS_XP_LUNA", "Windows XP Luna", "Royal Blue • Warm Beige", 0xFF245EDC, true),
     WINDOWS_7_AERO("WINDOWS_7_AERO", "Windows 7 Aero Glass", "Sky Glass • Specular Rim", 0xFF38BDF8, true),
     WINDOWS_81_METRO("WINDOWS_81_METRO", "Windows 8.1 Metro", "Amber Gold • Sharp Flat", 0xFFDFAC4C, true),
+    WINDOWS_10_FLUENT("WINDOWS_10_FLUENT", "Windows 10 Fluent", "Fluent Dark • #0078D7", 0xFF0078D7, true),
     WINDOWS_11_FLUENT("WINDOWS_11_FLUENT", "Windows 11 Fluent", "Mica Dark • #60CDFF", 0xFF60CDFF, true),
     MACOS_AQUA("MACOS_AQUA", "macOS Dark", "Graphite • #0A84FF", 0xFF0A84FF, true),
     UBUNTU_YARU("UBUNTU_YARU", "Ubuntu 24.04", "Yaru Aubergine", 0xFFE95420, false),

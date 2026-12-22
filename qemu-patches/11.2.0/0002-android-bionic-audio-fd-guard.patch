@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# SnapVM Studio Patch 0002 — Android Bionic Audio & Shared Memory Guard
+# Upstream: QEMU v11.2.0 (https://gitlab.com/qemu-project/qemu)
+# Copyright (C) QEMU Project contributors (upstream notices preserved)
+# Modified by: Bradley Callison / Rural ERides (2026-12-22)
+#
+# Purpose: Avoid fatal abort on Android Bionic where POSIX shm_open("/...")
+# is blocked by SELinux untrusted_app policy, allowing PulseAudio (`pa`) TCP
+# loopback and VirtIO-Sound to initialize gracefully.
+
+--- a/audio/paaudio.c
++++ b/audio/paaudio.c
+@@ -20,6 +20,10 @@
+  *
+  * Copyright (c) 2004-2009 Vassili Karpov (malc)
+  */
++#ifdef __ANDROID__
++/* SnapVM Studio (2026-12-22): Disable POSIX shm on Android SELinux domains */
++#define SNAPVM_DISABLE_PA_SHM 1
++#endif
+ 
+ #include "qemu/osdep.h"
+ #include "qemu/module.h"

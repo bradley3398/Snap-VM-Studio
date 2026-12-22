@@ -923,94 +923,136 @@ fun WineContainerViewerScreen(
                                 .fillMaxSize()
                                 .onSizeChanged { canvasSize = it }
                                 .pointerInput(Unit) {
-                                    detectTapGestures(
-                                        onTap = { offset ->
+                                    // Unified low-latency touch handler:
+                                    // - Zero 300ms double-tap delay on single taps
+                                    // - Always emits hover move (0, gx, gy) before left click (1, gx, gy)
+                                    //   so Win32 controls expecting WM_MOUSEMOVE never drop taps
+                                    // - Clean long-press right-click and guaranteed button release on cancel
+                                    awaitPointerEventScope {
+                                        val touchSlop = viewConfiguration.touchSlop.coerceAtLeast(12f)
+                                        var activeId: Long? = null
+                                        var downTimeMs = 0L
+                                        var startX = 0f
+                                        var startY = 0f
+                                        var prevX = 0f
+                                        var prevY = 0f
+                                        var isDragging = false
+                                        var longPressFired = false
+                                        var lastTapTimeMs = 0L
+                                        var lastTapX = 0f
+                                        var lastTapY = 0f
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val touchChanges = event.changes.filter { it.type != PointerType.Mouse }
+                                            if (touchChanges.isEmpty()) continue
+                                            val pressed = touchChanges.filter { it.pressed }
+                                            val now = android.os.SystemClock.uptimeMillis()
                                             val fw = curFrameWidth.coerceAtLeast(1)
                                             val fh = curFrameHeight.coerceAtLeast(1)
-                                            val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                mapTouchToWineCoords(offset, curCanvasSize, fw, fh, curScalingMode).also {
-                                                    cursorX = it.first.toFloat()
-                                                    cursorY = it.second.toFloat()
+
+                                            if (pressed.size >= 2) {
+                                                // Two-finger gesture is handled by the Initial pass scroller; release any held button
+                                                if (isDragging) {
+                                                    curOnSendPointer(0, cursorX.toInt().coerceIn(0, fw - 1), cursorY.toInt().coerceIn(0, fh - 1))
                                                 }
-                                            } else {
-                                                cursorX.toInt().coerceIn(0, fw - 1) to
-                                                    cursorY.toInt().coerceIn(0, fh - 1)
+                                                activeId = null
+                                                isDragging = false
+                                                longPressFired = false
+                                                continue
                                             }
-                                            scope.launch {
-                                                curOnSendPointer(1, gx, gy)
-                                                delay(45L)
-                                                curOnSendPointer(0, gx, gy)
-                                            }
-                                        },
-                                        onDoubleTap = { offset ->
-                                            val fw = curFrameWidth.coerceAtLeast(1)
-                                            val fh = curFrameHeight.coerceAtLeast(1)
-                                            val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                mapTouchToWineCoords(offset, curCanvasSize, fw, fh, curScalingMode)
-                                            } else {
-                                                cursorX.toInt().coerceIn(0, fw - 1) to
-                                                    cursorY.toInt().coerceIn(0, fh - 1)
-                                            }
-                                            scope.launch {
-                                                curOnSendPointer(1, gx, gy)
-                                                delay(35L)
-                                                curOnSendPointer(0, gx, gy)
-                                                delay(55L)
-                                                curOnSendPointer(1, gx, gy)
-                                                delay(35L)
-                                                curOnSendPointer(0, gx, gy)
-                                            }
-                                        },
-                                        onLongPress = { offset ->
-                                            val fw = curFrameWidth.coerceAtLeast(1)
-                                            val fh = curFrameHeight.coerceAtLeast(1)
-                                            val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                mapTouchToWineCoords(offset, curCanvasSize, fw, fh, curScalingMode)
-                                            } else {
-                                                cursorX.toInt().coerceIn(0, fw - 1) to
-                                                    cursorY.toInt().coerceIn(0, fh - 1)
-                                            }
-                                            scope.launch {
-                                                curOnSendPointer(4, gx, gy)
-                                                delay(60L)
-                                                curOnSendPointer(0, gx, gy)
+
+                                            if (pressed.size == 1) {
+                                                val p = pressed.first()
+                                                if (activeId == null || activeId != p.id.value) {
+                                                    activeId = p.id.value
+                                                    downTimeMs = now
+                                                    startX = p.position.x
+                                                    startY = p.position.y
+                                                    prevX = p.position.x
+                                                    prevY = p.position.y
+                                                    isDragging = false
+                                                    longPressFired = false
+                                                    if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                        val (hx, hy) = mapTouchToWineCoords(p.position, curCanvasSize, fw, fh, curScalingMode)
+                                                        cursorX = hx.toFloat()
+                                                        cursorY = hy.toFloat()
+                                                        curOnSendPointer(0, hx, hy)
+                                                    }
+                                                } else {
+                                                    val dx = p.position.x - prevX
+                                                    val dy = p.position.y - prevY
+                                                    prevX = p.position.x
+                                                    prevY = p.position.y
+                                                    val distFromStart = kotlin.math.hypot(p.position.x - startX, p.position.y - startY)
+
+                                                    if (!isDragging && !longPressFired && distFromStart < touchSlop && (now - downTimeMs) >= 460L) {
+                                                        longPressFired = true
+                                                        val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                            mapTouchToWineCoords(p.position, curCanvasSize, fw, fh, curScalingMode)
+                                                        } else {
+                                                            cursorX.toInt().coerceIn(0, fw - 1) to cursorY.toInt().coerceIn(0, fh - 1)
+                                                        }
+                                                        scope.launch {
+                                                            curOnSendPointer(0, gx, gy)
+                                                            delay(12L)
+                                                            curOnSendPointer(4, gx, gy)
+                                                            delay(50L)
+                                                            curOnSendPointer(0, gx, gy)
+                                                        }
+                                                    } else if (!longPressFired && (isDragging || distFromStart >= touchSlop)) {
+                                                        isDragging = true
+                                                        if (curCursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
+                                                            val dist = kotlin.math.hypot(dx, dy)
+                                                            val accel = (1.0f + (dist / 24f).coerceIn(0f, 1.4f)) * curPointerSpeed
+                                                            cursorX = (cursorX + dx * accel).coerceIn(0f, (fw - 1).toFloat())
+                                                            cursorY = (cursorY + dy * accel).coerceIn(0f, (fh - 1).toFloat())
+                                                            curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
+                                                        } else {
+                                                            val (gx, gy) = mapTouchToWineCoords(p.position, curCanvasSize, fw, fh, curScalingMode)
+                                                            cursorX = gx.toFloat()
+                                                            cursorY = gy.toFloat()
+                                                            curOnSendPointer(1, gx, gy)
+                                                        }
+                                                    }
+                                                }
+                                                p.consume()
+                                            } else if (activeId != null) {
+                                                val rel = touchChanges.firstOrNull { it.id.value == activeId } ?: touchChanges.first()
+                                                val elapsed = now - downTimeMs
+                                                val totalDist = kotlin.math.hypot(rel.position.x - startX, rel.position.y - startY)
+                                                if (isDragging) {
+                                                    if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                        curOnSendPointer(0, cursorX.toInt().coerceIn(0, fw - 1), cursorY.toInt().coerceIn(0, fh - 1))
+                                                    }
+                                                } else if (!longPressFired && totalDist < touchSlop && elapsed < 460L) {
+                                                    val (gx, gy) = if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
+                                                        mapTouchToWineCoords(rel.position, curCanvasSize, fw, fh, curScalingMode).also {
+                                                            cursorX = it.first.toFloat()
+                                                            cursorY = it.second.toFloat()
+                                                        }
+                                                    } else {
+                                                        cursorX.toInt().coerceIn(0, fw - 1) to cursorY.toInt().coerceIn(0, fh - 1)
+                                                    }
+                                                    val tapDist = kotlin.math.hypot(rel.position.x - lastTapX, rel.position.y - lastTapY)
+                                                    val isQuickSecondTap = (now - lastTapTimeMs) <= 320L && tapDist <= (touchSlop * 2.5f)
+                                                    lastTapTimeMs = now
+                                                    lastTapX = rel.position.x
+                                                    lastTapY = rel.position.y
+                                                    scope.launch {
+                                                        curOnSendPointer(0, gx, gy)
+                                                        delay(10L)
+                                                        curOnSendPointer(1, gx, gy)
+                                                        delay(if (isQuickSecondTap) 30L else 32L)
+                                                        curOnSendPointer(0, gx, gy)
+                                                    }
+                                                }
+                                                activeId = null
+                                                isDragging = false
+                                                longPressFired = false
+                                                touchChanges.forEach { it.consume() }
                                             }
                                         }
-                                    )
-                                }
-                                .pointerInput(Unit) {
-                                    detectDragGestures(
-                                        onDrag = { change, dragAmount ->
-                                            if (change.type == PointerType.Mouse) return@detectDragGestures
-                                            change.consume()
-                                            val fw = curFrameWidth.coerceAtLeast(1)
-                                            val fh = curFrameHeight.coerceAtLeast(1)
-                                            if (curCursorMode == CursorInputMode.TRACKPAD_RELATIVE) {
-                                                // Smooth quadratic acceleration: slow drags stay pixel-accurate, fast swipes glide across 1080p
-                                                val dist = kotlin.math.hypot(dragAmount.x, dragAmount.y)
-                                                val accel = (1.0f + (dist / 24f).coerceIn(0f, 1.4f)) * curPointerSpeed
-                                                cursorX = (cursorX + dragAmount.x * accel).coerceIn(0f, (fw - 1).toFloat())
-                                                cursorY = (cursorY + dragAmount.y * accel).coerceIn(0f, (fh - 1).toFloat())
-                                                curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
-                                            } else {
-                                                val (gx, gy) = mapTouchToWineCoords(
-                                                    change.position, curCanvasSize, fw, fh, curScalingMode
-                                                )
-                                                cursorX = gx.toFloat()
-                                                cursorY = gy.toFloat()
-                                                curOnSendPointer(1, gx, gy)
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            if (curCursorMode == CursorInputMode.DIRECT_TOUCH) {
-                                                curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            // Always release left button so interrupted drags never leave X11 button stuck DOWN
-                                            curOnSendPointer(0, cursorX.toInt(), cursorY.toInt())
-                                        }
-                                    )
+                                    }
                                 }
                                 .pointerInput(Unit) {
                                     awaitPointerEventScope {

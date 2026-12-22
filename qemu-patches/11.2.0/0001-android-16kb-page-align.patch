@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# SnapVM Studio Patch 0001 — Android 15/16/17 16 KB ELF Page Alignment
+# Upstream: QEMU v11.2.0 (https://gitlab.com/qemu-project/qemu)
+# Copyright (C) QEMU Project contributors (upstream notices preserved)
+# Modified by: Bradley Callison / Rural ERides (2026-12-22)
+#
+# Purpose: Ensure all compiled QEMU binaries and tools emit 16 KB (0x4000)
+# PT_LOAD segment alignment required by Android 15+ 16 KB page-size kernels.
+
+--- a/meson.build
++++ b/meson.build
+@@ -1,4 +1,11 @@
+ project('qemu', ['c'], meson_version: '>=1.5.0',
+         default_options: ['warning_level=1', 'c_std=gnu11', 'cpp_std=gnu++11',
+                           'b_colorout=auto', 'b_staticpic=false',
+                           'buildtype=debugoptimized'])
++
++# SnapVM Studio (2026-12-22): Enforce 16 KB ELF LOAD alignment on Android targets
++if target_machine.system() == 'android'
++  add_project_link_arguments('-Wl,-z,max-page-size=16384',
++                             '-Wl,-z,common-page-size=16384',
++                             language: ['c', 'cpp'])
++endif

@@ -263,8 +263,8 @@ object VmBootHealthAdvisor {
      * confirming QEMU 11.1+ ARM64 `WFE` (Wait-For-Event) spin-wait trap modeling and
      * QEMU 9.2+ native 128-bit atomic `LSE2` pathways.
      */
-    fun describeQemuAarch64RuntimeVersionBadge(versionString: String = "11.1.4"): String {
-        val trimmed = versionString.trim().ifBlank { "11.1.4" }
+    fun describeQemuAarch64RuntimeVersionBadge(versionString: String = "11.2.0"): String {
+        val trimmed = versionString.trim().ifBlank { "11.2.0" }
         val major = trimmed.substringBefore('.').toIntOrNull() ?: 11
         val wfeActive = major >= 11
         val atomics128Active = major >= 9

@@ -523,7 +523,7 @@ class VmDriverManager(
                     }
                     val req = Request.Builder()
                         .url(url)
-                        .header("User-Agent", "SnapVM-Studio/11.1.4 (Android; OkHttp)")
+                        .header("User-Agent", "SnapVM-Studio/11.2.0 (Android; OkHttp)")
                         .build()
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
@@ -691,7 +691,7 @@ class VmDriverManager(
             try {
                 val req = Request.Builder()
                     .url(cleanUrl)
-                    .header("User-Agent", "SnapVM-Studio/11.1.4 (Android; OkHttp)")
+                    .header("User-Agent", "SnapVM-Studio/11.2.0 (Android; OkHttp)")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
@@ -835,7 +835,7 @@ class VmDriverManager(
         return try {
             val req = Request.Builder()
                 .url("https://www.7-zip.org/a/7zr.exe")
-                .header("User-Agent", "SnapVM-Studio/11.1.4 (Android; OkHttp)")
+                .header("User-Agent", "SnapVM-Studio/11.2.0 (Android; OkHttp)")
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null

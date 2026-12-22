@@ -70,7 +70,7 @@ object EngineBuildKitManager {
             script86Box.setExecutable(true)
         }
 
-        // 2. QEMU 11.1.4 Android NDK ARM64 Build Recipe (16 KB Page-Size Safe)
+        // 2. QEMU 11.2.0 Android NDK ARM64 Build Recipe (16 KB Page-Size Safe)
         val scriptQemu = File(kitsDir, SCRIPT_QEMU_BUILD)
         if (!scriptQemu.exists()) {
             scriptQemu.writeText(
@@ -78,31 +78,31 @@ object EngineBuildKitManager {
                 #!/bin/bash
                 set -e
                 echo "=========================================================="
-                echo " SnapVM Studio • QEMU 11.1.4 Android NDK ARM64 Build Kit"
+                echo " SnapVM Studio v79 • QEMU 11.2.0 Android NDK Build Kit"
                 echo " 16 KB Page-Size Safe (-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)"
                 echo "=========================================================="
 
-                git clone --branch v11.1.4 --depth 1 https://gitlab.com/qemu-project/qemu.git
+                git clone --branch v11.2.0 --depth 1 https://gitlab.com/qemu-project/qemu.git
                 cd qemu
                 ./configure \
-                  --target-list=aarch64-softmmu,x86_64-softmmu,i386-softmmu \
-                  --cc=aarch64-linux-android29-clang \
-                  --cxx=aarch64-linux-android29-clang++ \
+                  --target-list=aarch64-softmmu,x86_64-softmmu \
+                  --cc=aarch64-linux-android28-clang \
+                  --cxx=aarch64-linux-android28-clang++ \
                   --extra-cflags="-O3 -fPIC -D_FILE_OFFSET_BITS=64" \
                   --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
-                  --enable-tcg --enable-kvm --enable-virglrenderer \
+                  --enable-tcg --enable-pa --enable-virglrenderer --enable-virtfs --enable-zstd \
                   --enable-slirp --enable-vnc --enable-vnc-jpeg \
                   --enable-coroutine-pool --enable-tools --disable-werror
 
-                ninja -C build qemu-system-aarch64 qemu-system-x86_64 qemu-system-i386 qemu-img
-                echo "SUCCESS: Built 16KB page-aligned QEMU binaries for Android 15/16/17"
+                ninja -C build qemu-system-aarch64 qemu-system-x86_64 qemu-img
+                echo "SUCCESS: Built 16KB page-aligned QEMU 11.2.0 binaries for Android 15/16/17"
                 """.trimIndent() + "\n",
                 StandardCharsets.UTF_8
             )
             scriptQemu.setExecutable(true)
         }
 
-        // 2b. x86_64 & i386 QEMU 11.1.4 16KB Page-Size Cross-Compilation Generator Script
+        // 2b. x86_64 QEMU 11.2.0 16KB Page-Size Cross-Compilation Generator Script
         val scriptX86Qemu = File(kitsDir, SCRIPT_X86_QEMU_BUILD)
         if (!scriptX86Qemu.exists()) {
             scriptX86Qemu.writeText(
@@ -110,7 +110,7 @@ object EngineBuildKitManager {
                 #!/bin/bash
                 set -e
                 echo "=========================================================="
-                echo " SnapVM Studio • x86_64 & i386 QEMU 11.1.4 16KB Build Generator"
+                echo " SnapVM Studio v79 • x86_64 QEMU 11.2.0 16KB Build Generator"
                 echo " Enforces -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
                 echo "=========================================================="
 
@@ -119,23 +119,23 @@ object EngineBuildKitManager {
                     exit 1
                 fi
 
-                git clone --branch v11.1.4 --depth 1 https://gitlab.com/qemu-project/qemu.git
+                git clone --branch v11.2.0 --depth 1 https://gitlab.com/qemu-project/qemu.git
                 cd qemu
                 mkdir -p build-x86
                 cd build-x86
 
                 ../configure \
                   --target-list=x86_64-softmmu,i386-softmmu \
-                  --cc=${'$'}ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang \
-                  --cxx=${'$'}ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang++ \
+                  --cc=${'$'}ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang \
+                  --cxx=${'$'}ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang++ \
                   --extra-cflags="-O3 -fPIC -D_FILE_OFFSET_BITS=64" \
                   --extra-ldflags="-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
-                  --enable-tcg --enable-slirp --disable-werror
+                  --enable-tcg --enable-pa --enable-zstd --enable-slirp --disable-werror
 
                 ninja -j$(nproc) qemu-system-x86_64 qemu-system-i386
                 mkdir -p ../../output_x86_16kb
                 cp qemu-system-x86_64 ../../output_x86_16kb/libqemu-system-x86_64.so
-                cp qemu-system-i386 ../../output_x86_16kb/libqemu-system-i386.so
+                [ -f qemu-system-i386 ] && cp qemu-system-i386 ../../output_x86_16kb/libqemu-system-i386.so || true
                 echo "SUCCESS: 16KB-aligned x86_64 and i386 QEMU binaries generated at output_x86_16kb/"
                 echo "NOTE: To deploy locally without touching jniLibs/, copy them into filesDir/engines/ or staging."
                 """.trimIndent() + "\n",

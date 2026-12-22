@@ -1,0 +1,94 @@
+name: Build Full QEMU 11.2.0 for Android (16 KB Page-Aligned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      qemu_tag:
+        description: 'Upstream QEMU Git tag'
+        required: true
+        default: 'v11.2.0'
+  push:
+    tags:
+      - 'qemu-11.2.0-*'
+    paths:
+      - 'qemu-patches/11.2.0/**'
+      - '.github/workflows/build-qemu-11-2-android.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-qemu:
+    name: Build QEMU 11.2.0 (${{ matrix.abi }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            ndk_triple: aarch64-linux-android
+            api_level: 28
+          - abi: x86_64
+            ndk_triple: x86_64-linux-android
+            api_level: 28
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git python3 python3-venv python3-pip \
+            ninja-build meson pkg-config bison flex libzstd-dev \
+            zstd unzip curl ca-certificates
+
+      - name: Setup Android NDK r27c
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Build Full QEMU 11.2.0 (16 KB Aligned)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          QEMU_TAG: ${{ github.event.inputs.qemu_tag || 'v11.2.0' }}
+          TARGET_ABI: ${{ matrix.abi }}
+          NDK_TRIPLE: ${{ matrix.ndk_triple }}
+          ANDROID_API: ${{ matrix.api_level }}
+        run: |
+          chmod +x qemu-patches/11.2.0/build-qemu-11.2.0-android.sh
+          ./qemu-patches/11.2.0/build-qemu-11.2.0-android.sh
+
+      - name: Upload 16 KB Aligned QEMU 11.2.0 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapvm-qemu-11.2.0-${{ matrix.abi }}-16kb
+          path: dist/snapvm-qemu-11.2.0-${{ matrix.abi }}-16kb.tar.zst*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    needs: build-qemu
+    if: startsWith(github.ref, 'refs/tags/qemu-11.2.0-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Publish QEMU 11.2.0 Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "SnapVM Studio — Full QEMU 11.2.0 Android (16 KB Aligned)"
+          body: |
+            Automated NDK/Meson build of **full QEMU 11.2.0** for Android (`arm64-v8a` & `x86_64`), 16 KB ELF page-aligned (`-Wl,-z,max-page-size=16384`).
+            - Enabled: `tcg`, `virtio-gpu`, `vnc`, `pa` (PulseAudio), `zstd` qcow2, `slirp`, `9p`
+            - Corresponding GPLv2 patches & build script: `qemu-patches/11.2.0/`
+            - Built independently by Bradley Callison / Rural ERides for SnapVM Studio v79.
+          files: release-artifacts/*

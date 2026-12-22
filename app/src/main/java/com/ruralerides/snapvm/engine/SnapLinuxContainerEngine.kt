@@ -3294,8 +3294,44 @@ object SnapLinuxContainerEngine {
     data class GuestVulkanIcdResolution(
         val turnipIcdGuestPath: String?,
         val lavapipeIcdGuestPath: String?,
-        val bestAvailableIcdGuestPath: String?
+        val bestAvailableIcdGuestPath: String?,
+        val kgslDevicePresent: Boolean = false
     )
+
+    /**
+     * Produces a single truthful diagnostic summary of which GPU driver / Vulkan ICD / fallback
+     * actually loaded for a PRoot guest session (inspired by tiann/iDroid's `gpu-host` driver-floor check).
+     */
+    fun summarizeGuestGpuEnv(
+        env: Map<String, String>,
+        distroRoot: File,
+        isAdrenoGpu: Boolean
+    ): String {
+        val gallium = env["GALLIUM_DRIVER"]?.ifBlank { "unset" } ?: "unset"
+        val override = env["MESA_LOADER_DRIVER_OVERRIDE"]?.ifBlank { "unset" } ?: "unset"
+        val vkIcd = env["VK_ICD_FILENAMES"]?.ifBlank { "unset" } ?: "unset"
+        val sw = env["LIBGL_ALWAYS_SOFTWARE"] == "1"
+        val kgsl = File("/dev/kgsl-3d0").exists()
+        val hasVirgl = File(distroRoot, "tmp/.virgl_test").exists()
+        val resolved = resolveGuestVulkanIcd(distroRoot = distroRoot, preferTurnip = isAdrenoGpu)
+        val tier = when {
+            gallium == "zink" && resolved.turnipIcdGuestPath != null -> "HW-TURNIP+ZINK"
+            gallium == "freedreno" -> "HW-FREEDRENO"
+            gallium == "virpipe" && hasVirgl -> "HW-VIRGL"
+            sw -> "SW-LLVMPIPE"
+            else -> "AUTO"
+        }
+        val reason = when {
+            sw && isAdrenoGpu && resolved.turnipIcdGuestPath == null ->
+                " (guest Turnip ICD missing — install mesa-vulkan-drivers inside container)"
+            sw && !isAdrenoGpu && !hasVirgl ->
+                " (non-Adreno GPU & no VirGL socket)"
+            else -> ""
+        }
+        return "[SNAPVM-GPU] tier=$tier isAdreno=$isAdrenoGpu kgsl=$kgsl virgl=$hasVirgl " +
+            "GALLIUM_DRIVER=$gallium MESA_OVERRIDE=$override VK_ICD=$vkIcd " +
+            "turnipIcd=${resolved.turnipIcdGuestPath ?: "none"} lvpIcd=${resolved.lavapipeIcdGuestPath ?: "none"}$reason"
+    }
 
     /**
      * Probes real guest Vulkan ICD JSON manifests inside [distroRoot] (`/usr/share/vulkan/icd.d` and
@@ -3309,8 +3345,12 @@ object SnapLinuxContainerEngine {
         val turnipCandidates = listOf(
             "usr/share/vulkan/icd.d/freedreno_icd.aarch64.json",
             "usr/share/vulkan/icd.d/freedreno_icd.json",
+            "usr/share/vulkan/icd.d/turnip_icd.aarch64.json",
+            "usr/share/vulkan/icd.d/turnip_icd.json",
             "etc/vulkan/icd.d/freedreno_icd.aarch64.json",
-            "etc/vulkan/icd.d/freedreno_icd.json"
+            "etc/vulkan/icd.d/freedreno_icd.json",
+            "usr/local/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            "usr/local/share/vulkan/icd.d/freedreno_icd.json"
         )
         val lavapipeCandidates = listOf(
             "usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
@@ -3323,6 +3363,7 @@ object SnapLinuxContainerEngine {
             "usr/lib/x86_64-linux-gnu",
             "usr/lib64",
             "usr/lib",
+            "usr/local/lib",
             "lib/aarch64-linux-gnu",
             "lib"
         )
@@ -3355,7 +3396,8 @@ object SnapLinuxContainerEngine {
         return GuestVulkanIcdResolution(
             turnipIcdGuestPath = turnipPath,
             lavapipeIcdGuestPath = lavapipePath,
-            bestAvailableIcdGuestPath = best
+            bestAvailableIcdGuestPath = best,
+            kgslDevicePresent = File("/dev/kgsl-3d0").exists()
         )
     }
 }

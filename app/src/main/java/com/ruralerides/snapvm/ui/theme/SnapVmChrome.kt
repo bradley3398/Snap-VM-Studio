@@ -524,6 +524,55 @@ fun SnapVmWindowHeaderStrip(
             }
         }
 
+        OsVisualTheme.WINDOWS_10_FLUENT -> {
+            Row(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .background(Win10Background)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(12.dp)
+                            .background(Win10Primary)
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textPrimary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Win10PrimaryLight,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(text = "─", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                    Text(text = "□", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                    Text(text = "×", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary)
+                }
+            }
+        }
+
         OsVisualTheme.WINDOWS_11_FLUENT -> {
             Row(
                 modifier = modifier

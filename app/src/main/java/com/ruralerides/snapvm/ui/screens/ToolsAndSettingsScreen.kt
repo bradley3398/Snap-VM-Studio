@@ -2428,6 +2428,11 @@ private fun SettingsSectionContent(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (showThermal || showEngineSpeed || (showUpdates && showAppearance)) {
+                item(key = "snapvm_v79_resource_focus") {
+                    com.ruralerides.snapvm.ui.components.SnapResourceFocusCard()
+                }
+            }
             if (!showUpdates && !showAdvancedModeCard && !showHypervisors && !showBootCard && !showAppearance &&
                 !showGpu && !showEngineSpeed && !showDisplay && !showInput &&
                 !showAudioPower && !showThermal && !showStorage
@@ -3864,6 +3869,14 @@ private fun TrueOsThemePresetTile(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(10.dp)
+                        .background(presetTokens.headerSolidColor)
+                )
+            }
+            preset == OsVisualTheme.WINDOWS_10_FLUENT -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
                         .background(presetTokens.headerSolidColor)
                 )
             }

@@ -2846,6 +2846,14 @@ private fun SnapVmTopAppBar(
                         .background(Brush.verticalGradient(tokens.headerGradientColors))
                 )
             }
+            OsVisualTheme.WINDOWS_10_FLUENT -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(tokens.primaryAccent)
+                )
+            }
             OsVisualTheme.WINDOWS_11_FLUENT -> {
                 Box(
                     modifier = Modifier

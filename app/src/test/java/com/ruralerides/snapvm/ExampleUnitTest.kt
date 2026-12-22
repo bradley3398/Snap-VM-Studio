@@ -1652,7 +1652,7 @@ class ExampleUnitTest {
 
     @Test
     fun `verify true os theme presets tokens and color schemes`() {
-        assertEquals(7, OsVisualTheme.trueOsPresets.size)
+        assertEquals(8, OsVisualTheme.trueOsPresets.size)
         assertEquals(OsVisualTheme.SNAPVM_CYBER, OsVisualTheme.fromId("UNKNOWN_ID"))
 
         val studio = com.ruralerides.snapvm.ui.theme.themeTokensFor(OsVisualTheme.SNAPVM_CYBER)

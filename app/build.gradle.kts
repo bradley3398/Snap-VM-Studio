@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.snapvmstudio.kxmpzq"
     minSdk = 24
     targetSdk = 28
-    versionCode = 78
-    versionName = "78.0"
+    versionCode = 79
+    versionName = "79.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk { abiFilters += "arm64-v8a" }

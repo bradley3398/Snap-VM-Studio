@@ -1,0 +1,51 @@
+name: Sync Termux QEMU 11.2.0 .so Binaries
+
+on:
+  schedule:
+    # Check daily at 09:00 UTC for Termux publishing QEMU 11.2.0+
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      min_version:
+        description: 'Minimum QEMU version to pull from Termux'
+        required: true
+        default: '11.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  sync-termux-qemu:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync genuine Termux QEMU .so files (if >= min_version)
+        run: |
+          chmod +x scripts/sync_termux_qemu_so.sh
+          bash scripts/sync_termux_qemu_so.sh --min-version "${{ github.event.inputs.min_version || '11.2.0' }}"
+
+      - name: Check if jniLibs updated
+        id: diff
+        run: |
+          if git diff --quiet app/src/main/jniLibs/arm64-v8a/; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify 16 KB ELF alignment & unit tests
+        if: steps.diff.outputs.updated == 'true'
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:verify16KbAlignment :app:testDebugUnitTest --max-workers=2 --console=plain
+
+      - name: Commit verified Termux QEMU .so binaries
+        if: steps.diff.outputs.updated == 'true'
+        run: |
+          git config user.name "snapvm-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add app/src/main/jniLibs/arm64-v8a/libqemu-*.so
+          git commit -m "chore(qemu): sync verified 16KB-aligned Termux QEMU ${{ github.event.inputs.min_version || '11.2.0' }} .so binaries"
+          git push

@@ -721,6 +721,21 @@ class WinlatorXServer(
                 if (!bmp.isRecycled) bmp.recycle()
             }
             cachedWallpaperBitmap = null
+            // Reset stale-dimension desktop backing bitmaps so xfdesktop never paints a clipped corner
+            // over the new orientation before its Expose/ConfigureNotify repaint arrives.
+            for (win in windows.values) {
+                if (win.isDesktopWindow) {
+                    val curBmp = win.backingBitmap
+                    if (curBmp != null && (curBmp.width != targetW || curBmp.height != targetH)) {
+                        win.backingBitmap = null
+                        win.cachedCanvas = null
+                        if (!curBmp.isRecycled) curBmp.recycle()
+                    }
+                }
+            }
+            // Seed the resized framebuffer immediately with the desktop wallpaper/theme base
+            // so listeners never observe an uninitialized black frame during rotation.
+            renderInitialDesktopWallpaper()
             // Detach presentRing slots without explicit .recycle() so RenderThread never draws a recycled frame mid-rotation
             for (i in presentRing.indices) {
                 presentRing[i] = null
@@ -7567,14 +7582,9 @@ class WinlatorXServer(
                 val nextBmp = safeCreateBitmap(win.width, win.height)
                 if (nextBmp != null) {
                     val nextCanvas = Canvas(nextBmp)
-                    if (cur != null && !cur.isRecycled) {
-                        nextCanvas.drawBitmap(cur, 0f, 0f, null)
-                        cur.recycle()
-                    } else if (win.backgroundPixmap > 1) {
-                        val bgBmp = resolveWindowBackgroundPixmapLocked(win)
-                        if (bgBmp != null) {
-                            tileBitmapIntoRect(nextCanvas, bgBmp, 0, 0, win.width, win.height)
-                        }
+                    val bgBmp = if (win.backgroundPixmap > 1) resolveWindowBackgroundPixmapLocked(win) else null
+                    if (bgBmp != null) {
+                        tileBitmapIntoRect(nextCanvas, bgBmp, 0, 0, win.width, win.height)
                     } else if (win.hasExplicitBackgroundPixel) {
                         val bgColor = if (win.depth == 32) {
                             win.backgroundPixel
@@ -7584,6 +7594,14 @@ class WinlatorXServer(
                         if (Color.alpha(bgColor) > 0) {
                             nextCanvas.drawColor(bgColor)
                         }
+                    }
+                    if (cur != null && !cur.isRecycled) {
+                        val aspectFlipped = win.isDesktopWindow &&
+                            ((cur.width > cur.height) != (win.width > win.height))
+                        if (!aspectFlipped) {
+                            nextCanvas.drawBitmap(cur, 0f, 0f, null)
+                        }
+                        cur.recycle()
                     }
                     win.backingBitmap = nextBmp
                     win.cachedCanvas = nextCanvas

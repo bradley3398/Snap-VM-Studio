@@ -173,6 +173,30 @@ private val Windows81MetroColorScheme = lightColorScheme(
     onError = Color.White
 )
 
+private val Windows10FluentColorScheme = darkColorScheme(
+    primary = Win10Primary,
+    onPrimary = Color.White,
+    primaryContainer = Win10PrimaryContainer,
+    onPrimaryContainer = Win10PrimaryLight,
+    secondary = Win10PrimaryLight,
+    onSecondary = Color(0xFF001A2C),
+    secondaryContainer = Win10PrimaryContainer,
+    onSecondaryContainer = Win10PrimaryLight,
+    tertiary = Win10PrimaryLight,
+    onTertiary = Win10Background,
+    tertiaryContainer = Win10SurfaceVariant,
+    onTertiaryContainer = TextPrimary,
+    background = Win10Background,
+    onBackground = TextPrimary,
+    surface = Win10Surface,
+    onSurface = TextPrimary,
+    surfaceVariant = Win10SurfaceVariant,
+    onSurfaceVariant = TextSecondary,
+    outline = Win10Outline,
+    error = CoralError,
+    onError = Win10Background
+)
+
 private val Windows11FluentColorScheme = darkColorScheme(
     primary = Win11Primary,
     onPrimary = Color(0xFF001E33),
@@ -475,6 +499,46 @@ fun themeTokensFor(osTheme: OsVisualTheme): SnapVmThemeTokens {
             tonalActionContent = Win81TextBlack
         )
 
+        OsVisualTheme.WINDOWS_10_FLUENT -> SnapVmThemeTokens(
+            theme = osTheme,
+            backgroundColor = Win10Background,
+            surfaceColor = Win10Surface,
+            cardContainerColor = Win10Surface,
+            elevatedSurfaceColor = Win10SurfaceVariant,
+            primaryAccent = Win10Primary,
+            secondaryAccent = Win10PrimaryLight,
+            primaryActionContainer = Win10Primary,
+            primaryActionContent = Color.White,
+            textPrimary = TextPrimary,
+            textSecondary = TextSecondary,
+            onHeaderText = TextPrimary,
+            borderColor = Win10Outline,
+            borderWidth = 1.dp,
+            cardTopCornerRadius = 2.dp,
+            cardBottomCornerRadius = 2.dp,
+            buttonCornerRadius = 2.dp,
+            hasWin95Bevel = false,
+            bevelLightColor = Color.Transparent,
+            bevelShadowColor = Color.Transparent,
+            bevelDarkShadowColor = Color.Transparent,
+            isAeroGlass = false,
+            specularInnerBorderColor = Color.Transparent,
+            glowBorderColor = Color.Transparent,
+            hasHeaderBar = true,
+            headerSolidColor = Win10Primary,
+            headerGradientColors = listOf(Win10Primary, Win10Primary),
+            hasTrafficLights = false,
+            isLightSurface = false,
+            useMonospaceHeaders = false,
+            chipSelectedContainerColor = Win10Primary,
+            chipSelectedLabelColor = Color.White,
+            chipUnselectedContainerColor = Win10SurfaceVariant,
+            switchCheckedTrackColor = Win10Primary,
+            switchCheckedThumbColor = Color.White,
+            tonalActionContainer = Win10PrimaryContainer,
+            tonalActionContent = Win10PrimaryLight
+        )
+
         OsVisualTheme.WINDOWS_11_FLUENT -> SnapVmThemeTokens(
             theme = osTheme,
             backgroundColor = Win11Background,
@@ -647,6 +711,7 @@ fun colorSchemeForOsTheme(osTheme: OsVisualTheme): ColorScheme {
         OsVisualTheme.WINDOWS_XP_LUNA -> WindowsXpLunaColorScheme
         OsVisualTheme.WINDOWS_7_AERO -> Windows7AeroColorScheme
         OsVisualTheme.WINDOWS_81_METRO -> Windows81MetroColorScheme
+        OsVisualTheme.WINDOWS_10_FLUENT -> Windows10FluentColorScheme
         OsVisualTheme.WINDOWS_11_FLUENT -> Windows11FluentColorScheme
         OsVisualTheme.MACOS_AQUA -> MacOsAquaColorScheme
         OsVisualTheme.UBUNTU_YARU -> UbuntuYaruColorScheme

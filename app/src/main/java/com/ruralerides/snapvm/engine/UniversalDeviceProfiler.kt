@@ -183,7 +183,16 @@ object UniversalDeviceProfiler {
                     }
                 }
                 distinctFreqs.size == 2 -> {
-                    if (freq >= distinctFreqs.last()) CpuCoreTier.PERFORMANCE else CpuCoreTier.EFFICIENCY
+                    val highest = distinctFreqs.last()
+                    val lowest = distinctFreqs.first()
+                    val highCount = maxFreqKhzByCore.values.count { it >= highest }
+                    val isAllBigPrimePerf = (highest >= 3_400_000L && lowest >= 2_400_000L) ||
+                        (highCount <= 2 && highest >= 3_000_000L)
+                    if (isAllBigPrimePerf) {
+                        if (freq >= highest) CpuCoreTier.PRIME else CpuCoreTier.PERFORMANCE
+                    } else {
+                        if (freq >= highest) CpuCoreTier.PERFORMANCE else CpuCoreTier.EFFICIENCY
+                    }
                 }
                 else -> {
                     if (cap >= 900) CpuCoreTier.PRIME

@@ -171,11 +171,18 @@ class ProcTelemetryReader(private val context: Context) {
         }
 
         val nativeDir = context.applicationInfo.nativeLibraryDir ?: ""
+        val socModel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.orEmpty() else ""
+        val hwStr = Build.HARDWARE.orEmpty()
         val adrenoTurnip = File(nativeDir, "libvulkan_freedreno.so").exists() ||
             File("/vendor/lib64/hw/vulkan.adreno.so").exists() ||
+            File("/dev/kgsl-3d0").exists() ||
             socLabel.contains("QTI", ignoreCase = true) ||
             socLabel.contains("Qualcomm", ignoreCase = true) ||
-            socLabel.contains("SM8", ignoreCase = true)
+            socLabel.contains("SM8", ignoreCase = true) ||
+            socModel.contains("SM8", ignoreCase = true) ||
+            socModel.contains("SM7", ignoreCase = true) ||
+            socModel.contains("QTI", ignoreCase = true) ||
+            hwStr.contains("qcom", ignoreCase = true)
 
         val (maxFreqs, curFreqs) = readPerCoreFrequenciesMhz()
         val (_, bigMaskHex) = readPerformanceCpuMask()

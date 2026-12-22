@@ -56,16 +56,81 @@ object SnapOsThemeAndBrandingEngine {
         ),
         WINDOWS_11_MICA(
             id = "win11_mica",
-            displayName = "Windows 11 Mica & Bloom",
-            subtitle = "Translucent slate mica with Fluent cobalt accents",
-            bgHex = "#111622",
-            surfaceHex = "#1A2233",
-            borderHex = "#2A364F",
+            displayName = "Windows 11 Mica",
+            subtitle = "Authentic Microsoft #202020 Mica dark backdrop with #60CDFF Fluent accent",
+            bgHex = "#202020",
+            surfaceHex = "#2C2C2C",
+            borderHex = "#3D3D3D",
             primaryAccentHex = "#60CDFF",
-            secondaryAccentHex = "#4CC2FF",
-            textHex = "#F8FAFC",
+            secondaryAccentHex = "#0067C0",
+            textHex = "#F3F3F3",
             gtkThemeName = LINUX_THEME_NAME,
             isDark = true
+        ),
+        WINDOWS_10_FLUENT(
+            id = "win10_fluent",
+            displayName = "Windows 10 Fluent",
+            subtitle = "Authentic Microsoft #1F1F1F dark shell with #0078D7 accent blue",
+            bgHex = "#1F1F1F",
+            surfaceHex = "#2B2B2B",
+            borderHex = "#3F3F3F",
+            primaryAccentHex = "#0078D7",
+            secondaryAccentHex = "#429CE3",
+            textHex = "#FFFFFF",
+            gtkThemeName = LINUX_THEME_NAME,
+            isDark = true
+        ),
+        WINDOWS_81_METRO(
+            id = "win81_metro",
+            displayName = "Windows 8.1 Metro",
+            subtitle = "Authentic flat Microsoft Metro geometry with #0078D7 tile blue",
+            bgHex = "#FFFFFF",
+            surfaceHex = "#F3F3F3",
+            borderHex = "#C8C8C8",
+            primaryAccentHex = "#0078D7",
+            secondaryAccentHex = "#C75050",
+            textHex = "#111111",
+            gtkThemeName = LINUX_THEME_NAME,
+            isDark = false
+        ),
+        WINDOWS_7_AERO(
+            id = "win7_aero",
+            displayName = "Windows 7 Aero",
+            subtitle = "Authentic Harmony sky-blue #1B568A Aero Glass with #AED8FA glow",
+            bgHex = "#1B568A",
+            surfaceHex = "#265C94",
+            borderHex = "#8CC2F0",
+            primaryAccentHex = "#3399FF",
+            secondaryAccentHex = "#AED8FA",
+            textHex = "#F4F8FC",
+            gtkThemeName = LINUX_THEME_NAME,
+            isDark = true
+        ),
+        WINDOWS_XP_LUNA(
+            id = "winxp_luna",
+            displayName = "Windows XP Luna",
+            subtitle = "Authentic #ECE9D8 cream surface, #0054E3 royal blue titlebar & #3C8F3C green",
+            bgHex = "#ECE9D8",
+            surfaceHex = "#FFFFFF",
+            borderHex = "#0054E3",
+            primaryAccentHex = "#0054E3",
+            secondaryAccentHex = "#3C8F3C",
+            textHex = "#000000",
+            gtkThemeName = LINUX_THEME_NAME,
+            isDark = false
+        ),
+        WINDOWS_95_CLASSIC(
+            id = "win95_classic",
+            displayName = "Windows 95 Classic",
+            subtitle = "Authentic #008080 teal desktop, #C0C0C0 bevel gray & #000080 navy header",
+            bgHex = "#C0C0C0",
+            surfaceHex = "#D4D0C8",
+            borderHex = "#808080",
+            primaryAccentHex = "#000080",
+            secondaryAccentHex = "#008080",
+            textHex = "#000000",
+            gtkThemeName = LINUX_THEME_NAME,
+            isDark = false
         ),
         RURAL_BLUE_GREEN(
             id = "rural_blue_green",
@@ -83,15 +148,15 @@ object SnapOsThemeAndBrandingEngine {
         CLASSIC_95_98(
             id = "classic_95_98",
             displayName = "Classic 95–98",
-            subtitle = "High-contrast retro workstation teal & crisp steel chrome",
-            bgHex = "#004E52",
-            surfaceHex = "#14262A",
-            borderHex = "#4F7A80",
-            primaryAccentHex = "#7DD3FC",
-            secondaryAccentHex = "#34D399",
-            textHex = "#F8FAFC",
+            subtitle = "Authentic workstation #C0C0C0 silver chrome & #008080 teal",
+            bgHex = "#C0C0C0",
+            surfaceHex = "#D4D0C8",
+            borderHex = "#808080",
+            primaryAccentHex = "#000080",
+            secondaryAccentHex = "#1084D0",
+            textHex = "#000000",
             gtkThemeName = LINUX_THEME_NAME,
-            isDark = true
+            isDark = false
         );
 
         fun bgColor(): Color = parseHexColor(bgHex)
@@ -239,51 +304,78 @@ object SnapOsThemeAndBrandingEngine {
         }
     }
 
-    private fun buildObsidianGtkCss(theme: SnapOsThemeId): String = """
-        /* SnapOS-Obsidian-Rural GTK3/GTK4 Theme */
-        @define-color theme_bg_color #0B0F14;
-        @define-color theme_base_color #121821;
-        @define-color theme_fg_color #F1F5F9;
-        @define-color theme_selected_bg_color #0EA5E9;
-        @define-color theme_selected_fg_color #0B0F14;
-        @define-color borders #1E293B;
-        @define-color accent_blue #0EA5E9;
-        @define-color accent_green #10B981;
+    internal fun buildObsidianGtkCss(theme: SnapOsThemeId): String {
+        val selectedFg = if (theme.isDark) "#0B0F14" else "#FFFFFF"
+        val isSquare = theme == SnapOsThemeId.WINDOWS_95_CLASSIC ||
+            theme == SnapOsThemeId.CLASSIC_95_98 ||
+            theme == SnapOsThemeId.WINDOWS_81_METRO ||
+            theme == SnapOsThemeId.WINDOWS_10_FLUENT
+        val btnRadius = when (theme) {
+            SnapOsThemeId.WINDOWS_95_CLASSIC, SnapOsThemeId.CLASSIC_95_98, SnapOsThemeId.WINDOWS_81_METRO -> "0px"
+            SnapOsThemeId.WINDOWS_10_FLUENT -> "2px"
+            SnapOsThemeId.WINDOWS_XP_LUNA, SnapOsThemeId.WINDOWS_7_AERO -> "4px"
+            else -> "6px"
+        }
+        val menuRadius = if (isSquare) "0px" else "6px"
+        return """
+        /* SnapOS Theme v2 (${theme.displayName}) GTK3/GTK4 Theme */
+        @define-color theme_bg_color ${theme.bgHex};
+        @define-color theme_base_color ${theme.surfaceHex};
+        @define-color theme_fg_color ${theme.textHex};
+        @define-color theme_selected_bg_color ${theme.primaryAccentHex};
+        @define-color theme_selected_fg_color $selectedFg;
+        @define-color borders ${theme.borderHex};
+        @define-color accent_blue ${theme.primaryAccentHex};
+        @define-color accent_green ${theme.secondaryAccentHex};
 
         window, .background, dialog {
-            background-color: #0B0F14;
-            color: #F1F5F9;
+            background-color: ${theme.bgHex};
+            color: ${theme.textHex};
         }
         headerbar, .titlebar, menubar, toolbar, .xfce4-panel, panel {
-            background-color: #121821;
-            color: #F1F5F9;
-            border: 1px solid #1E293B;
+            background-color: ${theme.surfaceHex};
+            color: ${theme.textHex};
+            border: 1px solid ${theme.borderHex};
+        }
+        menubar {
+            padding: 2px 4px;
+        }
+        menubar > menuitem {
+            padding: 4px 10px;
+            margin: 0px 1px;
+            border-radius: $btnRadius;
         }
         menu, popover, .popup {
-            background-color: #121821;
-            color: #F1F5F9;
-            border: 1px solid #1E293B;
-            border-radius: 6px;
+            background-color: ${theme.surfaceHex};
+            color: ${theme.textHex};
+            border: 1px solid ${theme.borderHex};
+            border-radius: $menuRadius;
+            padding: 4px;
+        }
+        menu menuitem {
+            padding: 6px 14px;
+            min-height: 22px;
+            border-radius: $btnRadius;
         }
         menuitem:hover, modelbutton:hover, row:selected, treeview.view:selected {
-            background-color: #0EA5E9;
-            color: #0B0F14;
+            background-color: ${theme.primaryAccentHex};
+            color: $selectedFg;
         }
         button {
-            background-color: #121821;
-            color: #F1F5F9;
-            border: 1px solid #1E293B;
-            border-radius: 6px;
+            background-color: ${theme.surfaceHex};
+            color: ${theme.textHex};
+            border: 1px solid ${theme.borderHex};
+            border-radius: $btnRadius;
             padding: 4px 10px;
         }
         button:hover {
-            border-color: #0EA5E9;
-            background-color: #162231;
+            border-color: ${theme.primaryAccentHex};
+            background-color: ${theme.bgHex};
         }
         button:checked, button.suggested-action {
-            background-color: #10B981;
-            color: #0B0F14;
-            border-color: #10B981;
+            background-color: ${theme.secondaryAccentHex};
+            color: $selectedFg;
+            border-color: ${theme.secondaryAccentHex};
         }
         /* Compact panel buttons & XfceArrowButton so horizontal extents never exceed 20px allocation */
         .xfce4-panel button,
@@ -294,22 +386,22 @@ object SnapOsThemeAndBrandingEngine {
             padding: 0px 2px;
             margin: 0px;
             border: 0px solid transparent;
-            border-radius: 4px;
+            border-radius: $btnRadius;
             min-width: 0px;
             min-height: 0px;
             background-color: transparent;
         }
         .xfce4-panel button:hover,
         panel button:hover {
-            background-color: #162231;
-            border-color: #0EA5E9;
+            background-color: ${theme.bgHex};
+            border-color: ${theme.primaryAccentHex};
         }
         .xfce4-panel button:checked,
         .xfce4-panel button:active,
         panel button:checked,
         panel button:active {
-            background-color: #1E293B;
-            color: #F1F5F9;
+            background-color: ${theme.borderHex};
+            color: ${theme.textHex};
         }
         .xfce4-panel arrow {
             min-width: 0px;
@@ -318,13 +410,20 @@ object SnapOsThemeAndBrandingEngine {
             margin: 0px;
         }
         entry, textview, treeview {
-            background-color: #0E141C;
-            color: #F1F5F9;
-            border: 1px solid #1E293B;
+            background-color: ${theme.bgHex};
+            color: ${theme.textHex};
+            border: 1px solid ${theme.borderHex};
+        }
+        entry {
+            padding: 4px 8px;
+            border-radius: $btnRadius;
+        }
+        treeview.view {
+            padding: 3px 6px;
         }
         scrollbar slider {
-            background-color: #1E293B;
-            border-radius: 4px;
+            background-color: ${theme.borderHex};
+            border-radius: $btnRadius;
         }
         scrollbar slider:hover {
             background-color: ${theme.primaryAccentHex};
@@ -337,7 +436,7 @@ object SnapOsThemeAndBrandingEngine {
             -XfdesktopIconView-cell-text-width-proportion: 3.6;
             -XfdesktopIconView-ellipsize-icon-labels: 0;
             -XfdesktopIconView-label-alpha: 65;
-            color: #F1F5F9;
+            color: #F8FAFC;
             background-color: transparent;
         }
         XfdesktopIconView.view .label,
@@ -345,7 +444,8 @@ object SnapOsThemeAndBrandingEngine {
             text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
             font-size: 9pt;
         }
-    """.trimIndent() + "\n"
+        """.trimIndent() + "\n"
+    }
 
     private fun writeObsidianRuralThemeFiles(distroRoot: File, theme: SnapOsThemeId) {
         val baseRel = "usr/share/themes/$LINUX_THEME_NAME"
@@ -372,21 +472,79 @@ object SnapOsThemeAndBrandingEngine {
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$baseRel/gtk-3.0/gtk.css", css)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$baseRel/gtk-4.0/gtk.css", css)
 
+        data class Xfwm4Palette(
+            val activeBody: String,
+            val inactiveBody: String,
+            val activeText: String,
+            val closeBadge: String,
+            val closePressed: String,
+            val maxBadge: String,
+            val hideBadge: String,
+            val glyphOnAccent: String,
+            val topAccent: String
+        )
+        val xfwm = when (theme) {
+            SnapOsThemeId.WINDOWS_95_CLASSIC, SnapOsThemeId.CLASSIC_95_98 -> Xfwm4Palette(
+                activeBody = "#000080", inactiveBody = "#808080", activeText = "#FFFFFF",
+                closeBadge = "#C0C0C0", closePressed = "#808080", maxBadge = "#C0C0C0",
+                hideBadge = "#C0C0C0", glyphOnAccent = "#000000", topAccent = "#1084D0"
+            )
+            SnapOsThemeId.WINDOWS_XP_LUNA -> Xfwm4Palette(
+                activeBody = "#0054E3", inactiveBody = "#7A96DF", activeText = "#FFFFFF",
+                closeBadge = "#D55B34", closePressed = "#A93D1E", maxBadge = "#2B73EC",
+                hideBadge = "#2B73EC", glyphOnAccent = "#FFFFFF", topAccent = "#3D95FF"
+            )
+            SnapOsThemeId.WINDOWS_7_AERO -> Xfwm4Palette(
+                activeBody = "#3574B0", inactiveBody = "#7FA4C8", activeText = "#FFFFFF",
+                closeBadge = "#E04338", closePressed = "#A92D24", maxBadge = "#4A8FD1",
+                hideBadge = "#4A8FD1", glyphOnAccent = "#FFFFFF", topAccent = "#AED8FA"
+            )
+            SnapOsThemeId.WINDOWS_81_METRO -> Xfwm4Palette(
+                activeBody = "#0078D7", inactiveBody = "#EBEBEB", activeText = "#FFFFFF",
+                closeBadge = "#C75050", closePressed = "#9C3434", maxBadge = "#0063B1",
+                hideBadge = "#0063B1", glyphOnAccent = "#FFFFFF", topAccent = "#0078D7"
+            )
+            SnapOsThemeId.WINDOWS_10_FLUENT -> Xfwm4Palette(
+                activeBody = "#1F1F1F", inactiveBody = "#2B2B2B", activeText = "#FFFFFF",
+                closeBadge = "#E81123", closePressed = "#B50B19", maxBadge = "#3A3A3A",
+                hideBadge = "#3A3A3A", glyphOnAccent = "#FFFFFF", topAccent = "#0078D7"
+            )
+            SnapOsThemeId.WINDOWS_11_MICA -> Xfwm4Palette(
+                activeBody = "#202020", inactiveBody = "#2C2C2C", activeText = "#F3F3F3",
+                closeBadge = "#E81123", closePressed = "#B50B19", maxBadge = "#333333",
+                hideBadge = "#333333", glyphOnAccent = "#F3F3F3", topAccent = "#60CDFF"
+            )
+            else -> Xfwm4Palette(
+                activeBody = "#141C27", inactiveBody = "#0D121A", activeText = "#F1F5F9",
+                closeBadge = "#EF4444", closePressed = "#B91C1C", maxBadge = theme.secondaryAccentHex,
+                hideBadge = theme.primaryAccentHex, glyphOnAccent = "#0B0F14", topAccent = theme.primaryAccentHex
+            )
+        }
+        val titleActiveBody = xfwm.activeBody
+        val titleInactiveBody = xfwm.inactiveBody
+        val titleActiveText = xfwm.activeText
+        val closeBadge = xfwm.closeBadge
+        val closePressedBadge = xfwm.closePressed
+        val maxBadge = xfwm.maxBadge
+        val hideBadge = xfwm.hideBadge
+        val glyphOnAccent = xfwm.glyphOnAccent
+        val titleActiveTopAccent = xfwm.topAccent
+
         RootfsSafeIo.safeWriteRootfsText(
             distroRoot,
             "$xfwm4Rel/themerc",
             """
-            # SnapOS-Obsidian-Rural Xfwm4 Window Manager Theme
-            active_text_color=#F1F5F9
-            inactive_text_color=#94A3B8
-            active_text_shadow_color=#0B0F14
-            inactive_text_shadow_color=#0B0F14
-            active_border_color=#0EA5E9
-            inactive_border_color=#1E293B
-            active_color_1=#121821
-            active_color_2=#0B0F14
-            inactive_color_1=#0E131B
-            inactive_color_2=#0B0F14
+            # SnapVM-Theme-v2 (${theme.displayName}) Xfwm4 Window Manager Theme
+            active_text_color=$titleActiveText
+            inactive_text_color=#CBD5E1
+            active_text_shadow_color=$titleActiveBody
+            inactive_text_shadow_color=$titleInactiveBody
+            active_border_color=$titleActiveTopAccent
+            inactive_border_color=${theme.borderHex}
+            active_color_1=$titleActiveBody
+            active_color_2=$titleActiveTopAccent
+            inactive_color_1=$titleInactiveBody
+            inactive_color_2=$titleInactiveBody
             button_offset=4
             button_spacing=4
             full_width_title=true
@@ -403,9 +561,9 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent() + "\n"
         )
 
-        // Crisp 28px-tall Obsidian titlebar XPMs with top cyan highlight + complete button icon states
-        val titleActiveXpm = titlebarXpm(width = 8, height = 28, topAccentHex = "#0EA5E9", bodyHex = "#141C27", borderHex = "#1E293B")
-        val titleInactiveXpm = titlebarXpm(width = 8, height = 28, topAccentHex = "#1E293B", bodyHex = "#0D121A", borderHex = "#1E293B")
+        // Crisp 28px-tall titlebar XPMs + matching 24x24 visible Minimize/Maximize/Close/Menu buttons
+        val titleActiveXpm = titlebarXpm(width = 8, height = 28, topAccentHex = titleActiveTopAccent, bodyHex = titleActiveBody, borderHex = theme.borderHex)
+        val titleInactiveXpm = titlebarXpm(width = 8, height = 28, topAccentHex = theme.borderHex, bodyHex = titleInactiveBody, borderHex = theme.borderHex)
         listOf(
             "title-1-active.xpm", "title-2-active.xpm", "title-3-active.xpm", "title-4-active.xpm", "title-5-active.xpm",
             "top-left-active.xpm", "top-right-active.xpm"
@@ -415,24 +573,25 @@ object SnapOsThemeAndBrandingEngine {
             "top-left-inactive.xpm", "top-right-inactive.xpm"
         ).forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", titleInactiveXpm) }
 
-        val borderActiveXpm = solidXpm(width = 3, height = 3, hex = "#0EA5E9", borderHex = "#0EA5E9")
-        val borderInactiveXpm = solidXpm(width = 3, height = 3, hex = "#1E293B", borderHex = "#1E293B")
+        val borderActiveXpm = solidXpm(width = 3, height = 3, hex = titleActiveTopAccent, borderHex = titleActiveTopAccent)
+        val borderInactiveXpm = solidXpm(width = 3, height = 3, hex = theme.borderHex, borderHex = theme.borderHex)
         listOf("left-active.xpm", "right-active.xpm", "bottom-active.xpm", "bottom-left-active.xpm", "bottom-right-active.xpm")
             .forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", borderActiveXpm) }
         listOf("left-inactive.xpm", "right-inactive.xpm", "bottom-inactive.xpm", "bottom-left-inactive.xpm", "bottom-right-inactive.xpm")
             .forEach { RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/$it", borderInactiveXpm) }
 
-        val closeActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#EF4444", glyphHex = "#FFFFFF", kind = "close")
-        val closePressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#B91C1C", glyphHex = "#FFFFFF", kind = "close")
-        val closeInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#334155", glyphHex = "#CBD5E1", kind = "close")
+        val closeGlyphHex = if (theme == SnapOsThemeId.WINDOWS_95_CLASSIC || theme == SnapOsThemeId.CLASSIC_95_98) "#000000" else "#FFFFFF"
+        val closeActive = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = closeBadge, glyphHex = closeGlyphHex, kind = "close")
+        val closePressed = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = closePressedBadge, glyphHex = closeGlyphHex, kind = "close")
+        val closeInactive = glyphButtonXpm(bgHex = titleInactiveBody, badgeHex = "#475569", glyphHex = "#E2E8F0", kind = "close")
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-active.xpm", closeActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-prelight.xpm", closeActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-pressed.xpm", closePressed)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/close-inactive.xpm", closeInactive)
 
-        val maxActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#10B981", glyphHex = "#0B0F14", kind = "maximize")
-        val maxPressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#059669", glyphHex = "#0B0F14", kind = "maximize")
-        val maxInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#334155", glyphHex = "#CBD5E1", kind = "maximize")
+        val maxActive = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = maxBadge, glyphHex = glyphOnAccent, kind = "maximize")
+        val maxPressed = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = theme.borderHex, glyphHex = glyphOnAccent, kind = "maximize")
+        val maxInactive = glyphButtonXpm(bgHex = titleInactiveBody, badgeHex = "#475569", glyphHex = "#E2E8F0", kind = "maximize")
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-active.xpm", maxActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-prelight.xpm", maxActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-pressed.xpm", maxPressed)
@@ -442,17 +601,17 @@ object SnapOsThemeAndBrandingEngine {
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-toggled-pressed.xpm", maxPressed)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/maximize-toggled-inactive.xpm", maxInactive)
 
-        val hideActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#0EA5E9", glyphHex = "#0B0F14", kind = "hide")
-        val hidePressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#0284C7", glyphHex = "#0B0F14", kind = "hide")
-        val hideInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#334155", glyphHex = "#CBD5E1", kind = "hide")
+        val hideActive = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = hideBadge, glyphHex = glyphOnAccent, kind = "hide")
+        val hidePressed = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = theme.borderHex, glyphHex = glyphOnAccent, kind = "hide")
+        val hideInactive = glyphButtonXpm(bgHex = titleInactiveBody, badgeHex = "#475569", glyphHex = "#E2E8F0", kind = "hide")
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-active.xpm", hideActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-prelight.xpm", hideActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-pressed.xpm", hidePressed)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/hide-inactive.xpm", hideInactive)
 
-        val menuActive = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#1E293B", glyphHex = "#38BDF8", kind = "menu")
-        val menuPressed = glyphButtonXpm(bgHex = "#141C27", badgeHex = "#0EA5E9", glyphHex = "#0B0F14", kind = "menu")
-        val menuInactive = glyphButtonXpm(bgHex = "#0D121A", badgeHex = "#1E293B", glyphHex = "#64748B", kind = "menu")
+        val menuActive = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = theme.borderHex, glyphHex = titleActiveTopAccent, kind = "menu")
+        val menuPressed = glyphButtonXpm(bgHex = titleActiveBody, badgeHex = titleActiveTopAccent, glyphHex = glyphOnAccent, kind = "menu")
+        val menuInactive = glyphButtonXpm(bgHex = titleInactiveBody, badgeHex = theme.borderHex, glyphHex = "#94A3B8", kind = "menu")
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-active.xpm", menuActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-prelight.xpm", menuActive)
         RootfsSafeIo.safeWriteRootfsText(distroRoot, "$xfwm4Rel/menu-pressed.xpm", menuPressed)
@@ -623,10 +782,20 @@ object SnapOsThemeAndBrandingEngine {
             distroRoot,
             "usr/share/themes/$LINUX_THEME_NAME/xfwm4/close-pressed.xpm"
         )
+        val themercFile = RootfsSafeIo.resolveInsideRootfs(
+            distroRoot,
+            "usr/share/themes/$LINUX_THEME_NAME/xfwm4/themerc"
+        )
+        val existingThemerc = runCatching {
+            if (themercFile.isFile) themercFile.readText(Charsets.UTF_8) else ""
+        }.getOrDefault("")
         val needsIcons = !sentinel.isFile
         val needsCss = !existingCss.contains("-XfdesktopIconView-cell-text-width-proportion: 3.6") ||
-            !existingCss.contains(".xfce4-panel button")
+            !existingCss.contains(".xfce4-panel button") ||
+            !existingCss.contains("menubar > menuitem") ||
+            !existingCss.contains(theme.displayName)
         val needsXfwm4 = !closePressedXpm.isFile ||
+            !existingThemerc.contains("# SnapVM-Theme-v2 (${theme.displayName})") ||
             !existingXfwm4Xml.contains("name=\"titleless_maximize\"") ||
             existingXfwm4Xml.contains("name=\"borderless_maximize\" type=\"bool\" value=\"true\"")
         if (!needsIcons && !needsCss && !needsXfwm4) return false
@@ -1208,8 +1377,14 @@ object SnapOsThemeAndBrandingEngine {
             """.trimIndent(),
             "snap-gpu" to """
                 #!/bin/sh
-                echo "=== SnapLinux GPU / Display Check ==="
-                echo "DISPLAY=${'$'}DISPLAY | GALLIUM_DRIVER=${'$'}{GALLIUM_DRIVER:-auto}"
+                echo "=== SnapLinux GPU / Vulkan / Display Check ==="
+                echo "DISPLAY=${'$'}DISPLAY | GPU_BACKEND=${'$'}{SNAPVM_GPU_BACKEND:-auto}"
+                echo "GALLIUM_DRIVER=${'$'}{GALLIUM_DRIVER:-unset} | MESA_LOADER_DRIVER_OVERRIDE=${'$'}{MESA_LOADER_DRIVER_OVERRIDE:-unset}"
+                echo "VK_ICD_FILENAMES=${'$'}{VK_ICD_FILENAMES:-unset} | VK_DRIVER_FILES=${'$'}{VK_DRIVER_FILES:-unset}"
+                echo "LIBGL_ALWAYS_SOFTWARE=${'$'}{LIBGL_ALWAYS_SOFTWARE:-0}"
+                [ -e /dev/kgsl-3d0 ] && echo "Adreno KGSL device: PRESENT (/dev/kgsl-3d0)" || echo "Adreno KGSL device: not exposed"
+                ls -la /usr/share/vulkan/icd.d/ 2>/dev/null || echo "No guest Vulkan ICD manifests found in /usr/share/vulkan/icd.d/"
+                if command -v vulkaninfo >/dev/null 2>&1; then vulkaninfo --summary 2>/dev/null | head -n 28; fi
                 if command -v glxinfo >/dev/null 2>&1; then glxinfo -B | head -n 20; else echo "Install mesa-demos for glxinfo"; fi
             """.trimIndent(),
             "snap-wine" to """

@@ -498,7 +498,7 @@ object SnapGpuDriverManager {
                 val req = Request.Builder()
                     .url(repo.releasesApiUrl(perRepoLimit))
                     .header("Accept", "application/vnd.github+json")
-                    .header("User-Agent", "SnapVM-Studio/78.0")
+                    .header("User-Agent", "SnapVM-Studio/79.0.0")
                     .get()
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -744,7 +744,7 @@ object SnapGpuDriverManager {
         val req = Request.Builder()
             .url(feedUrl.trim())
             .header("Accept", "application/json")
-            .header("User-Agent", "SnapVM-Studio/78.0")
+            .header("User-Agent", "SnapVM-Studio/79.0.0")
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->
@@ -771,7 +771,7 @@ object SnapGpuDriverManager {
         try {
             val req = Request.Builder()
                 .url(entry.downloadUrl)
-                .header("User-Agent", "SnapVM-Studio/78.0")
+                .header("User-Agent", "SnapVM-Studio/79.0.0")
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->

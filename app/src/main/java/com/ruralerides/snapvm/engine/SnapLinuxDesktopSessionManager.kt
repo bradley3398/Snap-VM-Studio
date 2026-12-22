@@ -1704,6 +1704,17 @@ object SnapLinuxDesktopSessionManager {
                 extraEnv = extraEnv,
                 displayNumber = boundDisplay
             )
+            runCatching {
+                val deviceReport = UniversalDeviceProfileEngine.inspect(context)
+                appendLog(deviceReport.toDiagnosticLogLine())
+            }
+            appendLog(
+                SnapLinuxContainerEngine.summarizeGuestGpuEnv(
+                    env = hostEnv,
+                    distroRoot = effectiveInstance.rootDir,
+                    isAdrenoGpu = isAdreno
+                )
+            )
             appendLog("[SnapLinux] Executing $DESKTOP_SESSION_SCRIPT_GUEST_PATH (${desktopProfile.startCommand}, DISPLAY=$boundDisplayEnv, gpu=${effectiveConfig.gpuBackend.id}, safeMode=${effectiveConfig.safeModeForced})")
             val sessionExecStartMs = System.currentTimeMillis()
 
@@ -2120,8 +2131,8 @@ object SnapLinuxDesktopSessionManager {
         if (srv.screenWidth == targetW && srv.screenHeight == targetH) return
         autoFitResizeJob?.cancel()
         autoFitResizeJob = scope.launch {
-            // Debounce transient layout settling passes (e.g. splash cross-fade/rotation) so XFCE/GTK3 resizes once
-            kotlinx.coroutines.delay(450L)
+            // Short settle window (viewer already debounces 220ms) so portrait<->landscape resizes crisply once
+            kotlinx.coroutines.delay(120L)
             val currentSrv = activeXServer ?: return@launch
             if (!_state.value.autoFitOrientation) return@launch
             if (currentSrv.screenWidth == targetW && currentSrv.screenHeight == targetH) return@launch
